@@ -1,7 +1,7 @@
 //! Database and driver dialects (Proposal B split).
 //!
 //! - **Database dialect**: query strings only (hardcoded for Aurora PG in POC)
-//! - **Driver dialect**: extends DatabaseDialect, parses topology results, and creates ClientWrapper from connection props
+//! - **Driver dialect**: creates ClientWrapper from connection props and runs topology query (takes DatabaseDialect from plugin manager)
 
 use crate::client_wrapper::ClientWrapper;
 use crate::connection_props::ConnectionProps;
@@ -12,7 +12,7 @@ use std::pin::Pin;
 /// Database dialect: provides SQL strings for topology and related operations.
 /// Does NOT execute queries or parse results.
 pub trait DatabaseDialect: Send + Sync {
-    /// Aurora PG topology query. Returns SERVER_ID, is_writer, CPU, replica_lag, last_update.
+    /// Aurora PG topology query. Returns SERVER_ID only (POC).
     fn topology_query(&self) -> &'static str;
 
     /// Query to get current instance identifier.
@@ -27,14 +27,14 @@ pub type CreateWrapperFuture<'a, W, E> =
     Pin<Box<dyn Future<Output = Result<W, E>> + Send + 'a>>;
 
 /// Future returned by `query_topology_row`. Boxed to allow async trait method.
+/// Returns `Ok(None)` when the query returns 0 rows (e.g. keep initial connection).
 pub type TopologyRowFuture<'a, E> =
-    Pin<Box<dyn Future<Output = Result<HostSpec, E>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Option<HostSpec>, E>> + Send + 'a>>;
 
-/// Driver dialect: DatabaseDialect + topology query + create ClientWrapper from connection props.
-/// Each driver (sqlx, tokio-postgres) implements this. The open pipeline calls
-/// `create_client_wrapper(props)`; the wrapper constructor opens the connection.
-/// Topology is obtained via `query_topology_row` (run query + parse → HostSpec).
-pub trait DriverDialect: DatabaseDialect + Send + Sync {
+/// Driver dialect: create ClientWrapper from connection props and run topology query.
+/// Each driver (sqlx, tokio-postgres) implements this. Does NOT implement DatabaseDialect;
+/// the plugin manager holds a DatabaseDialect (e.g. AuroraPgDatabaseDialect) separately.
+pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver. Connection is opened inside its constructor.
     type Wrapper: ClientWrapper + Send;
 
@@ -51,7 +51,7 @@ pub trait DriverDialect: DatabaseDialect + Send + Sync {
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error>;
 
     /// Run the topology query using the wrapper's connection and the given database dialect,
-    /// parse the first row, and return it as HostSpec.
+    /// parse the first row if any, and return it as HostSpec. Returns Ok(None) when there are 0 rows.
     fn query_topology_row<'a>(
         &'a self,
         wrapper: &'a mut Self::Wrapper,
@@ -67,11 +67,11 @@ pub struct AuroraPgDatabaseDialect;
 
 impl DatabaseDialect for AuroraPgDatabaseDialect {
     fn topology_query(&self) -> &'static str {
-        "SELECT SERVER_ID, CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
-         CPU, COALESCE(REPLICA_LAG_IN_MSEC, 0), LAST_UPDATE_TIMESTAMP \
-         FROM aurora_replica_status() \
-         WHERE EXTRACT(EPOCH FROM(NOW() - LAST_UPDATE_TIMESTAMP)) <= 300 OR SESSION_ID = 'MASTER_SESSION_ID' \
-         OR LAST_UPDATE_TIMESTAMP IS NULL"
+        "SELECT SERVER_ID \
+         FROM pg_catalog.aurora_replica_status() \
+         WHERE EXTRACT(EPOCH FROM (pg_catalog.NOW() - LAST_UPDATE_TIMESTAMP)) <= 300 \
+            OR SESSION_ID = 'MASTER_SESSION_ID' \
+            OR LAST_UPDATE_TIMESTAMP IS NULL"
     }
 
     fn node_id_query(&self) -> &'static str {

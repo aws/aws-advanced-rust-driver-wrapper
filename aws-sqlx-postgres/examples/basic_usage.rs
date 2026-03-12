@@ -22,6 +22,10 @@ const TOPOLOGY_QUERY: &str = r#"
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    env_logger::Builder::from_default_env()
+        .filter_level(log::LevelFilter::Debug)
+        .init();
+
     let url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:MyPasswordIsWeak!1@database-1.cluster-c5sg2o0ks7p7.us-east-1.rds.amazonaws.com/postgres?sslmode=require".to_string());
 

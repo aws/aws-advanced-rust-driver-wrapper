@@ -37,6 +37,10 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 
 #[tokio::main]
 async fn main() -> Result<(), WrapError> {
+    env_logger::Builder::from_default_env()
+        .filter_level(log::LevelFilter::Debug)
+        .init();
+
     let conn_str = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         "host=database-1.cluster-c5sg2o0ks7p7.us-east-1.rds.amazonaws.com port=5432 user=postgres password=MyPasswordIsWeak!1 dbname=postgres sslmode=require".to_string()
     });

@@ -18,8 +18,6 @@ pub struct TokioPgConnectionProps {
     pub user: Option<String>,
     pub password: Option<String>,
     pub dbname: Option<String>,
-    /// Aurora instance host pattern for topology switching (optional).
-    pub instance_host_pattern: Option<String>,
     /// Extra key=value pairs to append to connection string.
     pub extra: HashMap<String, String>,
 }
@@ -51,12 +49,12 @@ impl TokioPgConnectionProps {
             user,
             password,
             dbname,
-            instance_host_pattern: None,
             extra: HashMap::new(),
         })
     }
 
     /// Build the connection string for tokio_postgres::connect (key=value format).
+    /// For RDS/Aurora hosts we ensure sslmode=require so the instance connection matches the cluster.
     pub fn to_connection_string_for_host(&self, host: &str, port: u16) -> String {
         let mut parts = vec![
             format!("host={}", host),
@@ -79,10 +77,11 @@ impl TokioPgConnectionProps {
             }
         }
         for (k, v) in &self.extra {
-            if k == "clusterInstanceHostPattern" {
-                continue;
-            }
             parts.push(format!("{}={}", k, v));
+        }
+        // RDS/Aurora require TLS; ensure sslmode=require when not already set.
+        if host.contains("rds.amazonaws.com") && !self.extra.contains_key("sslmode") {
+            parts.push("sslmode=require".to_string());
         }
         parts.join(" ")
     }
@@ -100,13 +99,8 @@ impl ConnectionProps for TokioPgConnectionProps {
     fn from_url(url: &str) -> Result<Self, url::ParseError> {
         let parsed = url::Url::parse(url)?;
         let mut extra = HashMap::new();
-        let mut instance_host_pattern = None;
         for (k, v) in parsed.query_pairs() {
-            if k == "clusterInstanceHostPattern" {
-                instance_host_pattern = Some(v.to_string());
-            } else {
-                extra.insert(k.to_string(), v.to_string());
-            }
+            extra.insert(k.to_string(), v.to_string());
         }
         let user = parsed.username();
         Ok(Self {
@@ -122,16 +116,26 @@ impl ConnectionProps for TokioPgConnectionProps {
                 .path_segments()
                 .and_then(|s| s.filter(|p| !p.is_empty()).next())
                 .map(String::from),
-            instance_host_pattern,
             extra,
         })
     }
 
     fn to_url_for_host(&self, host: &str, port: u16) -> String {
-        // Core uses this for "connection string for a specific host". For tokio-postgres we use
-        // key=value format; so we expose it via to_connection_string_for_host and use that
-        // in the driver. Here we still produce a string the driver can use (key=value).
-        self.to_connection_string_for_host(host, port)
+        // Plugin manager parses this with from_url(), so we must produce a valid postgres:// URL.
+        let mut u = url::Url::parse("postgres://localhost/").expect("base URL");
+        let _ = u.set_host(Some(host));
+        let _ = u.set_port(Some(port));
+        let _ = u.set_username(self.user.as_deref().unwrap_or("postgres"));
+        if let Some(p) = self.password.as_deref() {
+            let _ = u.set_password(Some(p));
+        }
+        let path = self.dbname.as_deref().filter(|s| !s.is_empty()).unwrap_or("postgres");
+        u.set_path(&format!("/{path}"));
+        // Preserve sslmode for RDS so the instance connection uses TLS.
+        if host.contains("rds.amazonaws.com") && !self.extra.contains_key("sslmode") {
+            u.set_query(Some("sslmode=require"));
+        }
+        u.to_string()
     }
 
     fn host(&self) -> Option<&str> {

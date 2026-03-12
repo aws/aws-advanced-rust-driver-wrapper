@@ -6,6 +6,8 @@ description = "AWS RDS IAM authentication wrapper for tokio-postgres"
 
 [dependencies]
 aws-advanced-rust-wrapper-core = { path = "../aws-advanced-rust-wrapper-core" }
+env_logger = "0.11"
+log = "0.4"
 native-tls = "0.2"
 postgres-native-tls = "0.5"
 tokio = { version = "1", features = ["full"] }

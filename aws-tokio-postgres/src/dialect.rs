@@ -4,9 +4,7 @@
 use aws_advanced_rust_wrapper_core::{
     client_wrapper::ClientWrapper,
     connection_props::ConnectionProps,
-    dialect::{
-        AuroraPgDatabaseDialect, DatabaseDialect, DriverDialect, TopologyRowFuture,
-    },
+    dialect::{DatabaseDialect, DriverDialect, TopologyRowFuture},
     host_info::{HostRole, HostSpec},
     CreateWrapperFuture,
 };
@@ -48,43 +46,20 @@ impl From<tokio_postgres::Error> for TopologyQueryError {
 
 /// tokio-postgres Aurora PostgreSQL driver dialect. Holds TLS; create_client_wrapper
 /// opens the connection inside TokioPgClientWrapper::connect.
+/// Database dialect (e.g. topology query string) is provided by the plugin manager.
 pub struct TokioDriverDialect<T> {
     tls: T,
-    inner: AuroraPgDatabaseDialect,
 }
 
 impl<T> TokioDriverDialect<T> {
     pub fn new(tls: T) -> Self {
-        Self {
-            tls,
-            inner: AuroraPgDatabaseDialect::default(),
-        }
+        Self { tls }
     }
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for TokioDriverDialect<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokioDriverDialect")
-            .field("inner", &self.inner)
-            .finish()
-    }
-}
-
-impl<T> DatabaseDialect for TokioDriverDialect<T>
-where
-    T: tokio_postgres::tls::MakeTlsConnect<Socket> + Clone + Send + Sync,
-    T::Stream: Send + 'static,
-{
-    fn topology_query(&self) -> &'static str {
-        self.inner.topology_query()
-    }
-
-    fn node_id_query(&self) -> &'static str {
-        self.inner.node_id_query()
-    }
-
-    fn is_reader_query(&self) -> &'static str {
-        self.inner.is_reader_query()
+        f.debug_struct("TokioDriverDialect").finish()
     }
 }
 
@@ -122,12 +97,14 @@ where
     ) -> TopologyRowFuture<'a, Self::Error> {
         let default_port = default_port;
         Box::pin(async move {
-            let row = wrapper
+            let rows = wrapper
                 .inner_mut()
-                .query_one(dialect.topology_query(), &[])
+                .query(dialect.topology_query(), &[])
                 .await?;
-            parse_topology_row(row, instance_host_pattern, default_port)
-                .map_err(|e| TopologyQueryError::Parse(e.to_string()))
+            Ok(rows
+                .into_iter()
+                .next()
+                .and_then(|row| parse_topology_row(row, instance_host_pattern, default_port).ok()))
         })
     }
 }
@@ -138,14 +115,13 @@ fn parse_topology_row(
     default_port: u16,
 ) -> Result<HostSpec, Box<dyn std::error::Error + Send + Sync>> {
     let server_id: String = row.get(0);
-    let is_writer: bool = row.get(1);
-    let _cpu: f64 = row.get(2);
-    let replica_lag_ms: i64 = row.get::<usize, i64>(3);
     let host = instance_host_pattern.replace('?', &server_id);
-    let role = if is_writer {
-        HostRole::Writer
-    } else {
-        HostRole::Reader
-    };
-    Ok(HostSpec::new(server_id, host, default_port, role, replica_lag_ms))
+    // Only SERVER_ID in query for now; default to Reader, weight 0.
+    Ok(HostSpec::new(
+        server_id,
+        host,
+        default_port,
+        HostRole::Reader,
+        0,
+    ))
 }

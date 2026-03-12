@@ -11,8 +11,6 @@ pub struct PgConnectionProps {
     pub user: Option<String>,
     pub password: Option<String>,
     pub database: Option<String>,
-    /// Aurora instance host pattern, e.g. "?.cluster-xxx.region.rds.amazonaws.com".
-    pub instance_host_pattern: Option<String>,
     pub extra: HashMap<String, String>,
 }
 
@@ -20,13 +18,8 @@ impl ConnectionProps for PgConnectionProps {
     fn from_url(url: &str) -> Result<Self, url::ParseError> {
         let parsed = url::Url::parse(url)?;
         let mut extra = HashMap::new();
-        let mut instance_host_pattern = None;
         for (k, v) in parsed.query_pairs() {
-            if k == "clusterInstanceHostPattern" {
-                instance_host_pattern = Some(v.to_string());
-            } else {
-                extra.insert(k.to_string(), v.to_string());
-            }
+            extra.insert(k.to_string(), v.to_string());
         }
         let user = parsed.username();
         Ok(Self {
@@ -42,7 +35,6 @@ impl ConnectionProps for PgConnectionProps {
                 .path_segments()
                 .and_then(|s| s.filter(|p| !p.is_empty()).next())
                 .map(String::from),
-            instance_host_pattern,
             extra,
         })
     }

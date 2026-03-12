@@ -6,5 +6,6 @@ description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
 thiserror = "1"
 url = "2"
