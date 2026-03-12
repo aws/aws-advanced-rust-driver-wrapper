@@ -1,0 +1,17 @@
+[package]
+name = "aws-tokio-postgres"
+version = "0.1.0"
+edition = "2021"
+description = "AWS RDS IAM authentication wrapper for tokio-postgres"
+
+[dependencies]
+aws-advanced-rust-wrapper-core = { path = "../aws-advanced-rust-wrapper-core" }
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls-pemfile = "2"
+webpki-roots = "1.0"
+url = "2"

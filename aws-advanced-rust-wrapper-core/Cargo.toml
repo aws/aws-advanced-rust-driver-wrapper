@@ -1,0 +1,10 @@
+[package]
+name = "aws-advanced-rust-wrapper-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "1"
+url = "2"

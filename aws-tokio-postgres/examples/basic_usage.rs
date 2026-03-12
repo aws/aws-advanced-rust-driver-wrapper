@@ -1,0 +1,65 @@
+//! Example: connect and query using aws-tokio-postgres.
+//!
+//! Run with: cargo run -p aws-tokio-postgres --example basic_usage
+//! Set DATABASE_URL or use default (RDS Aurora with sslmode=require).
+//!
+//! Uses rustls with Mozilla roots. Loads the RDS CA bundle from RDS_CA_BUNDLE
+//! or, if unset, from examples/global-bundle.pem (next to this file).
+
+use aws_tokio_postgres::{connect, WrapError};
+use rustls::ClientConfig;
+use rustls::RootCertStore;
+use std::io::BufReader;
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+/// Default path to RDS CA bundle in the examples folder.
+const DEFAULT_RDS_CA_BUNDLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem");
+
+fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
+    let mut root_store = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+
+    let bundle_path = std::env::var("RDS_CA_BUNDLE").ok().unwrap_or_else(|| DEFAULT_RDS_CA_BUNDLE.to_string());
+    if std::path::Path::new(&bundle_path).exists() {
+        let pem = std::fs::read(&bundle_path)?;
+        let mut reader = BufReader::new(pem.as_slice());
+        for cert in rustls_pemfile::certs(&mut reader) {
+            let cert = cert?;
+            let _ = root_store.add(cert);
+        }
+    }
+
+    Ok(ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), WrapError> {
+    let conn_str = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        "host=database-1.cluster-c5sg2o0ks7p7.us-east-1.rds.amazonaws.com port=5432 user=postgres password=MyPasswordIsWeak!1 dbname=postgres sslmode=require".to_string()
+    });
+
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(|e| {
+        WrapError::Connect(aws_tokio_postgres::TopologyQueryError::Parse(e.to_string()))
+    })?);
+    let mut client = connect(&conn_str, tls).await?;
+
+    // Aurora topology: server_id for replicas/writer (last update within 300s or master)
+    const TOPOLOGY_QUERY: &str = r#"
+        SELECT SERVER_ID
+        FROM pg_catalog.aurora_replica_status()
+        WHERE EXTRACT(EPOCH FROM (pg_catalog.NOW() - LAST_UPDATE_TIMESTAMP)) <= 300
+           OR SESSION_ID = 'MASTER_SESSION_ID'
+           OR LAST_UPDATE_TIMESTAMP IS NULL
+    "#;
+
+    let rows = client.query(TOPOLOGY_QUERY, &[]).await?;
+    println!("SERVER_ID");
+    for row in rows {
+        let server_id: String = row.get(0);
+        println!("{}", server_id);
+    }
+    Ok(())
+}
