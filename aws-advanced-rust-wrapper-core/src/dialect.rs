@@ -14,12 +14,6 @@ use std::pin::Pin;
 pub trait DatabaseDialect: Send + Sync {
     /// Aurora PG topology query. Returns SERVER_ID only (POC).
     fn topology_query(&self) -> &'static str;
-
-    /// Query to get current instance identifier.
-    fn node_id_query(&self) -> &'static str;
-
-    /// Query to check if current connection is a reader.
-    fn is_reader_query(&self) -> &'static str;
 }
 
 /// Future returned by `create_client_wrapper`. Boxed to allow async trait method.
@@ -27,13 +21,9 @@ pub type CreateWrapperFuture<'a, W, E> =
     Pin<Box<dyn Future<Output = Result<W, E>> + Send + 'a>>;
 
 /// Future returned by `query_topology_row`. Boxed to allow async trait method.
-/// Returns `Ok(None)` when the query returns 0 rows (e.g. keep initial connection).
 pub type TopologyRowFuture<'a, E> =
     Pin<Box<dyn Future<Output = Result<Option<HostSpec>, E>> + Send + 'a>>;
 
-/// Driver dialect: create ClientWrapper from connection props and run topology query.
-/// Each driver (sqlx, tokio-postgres) implements this. Does NOT implement DatabaseDialect;
-/// the plugin manager holds a DatabaseDialect (e.g. AuroraPgDatabaseDialect) separately.
 pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver. Connection is opened inside its constructor.
     type Wrapper: ClientWrapper + Send;
@@ -61,7 +51,6 @@ pub trait DriverDialect: Send + Sync {
     ) -> TopologyRowFuture<'a, Self::Error>;
 }
 
-/// Hardcoded Aurora PostgreSQL database dialect (POC).
 #[derive(Debug, Default)]
 pub struct AuroraPgDatabaseDialect;
 
@@ -72,13 +61,5 @@ impl DatabaseDialect for AuroraPgDatabaseDialect {
          WHERE EXTRACT(EPOCH FROM (pg_catalog.NOW() - LAST_UPDATE_TIMESTAMP)) <= 300 \
             OR SESSION_ID = 'MASTER_SESSION_ID' \
             OR LAST_UPDATE_TIMESTAMP IS NULL"
-    }
-
-    fn node_id_query(&self) -> &'static str {
-        "SELECT aurora_db_instance_identifier()"
-    }
-
-    fn is_reader_query(&self) -> &'static str {
-        "SELECT pg_is_in_recovery()"
     }
 }

@@ -51,7 +51,7 @@ where
         F: FnOnce(&mut tokio_postgres::Client) -> Fut,
         Fut: std::future::Future<Output = R>,
     {
-        self.plugin_manager.execute_with(f).await
+        self.plugin_manager.execute(f).await
     }
 
     /// Execute a statement, returning the resulting rows.
@@ -64,7 +64,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute_with(|client| client.query(statement, params))
+            .execute(|client| client.query(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -80,7 +80,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute_with(|client| client.query_one(statement, params))
+            .execute(|client| client.query_one(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -96,7 +96,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute_with(|client| client.query_opt(statement, params))
+            .execute(|client| client.query_opt(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -112,7 +112,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute_with(|client| client.execute(statement, params))
+            .execute(|client| client.execute(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -124,7 +124,7 @@ where
         query: &str,
     ) -> Result<tokio_postgres::Statement, WrapError> {
         self.plugin_manager
-            .execute_with(|client| client.prepare(query))
+            .execute(|client| client.prepare(query))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))

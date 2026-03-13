@@ -32,27 +32,6 @@ impl HostSpec {
             last_update_time: Utc::now(),
         }
     }
-
-    pub fn with_last_update(mut self, t: DateTime<Utc>) -> Self {
-        self.last_update_time = t;
-        self
-    }
-
-    pub fn writer(host_id: String, host: String, port: u16) -> Self {
-        Self::new(host_id, host, port, HostRole::Writer, 100)
-    }
-
-    pub fn reader(host_id: String, host: String, port: u16, weight: i64) -> Self {
-        Self::new(host_id, host, port, HostRole::Reader, weight)
-    }
-
-    pub fn is_writer(&self) -> bool {
-        self.role == HostRole::Writer
-    }
-
-    pub fn is_reader(&self) -> bool {
-        self.role == HostRole::Reader
-    }
 }
 
 impl fmt::Display for HostSpec {

@@ -81,7 +81,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         Box::pin(async_stream::stream! {
             let collected = this
                 .plugin_manager
-                .execute_with(|inner| async move {
+                .execute(|inner| async move {
                     use futures_util::TryStreamExt;
                     let stream = inner.fetch_many(query);
                     stream.try_collect::<Vec<_>>().await
@@ -116,7 +116,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.plugin_manager
-                .execute_with(|inner| inner.fetch_optional(query))
+                .execute(|inner| inner.fetch_optional(query))
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })
@@ -134,7 +134,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.plugin_manager
-                .execute_with(|inner| inner.prepare_with(sql, parameters))
+                .execute(|inner| inner.prepare_with(sql, parameters))
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })
@@ -151,7 +151,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.plugin_manager
-                .execute_with(|inner| inner.describe(sql))
+                .execute(|inner| inner.describe(sql))
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })
