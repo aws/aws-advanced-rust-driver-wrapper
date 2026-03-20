@@ -10,8 +10,10 @@ mod client_wrapper;
 mod connection_props;
 mod dialect;
 mod error;
+mod transaction;
 
 pub use client::AwsClient;
+pub use transaction::AwsTransaction;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionProps;
 pub use dialect::{TokioDriverDialect, TopologyQueryError};

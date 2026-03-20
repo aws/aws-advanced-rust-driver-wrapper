@@ -3,7 +3,7 @@
 //! The connection is opened during construction via `connect(conn_str, tls)`.
 //! Holds both Client and Connection; spawns the Connection so the Client remains usable.
 
-use aws_advanced_rust_wrapper_core::ClientWrapper;
+use aws_advanced_rust_wrapper_core::{ClientWrapper, TransactionState};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
 
@@ -13,6 +13,7 @@ pub struct TokioPgClientWrapper {
     pub(crate) client: tokio_postgres::Client,
     #[allow(dead_code)]
     _connection_handle: JoinHandle<()>,
+    tx_state: TransactionState,
 }
 
 impl TokioPgClientWrapper {
@@ -33,8 +34,10 @@ impl TokioPgClientWrapper {
         Ok(Self {
             client,
             _connection_handle,
+            tx_state: TransactionState::None,
         })
     }
+
 }
 
 impl ClientWrapper for TokioPgClientWrapper {
@@ -43,12 +46,21 @@ impl ClientWrapper for TokioPgClientWrapper {
     fn inner_mut(&mut self) -> &mut Self::Inner {
         &mut self.client
     }
+
+    fn transaction_state(&self) -> TransactionState {
+        self.tx_state
+    }
+
+    fn set_transaction_state(&mut self, state: TransactionState) {
+        self.tx_state = state;
+    }
 }
 
 impl std::fmt::Debug for TokioPgClientWrapper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokioPgClientWrapper")
             .field("client", &self.client)
+            .field("tx_state", &self.tx_state)
             .finish()
     }
 }

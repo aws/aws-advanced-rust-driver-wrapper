@@ -14,6 +14,8 @@ pub enum WrapError {
     Connect(TopologyQueryError),
     Execute(ExecuteError),
     Driver(tokio_postgres::Error),
+    TransactionStateUnknown,
+    TransactionNotActive,
 }
 
 impl fmt::Display for WrapError {
@@ -22,6 +24,10 @@ impl fmt::Display for WrapError {
             WrapError::Connect(e) => write!(f, "{}", e),
             WrapError::Execute(e) => write!(f, "{}", e),
             WrapError::Driver(e) => write!(f, "{}", e),
+            WrapError::TransactionStateUnknown => {
+                write!(f, "transaction state is unknown due to failover/disconnect")
+            }
+            WrapError::TransactionNotActive => write!(f, "transaction is not active"),
         }
     }
 }
@@ -32,6 +38,8 @@ impl std::error::Error for WrapError {
             WrapError::Connect(e) => Some(e),
             WrapError::Execute(e) => Some(e),
             WrapError::Driver(e) => Some(e),
+            WrapError::TransactionStateUnknown => None,
+            WrapError::TransactionNotActive => None,
         }
     }
 }

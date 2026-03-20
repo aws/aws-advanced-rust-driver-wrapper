@@ -3,16 +3,21 @@
 //! AwsPgConnection only calls the open pipeline; the dialect's create_client_wrapper
 //! opens the connection inside the ClientWrapper constructor.
 
-use aws_advanced_rust_wrapper_core::{ConnectionPluginManager, ConnectionProps};
+use aws_advanced_rust_wrapper_core::{
+    ClientWrapper, ConnectionPluginManager, ConnectionProps, ExecuteError, TransactionState,
+};
 use crate::connection_props::PgConnectionProps;
 use crate::dialect::SqlxDriverDialect;
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::postgres::{
-    PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTypeInfo,
+    PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
 };
-use sqlx::{ConnectOptions, Describe, Either, Error, Executor, Postgres};
+use sqlx::{ConnectOptions, Describe, Either, Error, Executor, Postgres, TransactionManager};
 use std::sync::Arc;
+
+mod transaction;
+use transaction::AwsPgTransaction;
 
 /// A PostgreSQL connection wrapper (AwsWrapperConnection-style).
 ///
@@ -57,6 +62,37 @@ impl AwsPgConnection {
     ) -> &mut ConnectionPluginManager<SqlxDriverDialect> {
         &mut self.plugin_manager
     }
+
+    /// Begin a transaction and return a transaction guard.
+    ///
+    /// The guard implements `Executor`, and every query inside the transaction
+    /// routes through `ConnectionPluginManager::execute(...)`.
+    pub fn begin<'a>(
+        &'a mut self,
+    ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
+        Box::pin(async move {
+            // Start transaction using SQLx's internal transaction manager
+            // (the same mechanism used by `Connection::begin()`).
+            let res = self
+                .plugin_manager
+                .execute(|w| async {
+                    let r = PgTransactionManager::begin(w.inner_mut(), None).await;
+                    if r.is_ok() {
+                        w.set_in_transaction(true);
+                    }
+                    r
+                })
+                .await
+                .map_err(|_| Error::PoolTimedOut)?;
+
+            // `res` is `Result<(), sqlx::Error>`.
+            res?;
+
+            Ok(AwsPgTransaction {
+                plugin_manager: &mut self.plugin_manager,
+            })
+        })
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -81,9 +117,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         Box::pin(async_stream::stream! {
             let collected = this
                 .plugin_manager
-                .execute(|inner| async move {
+                .execute(|w| async {
                     use futures_util::TryStreamExt;
-                    let stream = inner.fetch_many(query);
+                    let stream = w.inner_mut().fetch_many(query);
                     stream.try_collect::<Vec<_>>().await
                 })
                 .await;
@@ -116,7 +152,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.plugin_manager
-                .execute(|inner| inner.fetch_optional(query))
+                .execute(|w| w.inner_mut().fetch_optional(query))
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })
@@ -134,7 +170,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.plugin_manager
-                .execute(|inner| inner.prepare_with(sql, parameters))
+                .execute(|w| w.inner_mut().prepare_with(sql, parameters))
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })
@@ -151,7 +187,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.plugin_manager
-                .execute(|inner| inner.describe(sql))
+                .execute(|w| w.inner_mut().describe(sql))
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })

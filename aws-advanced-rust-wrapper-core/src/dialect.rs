@@ -51,6 +51,7 @@ pub trait DriverDialect: Send + Sync {
     ) -> TopologyRowFuture<'a, Self::Error>;
 }
 
+// TODO: look into if there is a more idiomatic way of doing this.
 #[derive(Debug, Default)]
 pub struct AuroraPgDatabaseDialect;
 

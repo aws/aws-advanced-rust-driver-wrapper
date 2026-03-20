@@ -3,9 +3,8 @@
 //! - Open pipeline: calls DriverDialect::create_client_wrapper(props); connection is opened inside the wrapper constructor.
 //!   For the POC, we then call DriverDialect::query_topology_row using the initial wrapper, build a host-specific
 //!   connection string from the returned HostSpec, and create a new wrapper for that host.
-//! - Execute pipeline: runs async lambda via wrapper's with_inner_async (plugin never touches wrapper internals)
+//! - Execute pipeline: runs an async lambda with `&mut D::Wrapper` (driver-agnostic; callers use `inner_mut()` etc. as needed)
 
-use crate::client_wrapper::ClientWrapper;
 use crate::connection_props::{instance_host_pattern_from_cluster_host, ConnectionProps};
 use crate::dialect::{AuroraPgDatabaseDialect, DriverDialect};
 use crate::host_info::HostSpec;
@@ -118,13 +117,16 @@ where
         Ok(())
     }
 
-    /// Execute pipeline: run an async lambda via the wrapper's with_inner_async (no direct access to wrapper internals).
+    /// Execute pipeline: `f` receives `&mut D::Wrapper` and returns a future (same pattern as .NET plugin pipeline).
+    ///
+    /// Callers choose what to do with the wrapper (`inner_mut()`, transaction flags, etc.) without exposing
+    /// `wrapper_mut` / `wrapper_ref` on the manager.
     pub fn execute<'a, F, Fut, R>(
         &'a mut self,
         f: F,
     ) -> impl std::future::Future<Output = Result<R, ExecuteError>> + 'a
     where
-        F: FnOnce(&'a mut <D::Wrapper as ClientWrapper>::Inner) -> Fut + 'a,
+        F: FnOnce(&'a mut D::Wrapper) -> Fut + 'a,
         Fut: std::future::Future<Output = R> + 'a,
     {
         async move {
@@ -132,8 +134,22 @@ where
                 .client_wrapper
                 .as_mut()
                 .ok_or(ExecuteError::NotConnected)?;
-            Ok(wrapper.with_inner_async(f).await)
+            Ok(f(wrapper).await)
         }
+    }
+
+    /// Execute pipeline for synchronous operations on the wrapper.
+    ///
+    /// Useful for `Drop` paths where async cannot be awaited.
+    pub fn execute_sync<F, R>(&mut self, f: F) -> Result<R, ExecuteError>
+    where
+        F: FnOnce(&mut D::Wrapper) -> R,
+    {
+        let wrapper = self
+            .client_wrapper
+            .as_mut()
+            .ok_or(ExecuteError::NotConnected)?;
+        Ok(f(wrapper))
     }
 }
 

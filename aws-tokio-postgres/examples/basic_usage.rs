@@ -1,5 +1,8 @@
 //! Example: connect and query using aws-tokio-postgres.
 //!
+//! API matches tokio-postgres: `client.transaction().await?`, then
+//! `tx.query()` / `tx.query_one()` / `tx.execute()` / `tx.commit().await?`.
+//!
 //! Run with: cargo run -p aws-tokio-postgres --example basic_usage
 //! Set DATABASE_URL or use default (RDS Aurora with sslmode=require).
 //!
@@ -59,11 +62,24 @@ async fn main() -> Result<(), WrapError> {
            OR LAST_UPDATE_TIMESTAMP IS NULL
     "#;
 
-    let rows = client.query(TOPOLOGY_QUERY, &[]).await?;
-    println!("SERVER_ID");
-    for row in rows {
+    // Same API as tokio-postgres: client.transaction() -> tx, then tx.query / tx.query_one / tx.commit
+    let mut tx = client.transaction().await?;
+
+    let rows = tx.query(TOPOLOGY_QUERY, &[]).await?;
+    println!("SERVER_ID (in transaction):");
+    for row in &rows {
         let server_id: String = row.get(0);
-        println!("{}", server_id);
+        println!("  {}", server_id);
     }
+
+    // Same pattern as tokio-postgres: tx.query_one(...), row.get(0), then commit
+    let row = tx
+        .query_one("SELECT COUNT(*) FROM pg_catalog.aurora_replica_status()", &[])
+        .await?;
+    let count: i64 = row.get(0);
+    println!("count in tx = {}", count);
+
+    tx.commit().await?;
+
     Ok(())
 }

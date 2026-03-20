@@ -3,12 +3,15 @@
 //! `AwsClient` only calls the open pipeline; the dialect's create_client_wrapper
 //! opens the connection inside the ClientWrapper constructor.
 
-use aws_advanced_rust_wrapper_core::{plugin_manager::ExecuteError, ConnectionPluginManager};
+use aws_advanced_rust_wrapper_core::{
+    plugin_manager::ExecuteError, ClientWrapper, ConnectionPluginManager, TransactionState,
+};
 use std::sync::Arc;
 
 use crate::connection_props::TokioPgConnectionProps;
 use crate::dialect::{TokioDriverDialect, TopologyQueryError};
 use crate::error::WrapError;
+use crate::transaction::AwsTransaction;
 
 fn execute_error_to_wrap(e: ExecuteError) -> WrapError {
     WrapError::Execute(e)
@@ -45,13 +48,39 @@ where
         Ok(Self { plugin_manager })
     }
 
+    /// Begin a transaction. Same API as `tokio_postgres::Client::transaction`.
+    /// All subsequent queries on the returned guard go through the same pipeline.
+    pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, WrapError> {
+        self.plugin_manager
+            .execute(|w| async {
+                let r = w.inner_mut().batch_execute("BEGIN").await;
+                if r.is_ok() {
+                    w.set_in_transaction(true);
+                }
+                r
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))?;
+        Ok(AwsTransaction::new(&mut self.plugin_manager))
+    }
+
+    /// Mark the current transaction state as unknown (e.g. failover during tx).
+    pub fn mark_transaction_unknown(&mut self) -> Result<(), ExecuteError> {
+        self.plugin_manager.execute_sync(|w| {
+            if w.in_transaction() {
+                w.set_transaction_state(TransactionState::Unknown);
+            }
+        })
+    }
+
     /// Execute a closure with the inner tokio_postgres::Client (for plugin/advanced use).
     pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, ExecuteError>
     where
         F: FnOnce(&mut tokio_postgres::Client) -> Fut,
         Fut: std::future::Future<Output = R>,
     {
-        self.plugin_manager.execute(f).await
+        self.plugin_manager.execute(|w| f(w.inner_mut())).await
     }
 
     /// Execute a statement, returning the resulting rows.
@@ -64,7 +93,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute(|client| client.query(statement, params))
+            .execute(|w| w.inner_mut().query(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -80,7 +109,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute(|client| client.query_one(statement, params))
+            .execute(|w| w.inner_mut().query_one(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -96,7 +125,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute(|client| client.query_opt(statement, params))
+            .execute(|w| w.inner_mut().query_opt(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -112,7 +141,7 @@ where
         S: ?Sized + tokio_postgres::ToStatement,
     {
         self.plugin_manager
-            .execute(|client| client.execute(statement, params))
+            .execute(|w| w.inner_mut().execute(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -124,7 +153,7 @@ where
         query: &str,
     ) -> Result<tokio_postgres::Statement, WrapError> {
         self.plugin_manager
-            .execute(|client| client.prepare(query))
+            .execute(|w| w.inner_mut().prepare(query))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))

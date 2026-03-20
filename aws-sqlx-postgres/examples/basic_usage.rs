@@ -11,7 +11,6 @@
 use aws_sqlx_postgres::AwsPgConnection;
 use sqlx::Row;
 
-/// Aurora topology query: server_id for replicas/writer (last update within 300s or master).
 const TOPOLOGY_QUERY: &str = r#"
     SELECT SERVER_ID
     FROM pg_catalog.aurora_replica_status()
@@ -32,12 +31,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Open pipeline: creates ClientWrapper holding PgConnection
     let mut conn = AwsPgConnection::connect(&url).await?;
 
-    // Query Aurora topology (replica status)
+    // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
-    println!("SERVER_ID");
-    for row in rows {
+
+    // Transaction: begin() returns a guard; every query inside routes through the same client_wrapper.
+    let mut tx = conn.begin().await?;
+    let tx_rows: Vec<_> = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut tx).await?;
+    let tx_row_count = tx_rows.len();
+    tx.commit().await?;
+
+    println!("SERVER_ID (outside transaction):");
+    for row in &rows {
         let server_id: String = row.get("server_id");
-        println!("{}", server_id);
+        println!("  {}", server_id);
+    }
+    println!("SERVER_ID (inside transaction, {} rows):", tx_row_count);
+    for row in &tx_rows {
+        let server_id: String = row.get("server_id");
+        println!("  {}", server_id);
     }
 
     Ok(())

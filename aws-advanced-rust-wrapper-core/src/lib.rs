@@ -10,7 +10,7 @@ pub mod dialect;
 pub mod host_info;
 pub mod plugin_manager;
 
-pub use client_wrapper::ClientWrapper;
+pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionProps;
 pub use dialect::{CreateWrapperFuture, DatabaseDialect, DriverDialect};
 pub use host_info::{HostRole, HostSpec};
