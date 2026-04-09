@@ -10,9 +10,11 @@ mod client_wrapper;
 mod connection_props;
 mod dialect;
 mod error;
+mod generic_client;
 mod transaction;
 
 pub use client::AwsClient;
+pub use generic_client::AwsGenericClient;
 pub use transaction::AwsTransaction;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionProps;

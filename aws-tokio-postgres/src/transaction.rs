@@ -2,11 +2,14 @@
 //!
 //! Uses ConnectionPluginManager::execute with transaction-state checks.
 
+use async_trait::async_trait;
 use aws_advanced_rust_wrapper_core::{ClientWrapper, ConnectionPluginManager, TransactionState};
 use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
+use crate::generic_client::AwsGenericClient;
 use std::marker::PhantomData;
-use tokio_postgres::Socket;
+use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::{Row, SimpleQueryMessage, Socket, Statement, ToStatement};
 
 fn execute_error_to_wrap(e: aws_advanced_rust_wrapper_core::plugin_manager::ExecuteError) -> WrapError {
     WrapError::Execute(e)
@@ -54,19 +57,18 @@ where
         self.plugin_manager
             .execute(|w| async {
                 ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
+                if w.transaction_state() != TransactionState::Active {
                     return Ok::<(), WrapError>(());
                 }
                 let r = w.inner_mut().batch_execute("COMMIT").await.map_err(WrapError::Driver);
                 if r.is_ok() {
-                    w.set_in_transaction(false);
+                    w.set_transaction_state(TransactionState::None);
                 }
                 r
             })
             .await
             .map_err(execute_error_to_wrap)
-            .and_then(|r| r)?;
-        Ok(())
+            .and_then(|r| r)
     }
 
     /// Roll back the transaction.
@@ -74,7 +76,7 @@ where
         self.plugin_manager
             .execute(|w| async {
                 ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
+                if w.transaction_state() != TransactionState::Active {
                     return Ok::<(), WrapError>(());
                 }
                 let r = w
@@ -83,104 +85,36 @@ where
                     .await
                     .map_err(WrapError::Driver);
                 if r.is_ok() {
-                    w.set_in_transaction(false);
+                    w.set_transaction_state(TransactionState::None);
                 }
                 r
             })
             .await
             .map_err(execute_error_to_wrap)
-            .and_then(|r| r)?;
-        Ok(())
-    }
-
-    /// Execute a statement, returning the resulting rows.
-    pub async fn query<S>(
-        &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Vec<tokio_postgres::Row>, WrapError>
-    where
-        S: ?Sized + tokio_postgres::ToStatement,
-    {
-        self.plugin_manager
-            .execute(|w| async {
-                ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
-                    return Err(WrapError::TransactionNotActive);
-                }
-                w.inner_mut()
-                    .query(statement, params)
-                    .await
-                    .map_err(WrapError::Driver)
-            })
-            .await
-            .map_err(execute_error_to_wrap)
             .and_then(|r| r)
     }
+}
 
-    /// Execute a statement that returns exactly one row.
-    pub async fn query_one<S>(
+#[async_trait]
+impl<'a, Tls> AwsGenericClient for AwsTransaction<'a, Tls>
+where
+    Tls: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    Tls::Stream: Send + 'static,
+    Tls::TlsConnect: Send,
+    <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
+{
+    async fn execute<T>(
         &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<tokio_postgres::Row, WrapError>
-    where
-        S: ?Sized + tokio_postgres::ToStatement,
-    {
-        self.plugin_manager
-            .execute(|w| async {
-                ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
-                    return Err(WrapError::TransactionNotActive);
-                }
-                w.inner_mut()
-                    .query_one(statement, params)
-                    .await
-                    .map_err(WrapError::Driver)
-            })
-            .await
-            .map_err(execute_error_to_wrap)
-            .and_then(|r| r)
-    }
-
-    /// Execute a statement that returns zero or one row.
-    pub async fn query_opt<S>(
-        &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Option<tokio_postgres::Row>, WrapError>
-    where
-        S: ?Sized + tokio_postgres::ToStatement,
-    {
-        self.plugin_manager
-            .execute(|w| async {
-                ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
-                    return Err(WrapError::TransactionNotActive);
-                }
-                w.inner_mut()
-                    .query_opt(statement, params)
-                    .await
-                    .map_err(WrapError::Driver)
-            })
-            .await
-            .map_err(execute_error_to_wrap)
-            .and_then(|r| r)
-    }
-
-    /// Execute a statement, returning the number of rows modified.
-    pub async fn execute<S>(
-        &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, WrapError>
     where
-        S: ?Sized + tokio_postgres::ToStatement,
+        T: ?Sized + ToStatement + Sync + Send,
     {
         self.plugin_manager
             .execute(|w| async {
                 ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
+                if w.transaction_state() != TransactionState::Active {
                     return Err(WrapError::TransactionNotActive);
                 }
                 w.inner_mut()
@@ -193,19 +127,145 @@ where
             .and_then(|r| r)
     }
 
-    /// Create a prepared statement (valid for the duration of the transaction).
-    pub async fn prepare(
+    async fn query<T>(
         &mut self,
-        query: &str,
-    ) -> Result<tokio_postgres::Statement, WrapError> {
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, WrapError>
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
         self.plugin_manager
             .execute(|w| async {
                 ensure_transaction_usable(w.transaction_state())?;
-                if !w.in_transaction() {
+                if w.transaction_state() != TransactionState::Active {
+                    return Err(WrapError::TransactionNotActive);
+                }
+                w.inner_mut()
+                    .query(statement, params)
+                    .await
+                    .map_err(WrapError::Driver)
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r)
+    }
+
+    async fn query_one<T>(
+        &mut self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Row, WrapError>
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        self.plugin_manager
+            .execute(|w| async {
+                ensure_transaction_usable(w.transaction_state())?;
+                if w.transaction_state() != TransactionState::Active {
+                    return Err(WrapError::TransactionNotActive);
+                }
+                w.inner_mut()
+                    .query_one(statement, params)
+                    .await
+                    .map_err(WrapError::Driver)
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r)
+    }
+
+    async fn query_opt<T>(
+        &mut self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<Row>, WrapError>
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        self.plugin_manager
+            .execute(|w| async {
+                ensure_transaction_usable(w.transaction_state())?;
+                if w.transaction_state() != TransactionState::Active {
+                    return Err(WrapError::TransactionNotActive);
+                }
+                w.inner_mut()
+                    .query_opt(statement, params)
+                    .await
+                    .map_err(WrapError::Driver)
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r)
+    }
+
+    async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
+        self.plugin_manager
+            .execute(|w| async {
+                ensure_transaction_usable(w.transaction_state())?;
+                if w.transaction_state() != TransactionState::Active {
                     return Err(WrapError::TransactionNotActive);
                 }
                 w.inner_mut()
                     .prepare(query)
+                    .await
+                    .map_err(WrapError::Driver)
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r)
+    }
+
+    async fn prepare_typed(
+        &mut self,
+        query: &str,
+        parameter_types: &[Type],
+    ) -> Result<Statement, WrapError> {
+        self.plugin_manager
+            .execute(|w| async {
+                ensure_transaction_usable(w.transaction_state())?;
+                if w.transaction_state() != TransactionState::Active {
+                    return Err(WrapError::TransactionNotActive);
+                }
+                w.inner_mut()
+                    .prepare_typed(query, parameter_types)
+                    .await
+                    .map_err(WrapError::Driver)
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r)
+    }
+
+    async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
+        self.plugin_manager
+            .execute(|w| async {
+                ensure_transaction_usable(w.transaction_state())?;
+                if w.transaction_state() != TransactionState::Active {
+                    return Err(WrapError::TransactionNotActive);
+                }
+                w.inner_mut()
+                    .batch_execute(query)
+                    .await
+                    .map_err(WrapError::Driver)
+            })
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r)
+    }
+
+    async fn simple_query(
+        &mut self,
+        query: &str,
+    ) -> Result<Vec<SimpleQueryMessage>, WrapError> {
+        self.plugin_manager
+            .execute(|w| async {
+                ensure_transaction_usable(w.transaction_state())?;
+                if w.transaction_state() != TransactionState::Active {
+                    return Err(WrapError::TransactionNotActive);
+                }
+                w.inner_mut()
+                    .simple_query(query)
                     .await
                     .map_err(WrapError::Driver)
             })
@@ -224,8 +284,8 @@ where
 {
     fn drop(&mut self) {
         let _ = self.plugin_manager.execute_sync(|w| {
-            if w.in_transaction() {
-                w.set_in_transaction(false);
+            if w.transaction_state() == TransactionState::Active {
+                w.set_transaction_state(TransactionState::None);
             }
         });
     }

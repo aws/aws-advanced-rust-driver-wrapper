@@ -159,6 +159,7 @@ dependencies = [
 name = "aws-tokio-postgres"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aws-advanced-rust-wrapper-core",
  "env_logger",
  "log",

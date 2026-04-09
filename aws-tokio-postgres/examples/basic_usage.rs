@@ -9,7 +9,7 @@
 //! Uses rustls with Mozilla roots. Loads the RDS CA bundle from RDS_CA_BUNDLE
 //! or, if unset, from examples/global-bundle.pem (next to this file).
 
-use aws_tokio_postgres::{connect, WrapError};
+use aws_tokio_postgres::{connect, AwsGenericClient, WrapError};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;

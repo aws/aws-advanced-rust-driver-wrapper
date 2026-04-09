@@ -5,6 +5,7 @@ edition = "2021"
 description = "AWS RDS IAM authentication wrapper for tokio-postgres"
 
 [dependencies]
+async-trait = "0.1"
 aws-advanced-rust-wrapper-core = { path = "../aws-advanced-rust-wrapper-core" }
 env_logger = "0.11"
 log = "0.4"

@@ -3,14 +3,18 @@
 //! `AwsClient` only calls the open pipeline; the dialect's create_client_wrapper
 //! opens the connection inside the ClientWrapper constructor.
 
+use async_trait::async_trait;
 use aws_advanced_rust_wrapper_core::{
     plugin_manager::ExecuteError, ClientWrapper, ConnectionPluginManager, TransactionState,
 };
 use std::sync::Arc;
+use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
 
 use crate::connection_props::TokioPgConnectionProps;
 use crate::dialect::{TokioDriverDialect, TopologyQueryError};
 use crate::error::WrapError;
+use crate::generic_client::AwsGenericClient;
 use crate::transaction::AwsTransaction;
 
 fn execute_error_to_wrap(e: ExecuteError) -> WrapError {
@@ -38,7 +42,6 @@ where
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
     /// Connect using a libpq-style connection string and the given TLS connector.
-    /// Calls the open pipeline only; the dialect's create_client_wrapper opens the connection in the wrapper constructor.
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, TopologyQueryError> {
         let props = TokioPgConnectionProps::from_connection_string(conn_str)
             .map_err(TopologyQueryError::Driver)?;
@@ -49,13 +52,12 @@ where
     }
 
     /// Begin a transaction. Same API as `tokio_postgres::Client::transaction`.
-    /// All subsequent queries on the returned guard go through the same pipeline.
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, WrapError> {
         self.plugin_manager
             .execute(|w| async {
                 let r = w.inner_mut().batch_execute("BEGIN").await;
                 if r.is_ok() {
-                    w.set_in_transaction(true);
+                    w.set_transaction_state(TransactionState::Active);
                 }
                 r
             })
@@ -68,7 +70,7 @@ where
     /// Mark the current transaction state as unknown (e.g. failover during tx).
     pub fn mark_transaction_unknown(&mut self) -> Result<(), ExecuteError> {
         self.plugin_manager.execute_sync(|w| {
-            if w.in_transaction() {
+            if w.transaction_state() == TransactionState::Active {
                 w.set_transaction_state(TransactionState::Unknown);
             }
         })
@@ -82,63 +84,23 @@ where
     {
         self.plugin_manager.execute(|w| f(w.inner_mut())).await
     }
+}
 
-    /// Execute a statement, returning the resulting rows.
-    pub async fn query<S>(
+#[async_trait]
+impl<Tls> AwsGenericClient for AwsClient<Tls>
+where
+    Tls: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    Tls::Stream: Send + 'static,
+    Tls::TlsConnect: Send,
+    <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
+{
+    async fn execute<T>(
         &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Vec<tokio_postgres::Row>, WrapError>
-    where
-        S: ?Sized + tokio_postgres::ToStatement,
-    {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().query(statement, params))
-            .await
-            .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
-    }
-
-    /// Execute a statement that returns exactly one row.
-    pub async fn query_one<S>(
-        &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<tokio_postgres::Row, WrapError>
-    where
-        S: ?Sized + tokio_postgres::ToStatement,
-    {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().query_one(statement, params))
-            .await
-            .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
-    }
-
-    /// Execute a statement that returns zero or one row.
-    pub async fn query_opt<S>(
-        &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Option<tokio_postgres::Row>, WrapError>
-    where
-        S: ?Sized + tokio_postgres::ToStatement,
-    {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().query_opt(statement, params))
-            .await
-            .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
-    }
-
-    /// Execute a statement, returning the number of rows modified.
-    pub async fn execute<S>(
-        &mut self,
-        statement: &S,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, WrapError>
     where
-        S: ?Sized + tokio_postgres::ToStatement,
+        T: ?Sized + ToStatement + Sync + Send,
     {
         self.plugin_manager
             .execute(|w| w.inner_mut().execute(statement, params))
@@ -147,13 +109,85 @@ where
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
-    /// Create a prepared statement.
-    pub async fn prepare(
+    async fn query<T>(
         &mut self,
-        query: &str,
-    ) -> Result<tokio_postgres::Statement, WrapError> {
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, WrapError>
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        self.plugin_manager
+            .execute(|w| w.inner_mut().query(statement, params))
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))
+    }
+
+    async fn query_one<T>(
+        &mut self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Row, WrapError>
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        self.plugin_manager
+            .execute(|w| w.inner_mut().query_one(statement, params))
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))
+    }
+
+    async fn query_opt<T>(
+        &mut self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<Row>, WrapError>
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        self.plugin_manager
+            .execute(|w| w.inner_mut().query_opt(statement, params))
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))
+    }
+
+    async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
         self.plugin_manager
             .execute(|w| w.inner_mut().prepare(query))
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))
+    }
+
+    async fn prepare_typed(
+        &mut self,
+        query: &str,
+        parameter_types: &[Type],
+    ) -> Result<Statement, WrapError> {
+        self.plugin_manager
+            .execute(|w| w.inner_mut().prepare_typed(query, parameter_types))
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))
+    }
+
+    async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
+        self.plugin_manager
+            .execute(|w| w.inner_mut().batch_execute(query))
+            .await
+            .map_err(execute_error_to_wrap)
+            .and_then(|r| r.map_err(WrapError::Driver))
+    }
+
+    async fn simple_query(
+        &mut self,
+        query: &str,
+    ) -> Result<Vec<SimpleQueryMessage>, WrapError> {
+        self.plugin_manager
+            .execute(|w| w.inner_mut().simple_query(query))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))

@@ -4,7 +4,7 @@
 //! opens the connection inside the ClientWrapper constructor.
 
 use aws_advanced_rust_wrapper_core::{
-    ClientWrapper, ConnectionPluginManager, ConnectionProps, ExecuteError, TransactionState,
+    ClientWrapper, ConnectionPluginManager, ConnectionProps, TransactionState,
 };
 use crate::connection_props::PgConnectionProps;
 use crate::dialect::SqlxDriverDialect;
@@ -78,7 +78,7 @@ impl AwsPgConnection {
                 .execute(|w| async {
                     let r = PgTransactionManager::begin(w.inner_mut(), None).await;
                     if r.is_ok() {
-                        w.set_in_transaction(true);
+                        w.set_transaction_state(TransactionState::Active);
                     }
                     r
                 })

@@ -33,12 +33,12 @@ impl<'a> AwsPgTransaction<'a> {
                     if w.transaction_state() == TransactionState::Unknown {
                         return Err(tx_unknown_error());
                     }
-                    if !w.in_transaction() {
+                    if w.transaction_state() != TransactionState::Active {
                         return Ok(());
                     }
                     let r = PgTransactionManager::commit(w.inner_mut()).await;
                     if r.is_ok() {
-                        w.set_in_transaction(false);
+                        w.set_transaction_state(TransactionState::None);
                     }
                     r
                 })
@@ -56,12 +56,12 @@ impl<'a> AwsPgTransaction<'a> {
                     if w.transaction_state() == TransactionState::Unknown {
                         return Err(tx_unknown_error());
                     }
-                    if !w.in_transaction() {
+                    if w.transaction_state() != TransactionState::Active {
                         return Ok(());
                     }
                     let r = PgTransactionManager::rollback(w.inner_mut()).await;
                     if r.is_ok() {
-                        w.set_in_transaction(false);
+                        w.set_transaction_state(TransactionState::None);
                     }
                     r
                 })
@@ -75,9 +75,9 @@ impl<'a> AwsPgTransaction<'a> {
 impl<'a> Drop for AwsPgTransaction<'a> {
     fn drop(&mut self) {
         let _ = self.plugin_manager.execute_sync(|w| {
-            if w.in_transaction() {
+            if w.transaction_state() == TransactionState::Active {
                 PgTransactionManager::start_rollback(w.inner_mut());
-                w.set_in_transaction(false);
+                w.set_transaction_state(TransactionState::None);
             }
         });
     }
@@ -106,7 +106,7 @@ where
                     if w.transaction_state() == TransactionState::Unknown {
                         return Err(tx_unknown_error());
                     }
-                    if !w.in_transaction() {
+                    if w.transaction_state() != TransactionState::Active {
                         return Err(tx_not_active_error());
                     }
                     {
@@ -145,7 +145,7 @@ where
                     if w.transaction_state() == TransactionState::Unknown {
                         return Err(tx_unknown_error());
                     }
-                    if !w.in_transaction() {
+                    if w.transaction_state() != TransactionState::Active {
                         return Err(tx_not_active_error());
                     }
                     w.inner_mut().fetch_optional(query).await
@@ -171,7 +171,7 @@ where
                     if w.transaction_state() == TransactionState::Unknown {
                         return Err(tx_unknown_error());
                     }
-                    if !w.in_transaction() {
+                    if w.transaction_state() != TransactionState::Active {
                         return Err(tx_not_active_error());
                     }
                     w.inner_mut().prepare_with(sql, parameters).await
@@ -196,7 +196,7 @@ where
                     if w.transaction_state() == TransactionState::Unknown {
                         return Err(tx_unknown_error());
                     }
-                    if !w.in_transaction() {
+                    if w.transaction_state() != TransactionState::Active {
                         return Err(tx_not_active_error());
                     }
                     w.inner_mut().describe(sql).await

@@ -91,6 +91,7 @@ fn host_to_string(h: &tokio_postgres::config::Host) -> String {
     use tokio_postgres::config::Host;
     match h {
         Host::Tcp(s) => s.to_string(),
+        #[cfg(unix)]
         Host::Unix(p) => p.display().to_string(),
     }
 }

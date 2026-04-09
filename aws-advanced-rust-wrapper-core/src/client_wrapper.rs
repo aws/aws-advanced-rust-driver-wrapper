@@ -34,23 +34,6 @@ pub trait ClientWrapper: Send + fmt::Debug {
     /// Update transaction lifecycle state for this wrapper.
     fn set_transaction_state(&mut self, _state: TransactionState) {}
 
-    /// Whether there is an active transaction associated with this wrapper.
-    ///
-    /// `TransactionState::Unknown` is treated as not active, but transaction guards should
-    /// surface a dedicated "state unknown" error for operations on the old transaction.
-    fn in_transaction(&self) -> bool {
-        self.transaction_state() == TransactionState::Active
-    }
-
-    /// Backward-compatible helper to set active/non-active state.
-    fn set_in_transaction(&mut self, in_tx: bool) {
-        self.set_transaction_state(if in_tx {
-            TransactionState::Active
-        } else {
-            TransactionState::None
-        });
-    }
-
     /// Run a sync closure with the inner connection.
     fn with_inner<F, R>(&mut self, f: F) -> R
     where
