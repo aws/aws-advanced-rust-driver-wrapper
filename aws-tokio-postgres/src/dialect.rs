@@ -57,7 +57,7 @@ impl<T> TokioDriverDialect<T> {
     }
 }
 
-impl<T: std::fmt::Debug> std::fmt::Debug for TokioDriverDialect<T> {
+impl<T> std::fmt::Debug for TokioDriverDialect<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokioDriverDialect").finish()
     }

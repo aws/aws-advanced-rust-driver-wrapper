@@ -8,10 +8,20 @@ pub mod client_wrapper;
 pub mod connection_props;
 pub mod dialect;
 pub mod host_info;
+pub mod plugins;
 pub mod plugin_manager;
+pub mod plugin_service;
+pub mod host_list_provider;
+pub mod service_container;
+pub mod service_utility;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionProps;
 pub use dialect::{CreateWrapperFuture, DatabaseDialect, DriverDialect};
 pub use host_info::{HostRole, HostSpec};
-pub use plugin_manager::{ConnectionPluginManager, ExecuteError};
+pub use plugins::{
+    AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
+    PluginError, PluginService,
+};
+pub use service_container::FullServiceContainer;
+pub use service_utility::ServiceUtility;

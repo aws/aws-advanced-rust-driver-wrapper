@@ -1,160 +1,277 @@
 //! Connection plugin manager with Open and Execute pipelines.
 //!
-//! - Open pipeline: calls DriverDialect::create_client_wrapper(props); connection is opened inside the wrapper constructor.
-//!   For the POC, we then call DriverDialect::query_topology_row using the initial wrapper, build a host-specific
-//!   connection string from the returned HostSpec, and create a new wrapper for that host.
-//! - Execute pipeline: runs an async lambda with `&mut D::Wrapper` (driver-agnostic; callers use `inner_mut()` etc. as needed)
+//! Owns the plugin chain only. Connection state lives in PluginService,
+//! which is passed in by the caller. This avoids circular ownership:
+//! plugins can hold a reference to PluginService independently.
 
-use crate::connection_props::{instance_host_pattern_from_cluster_host, ConnectionProps};
+use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, PluginError};
+use crate::DefaultConnectionPlugin;
+use crate::plugin_service::{PluginService, SendPtr};
 use crate::dialect::{AuroraPgDatabaseDialect, DriverDialect};
-use crate::host_info::HostSpec;
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 /// Connection plugin manager. Generic over the driver dialect D.
-/// Holds a DatabaseDialect (Aurora PG for POC) and a DriverDialect D for wrapper creation and topology execution.
-#[derive(Debug)]
+/// Owns only the plugin chain. Connection state is in PluginService (owned by the caller).
 pub struct ConnectionPluginManager<D>
 where
     D: DriverDialect,
 {
-    client_wrapper: Option<D::Wrapper>,
-    driver_dialect: Arc<D>,
-    database_dialect: Arc<AuroraPgDatabaseDialect>,
-    current_host: Option<HostSpec>,
-    props: D::Props,
+    plugins: Arc<Vec<Box<dyn ConnectionPlugin<D>>>>,
+}
+
+impl<D> std::fmt::Debug for ConnectionPluginManager<D>
+where
+    D: DriverDialect,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionPluginManager")
+            .field("plugin_count", &self.plugins.len())
+            .finish()
+    }
 }
 
 impl<D> ConnectionPluginManager<D>
 where
-    D: DriverDialect,
+    D: DriverDialect + std::fmt::Debug + 'static,
+    D::Props: crate::connection_props::ConnectionProps,
 {
-    pub fn new(driver_dialect: Arc<D>, props: D::Props) -> Self {
+    /// Create a new plugin manager with a DefaultConnectionPlugin as the terminal plugin.
+    pub fn new(driver_dialect: Arc<D>) -> Self {
+        let database_dialect = Arc::new(AuroraPgDatabaseDialect::default());
+
+        let plugins: Vec<Box<dyn ConnectionPlugin<D>>> = vec![
+            Box::new(DefaultConnectionPlugin::new(driver_dialect, database_dialect)),
+        ];
+
         Self {
-            client_wrapper: None,
-            driver_dialect,
-            database_dialect: Arc::new(AuroraPgDatabaseDialect::default()),
-            current_host: None,
-            props,
+            plugins: Arc::new(plugins),
         }
     }
 
-    /// Open pipeline: ask the dialect to create the ClientWrapper from props.
-    /// The wrapper constructor opens the connection (no connection creation in AwsPgConnection/AwsClient).
-    ///
-    /// For the POC, after creating the initial wrapper we:
-    /// - Run the topology query via DriverDialect::query_topology_row to obtain a HostSpec
-    /// - Build a new connection string for that host using ConnectionProps::to_url_for_host
-    /// - Parse it back into D::Props and create a new wrapper for the selected host
-    /// - Store the new wrapper and HostSpec in the manager
-    pub async fn open(&mut self) -> Result<(), D::Error> {
-        let props = self.props.clone();
-
-        log::debug!(
-            "open: initial props host={:?} port={:?}",
-            props.host(),
-            props.port()
-        );
-
-        // Initial wrapper: uses whatever host/port is in the original props.
-        let mut wrapper = self.driver_dialect.create_client_wrapper(props.clone()).await?;
-
-        // Instance host pattern: derived from cluster host (e.g. x.cluster-... → ?.cluster-...).
-        let pattern = instance_host_pattern_from_cluster_host(props.host());
-        log::debug!(
-            "open: instance_host_pattern_from_cluster_host({:?}) => {:?}",
-            props.host(),
-            pattern.as_deref()
-        );
-
-        if let Some(ref pattern) = pattern {
-            let default_port = props.port().unwrap_or(5432);
-            let host_spec = self
-                .driver_dialect
-                .query_topology_row(&mut wrapper, &*self.database_dialect, pattern, default_port)
-                .await?;
-
-            log::debug!(
-                "open: topology query returned host_spec={:?} (server_id, constructed host, port)",
-                host_spec.as_ref().map(|h| (&h.host_id, &h.host, h.port))
-            );
-
-            if let Some(host_spec) = host_spec {
-                log::debug!("open: host={:?}", host_spec.host);
-
-                self.current_host = Some(host_spec.clone());
-
-                let url = props.to_url_for_host(&host_spec.host, host_spec.port);
-                log::debug!(
-                    "open: switching to instance host={} port={} url={:?}",
-                    host_spec.host,
-                    host_spec.port,
-                    url
-                );
-
-                let new_props = match <D::Props as ConnectionProps>::from_url(&url) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        log::error!("open: from_url failed: url={:?} error={:?}", url, e);
-                        panic!("failed to parse host-specific connection string in open(): {:?}", e)
-                    }
-                };
-
-                let new_wrapper =
-                    self.driver_dialect.create_client_wrapper(new_props.clone()).await?;
-                self.props = new_props;
-                self.client_wrapper = Some(new_wrapper);
-
-                log::info!("open: switched to instance host {}", host_spec.host);
-            } else {
-                log::debug!("open: keeping initial wrapper (topology query returned 0 rows)");
-                self.client_wrapper = Some(wrapper);
-            }
-        } else {
-            log::debug!("open: keeping initial wrapper (no instance host pattern)");
-            self.client_wrapper = Some(wrapper);
-        }
-
+    /// Open pipeline: builds the plugin chain for "open" and calls it.
+    /// The returned ClientWrapper is stored in the plugin service.
+    pub async fn open(&self, plugin_service: &PluginService<D>) -> Result<(), PluginError> {
+        let props = plugin_service.props();
+        let plugins = Arc::clone(&self.plugins);
+        let wrapper = run_open_chain::<D>(&plugins, &props).await?;
+        plugin_service.set_client_wrapper(wrapper);
         Ok(())
     }
 
-    /// Execute pipeline: `f` receives `&mut D::Wrapper` and returns a future (same pattern as .NET plugin pipeline).
+    /// Execute pipeline: runs an async closure with `&mut D::Wrapper` through the plugin chain.
     ///
-    /// Callers choose what to do with the wrapper (`inner_mut()`, transaction flags, etc.) without exposing
-    /// `wrapper_mut` / `wrapper_ref` on the manager.
+    /// The wrapper is taken out of PluginService before the chain runs,
+    /// and put back after. This ensures the Mutex is never locked across .await
+    /// points, allowing plugins to call back into PluginService freely.
     pub fn execute<'a, F, Fut, R>(
-        &'a mut self,
+        &'a self,
+        plugin_service: &'a PluginService<D>,
+        method_name: &'a str,
         f: F,
-    ) -> impl std::future::Future<Output = Result<R, ExecuteError>> + 'a
+    ) -> impl Future<Output = Result<R, ExecuteError>> + 'a
     where
-        F: FnOnce(&'a mut D::Wrapper) -> Fut + 'a,
-        Fut: std::future::Future<Output = R> + 'a,
+        F: FnOnce(&'a mut D::Wrapper) -> Fut + Send + 'a,
+        Fut: Future<Output = R> + Send + 'a,
+        R: Send + 'static,
     {
         async move {
-            let wrapper = self
-                .client_wrapper
-                .as_mut()
+            let wrapper = plugin_service
+                .take_client_wrapper()
                 .ok_or(ExecuteError::NotConnected)?;
-            Ok(f(wrapper).await)
+
+            let wrapper_box = Box::new(wrapper);
+            let send_ptr = SendPtr(Box::into_raw(wrapper_box));
+            let wrapper_ref: &'a mut D::Wrapper = unsafe { &mut *send_ptr.0 };
+
+            let result = Self::execute_inner::<F, Fut, R>(
+                &self.plugins, method_name, f, wrapper_ref,
+            )
+            .await;
+
+            let wrapper = unsafe { *Box::from_raw(send_ptr.0) };
+            plugin_service.set_client_wrapper(wrapper);
+
+            result
         }
     }
 
-    /// Execute pipeline for synchronous operations on the wrapper.
-    ///
-    /// Useful for `Drop` paths where async cannot be awaited.
-    pub fn execute_sync<F, R>(&mut self, f: F) -> Result<R, ExecuteError>
+    /// Inner execute logic, operating on a wrapper reference with lifetime 'a.
+    async fn execute_inner<'a, F, Fut, R>(
+        plugins: &'a [Box<dyn ConnectionPlugin<D>>],
+        method_name: &'a str,
+        f: F,
+        wrapper: &'a mut D::Wrapper,
+    ) -> Result<R, ExecuteError>
     where
-        F: FnOnce(&mut D::Wrapper) -> R,
+        F: FnOnce(&'a mut D::Wrapper) -> Fut + Send + 'a,
+        Fut: Future<Output = R> + Send + 'a,
+        R: Send + 'static,
     {
-        let wrapper = self
-            .client_wrapper
-            .as_mut()
-            .ok_or(ExecuteError::NotConnected)?;
-        Ok(f(wrapper))
+        let subscribed: Vec<usize> = plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_subscribed(p.subscribed_methods(), method_name))
+            .map(|(i, _)| i)
+            .collect();
+
+        if subscribed.is_empty() {
+            return Ok(f(wrapper).await);
+        }
+
+        let f_cell: FnOnceCell<D> = {
+            let erased: Box<
+                dyn FnOnce(*mut D::Wrapper) -> Pin<Box<dyn Future<Output = AnyResult> + Send>>
+                    + Send
+                    + 'a,
+            > = Box::new(
+                move |ptr: *mut D::Wrapper| -> Pin<Box<dyn Future<Output = AnyResult> + Send>> {
+                    let w: &mut D::Wrapper = unsafe { &mut *ptr };
+                    Box::pin(async move {
+                        let result = f(w).await;
+                        Box::new(result) as AnyResult
+                    })
+                },
+            );
+            let static_erased: Box<
+                dyn FnOnce(*mut D::Wrapper) -> Pin<Box<dyn Future<Output = AnyResult> + Send>>
+                    + Send
+                    + 'static,
+            > = unsafe { std::mem::transmute(erased) };
+            Arc::new(Mutex::new(Some(static_erased)))
+        };
+
+        let any_result = call_execute_at::<D>(
+            plugins,
+            &subscribed,
+            0,
+            wrapper,
+            method_name,
+            &f_cell,
+        )
+        .await
+        .map_err(ExecuteError::PluginError)?;
+
+        any_result
+            .downcast::<R>()
+            .map(|b| *b)
+            .map_err(|_| ExecuteError::DowncastFailed)
     }
+}
+
+type FnOnceCell<D> = Arc<
+    Mutex<
+        Option<
+            Box<
+                dyn FnOnce(
+                        *mut <D as DriverDialect>::Wrapper,
+                    )
+                        -> Pin<Box<dyn Future<Output = AnyResult> + Send>>
+                    + Send,
+            >,
+        >,
+    >,
+>;
+
+fn call_execute_at<'a, D>(
+    plugins: &'a [Box<dyn ConnectionPlugin<D>>],
+    subscribed: &'a [usize],
+    pos: usize,
+    wrapper: &'a mut D::Wrapper,
+    method_name: &'a str,
+    f_cell: &'a FnOnceCell<D>,
+) -> Pin<Box<dyn Future<Output = Result<AnyResult, PluginError>> + Send + 'a>>
+where
+    D: DriverDialect + 'static,
+{
+    Box::pin(async move {
+        if pos >= subscribed.len() {
+            let f = f_cell
+                .lock()
+                .map_err(|_| -> PluginError { "execute chain: mutex poisoned".into() })?
+                .take()
+                .ok_or_else(|| -> PluginError {
+                    "execute chain: terminal closure already consumed".into()
+                })?;
+            let ptr = wrapper as *mut D::Wrapper;
+            let result = f(ptr).await;
+            return Ok(result);
+        }
+
+        let plugin_idx = subscribed[pos];
+        let plugin = &plugins[plugin_idx];
+
+        let next_pos = pos + 1;
+        let next_func =
+            move |w: &'a mut D::Wrapper| -> Pin<Box<dyn Future<Output = Result<AnyResult, PluginError>> + Send + 'a>> {
+                call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, f_cell)
+            };
+
+        plugin.execute(wrapper, method_name, &next_func).await
+    })
+}
+
+fn run_open_chain<'a, D>(
+    plugins: &'a [Box<dyn ConnectionPlugin<D>>],
+    props: &'a D::Props,
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+where
+    D: DriverDialect + 'static,
+{
+    let subscribed: Vec<usize> = plugins
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), "open"))
+        .map(|(i, _)| i)
+        .collect();
+
+    Box::pin(async move {
+        if subscribed.is_empty() {
+            return Err("no plugins subscribed to open".into());
+        }
+        call_open_at::<D>(plugins, &subscribed, 0, props).await
+    })
+}
+
+fn call_open_at<'a, D>(
+    plugins: &'a [Box<dyn ConnectionPlugin<D>>],
+    subscribed: &'a [usize],
+    pos: usize,
+    props: &'a D::Props,
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+where
+    D: DriverDialect + 'static,
+{
+    Box::pin(async move {
+        if pos >= subscribed.len() {
+            return Err("open chain exhausted without terminal plugin".into());
+        }
+
+        let plugin_idx = subscribed[pos];
+        let plugin = &plugins[plugin_idx];
+
+        let next_func = |p: &D::Props| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+            let p_clone = p.clone();
+            Box::pin(async move {
+                call_open_at::<D>(plugins, subscribed, pos + 1, &p_clone).await
+            })
+        };
+
+        plugin.open(props, &next_func).await
+    })
+}
+
+fn is_subscribed(subscribed: &[&str], method_name: &str) -> bool {
+    subscribed.iter().any(|&m| m == "*" || m == method_name)
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecuteError {
     #[error("connection not established; call open first")]
     NotConnected,
+    #[error("plugin error: {0}")]
+    PluginError(PluginError),
+    #[error("execute chain: failed to downcast result to expected type")]
+    DowncastFailed,
 }

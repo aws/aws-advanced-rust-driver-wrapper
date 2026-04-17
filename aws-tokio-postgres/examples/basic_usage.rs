@@ -49,7 +49,7 @@ async fn main() -> Result<(), WrapError> {
     });
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(|e| {
-        WrapError::Connect(aws_tokio_postgres::TopologyQueryError::Parse(e.to_string()))
+        WrapError::PluginChain(e)
     })?);
     let mut client = connect(&conn_str, tls).await?;
 

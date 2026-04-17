@@ -5,14 +5,14 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_wrapper_core::{
-    plugin_manager::ExecuteError, ClientWrapper, ConnectionPluginManager, TransactionState,
+    ClientWrapper, FullServiceContainer, ServiceUtility, TransactionState,
 };
 use std::sync::Arc;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
-
+use aws_advanced_rust_wrapper_core::plugin_manager::ExecuteError;
 use crate::connection_props::TokioPgConnectionProps;
-use crate::dialect::{TokioDriverDialect, TopologyQueryError};
+use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
 use crate::generic_client::AwsGenericClient;
 use crate::transaction::AwsTransaction;
@@ -22,7 +22,7 @@ fn execute_error_to_wrap(e: ExecuteError) -> WrapError {
 }
 
 /// AWS-wrapped tokio-postgres client. Use with `connect(conn_str, tls)`.
-/// Only calls the open pipeline; the dialect creates the wrapper, which opens the connection in its constructor.
+/// Owns a FullServiceContainer that holds the plugin manager and plugin service.
 #[derive(Debug)]
 pub struct AwsClient<Tls>
 where
@@ -31,7 +31,7 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    pub(crate) plugin_manager: ConnectionPluginManager<TokioDriverDialect<Tls>>,
+    pub(crate) container: FullServiceContainer<TokioDriverDialect<Tls>>,
 }
 
 impl<Tls> AwsClient<Tls>
@@ -42,19 +42,21 @@ where
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
     /// Connect using a libpq-style connection string and the given TLS connector.
-    pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, TopologyQueryError> {
+    pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, WrapError> {
         let props = TokioPgConnectionProps::from_connection_string(conn_str)
-            .map_err(TopologyQueryError::Driver)?;
+            .map_err(|e| WrapError::Driver(e))?;
         let dialect = TokioDriverDialect::new(tls);
-        let mut plugin_manager = ConnectionPluginManager::new(Arc::new(dialect), props);
-        plugin_manager.open().await?;
-        Ok(Self { plugin_manager })
+        let container = ServiceUtility::instance()
+            .create_standard_service_container(Arc::new(dialect), props)
+            .await
+            .map_err(|e| WrapError::PluginChain(e))?;
+        Ok(Self { container })
     }
 
     /// Begin a transaction. Same API as `tokio_postgres::Client::transaction`.
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, WrapError> {
-        self.plugin_manager
-            .execute(|w| async {
+        self.container
+            .execute("begin", |w| async {
                 let r = w.inner_mut().batch_execute("BEGIN").await;
                 if r.is_ok() {
                     w.set_transaction_state(TransactionState::Active);
@@ -64,25 +66,26 @@ where
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))?;
-        Ok(AwsTransaction::new(&mut self.plugin_manager))
+        Ok(AwsTransaction::new(&self.container))
     }
 
     /// Mark the current transaction state as unknown (e.g. failover during tx).
-    pub fn mark_transaction_unknown(&mut self) -> Result<(), ExecuteError> {
-        self.plugin_manager.execute_sync(|w| {
+    pub fn mark_transaction_unknown(&self) {
+        self.container.plugin_service().with_client_wrapper_mut(|w| {
             if w.transaction_state() == TransactionState::Active {
                 w.set_transaction_state(TransactionState::Unknown);
             }
-        })
+        });
     }
 
     /// Execute a closure with the inner tokio_postgres::Client (for plugin/advanced use).
     pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, ExecuteError>
     where
-        F: FnOnce(&mut tokio_postgres::Client) -> Fut,
-        Fut: std::future::Future<Output = R>,
+        F: FnOnce(&mut tokio_postgres::Client) -> Fut + Send,
+        Fut: std::future::Future<Output = R> + Send,
+        R: Send + 'static,
     {
-        self.plugin_manager.execute(|w| f(w.inner_mut())).await
+        self.container.execute("execute_with", |w| f(w.inner_mut())).await
     }
 }
 
@@ -102,8 +105,8 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().execute(statement, params))
+        self.container
+            .execute("execute", |w| w.inner_mut().execute(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -117,8 +120,8 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().query(statement, params))
+        self.container
+            .execute("query", |w| w.inner_mut().query(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -132,8 +135,8 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().query_one(statement, params))
+        self.container
+            .execute("query_one", |w| w.inner_mut().query_one(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -147,16 +150,16 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().query_opt(statement, params))
+        self.container
+            .execute("query_opt", |w| w.inner_mut().query_opt(statement, params))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
     async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().prepare(query))
+        self.container
+            .execute("prepare", |w| w.inner_mut().prepare(query))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -167,16 +170,16 @@ where
         query: &str,
         parameter_types: &[Type],
     ) -> Result<Statement, WrapError> {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().prepare_typed(query, parameter_types))
+        self.container
+            .execute("prepare_typed", |w| w.inner_mut().prepare_typed(query, parameter_types))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().batch_execute(query))
+        self.container
+            .execute("batch_execute", |w| w.inner_mut().batch_execute(query))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -186,8 +189,8 @@ where
         &mut self,
         query: &str,
     ) -> Result<Vec<SimpleQueryMessage>, WrapError> {
-        self.plugin_manager
-            .execute(|w| w.inner_mut().simple_query(query))
+        self.container
+            .execute("simple_query", |w| w.inner_mut().simple_query(query))
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))

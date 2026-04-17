@@ -50,5 +50,4 @@ pub trait ClientWrapper: Send + fmt::Debug {
     {
         f(self.inner_mut())
     }
-
 }

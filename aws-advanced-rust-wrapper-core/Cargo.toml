@@ -5,6 +5,7 @@ edition = "2021"
 description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
 
 [dependencies]
+async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 thiserror = "1"

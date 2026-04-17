@@ -33,7 +33,7 @@ pub use tokio_postgres::NoTls;
 pub async fn connect<Tls>(
     conn_str: &str,
     tls: Tls,
-) -> Result<AwsClient<Tls>, TopologyQueryError>
+) -> Result<AwsClient<Tls>, WrapError>
 where
     Tls: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
     Tls::Stream: Send + 'static,

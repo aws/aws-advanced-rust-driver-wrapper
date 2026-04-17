@@ -14,7 +14,8 @@ pub use connection::AwsPgConnection;
 pub use connection_props::PgConnectionProps;
 pub use dialect::SqlxDriverDialect;
 pub use aws_advanced_rust_wrapper_core::{
-    ClientWrapper, ConnectionPluginManager, HostRole, HostSpec,
+    ClientWrapper, ConnectionPluginManager, FullServiceContainer, HostRole, HostSpec,
+    ServiceUtility,
     dialect::{DatabaseDialect, DriverDialect},
     ConnectionProps,
 };

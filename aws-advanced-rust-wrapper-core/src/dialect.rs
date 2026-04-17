@@ -3,6 +3,11 @@
 //! - **Database dialect**: query strings only (hardcoded for Aurora PG in POC)
 //! - **Driver dialect**: creates ClientWrapper from connection props and runs topology query (takes DatabaseDialect from plugin manager)
 
+pub mod dialect;
+pub mod dialect_provider;
+pub mod host_list_provider_supplier;
+pub mod topology_dialect;
+
 use crate::client_wrapper::ClientWrapper;
 use crate::connection_props::ConnectionProps;
 use crate::host_info::HostSpec;
