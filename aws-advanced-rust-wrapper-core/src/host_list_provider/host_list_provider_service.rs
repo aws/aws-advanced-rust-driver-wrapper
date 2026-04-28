@@ -1,4 +1,4 @@
-//! HostListProviderService trait — service interface for host list providers.
+    //! HostListProviderService trait — service interface for host list providers.
 //!
 //! Mirrors Java's HostListProviderService / C#'s IHostListProviderService.
 //! Provides host list providers with access to connection state, dialect, and host info.

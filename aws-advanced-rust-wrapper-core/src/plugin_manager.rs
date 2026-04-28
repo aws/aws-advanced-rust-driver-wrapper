@@ -4,10 +4,12 @@
 //! which is passed in by the caller. This avoids circular ownership:
 //! plugins can hold a reference to PluginService independently.
 
+use crate::connection_props::ConnectionStringParser;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, PluginError};
-use crate::DefaultConnectionPlugin;
+use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
+use crate::properties::Properties;
 use crate::plugin_service::{PluginService, SendPtr};
-use crate::dialect::{AuroraPgDatabaseDialect, DriverDialect};
+use crate::dialect::DriverDialect;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -35,19 +37,26 @@ where
 impl<D> ConnectionPluginManager<D>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
-    D::Props: crate::connection_props::ConnectionProps,
 {
-    /// Create a new plugin manager with a DefaultConnectionPlugin as the terminal plugin.
-    pub fn new(driver_dialect: Arc<D>) -> Self {
-        let database_dialect = Arc::new(AuroraPgDatabaseDialect::default());
-
-        let plugins: Vec<Box<dyn ConnectionPlugin<D>>> = vec![
-            Box::new(DefaultConnectionPlugin::new(driver_dialect, database_dialect)),
-        ];
-
+    pub fn new() -> Self {
         Self {
-            plugins: Arc::new(plugins),
+            plugins: Arc::new(Vec::new()),
         }
+    }
+
+    /// Build the plugin chain. Delegates to `ConnectionPluginChainBuilder` which
+    /// reads `wrapperPlugins` from PluginService props, resolves plugin codes,
+    /// sorts by weight, and appends DefaultConnectionPlugin as the terminal plugin.
+    pub fn init_plugins(
+        &mut self,
+        driver_dialect: Arc<D>,
+        parser: Arc<dyn ConnectionStringParser>,
+        plugin_service: &PluginService<D>,
+    ) -> Result<(), PluginError> {
+        let props = plugin_service.props();
+        let plugins = ConnectionPluginChainBuilder::get_plugins(&props, driver_dialect, parser)?;
+        self.plugins = Arc::new(plugins);
+        Ok(())
     }
 
     /// Open pipeline: builds the plugin chain for "open" and calls it.
@@ -214,7 +223,7 @@ where
 
 fn run_open_chain<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
-    props: &'a D::Props,
+    props: &'a Properties,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -238,7 +247,7 @@ fn call_open_at<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
     subscribed: &'a [usize],
     pos: usize,
-    props: &'a D::Props,
+    props: &'a Properties,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -251,7 +260,7 @@ where
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
 
-        let next_func = |p: &D::Props| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+        let next_func = |p: &Properties| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
             let p_clone = p.clone();
             Box::pin(async move {
                 call_open_at::<D>(plugins, subscribed, pos + 1, &p_clone).await

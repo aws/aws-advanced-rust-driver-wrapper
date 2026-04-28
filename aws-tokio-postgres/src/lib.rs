@@ -17,7 +17,7 @@ pub use client::AwsClient;
 pub use generic_client::AwsGenericClient;
 pub use transaction::AwsTransaction;
 pub use client_wrapper::TokioPgClientWrapper;
-pub use connection_props::TokioPgConnectionProps;
+pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::{TokioDriverDialect, TopologyQueryError};
 pub use error::WrapError;
 

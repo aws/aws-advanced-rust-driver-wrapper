@@ -2,13 +2,15 @@
 
 use aws_advanced_rust_wrapper_core::{
     client_wrapper::ClientWrapper,
-    connection_props::ConnectionProps,
     dialect::{DatabaseDialect, DriverDialect, TopologyRowFuture},
     host_info::{HostRole, HostSpec},
+    properties::Properties,
+    property_definition,
     CreateWrapperFuture,
 };
 use crate::client_wrapper::SqlxPgConnectionWrapper;
-use crate::connection_props::PgConnectionProps;
+use crate::connection_props::SqlxPgConnectionStringParser;
+use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
 use sqlx::Row;
 
 /// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
@@ -19,17 +21,16 @@ pub struct SqlxDriverDialect;
 
 impl DriverDialect for SqlxDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
-    type Props = PgConnectionProps;
     type Error = sqlx::Error;
 
     fn create_client_wrapper(
         &self,
-        props: Self::Props,
+        props: &Properties,
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
-        let url = props.to_url_for_host(
-            props.host().unwrap_or("localhost"),
-            props.port().unwrap_or(5432),
-        );
+        let parser = SqlxPgConnectionStringParser;
+        let host = property_definition::HOST.get_string(props).unwrap_or("localhost");
+        let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
+        let url = parser.build_url(props, host, port);
         Box::pin(async move { SqlxPgConnectionWrapper::connect(&url).await })
     }
 
@@ -40,7 +41,6 @@ impl DriverDialect for SqlxDriverDialect {
         instance_host_pattern: &'a str,
         default_port: u16,
     ) -> TopologyRowFuture<'a, Self::Error> {
-        let default_port = default_port;
         Box::pin(async move {
             let rows = sqlx::query(dialect.topology_query())
                 .fetch_all(wrapper.inner_mut())
@@ -60,7 +60,6 @@ fn parse_topology_row(
 ) -> Result<HostSpec, Box<dyn std::error::Error + Send + Sync>> {
     let server_id: String = row.try_get(0)?;
     let host = instance_host_pattern.replace('?', &server_id);
-    // Only SERVER_ID in query for now; default to Reader, weight 0.
     Ok(HostSpec::new(
         server_id,
         host,

@@ -11,11 +11,10 @@ pub mod dialect;
 
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
-pub use connection_props::PgConnectionProps;
+pub use connection_props::SqlxPgConnectionStringParser;
 pub use dialect::SqlxDriverDialect;
 pub use aws_advanced_rust_wrapper_core::{
-    ClientWrapper, ConnectionPluginManager, FullServiceContainer, HostRole, HostSpec,
-    ServiceUtility,
+    ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
+    HostRole, HostSpec, Properties, ServiceUtility,
     dialect::{DatabaseDialect, DriverDialect},
-    ConnectionProps,
 };

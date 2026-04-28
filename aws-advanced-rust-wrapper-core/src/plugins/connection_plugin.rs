@@ -6,6 +6,7 @@
 //! pre/post hooks, short-circuiting, and error interception (like JDBC).
 
 use crate::dialect::DriverDialect;
+use crate::properties::Properties;
 use async_trait::async_trait;
 use std::any::Any;
 use std::future::Future;
@@ -19,7 +20,7 @@ pub type AnyResult = Box<dyn Any + Send>;
 
 /// Next-callable for the open pipeline. Plugins call this to delegate to the next plugin.
 pub type OpenFunc<'a, D> =
-    dyn Fn(&<D as DriverDialect>::Props) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
+    dyn Fn(&Properties) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
         + Send
         + Sync
         + 'a;
@@ -48,7 +49,7 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
     /// Default: delegate to the next plugin via `open_func`.
     async fn open(
         &self,
-        props: &D::Props,
+        props: &Properties,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         open_func(props).await

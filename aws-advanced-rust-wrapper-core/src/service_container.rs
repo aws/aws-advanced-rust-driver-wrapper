@@ -3,7 +3,6 @@
 //! This is the per-connection container that holds all services needed by the
 //! plugin chain. Mirrors Java's FullServicesContainer.
 
-use crate::connection_props::ConnectionProps;
 use crate::dialect::DriverDialect;
 use crate::plugin_manager::{ConnectionPluginManager, ExecuteError};
 use crate::plugin_service::PluginService;
@@ -31,7 +30,6 @@ where
 impl<D> FullServiceContainer<D>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
-    D::Props: ConnectionProps,
 {
     pub(crate) fn new(
         plugin_manager: ConnectionPluginManager<D>,

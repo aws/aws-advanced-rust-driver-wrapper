@@ -12,16 +12,20 @@ pub mod plugins;
 pub mod plugin_manager;
 pub mod plugin_service;
 pub mod host_list_provider;
+pub mod properties;
+pub mod property_definition;
 pub mod service_container;
 pub mod service_utility;
+pub mod connection_provider;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
-pub use connection_props::ConnectionProps;
+pub use connection_props::ConnectionStringParser;
 pub use dialect::{CreateWrapperFuture, DatabaseDialect, DriverDialect};
 pub use host_info::{HostRole, HostSpec};
 pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
     PluginError, PluginService,
 };
+pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use service_utility::ServiceUtility;

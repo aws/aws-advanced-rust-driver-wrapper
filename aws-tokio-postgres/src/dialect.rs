@@ -3,13 +3,15 @@
 
 use aws_advanced_rust_wrapper_core::{
     client_wrapper::ClientWrapper,
-    connection_props::ConnectionProps,
     dialect::{DatabaseDialect, DriverDialect, TopologyRowFuture},
     host_info::{HostRole, HostSpec},
+    properties::Properties,
+    property_definition,
     CreateWrapperFuture,
 };
+use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
 use crate::client_wrapper::TokioPgClientWrapper;
-use crate::connection_props::TokioPgConnectionProps;
+use crate::connection_props::TokioPgConnectionStringParser;
 use std::fmt;
 use tokio_postgres::Socket;
 
@@ -71,17 +73,15 @@ where
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
     type Wrapper = TokioPgClientWrapper;
-    type Props = TokioPgConnectionProps;
     type Error = TopologyQueryError;
 
     fn create_client_wrapper(
         &self,
-        props: Self::Props,
+        props: &Properties,
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
-        let conn_str = props.to_connection_string_for_host(
-            props.host().unwrap_or("localhost"),
-            props.port().unwrap_or(5432),
-        );
+        let host = property_definition::HOST.get_string(props).unwrap_or("localhost");
+        let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
+        let conn_str = TokioPgConnectionStringParser.build_url(props, host, port);
         let tls = self.tls.clone();
         Box::pin(async move {
             TokioPgClientWrapper::connect(&conn_str, tls).await.map_err(Into::into)
@@ -95,7 +95,6 @@ where
         instance_host_pattern: &'a str,
         default_port: u16,
     ) -> TopologyRowFuture<'a, Self::Error> {
-        let default_port = default_port;
         Box::pin(async move {
             let rows = wrapper
                 .inner_mut()
@@ -116,7 +115,6 @@ fn parse_topology_row(
 ) -> Result<HostSpec, Box<dyn std::error::Error + Send + Sync>> {
     let server_id: String = row.get(0);
     let host = instance_host_pattern.replace('?', &server_id);
-    // Only SERVER_ID in query for now; default to Reader, weight 0.
     Ok(HostSpec::new(
         server_id,
         host,

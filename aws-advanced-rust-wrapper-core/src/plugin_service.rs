@@ -7,6 +7,7 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
+use crate::properties::Properties;
 use std::future::Future;
 use std::sync::Mutex;
 
@@ -20,7 +21,7 @@ unsafe impl<T: Send> Send for SendPtr<T> {}
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
     pub(crate) client_wrapper: Option<D::Wrapper>,
-    pub(crate) props: D::Props,
+    pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
 }
@@ -57,7 +58,7 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
 }
 
 impl<D: DriverDialect> PluginService<D> {
-    pub fn new(props: D::Props) -> Self {
+    pub fn new(props: Properties) -> Self {
         Self {
             state: Mutex::new(PipelineState {
                 client_wrapper: None,
@@ -70,7 +71,7 @@ impl<D: DriverDialect> PluginService<D> {
 
     // -- Connection state (short locks only) --
 
-    /// Take the wrapper out of state. Used by execute to avoid holding
+    /// Take the wrapper out of state. Used by execute to avoid holding 
     /// the Mutex lock across the async plugin chain.
     pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
         self.state.lock().unwrap().client_wrapper.take()
@@ -118,11 +119,11 @@ impl<D: DriverDialect> PluginService<D> {
 
     // -- Connection properties --
 
-    pub fn props(&self) -> D::Props {
+    pub fn props(&self) -> Properties {
         self.state.lock().unwrap().props.clone()
     }
 
-    pub fn set_props(&self, props: D::Props) {
+    pub fn set_props(&self, props: Properties) {
         self.state.lock().unwrap().props = props;
     }
 

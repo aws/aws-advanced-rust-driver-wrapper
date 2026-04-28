@@ -5,13 +5,13 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_wrapper_core::{
-    ClientWrapper, FullServiceContainer, ServiceUtility, TransactionState,
+    ClientWrapper, ConnectionStringParser, FullServiceContainer, ServiceUtility, TransactionState,
 };
 use std::sync::Arc;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
 use aws_advanced_rust_wrapper_core::plugin_manager::ExecuteError;
-use crate::connection_props::TokioPgConnectionProps;
+use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
 use crate::generic_client::AwsGenericClient;
@@ -43,13 +43,12 @@ where
 {
     /// Connect using a libpq-style connection string and the given TLS connector.
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, WrapError> {
-        let props = TokioPgConnectionProps::from_connection_string(conn_str)
-            .map_err(|e| WrapError::Driver(e))?;
         let dialect = TokioDriverDialect::new(tls);
+        let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
         let container = ServiceUtility::instance()
-            .create_standard_service_container(Arc::new(dialect), props)
+            .create_standard_service_container(Arc::new(dialect), parser, conn_str)
             .await
-            .map_err(|e| WrapError::PluginChain(e))?;
+            .map_err(WrapError::PluginChain)?;
         Ok(Self { container })
     }
 

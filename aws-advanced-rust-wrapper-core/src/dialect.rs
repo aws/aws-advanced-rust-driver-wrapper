@@ -9,8 +9,8 @@ pub mod host_list_provider_supplier;
 pub mod topology_dialect;
 
 use crate::client_wrapper::ClientWrapper;
-use crate::connection_props::ConnectionProps;
 use crate::host_info::HostSpec;
+use crate::properties::Properties;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -33,16 +33,13 @@ pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver. Connection is opened inside its constructor.
     type Wrapper: ClientWrapper + Send;
 
-    /// Connection props type for this driver (e.g. PgConnectionProps, TokioPgConnectionProps).
-    type Props: ConnectionProps;
-
     /// Error type (wrapper creation, topology query, etc.).
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Create the ClientWrapper from connection props. The wrapper constructor opens the connection.
+    /// Create the ClientWrapper from connection properties. The wrapper constructor opens the connection.
     fn create_client_wrapper(
         &self,
-        props: Self::Props,
+        props: &Properties,
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error>;
 
     /// Run the topology query using the wrapper's connection and the given database dialect,

@@ -2,6 +2,7 @@
 
 pub mod connection_plugin;
 pub mod default_connection_plugin;
+pub mod connection_plugin_chain_builder;
 
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 pub use default_connection_plugin::DefaultConnectionPlugin;

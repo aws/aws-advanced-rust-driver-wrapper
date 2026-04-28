@@ -4,9 +4,9 @@
 //! opens the connection inside the ClientWrapper constructor.
 
 use aws_advanced_rust_wrapper_core::{
-    ClientWrapper, ConnectionProps, FullServiceContainer, ServiceUtility, TransactionState,
+    ClientWrapper, ConnectionStringParser, FullServiceContainer, ServiceUtility, TransactionState,
 };
-use crate::connection_props::PgConnectionProps;
+use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -30,11 +30,13 @@ impl AwsPgConnection {
     pub fn connect(url: &str) -> BoxFuture<'static, Result<Self, sqlx::Error>> {
         let url = url.to_string();
         Box::pin(async move {
-            let props = PgConnectionProps::from_url(&url)
-                .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
-
+            let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
             let container = ServiceUtility::instance()
-                .create_standard_service_container(Arc::new(SqlxDriverDialect::default()), props)
+                .create_standard_service_container(
+                    Arc::new(SqlxDriverDialect::default()),
+                    parser,
+                    &url,
+                )
                 .await
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
 
