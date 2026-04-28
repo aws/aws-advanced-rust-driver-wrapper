@@ -5,7 +5,8 @@
 //! `DefaultConnectionPlugin` as the terminal plugin.
 
 use crate::connection_props::ConnectionStringParser;
-use crate::dialect::{AuroraPgDatabaseDialect, DriverDialect};
+use crate::driver_dialect::DriverDialect;
+use crate::plugin_service::PluginService;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::properties::Properties;
@@ -21,12 +22,13 @@ impl ConnectionPluginChainBuilder {
         _props: &Properties,
         driver_dialect: Arc<D>,
         parser: Arc<dyn ConnectionStringParser>,
+        plugin_service: &PluginService<D>,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, Box<dyn std::error::Error + Send + Sync>>
     where
         D: DriverDialect + std::fmt::Debug + 'static,
     {
-        let database_dialect = Arc::new(AuroraPgDatabaseDialect::default());
-        let default_plugin = DefaultConnectionPlugin::new(driver_dialect, database_dialect, parser);
+        let dialect = Arc::clone(plugin_service.dialect());
+        let default_plugin = DefaultConnectionPlugin::new(driver_dialect, dialect, parser);
 
         Ok(vec![Box::new(default_plugin)])
     }

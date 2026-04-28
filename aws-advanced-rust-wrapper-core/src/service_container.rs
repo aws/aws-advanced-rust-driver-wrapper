@@ -3,7 +3,7 @@
 //! This is the per-connection container that holds all services needed by the
 //! plugin chain. Mirrors Java's FullServicesContainer.
 
-use crate::dialect::DriverDialect;
+use crate::driver_dialect::DriverDialect;
 use crate::plugin_manager::{ConnectionPluginManager, ExecuteError};
 use crate::plugin_service::PluginService;
 use crate::plugins::connection_plugin::PluginError;

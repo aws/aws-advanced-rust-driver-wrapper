@@ -5,7 +5,7 @@
 //! Plugins receive a "next" callable to delegate downstream, enabling
 //! pre/post hooks, short-circuiting, and error interception (like JDBC).
 
-use crate::dialect::DriverDialect;
+use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
 use async_trait::async_trait;
 use std::any::Any;

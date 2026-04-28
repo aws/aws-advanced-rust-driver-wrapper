@@ -4,7 +4,7 @@
 //! a FullServiceContainer with the standard plugin chain.
 
 use crate::connection_props::ConnectionStringParser;
-use crate::dialect::DriverDialect;
+use crate::driver_dialect::DriverDialect;
 use crate::plugin_manager::ConnectionPluginManager;
 use crate::plugin_service::PluginService;
 use crate::plugins::connection_plugin::PluginError;

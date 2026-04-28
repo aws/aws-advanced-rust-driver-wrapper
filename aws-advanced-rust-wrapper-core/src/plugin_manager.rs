@@ -9,7 +9,7 @@ use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, PluginError
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
 use crate::plugin_service::{PluginService, SendPtr};
-use crate::dialect::DriverDialect;
+use crate::driver_dialect::DriverDialect;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -54,7 +54,7 @@ where
         plugin_service: &PluginService<D>,
     ) -> Result<(), PluginError> {
         let props = plugin_service.props();
-        let plugins = ConnectionPluginChainBuilder::get_plugins(&props, driver_dialect, parser)?;
+        let plugins = ConnectionPluginChainBuilder::get_plugins(&props, driver_dialect, parser, plugin_service)?;
         self.plugins = Arc::new(plugins);
         Ok(())
     }

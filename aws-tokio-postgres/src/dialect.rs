@@ -3,7 +3,8 @@
 
 use aws_advanced_rust_wrapper_core::{
     client_wrapper::ClientWrapper,
-    dialect::{DatabaseDialect, DriverDialect, TopologyRowFuture},
+    database_dialect::Dialect,
+    driver_dialect::{DriverDialect, TopologyRowFuture},
     host_info::{HostRole, HostSpec},
     properties::Properties,
     property_definition,
@@ -91,7 +92,7 @@ where
     fn query_topology_row<'a>(
         &'a self,
         wrapper: &'a mut Self::Wrapper,
-        dialect: &'a impl DatabaseDialect,
+        dialect: &'a (impl Dialect + ?Sized),
         instance_host_pattern: &'a str,
         default_port: u16,
     ) -> TopologyRowFuture<'a, Self::Error> {

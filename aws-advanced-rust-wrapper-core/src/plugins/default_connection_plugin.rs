@@ -1,36 +1,37 @@
 //! DefaultConnectionPlugin — terminal plugin in the chain.
 //!
-//! Handles connection establishment (open) using the DriverDialect and DatabaseDialect,
+//! Handles connection establishment (open) using the DriverDialect and Dialect,
 //! including topology discovery and instance switching.
 //! For execute, it calls the provided execute_func directly on the wrapper.
 //! Subscribes to all methods ("*"), same as Java's DefaultConnectionPlugin.
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 use crate::connection_props::{instance_host_pattern_from_cluster_host, ConnectionStringParser};
-use crate::dialect::{AuroraPgDatabaseDialect, DriverDialect};
+use crate::database_dialect::Dialect;
+use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
 use crate::property_definition;
 use async_trait::async_trait;
 use std::sync::Arc;
 
-/// Terminal plugin in the chain. Owns the driver dialect, database dialect,
+/// Terminal plugin in the chain. Owns the driver dialect, dialect,
 /// and connection string parser needed to create connections and query topology.
 #[derive(Debug)]
 pub struct DefaultConnectionPlugin<D: DriverDialect> {
     driver_dialect: Arc<D>,
-    database_dialect: Arc<AuroraPgDatabaseDialect>,
+    dialect: Arc<dyn Dialect>,
     parser: Arc<dyn ConnectionStringParser>,
 }
 
 impl<D: DriverDialect> DefaultConnectionPlugin<D> {
     pub fn new(
         driver_dialect: Arc<D>,
-        database_dialect: Arc<AuroraPgDatabaseDialect>,
+        dialect: Arc<dyn Dialect>,
         parser: Arc<dyn ConnectionStringParser>,
     ) -> Self {
         Self {
             driver_dialect,
-            database_dialect,
+            dialect,
             parser,
         }
     }
@@ -77,7 +78,7 @@ where
             let default_port = port.unwrap_or(5432);
             let host_spec = self
                 .driver_dialect
-                .query_topology_row(&mut wrapper, &*self.database_dialect, pattern, default_port)
+                .query_topology_row(&mut wrapper, &*self.dialect, pattern, default_port)
                 .await
                 .map_err(|e| Box::new(e) as PluginError)?;
 

@@ -5,11 +5,13 @@
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
-use crate::dialect::DriverDialect;
+use crate::database_dialect::dialect_provider::{DefaultDialectProvider, DialectProvider};
+use crate::database_dialect::Dialect;
+use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// A raw pointer wrapper that is Send.
 /// SAFETY: The pointer is only used within the same async task that created it,
@@ -41,6 +43,8 @@ impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
 /// before returning, never held across plugin calls or .await points.
 pub struct PluginService<D: DriverDialect> {
     state: Mutex<PipelineState<D>>,
+    dialect_provider: Box<dyn DialectProvider>,
+    dialect: Arc<dyn Dialect>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -48,10 +52,12 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
         if let Ok(state) = self.state.try_lock() {
             f.debug_struct("PluginService")
                 .field("state", &*state)
+                .field("dialect", &self.dialect)
                 .finish()
         } else {
             f.debug_struct("PluginService")
                 .field("state", &"<locked>")
+                .field("dialect", &self.dialect)
                 .finish()
         }
     }
@@ -59,6 +65,14 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
 
 impl<D: DriverDialect> PluginService<D> {
     pub fn new(props: Properties) -> Self {
+        let dialect_provider = DefaultDialectProvider;
+        let dialect = dialect_provider.get_dialect();
+
+        // TODO: initialize ExceptionManager (classifies errors via dialect: network, login, read-only)
+        // TODO: initialize ExceptionHandler from configuration profile if present
+        // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
+        //       for transfer-on-switch and reset-on-close)
+
         Self {
             state: Mutex::new(PipelineState {
                 client_wrapper: None,
@@ -66,7 +80,14 @@ impl<D: DriverDialect> PluginService<D> {
                 current_host: None,
                 hosts: Vec::new(),
             }),
+            dialect_provider: Box::new(dialect_provider),
+            dialect,
         }
+    }
+
+    /// The resolved database dialect.
+    pub fn dialect(&self) -> &Arc<dyn Dialect> {
+        &self.dialect
     }
 
     // -- Connection state (short locks only) --

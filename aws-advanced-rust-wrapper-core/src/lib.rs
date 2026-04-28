@@ -6,7 +6,8 @@
 
 pub mod client_wrapper;
 pub mod connection_props;
-pub mod dialect;
+pub mod database_dialect;
+pub mod driver_dialect;
 pub mod host_info;
 pub mod plugins;
 pub mod plugin_manager;
@@ -20,7 +21,8 @@ pub mod connection_provider;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionStringParser;
-pub use dialect::{CreateWrapperFuture, DatabaseDialect, DriverDialect};
+pub use database_dialect::{AuroraPgDialect, DefaultDialectProvider, Dialect, DialectProvider};
+pub use driver_dialect::{CreateWrapperFuture, DriverDialect};
 pub use host_info::{HostRole, HostSpec};
 pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,

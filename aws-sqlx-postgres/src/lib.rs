@@ -16,5 +16,6 @@ pub use dialect::SqlxDriverDialect;
 pub use aws_advanced_rust_wrapper_core::{
     ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
     HostRole, HostSpec, Properties, ServiceUtility,
-    dialect::{DatabaseDialect, DriverDialect},
+    database_dialect::Dialect,
+    driver_dialect::DriverDialect,
 };
