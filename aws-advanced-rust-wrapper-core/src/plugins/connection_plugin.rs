@@ -6,6 +6,7 @@
 //! pre/post hooks, short-circuiting, and error interception (like JDBC).
 
 use crate::driver_dialect::DriverDialect;
+use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use async_trait::async_trait;
 use std::any::Any;
@@ -18,9 +19,10 @@ pub type PluginError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;
 
-/// Next-callable for the open pipeline. Plugins call this to delegate to the next plugin.
+/// Next-callable for the open pipeline.
+/// Receives the target host and connection properties; plugins call this to delegate downstream.
 pub type OpenFunc<'a, D> =
-    dyn Fn(&Properties) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
+    dyn Fn(&HostSpec, &Properties) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
         + Send
         + Sync
         + 'a;
@@ -45,14 +47,15 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     fn subscribed_methods(&self) -> &[&str];
 
-    /// Open pipeline: create a new connection (ClientWrapper).
+    /// Open pipeline: create a new connection (ClientWrapper) to the given host.
     /// Default: delegate to the next plugin via `open_func`.
     async fn open(
         &self,
+        host_spec: &HostSpec,
         props: &Properties,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
-        open_func(props).await
+        open_func(host_spec, props).await
     }
 
     /// Execute pipeline: run an operation on the existing connection.

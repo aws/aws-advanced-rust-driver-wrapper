@@ -9,6 +9,9 @@ use crate::database_dialect::dialect_provider::{DefaultDialectProvider, DialectP
 use crate::database_dialect::Dialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::host_list_provider::{HostListProvider, HostListProviderError};
+use crate::host_list_provider::HostListProviderService;
+use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -26,6 +29,8 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
+    pub(crate) host_list_provider: Option<Box<dyn HostListProvider>>,
+    pub(crate) initial_connection_host: Option<HostSpec>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -45,6 +50,7 @@ pub struct PluginService<D: DriverDialect> {
     state: Mutex<PipelineState<D>>,
     dialect_provider: Box<dyn DialectProvider>,
     dialect: Arc<dyn Dialect>,
+    original_url: String,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -63,8 +69,8 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
     }
 }
 
-impl<D: DriverDialect> PluginService<D> {
-    pub fn new(props: Properties) -> Self {
+impl<D: DriverDialect + 'static> PluginService<D> {
+    pub fn new(props: Properties, original_url: String) -> Self {
         let dialect_provider = DefaultDialectProvider;
         let dialect = dialect_provider.get_dialect();
 
@@ -79,16 +85,15 @@ impl<D: DriverDialect> PluginService<D> {
                 props,
                 current_host: None,
                 hosts: Vec::new(),
+                host_list_provider: None,
+                initial_connection_host: None,
             }),
             dialect_provider: Box::new(dialect_provider),
             dialect,
+            original_url,
         }
     }
 
-    /// The resolved database dialect.
-    pub fn dialect(&self) -> &Arc<dyn Dialect> {
-        &self.dialect
-    }
 
     // -- Connection state (short locks only) --
 
@@ -140,33 +145,131 @@ impl<D: DriverDialect> PluginService<D> {
 
     // -- Connection properties --
 
-    pub fn props(&self) -> Properties {
-        self.state.lock().unwrap().props.clone()
-    }
-
     pub fn set_props(&self, props: Properties) {
         self.state.lock().unwrap().props = props;
     }
 
     // -- Host topology --
 
-    pub fn current_host(&self) -> Option<HostSpec> {
+    /// Create and set the host list provider.
+    /// The provider is generic over D and creates its own connection to query topology.
+    /// Does NOT refresh — call `refresh_host_list()` separately.
+    pub fn init_host_list_provider(&self, driver_dialect: Arc<D>) {
+        let props = self.state.lock().unwrap().props.clone();
+        let cluster_id = props
+            .get("clusterInstanceHostPattern")
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "1".to_string());
+
+        let provider = crate::host_list_provider::RdsHostListProvider::new(
+            driver_dialect,
+            Arc::clone(&self.dialect),
+            props,
+            cluster_id,
+            Vec::new(),
+        );
+        self.state.lock().unwrap().host_list_provider = Some(Box::new(provider));
+    }
+
+
+    /// Create and set the host list provider, then do an initial refresh.
+    /// Mirrors Java's `updateHostListProvider()` + `refreshHostList()`.
+    pub async fn update_host_list_provider(&self, driver_dialect: Arc<D>) -> Result<(), HostListProviderError> {
+        self.init_host_list_provider(driver_dialect);
+        self.refresh_host_list().await
+    }
+
+    /// Refresh the host list from the current provider.
+    /// Only updates if the topology changed. Mirrors Java's `refreshHostList()`:
+    /// 1. provider.refresh()
+    /// 2. Compare with current hosts — skip if unchanged
+    /// 3. Update host availability from cache
+    /// 4. Compute diff and notify plugins of node list changes
+    pub async fn refresh_host_list(&self) -> Result<(), HostListProviderError> {
+        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let Some(provider) = provider else {
+            return Ok(());
+        };
+        // Provider is taken out so the Mutex is not held across .await
+        let result = provider.refresh().await;
+        // Always restore provider before inspecting the result
+        {
+            let mut state = self.state.lock().unwrap();
+            state.host_list_provider = Some(provider);
+        }
+        let updated_hosts = result?;
+
+        let current_hosts = self.state.lock().unwrap().hosts.clone();
+        if updated_hosts == current_hosts {
+            return Ok(());
+        }
+
+        // TODO: updateHostAvailability — apply cached availability status to new hosts
+        // TODO: setNodeList — compute diff (NODE_ADDED, NODE_DELETED, PROMOTED_TO_WRITER,
+        //       PROMOTED_TO_READER, WENT_UP, WENT_DOWN) and call
+        //       pluginManager.notifyNodeListChanged(changes)
+
+        self.state.lock().unwrap().hosts = updated_hosts;
+        Ok(())
+    }
+
+    /// Get the current transaction state from the wrapper.
+    pub fn transaction_state(&self) -> TransactionState {
+        self.state
+            .lock()
+            .unwrap()
+            .client_wrapper
+            .as_ref()
+            .map(|w| w.transaction_state())
+            .unwrap_or(TransactionState::None)
+    }
+}
+
+impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
+    fn is_static_host_list_provider(&self) -> bool {
+        // TODO: implement once StaticHostListProvider has concrete implementations
+        false
+    }
+
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>) {
+        self.state.lock().unwrap().host_list_provider = Some(provider);
+    }
+
+    fn initial_connection_host_spec(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().initial_connection_host.clone()
+    }
+
+    fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
+        self.state.lock().unwrap().initial_connection_host = Some(host_spec);
+    }
+
+    fn current_host_spec(&self) -> Option<HostSpec> {
         self.state.lock().unwrap().current_host.clone()
     }
 
-    pub fn set_current_host(&self, host: HostSpec) {
+    fn dialect(&self) -> &Arc<dyn Dialect> {
+        &self.dialect
+    }
+}
+
+impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
+    fn current_host(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().current_host.clone()
+    }
+
+    fn set_current_host(&self, host: HostSpec) {
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    pub fn hosts(&self) -> Vec<HostSpec> {
+    fn hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
     }
 
-    pub fn set_hosts(&self, hosts: Vec<HostSpec>) {
+    fn set_hosts(&self, hosts: Vec<HostSpec>) {
         self.state.lock().unwrap().hosts = hosts;
     }
 
-    pub fn writer(&self) -> Option<HostSpec> {
+    fn writer(&self) -> Option<HostSpec> {
         self.state
             .lock()
             .unwrap()
@@ -176,7 +279,7 @@ impl<D: DriverDialect> PluginService<D> {
             .cloned()
     }
 
-    pub fn readers(&self) -> Vec<HostSpec> {
+    fn readers(&self) -> Vec<HostSpec> {
         self.state
             .lock()
             .unwrap()
@@ -187,19 +290,19 @@ impl<D: DriverDialect> PluginService<D> {
             .collect()
     }
 
-    // -- Transaction state --
-
-    pub fn transaction_state(&self) -> TransactionState {
-        self.state
-            .lock()
-            .unwrap()
-            .client_wrapper
-            .as_ref()
-            .map(|w| w.transaction_state())
-            .unwrap_or(TransactionState::None)
+    fn dialect(&self) -> &Arc<dyn Dialect> {
+        &self.dialect
     }
 
-    pub fn is_in_transaction(&self) -> bool {
+    fn props(&self) -> Properties {
+        self.state.lock().unwrap().props.clone()
+    }
+
+    fn original_url(&self) -> &str {
+        &self.original_url
+    }
+
+    fn is_in_transaction(&self) -> bool {
         self.transaction_state() == TransactionState::Active
     }
 }

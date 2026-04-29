@@ -22,13 +22,12 @@ impl ConnectionPluginChainBuilder {
         _props: &Properties,
         driver_dialect: Arc<D>,
         parser: Arc<dyn ConnectionStringParser>,
-        plugin_service: &PluginService<D>,
+        _plugin_service: &PluginService<D>,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, Box<dyn std::error::Error + Send + Sync>>
     where
         D: DriverDialect + std::fmt::Debug + 'static,
     {
-        let dialect = Arc::clone(plugin_service.dialect());
-        let default_plugin = DefaultConnectionPlugin::new(driver_dialect, dialect, parser);
+        let default_plugin = DefaultConnectionPlugin::new(driver_dialect, parser);
 
         Ok(vec![Box::new(default_plugin)])
     }

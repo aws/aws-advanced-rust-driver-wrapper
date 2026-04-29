@@ -12,6 +12,7 @@ pub mod host_info;
 pub mod plugins;
 pub mod plugin_manager;
 pub mod plugin_service;
+pub mod plugin_service_trait;
 pub mod host_list_provider;
 pub mod properties;
 pub mod property_definition;
@@ -28,6 +29,7 @@ pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
     PluginError, PluginService,
 };
+pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use service_utility::ServiceUtility;

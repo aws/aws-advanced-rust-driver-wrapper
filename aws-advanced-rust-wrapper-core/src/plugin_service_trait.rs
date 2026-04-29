@@ -1,0 +1,64 @@
+//! PluginServiceTrait — the interface plugins use to access shared connection state.
+//!
+//! Mirrors Java's PluginService interface. All plugins interact with connection state,
+//! host topology, dialect, and properties through this trait rather than the concrete
+//! PluginService struct.
+
+use crate::database_dialect::Dialect;
+use crate::host_info::HostSpec;
+use crate::properties::Properties;
+use std::sync::Arc;
+
+/// Interface for plugins to access shared connection state.
+///
+/// Mirrors Java's `PluginService`. Methods take `&self` — the implementor
+/// uses interior mutability (Mutex) for mutable state.
+pub trait PluginServiceTrait: Send + Sync {
+    // -- Connection state --
+
+    fn current_host(&self) -> Option<HostSpec>;
+    fn set_current_host(&self, host: HostSpec);
+
+    // TODO: fn set_current_connection(...) — notify plugins of connection change
+    // TODO: fn connect(host, props) -> Result<...> — establish connection via plugin chain
+    // TODO: fn force_connect(host, props) -> Result<...> — bypass custom connection providers
+
+    // -- Host topology --
+
+    fn hosts(&self) -> Vec<HostSpec>;
+    fn set_hosts(&self, hosts: Vec<HostSpec>);
+    fn writer(&self) -> Option<HostSpec>;
+    fn readers(&self) -> Vec<HostSpec>;
+
+    // TODO: fn accepts_strategy(role, strategy) -> bool
+    // TODO: fn get_host_spec_by_strategy(role, strategy) -> Result<HostSpec, ...>
+    // TODO: fn set_availability(host_aliases, availability)
+
+    // -- Dialect --
+
+    fn dialect(&self) -> &Arc<dyn Dialect>;
+
+    // TODO: fn is_dialect_confirmed() -> bool
+    // TODO: fn update_dialect(connection) — confirm/update dialect after connecting
+    // TODO: fn driver_dialect() -> ...
+
+    // -- Properties --
+
+    fn props(&self) -> Properties;
+    fn original_url(&self) -> &str;
+
+    // -- Transaction state --
+
+    fn is_in_transaction(&self) -> bool;
+
+    // TODO: fn set_in_transaction(bool)
+
+    // -- Error classification --
+
+    // TODO: fn is_network_error(error) -> bool
+    // TODO: fn is_login_error(error) -> bool
+
+    // -- Session state --
+
+    // TODO: fn session_state_service() -> &dyn SessionStateService
+}

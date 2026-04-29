@@ -11,7 +11,7 @@ pub enum HostRole {
 }
 
 /// Specification for a cluster host (instance).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostSpec {
     pub host_id: String,
     pub host: String,

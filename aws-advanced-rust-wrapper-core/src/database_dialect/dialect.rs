@@ -8,6 +8,10 @@
 pub trait Dialect: Send + Sync + std::fmt::Debug {
     /// Topology query for discovering cluster instances.
     fn topology_query(&self) -> &'static str;
+
+    // TODO: add host_alias_query, server_version_query, host_role_query, etc.
+    // TODO: re-add get_host_list_provider_supplier once the supplier can be
+    //       constructed without knowing the concrete DriverDialect type
 }
 
 /// Aurora PostgreSQL dialect.

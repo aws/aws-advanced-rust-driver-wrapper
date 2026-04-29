@@ -5,11 +5,15 @@
 //! plugins can hold a reference to PluginService independently.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::host_info::HostSpec;
+use crate::host_list_provider::HostListProviderService;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
 use crate::plugin_service::{PluginService, SendPtr};
 use crate::driver_dialect::DriverDialect;
+use crate::plugin_service_trait::PluginServiceTrait;
+use crate::property_definition;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -59,14 +63,20 @@ where
         Ok(())
     }
 
-    /// Open pipeline: builds the plugin chain for "open" and calls it.
-    /// The returned ClientWrapper is stored in the plugin service.
-    pub async fn open(&self, plugin_service: &PluginService<D>) -> Result<(), PluginError> {
+    /// Open pipeline: resolves the target HostSpec from PluginService, then runs
+    /// the plugin chain to create a connection. Returns the wrapper so the caller
+    /// can set both the connection and current host atomically.
+    ///
+    /// The HostSpec comes from `initial_connection_host_spec` (set by the caller
+    /// after topology refresh), falling back to HOST/PORT from properties.
+    pub async fn open(&self, plugin_service: &PluginService<D>) -> Result<D::Wrapper, PluginError> {
         let props = plugin_service.props();
+
+        let host_spec = plugin_service.initial_connection_host_spec()
+            .unwrap_or_else(|| host_spec_from_props(&props));
+
         let plugins = Arc::clone(&self.plugins);
-        let wrapper = run_open_chain::<D>(&plugins, &props).await?;
-        plugin_service.set_client_wrapper(wrapper);
-        Ok(())
+        run_open_chain::<D>(&plugins, &host_spec, &props).await
     }
 
     /// Execute pipeline: runs an async closure with `&mut D::Wrapper` through the plugin chain.
@@ -169,6 +179,25 @@ where
     }
 }
 
+/// Build a fallback HostSpec from HOST/PORT properties when no topology is available.
+fn host_spec_from_props(props: &Properties) -> HostSpec {
+    let host = property_definition::HOST
+        .get_string(props)
+        .unwrap_or("localhost")
+        .to_string();
+    let port = property_definition::PORT
+        .get_i64(props)
+        .map(|p| p as u16)
+        .unwrap_or(5432);
+    HostSpec::new(
+        host.clone(),
+        host,
+        port,
+        crate::host_info::HostRole::Writer,
+        0,
+    )
+}
+
 type FnOnceCell<D> = Arc<
     Mutex<
         Option<
@@ -223,6 +252,7 @@ where
 
 fn run_open_chain<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
+    host_spec: &'a HostSpec,
     props: &'a Properties,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
@@ -239,7 +269,7 @@ where
         if subscribed.is_empty() {
             return Err("no plugins subscribed to open".into());
         }
-        call_open_at::<D>(plugins, &subscribed, 0, props).await
+        call_open_at::<D>(plugins, &subscribed, 0, host_spec, props).await
     })
 }
 
@@ -247,6 +277,7 @@ fn call_open_at<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
     subscribed: &'a [usize],
     pos: usize,
+    host_spec: &'a HostSpec,
     props: &'a Properties,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
@@ -260,14 +291,15 @@ where
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
 
-        let next_func = |p: &Properties| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+        let next_func = |h: &HostSpec, p: &Properties| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+            let h_clone = h.clone();
             let p_clone = p.clone();
             Box::pin(async move {
-                call_open_at::<D>(plugins, subscribed, pos + 1, &p_clone).await
+                call_open_at::<D>(plugins, subscribed, pos + 1, &h_clone, &p_clone).await
             })
         };
 
-        plugin.open(props, &next_func).await
+        plugin.open(host_spec, props, &next_func).await
     })
 }
 

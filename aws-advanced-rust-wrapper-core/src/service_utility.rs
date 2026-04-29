@@ -5,9 +5,13 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
+use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::HostListProviderService;
 use crate::plugin_manager::ConnectionPluginManager;
 use crate::plugin_service::PluginService;
 use crate::plugins::connection_plugin::PluginError;
+use crate::plugin_service_trait::PluginServiceTrait;
+use crate::property_definition;
 use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
 
@@ -38,11 +42,51 @@ impl ServiceUtility {
     {
         let props = parser.parse(conn_str)?;
         let mut plugin_manager = ConnectionPluginManager::new();
-        let plugin_service = PluginService::new(props);
+        let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
 
-        plugin_manager.init_plugins(driver_dialect, parser, &plugin_service)?;
-        plugin_manager.open(&plugin_service).await?;
+        plugin_manager.init_plugins(driver_dialect.clone(), parser, &plugin_service)?;
+        plugin_service.init_host_list_provider(driver_dialect);
 
+        // TODO: run initHostProvider pipeline through plugins
+
+        plugin_service
+            .refresh_host_list()
+            .await
+            .map_err(|e| -> PluginError { e })?;
+
+        // Resolve the initial host to connect to: prefer writer from topology,
+        // fall back to HOST/PORT from the original connection string.
+        let initial_host = plugin_service
+            .writer()
+            .or_else(|| plugin_service.hosts().into_iter().next())
+            .unwrap_or_else(|| {
+                let host = property_definition::HOST
+                    .get_string(&props)
+                    .unwrap_or("localhost")
+                    .to_string();
+                let port = property_definition::PORT
+                    .get_i64(&props)
+                    .map(|p| p as u16)
+                    .unwrap_or(5432);
+                HostSpec::new(host.clone(), host, port, HostRole::Writer, 0)
+            });
+        plugin_service.set_initial_connection_host_spec(initial_host.clone());
+
+        let wrapper = plugin_manager.open(&plugin_service).await?;
+
+        // Post-connect: set both the connection and current host together.
+        // Mirrors Java's ConnectionWrapper.init():
+        //   pluginService.setCurrentConnection(conn, initialHostSpec);
+        //   pluginService.refreshHostList();
+        plugin_service.set_client_wrapper(wrapper);
+        plugin_service.set_current_host(initial_host);
+        // TODO: notifyConnectionChanged(INITIAL_CONNECTION) through plugin chain
+
+        plugin_service
+            .refresh_host_list()
+            .await
+            .map_err(|e| -> PluginError { e })?;
+  
         Ok(FullServiceContainer::new(plugin_manager, plugin_service))
     }
 }

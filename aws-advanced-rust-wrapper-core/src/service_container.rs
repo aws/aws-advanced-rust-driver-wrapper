@@ -4,8 +4,10 @@
 //! plugin chain. Mirrors Java's FullServicesContainer.
 
 use crate::driver_dialect::DriverDialect;
+use crate::host_list_provider::HostListProviderService;
 use crate::plugin_manager::{ConnectionPluginManager, ExecuteError};
 use crate::plugin_service::PluginService;
+use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
 use std::future::Future;
 
@@ -49,8 +51,18 @@ where
         &self.plugin_service
     }
 
+    /// Run the open pipeline and store the resulting connection + host.
+    /// Mirrors the post-connect flow in ServiceUtility: sets both the
+    /// client wrapper and current host atomically.
     pub async fn open(&self) -> Result<(), PluginError> {
-        self.plugin_manager.open(&self.plugin_service).await
+        let wrapper = self.plugin_manager.open(&self.plugin_service).await?;
+        let host = self.plugin_service.initial_connection_host_spec()
+            .or_else(|| self.plugin_service.current_host());
+        self.plugin_service.set_client_wrapper(wrapper);
+        if let Some(host) = host {
+            self.plugin_service.set_current_host(host);
+        }
+        Ok(())
     }
 
     pub fn execute<'a, F, Fut, R>(
