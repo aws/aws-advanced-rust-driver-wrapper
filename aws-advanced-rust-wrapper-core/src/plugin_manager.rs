@@ -3,20 +3,24 @@
 //! Owns the plugin chain only. Connection state lives in PluginService,
 //! which is passed in by the caller. This avoids circular ownership:
 //! plugins can hold a reference to PluginService independently.
+//!
+//! The execute pipeline uses ownership passing: the wrapper is taken out of
+//! PluginService, moved through the plugin chain, and put back after.
+//! No unsafe code is needed.
 
 use crate::connection_props::ConnectionStringParser;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::HostListProviderService;
-use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, PluginError};
+use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
-use crate::plugin_service::{PluginService, SendPtr};
+use crate::plugin_service::PluginService;
 use crate::driver_dialect::DriverDialect;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::property_definition;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Connection plugin manager. Generic over the driver dialect D.
 /// Owns only the plugin chain. Connection state is in PluginService (owned by the caller).
@@ -79,11 +83,9 @@ where
         run_open_chain::<D>(&plugins, &host_spec, &props).await
     }
 
-    /// Execute pipeline: runs an async closure with `&mut D::Wrapper` through the plugin chain.
-    ///
-    /// The wrapper is taken out of PluginService before the chain runs,
-    /// and put back after. This ensures the Mutex is never locked across .await
-    /// points, allowing plugins to call back into PluginService freely.
+    /// Execute pipeline: runs an async closure through the plugin chain using
+    /// ownership passing. The wrapper is taken out of PluginService, moved through
+    /// the chain, and put back after — no unsafe needed.
     pub fn execute<'a, F, Fut, R>(
         &'a self,
         plugin_service: &'a PluginService<D>,
@@ -91,8 +93,8 @@ where
         f: F,
     ) -> impl Future<Output = Result<R, ExecuteError>> + 'a
     where
-        F: FnOnce(&'a mut D::Wrapper) -> Fut + Send + 'a,
-        Fut: Future<Output = R> + Send + 'a,
+        F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
+        Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
         R: Send + 'static,
     {
         async move {
@@ -100,32 +102,28 @@ where
                 .take_client_wrapper()
                 .ok_or(ExecuteError::NotConnected)?;
 
-            let wrapper_box = Box::new(wrapper);
-            let send_ptr = SendPtr(Box::into_raw(wrapper_box));
-            let wrapper_ref: &'a mut D::Wrapper = unsafe { &mut *send_ptr.0 };
-
-            let result = Self::execute_inner::<F, Fut, R>(
-                &self.plugins, method_name, f, wrapper_ref,
+            let (wrapper, result) = Self::execute_inner(
+                &self.plugins, method_name, f, wrapper,
             )
             .await;
 
-            let wrapper = unsafe { *Box::from_raw(send_ptr.0) };
+            // Always restore the wrapper, regardless of success or failure.
             plugin_service.set_client_wrapper(wrapper);
 
             result
         }
     }
 
-    /// Inner execute logic, operating on a wrapper reference with lifetime 'a.
+    /// Inner execute logic using ownership passing.
     async fn execute_inner<'a, F, Fut, R>(
         plugins: &'a [Box<dyn ConnectionPlugin<D>>],
         method_name: &'a str,
         f: F,
-        wrapper: &'a mut D::Wrapper,
-    ) -> Result<R, ExecuteError>
+        wrapper: D::Wrapper,
+    ) -> (D::Wrapper, Result<R, ExecuteError>)
     where
-        F: FnOnce(&'a mut D::Wrapper) -> Fut + Send + 'a,
-        Fut: Future<Output = R> + Send + 'a,
+        F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
+        Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
         R: Send + 'static,
     {
         let subscribed: Vec<usize> = plugins
@@ -136,46 +134,38 @@ where
             .collect();
 
         if subscribed.is_empty() {
-            return Ok(f(wrapper).await);
+            let (wrapper, result) = f(wrapper).await;
+            return (wrapper, Ok(result));
         }
 
-        let f_cell: FnOnceCell<D> = {
-            let erased: Box<
-                dyn FnOnce(*mut D::Wrapper) -> Pin<Box<dyn Future<Output = AnyResult> + Send>>
-                    + Send
-                    + 'a,
-            > = Box::new(
-                move |ptr: *mut D::Wrapper| -> Pin<Box<dyn Future<Output = AnyResult> + Send>> {
-                    let w: &mut D::Wrapper = unsafe { &mut *ptr };
-                    Box::pin(async move {
-                        let result = f(w).await;
-                        Box::new(result) as AnyResult
-                    })
-                },
-            );
-            let static_erased: Box<
-                dyn FnOnce(*mut D::Wrapper) -> Pin<Box<dyn Future<Output = AnyResult> + Send>>
-                    + Send
-                    + 'static,
-            > = unsafe { std::mem::transmute(erased) };
-            Arc::new(Mutex::new(Some(static_erased)))
-        };
+        // Wrap the user closure as the terminal function that takes/returns owned wrapper.
+        let terminal: ExecuteFunc<'_, D> = Box::new(
+            move |w: D::Wrapper| -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send>> {
+            Box::pin(async move {
+                let (w, result) = f(w).await;
+                (w, Ok(Box::new(result) as AnyResult))
+            })
+        });
 
-        let any_result = call_execute_at::<D>(
+        let (wrapper, chain_result) = call_execute_at::<D>(
             plugins,
             &subscribed,
             0,
             wrapper,
             method_name,
-            &f_cell,
+            terminal,
         )
-        .await
-        .map_err(ExecuteError::PluginError)?;
+        .await;
 
-        any_result
-            .downcast::<R>()
-            .map(|b| *b)
-            .map_err(|_| ExecuteError::DowncastFailed)
+        let any_result = match chain_result {
+            Ok(any) => any,
+            Err(e) => return (wrapper, Err(ExecuteError::PluginError(e))),
+        };
+
+        match any_result.downcast::<R>() {
+            Ok(b) => (wrapper, Ok(*b)),
+            Err(_) => (wrapper, Err(ExecuteError::DowncastFailed)),
+        }
     }
 }
 
@@ -198,55 +188,33 @@ fn host_spec_from_props(props: &Properties) -> HostSpec {
     )
 }
 
-type FnOnceCell<D> = Arc<
-    Mutex<
-        Option<
-            Box<
-                dyn FnOnce(
-                        *mut <D as DriverDialect>::Wrapper,
-                    )
-                        -> Pin<Box<dyn Future<Output = AnyResult> + Send>>
-                    + Send,
-            >,
-        >,
-    >,
->;
-
 fn call_execute_at<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
     subscribed: &'a [usize],
     pos: usize,
-    wrapper: &'a mut D::Wrapper,
+    wrapper: D::Wrapper,
     method_name: &'a str,
-    f_cell: &'a FnOnceCell<D>,
-) -> Pin<Box<dyn Future<Output = Result<AnyResult, PluginError>> + Send + 'a>>
+    terminal: ExecuteFunc<'a, D>,
+) -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
 where
     D: DriverDialect + 'static,
 {
     Box::pin(async move {
         if pos >= subscribed.len() {
-            let f = f_cell
-                .lock()
-                .map_err(|_| -> PluginError { "execute chain: mutex poisoned".into() })?
-                .take()
-                .ok_or_else(|| -> PluginError {
-                    "execute chain: terminal closure already consumed".into()
-                })?;
-            let ptr = wrapper as *mut D::Wrapper;
-            let result = f(ptr).await;
-            return Ok(result);
+            return terminal(wrapper).await;
         }
 
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
 
         let next_pos = pos + 1;
-        let next_func =
-            move |w: &'a mut D::Wrapper| -> Pin<Box<dyn Future<Output = Result<AnyResult, PluginError>> + Send + 'a>> {
-                call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, f_cell)
-            };
+        let next_func: ExecuteFunc<'a, D> = Box::new(
+            move |w: D::Wrapper| -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>> {
+                call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, terminal)
+            },
+        );
 
-        plugin.execute(wrapper, method_name, &next_func).await
+        plugin.execute(wrapper, method_name, next_func).await
     })
 }
 

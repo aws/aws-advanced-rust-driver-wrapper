@@ -81,10 +81,13 @@ where
     /// Terminal execute: calls execute_func directly on the wrapper.
     async fn execute<'a>(
         &'a self,
-        wrapper: &'a mut D::Wrapper,
+        wrapper: D::Wrapper,
         method_name: &str,
-        execute_func: &ExecuteFunc<'a, D>,
-    ) -> Result<AnyResult, PluginError> {
+        execute_func: ExecuteFunc<'a, D>,
+    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    where
+        D::Wrapper: 'a,
+    {
         log::debug!("DefaultConnectionPlugin::execute method={}", method_name);
         execute_func(wrapper).await
     }

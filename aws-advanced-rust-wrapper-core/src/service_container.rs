@@ -71,8 +71,8 @@ where
         f: F,
     ) -> impl Future<Output = Result<R, ExecuteError>> + 'a
     where
-        F: FnOnce(&'a mut D::Wrapper) -> Fut + Send + 'a,
-        Fut: Future<Output = R> + Send + 'a,
+        F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
+        Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
         R: Send + 'static,
     {
         self.plugin_manager

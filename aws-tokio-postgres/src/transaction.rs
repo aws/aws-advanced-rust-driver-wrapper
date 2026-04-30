@@ -54,16 +54,19 @@ where
 
     pub async fn commit(self) -> Result<(), WrapError> {
         self.container
-            .execute("commit", |w| async {
-                ensure_transaction_usable(w.transaction_state())?;
-                if w.transaction_state() != TransactionState::Active {
-                    return Ok::<(), WrapError>(());
+            .execute("commit", |mut w| async move {
+                let state = w.transaction_state();
+                if state == TransactionState::Unknown {
+                    return (w, Err(WrapError::TransactionStateUnknown));
+                }
+                if state != TransactionState::Active {
+                    return (w, Ok(()));
                 }
                 let r = w.inner_mut().batch_execute("COMMIT").await.map_err(WrapError::Driver);
                 if r.is_ok() {
                     w.set_transaction_state(TransactionState::None);
                 }
-                r
+                (w, r)
             })
             .await
             .map_err(execute_error_to_wrap)
@@ -72,16 +75,19 @@ where
 
     pub async fn rollback(self) -> Result<(), WrapError> {
         self.container
-            .execute("rollback", |w| async {
-                ensure_transaction_usable(w.transaction_state())?;
-                if w.transaction_state() != TransactionState::Active {
-                    return Ok::<(), WrapError>(());
+            .execute("rollback", |mut w| async move {
+                let state = w.transaction_state();
+                if state == TransactionState::Unknown {
+                    return (w, Err(WrapError::TransactionStateUnknown));
+                }
+                if state != TransactionState::Active {
+                    return (w, Ok(()));
                 }
                 let r = w.inner_mut().batch_execute("ROLLBACK").await.map_err(WrapError::Driver);
                 if r.is_ok() {
                     w.set_transaction_state(TransactionState::None);
                 }
-                r
+                (w, r)
             })
             .await
             .map_err(execute_error_to_wrap)
@@ -99,69 +105,77 @@ where
 {
     async fn execute<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<u64, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("execute", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().execute(statement, params).await.map_err(WrapError::Driver)
+        self.container.execute("execute", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().execute(statement, params).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn query<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("query", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().query(statement, params).await.map_err(WrapError::Driver)
+        self.container.execute("query", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().query(statement, params).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn query_one<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Row, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("query_one", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().query_one(statement, params).await.map_err(WrapError::Driver)
+        self.container.execute("query_one", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().query_one(statement, params).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn query_opt<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Option<Row>, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("query_opt", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().query_opt(statement, params).await.map_err(WrapError::Driver)
+        self.container.execute("query_opt", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().query_opt(statement, params).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
-        self.container.execute("prepare", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().prepare(query).await.map_err(WrapError::Driver)
+        self.container.execute("prepare", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().prepare(query).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn prepare_typed(&mut self, query: &str, parameter_types: &[Type]) -> Result<Statement, WrapError> {
-        self.container.execute("prepare_typed", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().prepare_typed(query, parameter_types).await.map_err(WrapError::Driver)
+        self.container.execute("prepare_typed", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().prepare_typed(query, parameter_types).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
-        self.container.execute("batch_execute", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().batch_execute(query).await.map_err(WrapError::Driver)
+        self.container.execute("batch_execute", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().batch_execute(query).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, WrapError> {
-        self.container.execute("simple_query", |w| async {
-            ensure_transaction_usable(w.transaction_state())?;
-            if w.transaction_state() != TransactionState::Active { return Err(WrapError::TransactionNotActive); }
-            w.inner_mut().simple_query(query).await.map_err(WrapError::Driver)
+        self.container.execute("simple_query", |mut w| async move {
+            if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
+            if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
+            let r = w.inner_mut().simple_query(query).await.map_err(WrapError::Driver);
+            (w, r)
         }).await.map_err(execute_error_to_wrap).and_then(|r| r)
     }
 }

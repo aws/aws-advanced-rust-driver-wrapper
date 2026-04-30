@@ -55,12 +55,12 @@ where
     /// Begin a transaction. Same API as `tokio_postgres::Client::transaction`.
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, WrapError> {
         self.container
-            .execute("begin", |w| async {
+            .execute("begin", |mut w| async move {
                 let r = w.inner_mut().batch_execute("BEGIN").await;
                 if r.is_ok() {
                     w.set_transaction_state(TransactionState::Active);
                 }
-                r
+                (w, r)
             })
             .await
             .map_err(execute_error_to_wrap)
@@ -84,7 +84,10 @@ where
         Fut: std::future::Future<Output = R> + Send,
         R: Send + 'static,
     {
-        self.container.execute("execute_with", |w| f(w.inner_mut())).await
+        self.container.execute("execute_with", |mut w| async move {
+            let r = f(w.inner_mut()).await;
+            (w, r)
+        }).await
     }
 }
 
@@ -105,7 +108,10 @@ where
         T: ?Sized + ToStatement + Sync + Send,
     {
         self.container
-            .execute("execute", |w| w.inner_mut().execute(statement, params))
+            .execute("execute", |mut w| async move {
+                let r = w.inner_mut().execute(statement, params).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -120,7 +126,10 @@ where
         T: ?Sized + ToStatement + Sync + Send,
     {
         self.container
-            .execute("query", |w| w.inner_mut().query(statement, params))
+            .execute("query", |mut w| async move {
+                let r = w.inner_mut().query(statement, params).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -135,7 +144,10 @@ where
         T: ?Sized + ToStatement + Sync + Send,
     {
         self.container
-            .execute("query_one", |w| w.inner_mut().query_one(statement, params))
+            .execute("query_one", |mut w| async move {
+                let r = w.inner_mut().query_one(statement, params).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -150,7 +162,10 @@ where
         T: ?Sized + ToStatement + Sync + Send,
     {
         self.container
-            .execute("query_opt", |w| w.inner_mut().query_opt(statement, params))
+            .execute("query_opt", |mut w| async move {
+                let r = w.inner_mut().query_opt(statement, params).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -158,7 +173,10 @@ where
 
     async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
         self.container
-            .execute("prepare", |w| w.inner_mut().prepare(query))
+            .execute("prepare", |mut w| async move {
+                let r = w.inner_mut().prepare(query).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -170,7 +188,10 @@ where
         parameter_types: &[Type],
     ) -> Result<Statement, WrapError> {
         self.container
-            .execute("prepare_typed", |w| w.inner_mut().prepare_typed(query, parameter_types))
+            .execute("prepare_typed", |mut w| async move {
+                let r = w.inner_mut().prepare_typed(query, parameter_types).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -178,7 +199,10 @@ where
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
         self.container
-            .execute("batch_execute", |w| w.inner_mut().batch_execute(query))
+            .execute("batch_execute", |mut w| async move {
+                let r = w.inner_mut().batch_execute(query).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
@@ -189,7 +213,10 @@ where
         query: &str,
     ) -> Result<Vec<SimpleQueryMessage>, WrapError> {
         self.container
-            .execute("simple_query", |w| w.inner_mut().simple_query(query))
+            .execute("simple_query", |mut w| async move {
+                let r = w.inner_mut().simple_query(query).await;
+                (w, r)
+            })
             .await
             .map_err(execute_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))

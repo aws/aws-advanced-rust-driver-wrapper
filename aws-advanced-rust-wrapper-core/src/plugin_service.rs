@@ -16,13 +16,6 @@ use crate::properties::Properties;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-/// A raw pointer wrapper that is Send.
-/// SAFETY: The pointer is only used within the same async task that created it,
-/// and the pointed-to value is Send. We need this because raw pointers are !Send
-/// but we need to hold one across .await points.
-pub(crate) struct SendPtr<T>(pub(crate) *mut T);
-unsafe impl<T: Send> Send for SendPtr<T> {}
-
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
     pub(crate) client_wrapper: Option<D::Wrapper>,
@@ -125,20 +118,15 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         Some(result)
     }
 
-    /// Run an async closure with &mut D::Wrapper.
-    /// Takes the wrapper out, awaits the future, puts it back.
-    /// Used for operations like prepare_with that have non-'static lifetimes.
-    pub async fn with_client_wrapper_async<'a, F, Fut, R>(&'a self, f: F) -> Option<R>
+    /// Run an async closure with owned D::Wrapper.
+    /// Takes the wrapper out, passes ownership to the closure, puts it back.
+    pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
-        F: FnOnce(&'a mut D::Wrapper) -> Fut,
-        Fut: Future<Output = R>,
+        F: FnOnce(D::Wrapper) -> Fut,
+        Fut: Future<Output = (D::Wrapper, R)>,
     {
         let wrapper = self.take_client_wrapper()?;
-        let wrapper_box = Box::new(wrapper);
-        let send_ptr = SendPtr(Box::into_raw(wrapper_box));
-        let wrapper_ref: &'a mut D::Wrapper = unsafe { &mut *send_ptr.0 };
-        let result = f(wrapper_ref).await;
-        let wrapper = unsafe { *Box::from_raw(send_ptr.0) };
+        let (wrapper, result) = f(wrapper).await;
         self.set_client_wrapper(wrapper);
         Some(result)
     }

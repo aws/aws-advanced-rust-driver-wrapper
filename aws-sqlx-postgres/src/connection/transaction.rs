@@ -28,12 +28,12 @@ impl<'a> AwsPgTransaction<'a> {
     pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             self.container
-                .execute("commit", |w| async {
-                    if w.transaction_state() == TransactionState::Unknown { return Err(tx_unknown_error()); }
-                    if w.transaction_state() != TransactionState::Active { return Ok(()); }
+                .execute("commit", |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                    if w.transaction_state() != TransactionState::Active { return (w, Ok(())); }
                     let r = PgTransactionManager::commit(w.inner_mut()).await;
                     if r.is_ok() { w.set_transaction_state(TransactionState::None); }
-                    r
+                    (w, r)
                 })
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
@@ -43,12 +43,12 @@ impl<'a> AwsPgTransaction<'a> {
     pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             self.container
-                .execute("rollback", |w| async {
-                    if w.transaction_state() == TransactionState::Unknown { return Err(tx_unknown_error()); }
-                    if w.transaction_state() != TransactionState::Active { return Ok(()); }
+                .execute("rollback", |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                    if w.transaction_state() != TransactionState::Active { return (w, Ok(())); }
                     let r = PgTransactionManager::rollback(w.inner_mut()).await;
                     if r.is_ok() { w.set_transaction_state(TransactionState::None); }
-                    r
+                    (w, r)
                 })
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
@@ -84,13 +84,14 @@ where
         let this = self;
         Box::pin(async_stream::stream! {
             let collected = this.container
-                .execute("fetch_many", |w| async {
-                    if w.transaction_state() == TransactionState::Unknown { return Err(tx_unknown_error()); }
-                    if w.transaction_state() != TransactionState::Active { return Err(tx_not_active_error()); }
-                    {
+                .execute("fetch_many", |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    let r = {
                         use futures_util::TryStreamExt;
                         w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
-                    }
+                    };
+                    (w, r)
                 })
                 .await;
             match collected {
@@ -112,10 +113,11 @@ where
         let this = self;
         Box::pin(async move {
             this.container
-                .execute("fetch_optional", |w| async {
-                    if w.transaction_state() == TransactionState::Unknown { return Err(tx_unknown_error()); }
-                    if w.transaction_state() != TransactionState::Active { return Err(tx_not_active_error()); }
-                    w.inner_mut().fetch_optional(query).await
+                .execute("fetch_optional", |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    let r = w.inner_mut().fetch_optional(query).await;
+                    (w, r)
                 })
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
@@ -133,10 +135,11 @@ where
         let this = self;
         Box::pin(async move {
             this.container.plugin_service()
-                .with_client_wrapper_async(|w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return Err(tx_unknown_error()); }
-                    if w.transaction_state() != TransactionState::Active { return Err(tx_not_active_error()); }
-                    w.inner_mut().prepare_with(sql, parameters).await
+                .with_client_wrapper_async(|mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    (w, r)
                 })
                 .await
                 .ok_or(Error::PoolTimedOut)?
@@ -153,10 +156,11 @@ where
         let this = self;
         Box::pin(async move {
             this.container.plugin_service()
-                .with_client_wrapper_async(|w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return Err(tx_unknown_error()); }
-                    if w.transaction_state() != TransactionState::Active { return Err(tx_not_active_error()); }
-                    w.inner_mut().describe(sql).await
+                .with_client_wrapper_async(|mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    let r = w.inner_mut().describe(sql).await;
+                    (w, r)
                 })
                 .await
                 .ok_or(Error::PoolTimedOut)?

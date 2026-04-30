@@ -4,6 +4,11 @@
 //! The plugin chain calls only subscribed plugins for a given method name.
 //! Plugins receive a "next" callable to delegate downstream, enabling
 //! pre/post hooks, short-circuiting, and error interception (like JDBC).
+//!
+//! The execute pipeline uses ownership passing: each plugin receives the owned
+//! wrapper and an owned next-function, passes them downstream, and gets the
+//! wrapper back as part of the return tuple. The wrapper is always returned,
+//! even on error, so the connection is never lost.
 
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
@@ -27,19 +32,19 @@ pub type OpenFunc<'a, D> =
         + Sync
         + 'a;
 
-/// Next-callable for the execute pipeline. Receives `&mut Wrapper`, returns type-erased result.
-/// Plugins call this to delegate to the next plugin in the chain.
-pub type ExecuteFunc<'a, D> =
-    dyn Fn(&'a mut <D as DriverDialect>::Wrapper) -> Pin<Box<dyn Future<Output = Result<AnyResult, PluginError>> + Send + 'a>>
+/// Owned next-callable for the execute pipeline. Takes owned Wrapper, returns
+/// (Wrapper, Result) — the wrapper is always returned so the connection is never lost.
+pub type ExecuteFunc<'a, D> = Box<
+    dyn FnOnce(<D as DriverDialect>::Wrapper) -> Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
         + Send
-        + Sync
-        + 'a;
+        + 'a,
+>;
 
 /// Plugin interface for the connection plugin chain.
 ///
 /// Mirrors Java's `ConnectionPlugin` with two pipelines:
 /// - `open`: creates a new `ClientWrapper` (connection establishment)
-/// - `execute`: runs an operation on an existing `&mut ClientWrapper`
+/// - `execute`: runs an operation on an existing `ClientWrapper` (ownership-passing)
 ///
 /// Default implementations pass through to the next callable (like Java's `AbstractConnectionPlugin`).
 #[async_trait]
@@ -59,14 +64,18 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
     }
 
     /// Execute pipeline: run an operation on the existing connection.
-    /// Returns a type-erased `AnyResult` so the chain can wrap any caller return type.
+    /// Takes owned wrapper and owned next-function. Always returns the wrapper
+    /// alongside the result so the connection is never lost, even on error.
     /// Default: delegate to the next plugin via `execute_func`.
     async fn execute<'a>(
         &'a self,
-        wrapper: &'a mut D::Wrapper,
+        wrapper: D::Wrapper,
         _method_name: &str,
-        execute_func: &ExecuteFunc<'a, D>,
-    ) -> Result<AnyResult, PluginError> {
+        execute_func: ExecuteFunc<'a, D>,
+    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    where
+        D::Wrapper: 'a,
+    {
         execute_func(wrapper).await
     }
 }

@@ -63,12 +63,12 @@ impl AwsPgConnection {
         Box::pin(async move {
             let res = self
                 .container
-                .execute("begin", |w| async {
+                .execute("begin", |mut w| async move {
                     let r = PgTransactionManager::begin(w.inner_mut(), None).await;
                     if r.is_ok() {
                         w.set_transaction_state(TransactionState::Active);
                     }
-                    r
+                    (w, r)
                 })
                 .await
                 .map_err(|_| Error::PoolTimedOut)?;
@@ -98,10 +98,11 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         Box::pin(async_stream::stream! {
             let collected = this
                 .container
-                .execute("fetch_many", |w| async {
+                .execute("fetch_many", |mut w| async move {
                     use futures_util::TryStreamExt;
                     let stream = w.inner_mut().fetch_many(query);
-                    stream.try_collect::<Vec<_>>().await
+                    let r = stream.try_collect::<Vec<_>>().await;
+                    (w, r)
                 })
                 .await;
 
@@ -129,7 +130,10 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         let this = self;
         Box::pin(async move {
             this.container
-                .execute("fetch_optional", |w| w.inner_mut().fetch_optional(query))
+                .execute("fetch_optional", |mut w| async move {
+                    let r = w.inner_mut().fetch_optional(query).await;
+                    (w, r)
+                })
                 .await
                 .map_err(|_| Error::PoolTimedOut)?
         })
@@ -148,8 +152,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         Box::pin(async move {
             this.container
                 .plugin_service()
-                .with_client_wrapper_async(|w| {
-                    w.inner_mut().prepare_with(sql, parameters)
+                .with_client_wrapper_async(|mut w| async move {
+                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    (w, r)
                 })
                 .await
                 .ok_or(Error::PoolTimedOut)?
@@ -168,8 +173,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         Box::pin(async move {
             this.container
                 .plugin_service()
-                .with_client_wrapper_async(|w| {
-                    w.inner_mut().describe(sql)
+                .with_client_wrapper_async(|mut w| async move {
+                    let r = w.inner_mut().describe(sql).await;
+                    (w, r)
                 })
                 .await
                 .ok_or(Error::PoolTimedOut)?
