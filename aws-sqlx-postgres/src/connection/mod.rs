@@ -94,9 +94,8 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
-        let this = self;
         Box::pin(async_stream::stream! {
-            let collected = this
+            let collected = self
                 .container
                 .execute("fetch_many", |mut w| async move {
                     use futures_util::TryStreamExt;
@@ -127,9 +126,8 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
-        let this = self;
         Box::pin(async move {
-            this.container
+            self.container
                 .execute("fetch_optional", |mut w| async move {
                     let r = w.inner_mut().fetch_optional(query).await;
                     (w, r)
@@ -148,9 +146,8 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'q: 'e,
         'c: 'e,
     {
-        let this = self;
         Box::pin(async move {
-            this.container
+            self.container
                 .plugin_service()
                 .with_client_wrapper_async(|mut w| async move {
                     let r = w.inner_mut().prepare_with(sql, parameters).await;
@@ -169,9 +166,8 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'q: 'e,
         'c: 'e,
     {
-        let this = self;
         Box::pin(async move {
-            this.container
+            self.container
                 .plugin_service()
                 .with_client_wrapper_async(|mut w| async move {
                     let r = w.inner_mut().describe(sql).await;

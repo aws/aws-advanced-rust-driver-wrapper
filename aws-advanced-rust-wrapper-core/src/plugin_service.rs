@@ -108,13 +108,16 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Run a closure with &mut D::Wrapper for sync-only paths (e.g. Drop).
     /// Takes the wrapper out, runs the closure, puts it back.
+    /// Uses a drop guard so the wrapper is restored even if `f` panics.
     pub fn with_client_wrapper_mut<F, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(&mut D::Wrapper) -> R,
     {
-        let mut wrapper = self.take_client_wrapper()?;
-        let result = f(&mut wrapper);
-        self.set_client_wrapper(wrapper);
+        let wrapper = self.take_client_wrapper()?;
+        let mut guard = WrapperGuard { service: self, wrapper: Some(wrapper) };
+        let result = f(guard.wrapper.as_mut().unwrap());
+        // Explicitly restore before guard drops (guard.drop is a no-op if already taken).
+        self.set_client_wrapper(guard.wrapper.take().unwrap());
         Some(result)
     }
 
@@ -210,6 +213,21 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             .as_ref()
             .map(|w| w.transaction_state())
             .unwrap_or(TransactionState::None)
+    }
+}
+
+/// Drop guard that restores the wrapper to PluginService if it hasn't been
+/// taken back yet (e.g. due to a panic in the closure).
+struct WrapperGuard<'a, D: DriverDialect + 'static> {
+    service: &'a PluginService<D>,
+    wrapper: Option<D::Wrapper>,
+}
+
+impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
+    fn drop(&mut self) {
+        if let Some(wrapper) = self.wrapper.take() {
+            self.service.set_client_wrapper(wrapper);
+        }
     }
 }
 
