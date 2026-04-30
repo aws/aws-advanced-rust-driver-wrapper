@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! AWS RDS IAM authentication wrapper for tokio-postgres.
 //!
 //! Use `aws_tokio_postgres::connect(conn_str, NoTls)` to get an `AwsClient`.

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Core plugin chain and dialect infrastructure for AWS RDS wrappers.
 //!
 //! Implements Proposal B: ConnectionPluginManager with Open and Execute pipelines.

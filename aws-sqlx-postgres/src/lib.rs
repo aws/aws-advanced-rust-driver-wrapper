@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! AWS RDS IAM authentication wrapper for sqlx-postgres.
 //!
 //! This crate provides `AwsPgConnection`, a drop-in replacement for `PgConnection`
