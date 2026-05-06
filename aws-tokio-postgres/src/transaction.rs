@@ -12,13 +12,18 @@ use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Socket, Statement, ToStatement};
 
 fn execute_error_to_wrap(e: aws_advanced_rust_wrapper_core::plugin_manager::ExecuteError) -> WrapError {
-    WrapError::Execute(e)
+    WrapError::from(e)
 }
 
 fn ensure_transaction_usable(state: TransactionState) -> Result<(), WrapError> {
     match state {
         TransactionState::Active => Ok(()),
-        TransactionState::Unknown => Err(WrapError::TransactionStateUnknown),
+        TransactionState::Unknown => Err(WrapError::Failover(
+            aws_advanced_rust_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
+                cause: "transaction state unknown due to failover/disconnect".into(),
+                new_host: String::new(),
+            },
+        )),
         TransactionState::None => Ok(()),
     }
 }
@@ -57,7 +62,12 @@ where
             .execute("commit", |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
-                    return (w, Err(WrapError::TransactionStateUnknown));
+                    return (w, Err(WrapError::Failover(
+                        aws_advanced_rust_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
+                            cause: "transaction state unknown due to failover/disconnect".into(),
+                            new_host: String::new(),
+                        },
+                    )));
                 }
                 if state != TransactionState::Active {
                     return (w, Ok(()));
@@ -78,7 +88,12 @@ where
             .execute("rollback", |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
-                    return (w, Err(WrapError::TransactionStateUnknown));
+                    return (w, Err(WrapError::Failover(
+                        aws_advanced_rust_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
+                            cause: "transaction state unknown due to failover/disconnect".into(),
+                            new_host: String::new(),
+                        },
+                    )));
                 }
                 if state != TransactionState::Active {
                     return (w, Ok(()));

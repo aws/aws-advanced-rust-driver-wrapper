@@ -18,7 +18,7 @@ use crate::generic_client::AwsGenericClient;
 use crate::transaction::AwsTransaction;
 
 fn execute_error_to_wrap(e: ExecuteError) -> WrapError {
-    WrapError::Execute(e)
+    WrapError::from(e)
 }
 
 /// AWS-wrapped tokio-postgres client. Use with `connect(conn_str, tls)`.
@@ -48,7 +48,7 @@ where
         let container = ServiceUtility::instance()
             .create_standard_service_container(Arc::new(dialect), parser, conn_str)
             .await
-            .map_err(WrapError::PluginChain)?;
+            .map_err(WrapError::Plugin)?;
         Ok(Self { container })
     }
 

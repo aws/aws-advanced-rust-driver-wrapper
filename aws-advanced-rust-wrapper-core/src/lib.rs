@@ -10,6 +10,7 @@ pub mod client_wrapper;
 pub mod connection_props;
 pub mod database_dialect;
 pub mod driver_dialect;
+pub mod failover_error;
 pub mod host_info;
 pub mod plugins;
 pub mod plugin_manager;
@@ -26,6 +27,7 @@ pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionStringParser;
 pub use database_dialect::{AuroraPgDialect, DefaultDialectProvider, Dialect, DialectProvider};
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect};
+pub use failover_error::FailoverError;
 pub use host_info::{HostRole, HostSpec};
 pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,

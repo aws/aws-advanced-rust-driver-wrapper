@@ -49,7 +49,7 @@ async fn main() -> Result<(), WrapError> {
     });
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(|e| {
-        WrapError::PluginChain(e)
+        WrapError::Plugin(e)
     })?);
     let mut client = connect(&conn_str, tls).await?;
 
