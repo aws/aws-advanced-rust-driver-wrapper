@@ -16,7 +16,7 @@
 name = "aws-tokio-postgres"
 version = "0.1.0"
 edition = "2021"
-description = "AWS RDS IAM authentication wrapper for tokio-postgres"
+description = "AWS Advanced Rust Wrapper for tokio-postgres"
 
 [dependencies]
 async-trait = "0.1"
@@ -25,6 +25,7 @@ env_logger = "0.11"
 log = "0.4"
 native-tls = "0.2"
 postgres-native-tls = "0.5"
+thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
 tokio-postgres-rustls = "0.13"

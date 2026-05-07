@@ -16,9 +16,10 @@
 
 //! Core plugin chain and dialect infrastructure for AWS RDS wrappers.
 //!
-//! Implements Proposal B: ConnectionPluginManager with Open and Execute pipelines.
-//! ClientWrapper holds the inner connection; plugin chain interacts only via
-//! lambda (execute_with). unwrap() for customer-facing access to underlying driver.
+//! Implements Proposal B: driver-agnostic plugin chain with per-driver ClientWrapper types.
+//! The plugin chain operates on owned wrappers via the execute pipeline (ownership-passing).
+//! Each driver crate (aws-tokio-postgres, aws-sqlx-postgres) provides its own ClientWrapper
+//! and user-facing API.
 
 pub mod client_wrapper;
 pub mod connection_props;

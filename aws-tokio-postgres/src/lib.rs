@@ -14,10 +14,10 @@
 
 #![forbid(unsafe_code)]
 
-//! AWS RDS IAM authentication wrapper for tokio-postgres.
+//! AWS Advanced Rust Wrapper for tokio-postgres.
 //!
-//! Use `aws_tokio_postgres::connect(conn_str, NoTls)` to get an `AwsClient`.
-//! The Connection is driven inside the wrapper (Option A: wrapper-owned connection).
+//! Use `aws_tokio_postgres::connect(conn_str, tls)` to get an `AwsClient`.
+//! The connection is driven inside the wrapper (background task).
 //!
 //! Query methods on `AwsClient` return `Result<T, WrapError>` (wrapper + driver errors).
 
