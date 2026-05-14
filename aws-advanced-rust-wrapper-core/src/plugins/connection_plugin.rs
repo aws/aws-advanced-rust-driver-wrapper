@@ -1,0 +1,95 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! ConnectionPlugin trait — plugin chain interface for open and execute pipelines.
+//!
+//! Each plugin declares which methods it subscribes to via `subscribed_methods()`.
+//! The plugin chain calls only subscribed plugins for a given method name.
+//! Plugins receive a "next" callable to delegate downstream, enabling
+//! pre/post hooks, short-circuiting, and error interception (like JDBC).
+//!
+//! The execute pipeline uses ownership passing: each plugin receives the owned
+//! wrapper and an owned next-function, passes them downstream, and gets the
+//! wrapper back as part of the return tuple. The wrapper is always returned,
+//! even on error, so the connection is never lost.
+
+use crate::driver_dialect::DriverDialect;
+use crate::host_info::HostSpec;
+use crate::properties::Properties;
+use async_trait::async_trait;
+use std::any::Any;
+use std::future::Future;
+use std::pin::Pin;
+
+/// Boxed error type used across the plugin chain.
+pub type PluginError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// Type-erased return value flowing through the execute pipeline.
+pub type AnyResult = Box<dyn Any + Send>;
+
+/// Next-callable for the open pipeline.
+/// Receives the target host and connection properties; plugins call this to delegate downstream.
+pub type OpenFunc<'a, D> =
+    dyn Fn(&HostSpec, &Properties) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
+        + Send
+        + Sync
+        + 'a;
+
+/// Owned next-callable for the execute pipeline. Takes owned Wrapper, returns
+/// (Wrapper, Result) — the wrapper is always returned so the connection is never lost.
+pub type ExecuteFunc<'a, D> = Box<
+    dyn FnOnce(<D as DriverDialect>::Wrapper) -> Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
+        + Send
+        + 'a,
+>;
+
+/// Plugin interface for the connection plugin chain.
+///
+/// Mirrors Java's `ConnectionPlugin` with two pipelines:
+/// - `open`: creates a new `ClientWrapper` (connection establishment)
+/// - `execute`: runs an operation on an existing `ClientWrapper` (ownership-passing)
+///
+/// Default implementations pass through to the next callable (like Java's `AbstractConnectionPlugin`).
+#[async_trait]
+pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
+    /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
+    fn subscribed_methods(&self) -> &[&str];
+
+    /// Open pipeline: create a new connection (ClientWrapper) to the given host.
+    /// Default: delegate to the next plugin via `open_func`.
+    async fn open(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError> {
+        open_func(host_spec, props).await
+    }
+
+    /// Execute pipeline: run an operation on the existing connection.
+    /// Takes owned wrapper and owned next-function. Always returns the wrapper
+    /// alongside the result so the connection is never lost, even on error.
+    /// Default: delegate to the next plugin via `execute_func`.
+    async fn execute<'a>(
+        &'a self,
+        wrapper: D::Wrapper,
+        _method_name: &str,
+        execute_func: ExecuteFunc<'a, D>,
+    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    where
+        D::Wrapper: 'a,
+    {
+        execute_func(wrapper).await
+    }
+}

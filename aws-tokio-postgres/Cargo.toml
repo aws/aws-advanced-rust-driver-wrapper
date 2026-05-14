@@ -1,0 +1,35 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License").
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "aws-tokio-postgres"
+version = "0.1.0"
+edition = "2021"
+description = "AWS Advanced Rust Wrapper for tokio-postgres"
+
+[dependencies]
+async-trait = "0.1"
+aws-advanced-rust-wrapper-core = { path = "../aws-advanced-rust-wrapper-core" }
+env_logger = "0.11"
+log = "0.4"
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls-pemfile = "2"
+webpki-roots = "1.0"
+url = "2"

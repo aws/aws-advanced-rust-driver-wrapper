@@ -1,0 +1,60 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#![forbid(unsafe_code)]
+
+//! AWS Advanced Rust Wrapper for tokio-postgres.
+//!
+//! Use `aws_tokio_postgres::connect(conn_str, tls)` to get an `AwsClient`.
+//! The connection is driven inside the wrapper (background task).
+//!
+//! Query methods on `AwsClient` return `Result<T, WrapError>` (wrapper + driver errors).
+
+mod client;
+mod client_wrapper;
+mod connection_props;
+mod dialect;
+mod error;
+mod generic_client;
+mod transaction;
+
+pub use client::AwsClient;
+pub use generic_client::AwsGenericClient;
+pub use transaction::AwsTransaction;
+pub use client_wrapper::TokioPgClientWrapper;
+pub use connection_props::TokioPgConnectionStringParser;
+pub use dialect::{TokioDriverDialect, TopologyQueryError};
+pub use error::WrapError;
+
+pub use tokio_postgres::NoTls;
+
+/// Connect using a libpq-style connection string and TLS connector.
+/// Calls the open pipeline only; the dialect creates the wrapper, which opens the connection in its constructor.
+///
+/// ```ignore
+/// let client = aws_tokio_postgres::connect("host=localhost user=postgres", NoTls).await?;
+/// let rows = client.query("SELECT 1", &[]).await?;
+/// ```
+pub async fn connect<Tls>(
+    conn_str: &str,
+    tls: Tls,
+) -> Result<AwsClient<Tls>, WrapError>
+where
+    Tls: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    Tls::Stream: Send + 'static,
+    Tls::TlsConnect: Send,
+    <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
+{
+    AwsClient::connect(conn_str, tls).await
+}
