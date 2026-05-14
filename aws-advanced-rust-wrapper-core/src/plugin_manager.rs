@@ -75,9 +75,15 @@ where
         parser: Arc<dyn ConnectionStringParser>,
         plugin_service: &PluginService<D>,
     ) -> Result<(), PluginError> {
+        log::debug!("[PluginManager] init_plugins() called");
         let props = plugin_service.props();
         let plugins = ConnectionPluginChainBuilder::get_plugins(&props, driver_dialect, parser, plugin_service)?;
+        log::debug!("[PluginManager] plugin chain built with {} plugin(s)", plugins.len());
+        for (i, p) in plugins.iter().enumerate() {
+            log::debug!("[PluginManager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());
+        }
         self.plugins = Arc::new(plugins);
+        log::debug!("[PluginManager] init_plugins() done");
         Ok(())
     }
 
@@ -88,13 +94,20 @@ where
     /// The HostSpec comes from `initial_connection_host_spec` (set by the caller
     /// after topology refresh), falling back to HOST/PORT from properties.
     pub async fn open(&self, plugin_service: &PluginService<D>) -> Result<D::Wrapper, PluginError> {
+        log::debug!("[PluginManager] open() - starting open pipeline");
         let props = plugin_service.props();
 
         let host_spec = plugin_service.initial_connection_host_spec()
             .unwrap_or_else(|| host_spec_from_props(&props));
+        log::debug!("[PluginManager] open() - target host: {}:{} role={:?}", host_spec.host, host_spec.port, host_spec.role);
 
         let plugins = Arc::clone(&self.plugins);
-        run_open_chain::<D>(&plugins, &host_spec, &props).await
+        let result = run_open_chain::<D>(&plugins, &host_spec, &props).await;
+        match &result {
+            Ok(_) => log::debug!("[PluginManager] open() - connection established"),
+            Err(e) => log::debug!("[PluginManager] open() - failed: {}", e),
+        }
+        result
     }
 
     /// Execute pipeline: runs an async closure through the plugin chain using
@@ -112,18 +125,26 @@ where
         R: Send + 'static,
     {
         async move {
+            log::debug!("[PluginManager] execute() called for method=\"{}\"", method_name);
+            log::debug!("[PluginManager] execute() - taking client wrapper from PluginService");
             let wrapper = plugin_service
                 .take_client_wrapper()
                 .ok_or(ExecuteError::NotConnected)?;
 
+            log::debug!("[PluginManager] execute() - running execute chain through {} plugin(s)", self.plugins.len());
             let (wrapper, result) = Self::execute_inner(
                 &self.plugins, method_name, f, wrapper,
             )
             .await;
 
             // Always restore the wrapper, regardless of success or failure.
+            log::debug!("[PluginManager] execute() - restoring client wrapper to PluginService");
             plugin_service.set_client_wrapper(wrapper);
 
+            match &result {
+                Ok(_) => log::debug!("[PluginManager] execute() method=\"{}\" completed OK", method_name),
+                Err(e) => log::debug!("[PluginManager] execute() method=\"{}\" failed: {}", method_name, e),
+            }
             result
         }
     }
@@ -147,7 +168,10 @@ where
             .map(|(i, _)| i)
             .collect();
 
+        log::debug!("[PluginManager] execute_inner: {} plugin(s) subscribed to \"{}\"", subscribed.len(), method_name);
+
         if subscribed.is_empty() {
+            log::debug!("[PluginManager] execute_inner: no subscribed plugins, calling user closure directly");
             let (wrapper, result) = f(wrapper).await;
             return (wrapper, Ok(result));
         }
@@ -215,11 +239,17 @@ where
 {
     Box::pin(async move {
         if pos >= subscribed.len() {
+            log::debug!("[PluginManager] execute chain: reached terminal, invoking user closure");
             return terminal(wrapper).await;
         }
 
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
+
+        log::debug!(
+            "[PluginManager] execute chain step {}: plugin[{}] handling method=\"{}\"",
+            pos, plugin_idx, method_name
+        );
 
         let next_pos = pos + 1;
         let next_func: ExecuteFunc<'a, D> = Box::new(
@@ -267,11 +297,17 @@ where
 {
     Box::pin(async move {
         if pos >= subscribed.len() {
+            log::debug!("[PluginManager] open chain: exhausted without terminal plugin");
             return Err("open chain exhausted without terminal plugin".into());
         }
 
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
+
+        log::debug!(
+            "[PluginManager] open chain step {}: plugin[{}] handling open for {}:{}",
+            pos, plugin_idx, host_spec.host, host_spec.port
+        );
 
         let next_func = |h: &HostSpec, p: &Properties| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
             let h_clone = h.clone();

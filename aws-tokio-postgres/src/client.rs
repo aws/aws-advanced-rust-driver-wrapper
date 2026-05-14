@@ -57,18 +57,21 @@ where
 {
     /// Connect using a libpq-style connection string and the given TLS connector.
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, WrapError> {
+        log::debug!("[AwsClient] connect() called with conn_str={}", conn_str);
         let dialect = TokioDriverDialect::new(tls);
         let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
         let container = ServiceUtility::instance()
             .create_standard_service_container(Arc::new(dialect), parser, conn_str)
             .await
             .map_err(WrapError::Plugin)?;
+        log::debug!("[AwsClient] connect() completed successfully");
         Ok(Self { container })
     }
 
     /// Begin a transaction. Same API as `tokio_postgres::Client::transaction`.
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, WrapError> {
-        self.container
+        log::debug!("[AwsClient] transaction() called");
+        let result = self.container
             .execute("begin", |mut w| async move {
                 let r = w.inner_mut().batch_execute("BEGIN").await;
                 if r.is_ok() {
@@ -78,7 +81,12 @@ where
             })
             .await
             .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))?;
+            .and_then(|r| r.map_err(WrapError::Driver));
+        match &result {
+            Ok(_) => log::debug!("[AwsClient] transaction() completed successfully"),
+            Err(e) => log::debug!("[AwsClient] transaction() failed: {}", e),
+        }
+        result?;
         Ok(AwsTransaction::new(&self.container))
     }
 
@@ -121,14 +129,17 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.container
+        log::debug!("[AwsClient] execute() called");
+        let result = self.container
             .execute("execute", |mut w| async move {
                 let r = w.inner_mut().execute(statement, params).await;
                 (w, r)
             })
             .await
             .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+            .and_then(|r| r.map_err(WrapError::Driver));
+        log::debug!("[AwsClient] execute() completed");
+        result
     }
 
     async fn query<T>(
@@ -139,14 +150,17 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.container
+        log::debug!("[AwsClient] query() called");
+        let result = self.container
             .execute("query", |mut w| async move {
                 let r = w.inner_mut().query(statement, params).await;
                 (w, r)
             })
             .await
             .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+            .and_then(|r| r.map_err(WrapError::Driver));
+        log::debug!("[AwsClient] query() completed");
+        result
     }
 
     async fn query_one<T>(
@@ -157,14 +171,17 @@ where
     where
         T: ?Sized + ToStatement + Sync + Send,
     {
-        self.container
+        log::debug!("[AwsClient] query_one() called");
+        let result = self.container
             .execute("query_one", |mut w| async move {
                 let r = w.inner_mut().query_one(statement, params).await;
                 (w, r)
             })
             .await
             .map_err(execute_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+            .and_then(|r| r.map_err(WrapError::Driver));
+        log::debug!("[AwsClient] query_one() completed");
+        result
     }
 
     async fn query_opt<T>(

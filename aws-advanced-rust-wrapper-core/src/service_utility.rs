@@ -54,15 +54,21 @@ impl ServiceUtility {
     where
         D: DriverDialect + std::fmt::Debug + 'static,
     {
+        log::debug!("[ServiceUtility] create_standard_service_container() called");
+        log::debug!("[ServiceUtility] parsing connection string into Properties");
         let props = parser.parse(conn_str)?;
         let mut plugin_manager = ConnectionPluginManager::new();
         let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
 
+        log::debug!("[ServiceUtility] initializing plugin chain");
         plugin_manager.init_plugins(driver_dialect.clone(), parser, &plugin_service)?;
+
+        log::debug!("[ServiceUtility] initializing host list provider");
         plugin_service.init_host_list_provider(driver_dialect);
 
         // TODO: run initHostProvider pipeline through plugins
 
+        log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
         plugin_service
             .refresh_host_list()
             .await
@@ -84,23 +90,25 @@ impl ServiceUtility {
                     .unwrap_or(5432);
                 HostSpec::new(host.clone(), host, port, HostRole::Writer, 0)
             });
+        log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
         plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
+        log::debug!("[ServiceUtility] running open pipeline");
         let wrapper = plugin_manager.open(&plugin_service).await?;
 
         // Post-connect: set both the connection and current host together.
-        // Mirrors Java's ConnectionWrapper.init():
-        //   pluginService.setCurrentConnection(conn, initialHostSpec);
-        //   pluginService.refreshHostList();
+        log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");
         plugin_service.set_client_wrapper(wrapper);
         plugin_service.set_current_host(initial_host);
         // TODO: notifyConnectionChanged(INITIAL_CONNECTION) through plugin chain
 
+        log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
         plugin_service
             .refresh_host_list()
             .await
             .map_err(|e| -> PluginError { e })?;
   
+        log::debug!("[ServiceUtility] create_standard_service_container() completed");
         Ok(FullServiceContainer::new(plugin_manager, plugin_service))
     }
 }

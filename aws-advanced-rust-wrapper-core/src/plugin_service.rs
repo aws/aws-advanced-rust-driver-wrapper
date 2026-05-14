@@ -107,11 +107,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Take the wrapper out of state. Used by execute to avoid holding 
     /// the Mutex lock across the async plugin chain.
     pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
-        self.state.lock().unwrap().client_wrapper.take()
+        let result = self.state.lock().unwrap().client_wrapper.take();
+        log::trace!("PluginService::take_client_wrapper() → {}", if result.is_some() { "Some" } else { "None" });
+        result
     }
 
     /// Put the wrapper back after execute completes.
     pub fn set_client_wrapper(&self, wrapper: D::Wrapper) {
+        log::trace!("PluginService::set_client_wrapper() — restoring wrapper");
         self.state.lock().unwrap().client_wrapper = Some(wrapper);
     }
 
@@ -191,8 +194,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// 3. Update host availability from cache
     /// 4. Compute diff and notify plugins of node list changes
     pub async fn refresh_host_list(&self) -> Result<(), HostListProviderError> {
+        log::debug!("[PluginService] refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.take();
         let Some(provider) = provider else {
+            log::debug!("[PluginService] refresh_host_list() - no provider set, skipping");
             return Ok(());
         };
         // Provider is taken out so the Mutex is not held across .await
@@ -206,6 +211,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         let current_hosts = self.state.lock().unwrap().hosts.clone();
         if updated_hosts == current_hosts {
+            log::debug!("[PluginService] refresh_host_list() - topology unchanged ({} hosts)", current_hosts.len());
             return Ok(());
         }
 
@@ -214,7 +220,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         //       PROMOTED_TO_READER, WENT_UP, WENT_DOWN) and call
         //       pluginManager.notifyNodeListChanged(changes)
 
+        log::debug!("[PluginService] refresh_host_list() - topology updated: {} -> {} hosts", current_hosts.len(), updated_hosts.len());
+        for h in &updated_hosts {
+            log::debug!("[PluginService] refresh_host_list() - host: {}:{} role={:?}", h.host, h.port, h.role);
+        }
         self.state.lock().unwrap().hosts = updated_hosts;
+        log::debug!("[PluginService] refresh_host_list() done");
         Ok(())
     }
 

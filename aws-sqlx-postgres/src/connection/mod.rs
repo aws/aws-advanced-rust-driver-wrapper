@@ -44,6 +44,7 @@ impl AwsPgConnection {
     pub fn connect(url: &str) -> BoxFuture<'static, Result<Self, sqlx::Error>> {
         let url = url.to_string();
         Box::pin(async move {
+            log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
             let container = ServiceUtility::instance()
                 .create_standard_service_container(
@@ -54,6 +55,7 @@ impl AwsPgConnection {
                 .await
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
 
+            log::debug!("[AwsPgConnection] connect() completed successfully");
             Ok(Self { container })
         })
     }
@@ -75,6 +77,7 @@ impl AwsPgConnection {
         &'a mut self,
     ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
         Box::pin(async move {
+            log::debug!("[AwsPgConnection] begin() called");
             let res = self
                 .container
                 .execute("begin", |mut w| async move {
@@ -89,6 +92,7 @@ impl AwsPgConnection {
 
             res?;
 
+            log::debug!("[AwsPgConnection] begin() completed");
             Ok(AwsPgTransaction {
                 container: &self.container,
             })

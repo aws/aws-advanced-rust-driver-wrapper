@@ -65,12 +65,13 @@ where
         _open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
-            "DefaultConnectionPlugin::open: connecting to host={} port={}",
+            "[DefaultConnectionPlugin] open() called for host={}, port={}",
             host_spec.host,
             host_spec.port
         );
 
         let url = self.parser.build_url(props, &host_spec.host, host_spec.port);
+        log::debug!("[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect");
         let connect_props = self.parser.parse(&url).map_err(|e| {
             Box::new(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -84,8 +85,8 @@ where
             .await
             .map_err(|e| Box::new(e) as PluginError)?;
 
-        log::info!(
-            "DefaultConnectionPlugin::open: connected to {}:{}",
+        log::debug!(
+            "[DefaultConnectionPlugin] open() - connected to {}:{}",
             host_spec.host,
             host_spec.port
         );
@@ -102,7 +103,10 @@ where
     where
         D::Wrapper: 'a,
     {
-        log::debug!("DefaultConnectionPlugin::execute method={}", method_name);
-        execute_func(wrapper).await
+        log::debug!("[DefaultConnectionPlugin] execute() called for method=\"{}\"", method_name);
+        log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
+        let result = execute_func(wrapper).await;
+        log::debug!("[DefaultConnectionPlugin] execute() method=\"{}\" done", method_name);
+        result
     }
 }
