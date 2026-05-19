@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::plugins::plugin_weight_map::{PluginWeightMap, WEIGHT_RELATIVE_TO_PRIOR_PLUGIN};
+use crate::plugins::plugin_weight_map::PluginWeightMap;
 
 #[test]
 fn test_default_weights() {
@@ -27,9 +27,4 @@ fn test_unknown_code_returns_none() {
     assert_eq!(map.get("nonexistent"), None);
     assert_eq!(map.get(""), None);
     assert_eq!(map.get("iam"), None);
-}
-
-#[test]
-fn test_weight_relative_to_prior_plugin_constant() {
-    assert_eq!(WEIGHT_RELATIVE_TO_PRIOR_PLUGIN, -1);
 }

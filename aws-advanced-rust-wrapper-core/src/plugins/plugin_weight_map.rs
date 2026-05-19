@@ -19,16 +19,10 @@
 //! when `autoSortWrapperPluginOrder` is enabled. Lower weight values indicate
 //! earlier positions in the plugin chain.
 //!
-//! Plugins not present in the weight map (or assigned
-//! [`WEIGHT_RELATIVE_TO_PRIOR_PLUGIN`]) are placed relative to the preceding
+//! Plugins not present in the weight map are placed relative to the preceding
 //! plugin during sorting.
 
 use std::collections::HashMap;
-
-/// Sentinel value indicating that a plugin has no fixed weight and should be
-/// placed relative to the prior plugin in the chain (assigned `lastWeight + 1`
-/// during sorting).
-pub const WEIGHT_RELATIVE_TO_PRIOR_PLUGIN: i32 = -1;
 
 /// Maps plugin codes to their sort weights.
 ///

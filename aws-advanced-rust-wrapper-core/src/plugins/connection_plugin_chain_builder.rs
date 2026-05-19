@@ -26,7 +26,7 @@ use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
-use crate::plugins::plugin_weight_map::{PluginWeightMap, WEIGHT_RELATIVE_TO_PRIOR_PLUGIN};
+use crate::plugins::plugin_weight_map::PluginWeightMap;
 use crate::properties::Properties;
 use crate::property_definition;
 use std::sync::Arc;
@@ -115,21 +115,19 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     /// Sort plugin codes by weight (stable sort, ascending).
     ///
     /// For each code:
-    /// - If the weight map has a value that is not `WEIGHT_RELATIVE_TO_PRIOR_PLUGIN`,
-    ///   use that value and update `last_weight`.
+    /// - If the weight map has a value, use it and update `last_weight`.
     /// - Otherwise, assign `last_weight + 1` and update `last_weight`.
     pub(crate) fn sort_plugin_codes(&self, codes: Vec<String>) -> Vec<String> {
         let mut last_weight: i32 = 0;
         let mut weighted: Vec<(String, i32)> = Vec::with_capacity(codes.len());
 
         for code in codes {
-            let weight = self.weight_map.get(&code);
-            let assigned = match weight {
-                Some(w) if w != WEIGHT_RELATIVE_TO_PRIOR_PLUGIN => {
+            let assigned = match self.weight_map.get(&code) {
+                Some(w) => {
                     last_weight = w;
                     w
                 }
-                _ => {
+                None => {
                     last_weight += 1;
                     last_weight
                 }
