@@ -15,8 +15,13 @@
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
 pub mod connection_plugin;
-pub mod default_connection_plugin;
 pub mod connection_plugin_chain_builder;
+pub mod connection_plugin_factory;
+pub mod default_connection_plugin;
+pub mod failover_plugin;
+pub mod initial_connection_plugin;
+pub mod plugin_registry;
+pub mod plugin_weight_map;
 
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 pub use default_connection_plugin::DefaultConnectionPlugin;

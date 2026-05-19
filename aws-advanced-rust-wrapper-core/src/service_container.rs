@@ -26,14 +26,14 @@ use crate::plugins::connection_plugin::PluginError;
 use std::future::Future;
 
 /// Per-connection container holding the plugin manager (chain) and plugin service (state).
-pub struct FullServiceContainer<D: DriverDialect> {
+pub struct FullServiceContainer<D: DriverDialect + std::fmt::Debug + 'static> {
     plugin_manager: ConnectionPluginManager<D>,
     plugin_service: PluginService<D>,
 }
 
 impl<D> std::fmt::Debug for FullServiceContainer<D>
 where
-    D: DriverDialect,
+    D: DriverDialect + std::fmt::Debug + 'static,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FullServiceContainer")
