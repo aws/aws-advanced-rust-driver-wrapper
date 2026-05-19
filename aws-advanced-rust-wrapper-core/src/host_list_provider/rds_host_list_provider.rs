@@ -123,7 +123,6 @@
 //!   using an existing connection.
 //! - TODO: add `stop_monitor()` to the `HostListProvider` or `DynamicHostListProvider` trait.
 
-use crate::connection_props::instance_host_pattern_from_cluster_host;
 use crate::database_dialect::Dialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
@@ -132,6 +131,7 @@ use crate::host_list_provider::host_list_provider::{
 };
 use crate::properties::Properties;
 use crate::property_definition;
+use crate::rds_utils::RdsUtils;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -192,7 +192,8 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     async fn query_topology(&self) -> Result<Vec<HostSpec>, HostListProviderError> {
         let host = property_definition::HOST.get_string(&self.props).map(|s| s.to_string());
         let port = property_definition::PORT.get_i64(&self.props).map(|p| p as u16);
-        let pattern = instance_host_pattern_from_cluster_host(host.as_deref());
+        let rds_utils = RdsUtils::new();
+        let pattern = host.as_deref().map(|h| rds_utils.get_rds_instance_host_pattern(h));
 
         let Some(pattern) = pattern else {
             return Ok(Vec::new());
