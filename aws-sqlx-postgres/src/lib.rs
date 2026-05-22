@@ -26,6 +26,9 @@ pub mod dialect;
 pub mod error;
 pub mod query_executor;
 
+#[cfg(test)]
+mod tests;
+
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;

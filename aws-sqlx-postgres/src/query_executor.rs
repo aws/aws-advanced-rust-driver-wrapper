@@ -18,8 +18,9 @@
 //! and parsing native `PgRow` types into the generic return types.
 
 use async_trait::async_trait;
-use aws_advanced_rust_wrapper_core::database_dialect::query_executor::{QueryError, QueryExecutor};
+use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_wrapper_core::host_info::{HostRole, HostSpec};
+use aws_advanced_rust_wrapper_core::PluginError;
 use sqlx::postgres::PgConnection;
 use sqlx::Row;
 
@@ -40,14 +41,14 @@ impl<'a> SqlxPgQueryExecutor<'a> {
 
 #[async_trait]
 impl QueryExecutor for SqlxPgQueryExecutor<'_> {
-    async fn check_exists(&mut self, sql: &str) -> Result<bool, QueryError> {
+    async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await?;
         Ok(!rows.is_empty())
     }
 
-    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, QueryError> {
+    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await?;
@@ -57,7 +58,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         }
     }
 
-    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, QueryError> {
+    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await?;
@@ -67,7 +68,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         }
     }
 
-    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, QueryError> {
+    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await?;
@@ -80,7 +81,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn query_string_pair(
         &mut self,
         sql: &str,
-    ) -> Result<Option<(String, String)>, QueryError> {
+    ) -> Result<Option<(String, String)>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await?;
@@ -99,7 +100,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         sql: &str,
         instance_host_pattern: &str,
         default_port: u16,
-    ) -> Result<Vec<HostSpec>, QueryError> {
+    ) -> Result<Vec<HostSpec>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await?;

@@ -30,6 +30,9 @@ mod generic_client;
 pub mod query_executor;
 mod transaction;
 
+#[cfg(test)]
+mod tests;
+
 pub use client::AwsClient;
 pub use generic_client::AwsGenericClient;
 pub use transaction::AwsTransaction;

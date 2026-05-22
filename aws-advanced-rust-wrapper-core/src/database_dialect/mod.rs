@@ -35,6 +35,6 @@ pub use self::dialect::{Dialect, TopologyDialect};
 pub use self::dialect_provider::{DefaultDialectProvider, DialectProvider};
 pub use self::mysql_dialect::MysqlDialect;
 pub use self::pg_dialect::PgDialect;
-pub use self::query_executor::{QueryError, QueryExecutor};
+pub use self::query_executor::QueryExecutor;
 pub use self::rds_mysql_dialect::RdsMysqlDialect;
 pub use self::rds_pg_dialect::RdsPgDialect;

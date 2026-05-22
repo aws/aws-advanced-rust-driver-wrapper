@@ -22,8 +22,9 @@
 
 use async_trait::async_trait;
 
-use crate::database_dialect::query_executor::{QueryError, QueryExecutor};
+use crate::database_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
+use crate::plugins::PluginError;
 use crate::properties::Properties;
 
 // ─── Dialect Trait ───────────────────────────────────────────────────────────
@@ -45,17 +46,17 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
 
     /// Probe whether this dialect matches the connection.
     /// Owns the validation logic — decides which queries to run and what values to check.
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, QueryError>;
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError>;
 
     /// Determine the role of the connected host (Writer or Reader).
-    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, QueryError>;
+    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError>;
 
     /// Retrieve the instance identifier of the connected host.
     /// Returns `(instance_id, instance_name)` or `None` if not available.
     async fn get_host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, QueryError>;
+    ) -> Result<Option<(String, String)>, PluginError>;
 
     // ─── Pure methods (no I/O) ───
 

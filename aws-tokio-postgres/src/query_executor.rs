@@ -18,8 +18,9 @@
 //! and parsing native `Row` types into the generic return types.
 
 use async_trait::async_trait;
-use aws_advanced_rust_wrapper_core::database_dialect::query_executor::{QueryError, QueryExecutor};
+use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_wrapper_core::host_info::{HostRole, HostSpec};
+use aws_advanced_rust_wrapper_core::PluginError;
 
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
 ///
@@ -38,12 +39,12 @@ impl<'a> TokioPgQueryExecutor<'a> {
 
 #[async_trait]
 impl QueryExecutor for TokioPgQueryExecutor<'_> {
-    async fn check_exists(&mut self, sql: &str) -> Result<bool, QueryError> {
+    async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError> {
         let rows = self.client.query(sql, &[]).await?;
         Ok(!rows.is_empty())
     }
 
-    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, QueryError> {
+    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError> {
         let rows = self.client.query(sql, &[]).await?;
         match rows.first() {
             Some(row) => Ok(Some(row.try_get::<_, bool>(0)?)),
@@ -51,7 +52,7 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         }
     }
 
-    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, QueryError> {
+    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError> {
         let rows = self.client.query(sql, &[]).await?;
         match rows.first() {
             Some(row) => Ok(Some(row.try_get::<_, i64>(0)?)),
@@ -59,7 +60,7 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         }
     }
 
-    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, QueryError> {
+    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError> {
         let rows = self.client.query(sql, &[]).await?;
         match rows.first() {
             Some(row) => Ok(row.try_get::<_, Option<String>>(0)?),
@@ -70,7 +71,7 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
     async fn query_string_pair(
         &mut self,
         sql: &str,
-    ) -> Result<Option<(String, String)>, QueryError> {
+    ) -> Result<Option<(String, String)>, PluginError> {
         let rows = self.client.query(sql, &[]).await?;
         match rows.first() {
             Some(row) => {
@@ -87,7 +88,7 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         sql: &str,
         instance_host_pattern: &str,
         default_port: u16,
-    ) -> Result<Vec<HostSpec>, QueryError> {
+    ) -> Result<Vec<HostSpec>, PluginError> {
         let rows = self.client.query(sql, &[]).await?;
         let mut hosts = Vec::with_capacity(rows.len());
         for row in rows {

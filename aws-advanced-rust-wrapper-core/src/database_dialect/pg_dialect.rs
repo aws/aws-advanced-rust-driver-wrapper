@@ -20,8 +20,9 @@ use crate::database_dialect::dialect::{
     Dialect, PG_HOST_ALIAS_QUERY, PG_HOST_ID_QUERY, PG_HOST_ROLE_QUERY, PG_PROC_EXISTS_QUERY,
     PG_SERVER_VERSION_QUERY,
 };
-use crate::database_dialect::query_executor::{QueryError, QueryExecutor};
+use crate::database_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
+use crate::plugins::PluginError;
 
 // ─── PgDialect ───────────────────────────────────────────────────────────────
 
@@ -31,11 +32,11 @@ pub struct PgDialect;
 
 #[async_trait]
 impl Dialect for PgDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, QueryError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         executor.check_exists(PG_PROC_EXISTS_QUERY).await
     }
 
-    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, QueryError> {
+    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
         match executor.query_bool(PG_HOST_ROLE_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -46,7 +47,7 @@ impl Dialect for PgDialect {
     async fn get_host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, QueryError> {
+    ) -> Result<Option<(String, String)>, PluginError> {
         executor.query_string_pair(PG_HOST_ID_QUERY).await
     }
 

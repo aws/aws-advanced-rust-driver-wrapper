@@ -19,8 +19,9 @@ use async_trait::async_trait;
 use crate::database_dialect::dialect::{
     Dialect, TopologyDialect, MYSQL_HOST_ALIAS_QUERY, MYSQL_IS_READER_QUERY, MYSQL_VERSION_QUERY,
 };
-use crate::database_dialect::query_executor::{QueryError, QueryExecutor};
+use crate::database_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
+use crate::plugins::PluginError;
 
 // ─── Aurora MySQL Constants ──────────────────────────────────────────────────
 
@@ -44,11 +45,11 @@ pub struct AuroraMysqlDialect;
 
 #[async_trait]
 impl Dialect for AuroraMysqlDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, QueryError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         executor.check_exists(AURORA_MYSQL_VERSION_EXISTS_QUERY).await
     }
 
-    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, QueryError> {
+    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
         match executor.query_bool(MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -59,7 +60,7 @@ impl Dialect for AuroraMysqlDialect {
     async fn get_host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, QueryError> {
+    ) -> Result<Option<(String, String)>, PluginError> {
         executor.query_string_pair(AURORA_MYSQL_HOST_ID_QUERY).await
     }
 

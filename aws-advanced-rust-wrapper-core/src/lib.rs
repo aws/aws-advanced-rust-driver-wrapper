@@ -38,11 +38,14 @@ pub mod service_container;
 pub mod service_utility;
 pub mod connection_provider;
 
+#[cfg(test)]
+mod tests;
+
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionStringParser;
 pub use database_dialect::{
     AuroraMysqlDialect, AuroraPgDialect, DefaultDialectProvider, Dialect, DialectProvider,
-    MysqlDialect, PgDialect, QueryError, QueryExecutor, RdsMysqlDialect, RdsPgDialect,
+    MysqlDialect, PgDialect, QueryExecutor, RdsMysqlDialect, RdsPgDialect,
     TopologyDialect,
 };
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect};

@@ -138,6 +138,7 @@ dependencies = [
  "chrono",
  "log",
  "thiserror",
+ "tokio",
  "url",
 ]
 

@@ -21,9 +21,7 @@
 use async_trait::async_trait;
 
 use crate::host_info::HostSpec;
-
-/// Driver-agnostic error type for query execution.
-pub type QueryError = Box<dyn std::error::Error + Send + Sync>;
+use crate::plugins::PluginError;
 
 /// Object-safe async query executor.
 ///
@@ -50,23 +48,23 @@ pub type QueryError = Box<dyn std::error::Error + Send + Sync>;
 #[async_trait]
 pub trait QueryExecutor: Send {
     /// Execute a query and return true if it returns at least one row.
-    async fn check_exists(&mut self, sql: &str) -> Result<bool, QueryError>;
+    async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError>;
 
     /// Execute a query and return the first column of the first row as a boolean.
     /// Returns `Ok(None)` if the query returns no rows.
-    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, QueryError>;
+    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError>;
 
     /// Execute a query and return the first column of the first row as an i64.
     /// Returns `Ok(None)` if the query returns no rows.
-    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, QueryError>;
+    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError>;
 
     /// Execute a query and return a string column value from the first row.
     /// Returns `Ok(None)` if the query returns no rows or the value is NULL.
-    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, QueryError>;
+    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError>;
 
     /// Execute a query and return the first two string columns from the first row.
     /// Returns `Ok(None)` if the query returns no rows.
-    async fn query_string_pair(&mut self, sql: &str) -> Result<Option<(String, String)>, QueryError>;
+    async fn query_string_pair(&mut self, sql: &str) -> Result<Option<(String, String)>, PluginError>;
 
     /// Execute a topology query and parse results into HostSpec entries.
     ///
@@ -79,5 +77,5 @@ pub trait QueryExecutor: Send {
         sql: &str,
         instance_host_pattern: &str,
         default_port: u16,
-    ) -> Result<Vec<HostSpec>, QueryError>;
+    ) -> Result<Vec<HostSpec>, PluginError>;
 }
