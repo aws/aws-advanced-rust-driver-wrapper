@@ -127,8 +127,9 @@ use crate::database_dialect::Dialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::host_list_provider::{
-    DynamicHostListProvider, HostListProvider, HostListProviderError,
+    DynamicHostListProvider, HostListProvider,
 };
+use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::property_definition;
 use crate::rds_utils::RdsUtils;
@@ -189,7 +190,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     // TODO: add `pub fn rds_url_type(&self) -> RdsUrlType`
     // TODO: add `pub fn stop_monitor(&self)`
 
-    async fn query_topology(&self) -> Result<Vec<HostSpec>, HostListProviderError> {
+    async fn query_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
         let host = property_definition::HOST.get_string(&self.props).map(|s| s.to_string());
         let port = property_definition::PORT.get_i64(&self.props).map(|p| p as u16);
         let rds_utils = RdsUtils::new();
@@ -205,7 +206,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
             .driver_dialect
             .create_client_wrapper(&self.props)
             .await
-            .map_err(|e| Box::new(e) as HostListProviderError)?;
+            .map_err(|e| Box::new(e) as PluginError)?;
 
         // TODO: replace with TopologyUtils.query_for_topology() that:
         //   - sets network timeout (DEFAULT_QUERY_TIMEOUT_MS = 1000) if not already set
@@ -220,7 +221,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
             .driver_dialect
             .query_topology_row(&mut wrapper, &*self.dialect, &pattern, default_port)
             .await
-            .map_err(|e| Box::new(e) as HostListProviderError)?;
+            .map_err(|e| Box::new(e) as PluginError)?;
 
         Ok(host_spec.into_iter().collect())
     }
@@ -230,7 +231,7 @@ impl<D: DriverDialect + 'static> DynamicHostListProvider for RdsHostListProvider
 
 #[async_trait]
 impl<D: DriverDialect + 'static> HostListProvider for RdsHostListProvider<D> {
-    async fn refresh(&self) -> Result<Vec<HostSpec>, HostListProviderError> {
+    async fn refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
         // TODO: call init() first (lazy initialization)
         // TODO: replace with get_topology() that:
         //   1. checks StorageService cache — return cached if fresh (age < refresh_rate_ns)
@@ -246,7 +247,7 @@ impl<D: DriverDialect + 'static> HostListProvider for RdsHostListProvider<D> {
         Ok(self.initial_hosts.clone())
     }
 
-    async fn force_refresh(&self) -> Result<Vec<HostSpec>, HostListProviderError> {
+    async fn force_refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
         // TODO: call init() first (lazy initialization)
         // TODO: check plugin_service.is_dialect_confirmed() — return initial_host_list if not
         // TODO: delegate to force_refresh_monitor(false, DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS)
@@ -258,7 +259,7 @@ impl<D: DriverDialect + 'static> HostListProvider for RdsHostListProvider<D> {
         &self,
         _verify_writer: bool,
         _timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, HostListProviderError> {
+    ) -> Result<Vec<HostSpec>, PluginError> {
         // TODO: call init() first (lazy initialization)
         // TODO: check plugin_service.is_dialect_confirmed() — return initial_host_list if not
         // TODO: delegate to force_refresh_monitor(verify_writer, timeout_ms)
@@ -274,7 +275,7 @@ impl<D: DriverDialect + 'static> HostListProvider for RdsHostListProvider<D> {
     async fn identify_connection(
         &self,
         _host: &HostSpec,
-    ) -> Result<Option<HostSpec>, HostListProviderError> {
+    ) -> Result<Option<HostSpec>, PluginError> {
         // TODO: query the database to identify which instance we're connected to:
         //   1. use an Aurora-specific query (e.g. SELECT @@aurora_server_id or equivalent)
         //   2. match the result against the current topology to find the corresponding HostSpec

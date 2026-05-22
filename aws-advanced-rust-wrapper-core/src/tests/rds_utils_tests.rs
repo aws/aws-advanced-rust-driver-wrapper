@@ -215,9 +215,7 @@ fn test_identify_rds_type_fips() {
 }
 
 
-// =========================================================================
-// Property-based tests (proptest)
-// =========================================================================
+// Property-based tests
 
 /// Generates a random alphanumeric+hyphen string suitable for cluster/instance IDs.
 fn arb_identifier() -> impl Strategy<Value = String> {
@@ -244,7 +242,6 @@ fn arb_region() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    // Feature: rds-url-utilities, Property 1: Classification Correctness
     #[test]
     fn prop_classification_correctness(
         id in arb_identifier(),
@@ -282,7 +279,6 @@ proptest! {
         prop_assert_eq!(utils.identify_rds_type(&shard), RdsUrlType::RdsAuroraLimitlessDbShardGroup);
     }
 
-    // Feature: rds-url-utilities, Property 2: Boolean Query Consistency
     #[test]
     fn prop_boolean_query_consistency(
         id in arb_identifier(),
@@ -351,7 +347,6 @@ proptest! {
         prop_assert!(!utils.is_rds_instance(&shard));
     }
 
-    // Feature: rds-url-utilities, Property 3: Port Stripping Transparency
     #[test]
     fn prop_port_stripping_transparency(
         id in arb_identifier(),
@@ -378,7 +373,6 @@ proptest! {
         );
     }
 
-    // Feature: rds-url-utilities, Property 4: Cluster ID Round-Trip
     #[test]
     fn prop_cluster_id_round_trip(
         id in arb_identifier(),
@@ -408,7 +402,6 @@ proptest! {
         prop_assert_eq!(utils.get_rds_cluster_id(&instance), None);
     }
 
-    // Feature: rds-url-utilities, Property 5: Instance ID Round-Trip
     #[test]
     fn prop_instance_id_round_trip(
         id in arb_identifier(),
@@ -429,7 +422,6 @@ proptest! {
         prop_assert_eq!(utils.get_rds_instance_id(&reader), None);
     }
 
-    // Feature: rds-url-utilities, Property 6: Region Round-Trip
     #[test]
     fn prop_region_round_trip(
         id in arb_identifier(),
@@ -454,7 +446,6 @@ proptest! {
         prop_assert_eq!(utils.get_rds_region("example.com"), None);
     }
 
-    // Feature: rds-url-utilities, Property 7: Instance Host Pattern Derivation
     #[test]
     fn prop_instance_host_pattern_derivation(
         id in arb_identifier(),
@@ -475,14 +466,12 @@ proptest! {
         prop_assert_eq!(utils.get_rds_instance_host_pattern("example.com"), "?".to_string());
     }
 
-    // Feature: rds-url-utilities, Property 8: DNS Pattern Validity
     #[test]
     fn prop_dns_pattern_validity(s in ".*") {
         let result = RdsUtils::is_dns_pattern_valid(&s);
         prop_assert_eq!(result, s.contains('?'));
     }
 
-    // Feature: rds-url-utilities, Property 9: Same Region Comparison
     #[test]
     fn prop_same_region_comparison(
         id1 in arb_identifier(),
@@ -508,7 +497,6 @@ proptest! {
         prop_assert!(!utils.is_same_region("example.com", &host2));
     }
 
-    // Feature: rds-url-utilities, Property 10: Prepare Host Function Transparency
     #[test]
     fn prop_prepare_host_function_transparency(
         id in arb_identifier(),
@@ -535,9 +523,7 @@ proptest! {
 }
 
 
-// =========================================================================
-// Real-world hostname unit tests (Task 12.3)
-// =========================================================================
+// Real-world hostname unit tests
 
 #[test]
 fn test_real_world_hostnames() {

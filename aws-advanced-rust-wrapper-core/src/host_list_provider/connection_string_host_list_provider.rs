@@ -19,8 +19,9 @@
 
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::host_list_provider::{
-    HostListProvider, HostListProviderError, StaticHostListProvider,
+    HostListProvider, StaticHostListProvider,
 };
+use crate::plugins::PluginError;
 use async_trait::async_trait;
 
 pub struct ConnectionStringHostListProvider {
@@ -54,11 +55,11 @@ impl StaticHostListProvider for ConnectionStringHostListProvider {}
 
 #[async_trait]
 impl HostListProvider for ConnectionStringHostListProvider {
-    async fn refresh(&self) -> Result<Vec<HostSpec>, HostListProviderError> {
+    async fn refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 
-    async fn force_refresh(&self) -> Result<Vec<HostSpec>, HostListProviderError> {
+    async fn force_refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 
@@ -66,7 +67,7 @@ impl HostListProvider for ConnectionStringHostListProvider {
         &self,
         _verify_writer: bool,
         _timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, HostListProviderError> {
+    ) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 
@@ -77,7 +78,7 @@ impl HostListProvider for ConnectionStringHostListProvider {
     async fn identify_connection(
         &self,
         _host: &HostSpec,
-    ) -> Result<Option<HostSpec>, HostListProviderError> {
+    ) -> Result<Option<HostSpec>, PluginError> {
         Ok(None)
     }
 }
