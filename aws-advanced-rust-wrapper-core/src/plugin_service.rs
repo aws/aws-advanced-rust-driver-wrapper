@@ -172,6 +172,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         let provider = crate::host_list_provider::RdsHostListProvider::new(
             driver_dialect,
             Arc::clone(&self.dialect),
+            // TODO: Get topology query from TopologyDialect once DialectManager (TICKET-013)
+            // properly resolves and confirms the dialect. For now, use AuroraPgDialect's query.
+            crate::database_dialect::dialect::AURORA_PG_TOPOLOGY_QUERY.to_string(),
             props,
             cluster_id,
             Vec::new(),

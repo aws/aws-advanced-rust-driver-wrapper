@@ -40,7 +40,11 @@ pub mod connection_provider;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionStringParser;
-pub use database_dialect::{AuroraPgDialect, DefaultDialectProvider, Dialect, DialectProvider};
+pub use database_dialect::{
+    AuroraMysqlDialect, AuroraPgDialect, DefaultDialectProvider, Dialect, DialectProvider,
+    MysqlDialect, PgDialect, QueryError, QueryExecutor, RdsMysqlDialect, RdsPgDialect,
+    TopologyDialect,
+};
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect};
 pub use failover_error::FailoverError;
 pub use host_info::{HostRole, HostSpec};

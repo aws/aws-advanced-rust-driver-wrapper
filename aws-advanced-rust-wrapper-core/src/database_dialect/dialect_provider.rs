@@ -18,7 +18,8 @@
 //! AuroraPgDialect; will be extended to guess/probe the dialect
 //! from connection URL, properties, or a live connection.
 
-use super::dialect::{AuroraPgDialect, Dialect};
+use super::aurora_pg_dialect::AuroraPgDialect;
+use super::dialect::Dialect;
 use std::sync::Arc;
 
 /// Resolves the Dialect from connection context.

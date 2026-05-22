@@ -138,6 +138,7 @@ use std::sync::Arc;
 pub struct RdsHostListProvider<D: DriverDialect> {
     driver_dialect: Arc<D>,
     dialect: Arc<dyn Dialect>,
+    topology_query: String,
     props: Properties,
     cluster_id: String,
     initial_hosts: Vec<HostSpec>,
@@ -158,6 +159,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     pub fn new(
         driver_dialect: Arc<D>,
         dialect: Arc<dyn Dialect>,
+        topology_query: String,
         props: Properties,
         cluster_id: String,
         initial_hosts: Vec<HostSpec>,
@@ -165,6 +167,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
         Self {
             driver_dialect,
             dialect,
+            topology_query,
             props,
             cluster_id,
             initial_hosts,
@@ -206,22 +209,13 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
             .await
             .map_err(|e| Box::new(e) as HostListProviderError)?;
 
-        // TODO: replace with TopologyUtils.query_for_topology() that:
-        //   - sets network timeout (DEFAULT_QUERY_TIMEOUT_MS = 1000) if not already set
-        //   - executes dialect.topology_query()
-        //   - parses ALL rows (SERVER_ID, IS_WRITER, CPU, REPLICA_LAG, LAST_UPDATE_TIMESTAMP)
-        //   - computes weight = round(replica_lag) * 100 + round(cpu_utilization)
-        //   - builds endpoint from instance_template.host.replace("?", server_id)
-        //   - deduplicates by host, keeping latest last_update_time
-        //   - calls verify_writer() to ensure exactly one writer
-        //   - restores original network timeout
-        let host_spec = self
-            .driver_dialect
-            .query_topology_row(&mut wrapper, &*self.dialect, &pattern, default_port)
+        let mut executor = self.driver_dialect.query_executor(&mut wrapper);
+        let hosts = executor
+            .query_topology(&self.topology_query, &pattern, default_port)
             .await
-            .map_err(|e| Box::new(e) as HostListProviderError)?;
+            .map_err(|e| e as HostListProviderError)?;
 
-        Ok(host_spec.into_iter().collect())
+        Ok(hosts)
     }
 }
 

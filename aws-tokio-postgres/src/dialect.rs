@@ -16,17 +16,17 @@
 //! Holds TLS so that create_client_wrapper can open the connection inside the wrapper.
 
 use aws_advanced_rust_wrapper_core::{
-    client_wrapper::ClientWrapper,
-    database_dialect::Dialect,
-    driver_dialect::{DriverDialect, TopologyRowFuture},
-    host_info::{HostRole, HostSpec},
+    ClientWrapper,
+    driver_dialect::DriverDialect,
     properties::Properties,
     property_definition,
     CreateWrapperFuture,
 };
 use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
+use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
+use crate::query_executor::TokioPgQueryExecutor;
 use std::fmt;
 use tokio_postgres::Socket;
 
@@ -103,38 +103,10 @@ where
         })
     }
 
-    fn query_topology_row<'a>(
-        &'a self,
+    fn query_executor<'a>(
+        &self,
         wrapper: &'a mut Self::Wrapper,
-        dialect: &'a (impl Dialect + ?Sized),
-        instance_host_pattern: &'a str,
-        default_port: u16,
-    ) -> TopologyRowFuture<'a, Self::Error> {
-        Box::pin(async move {
-            let rows = wrapper
-                .inner_mut()
-                .query(dialect.topology_query(), &[])
-                .await?;
-            Ok(rows
-                .into_iter()
-                .next()
-                .and_then(|row| parse_topology_row(row, instance_host_pattern, default_port).ok()))
-        })
+    ) -> Box<dyn QueryExecutor + 'a> {
+        Box::new(TokioPgQueryExecutor::new(wrapper.inner_mut()))
     }
-}
-
-fn parse_topology_row(
-    row: tokio_postgres::Row,
-    instance_host_pattern: &str,
-    default_port: u16,
-) -> Result<HostSpec, Box<dyn std::error::Error + Send + Sync>> {
-    let server_id: String = row.get(0);
-    let host = instance_host_pattern.replace('?', &server_id);
-    Ok(HostSpec::new(
-        server_id,
-        host,
-        default_port,
-        HostRole::Reader,
-        0,
-    ))
 }
