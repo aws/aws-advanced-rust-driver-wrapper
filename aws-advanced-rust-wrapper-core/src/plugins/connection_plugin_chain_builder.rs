@@ -96,20 +96,35 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
 
     /// Parse plugin codes from the `wrapperPlugins` property.
     ///
-    /// If the property is present and non-empty after trimming, splits by comma
-    /// and trims each code. Otherwise falls back to [`DEFAULT_PLUGINS`].
+    /// - If the property is **not set**, falls back to [`DEFAULT_PLUGINS`].
+    /// - If the property is set to an **empty string** (or whitespace only),
+    ///   returns an empty list — meaning no plugins will be loaded (only
+    ///   `DefaultConnectionPlugin` is appended by the caller).
+    /// - Otherwise, splits by comma and trims each code.
     pub(crate) fn get_plugin_codes(props: &Properties) -> Vec<String> {
-        let raw = property_definition::PLUGINS.get_string(props);
+        // `get_string` returns `None` when the property is absent (PLUGINS has
+        // default_value = None), and `Some(value)` when explicitly set.
+        let raw = props.get(property_definition::PLUGINS.name);
 
-        let source = match raw {
-            Some(s) if !s.trim().is_empty() => s,
-            _ => Self::DEFAULT_PLUGINS,
-        };
-
-        source
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .collect()
+        match raw {
+            None => {
+                // Property not set → use default plugins
+                Self::DEFAULT_PLUGINS
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .collect()
+            }
+            Some(s) if s.trim().is_empty() => {
+                // Explicitly set to empty → no plugins
+                Vec::new()
+            }
+            Some(s) => {
+                // Explicit plugin list
+                s.split(',')
+                    .map(|s| s.trim().to_string())
+                    .collect()
+            }
+        }
     }
 
     /// Sort plugin codes by weight (stable sort, ascending).

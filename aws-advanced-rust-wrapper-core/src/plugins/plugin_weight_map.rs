@@ -18,9 +18,6 @@
 //! [`ConnectionPluginChainBuilder`](super::connection_plugin_chain_builder::ConnectionPluginChainBuilder)
 //! when `autoSortWrapperPluginOrder` is enabled. Lower weight values indicate
 //! earlier positions in the plugin chain.
-//!
-//! Plugins not present in the weight map are placed relative to the preceding
-//! plugin during sorting.
 
 use std::collections::HashMap;
 

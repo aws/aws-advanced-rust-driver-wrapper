@@ -37,16 +37,16 @@ fn test_get_plugin_codes_uses_default_when_absent() {
 }
 
 #[test]
-fn test_get_plugin_codes_uses_default_when_empty() {
+fn test_get_plugin_codes_returns_empty_when_explicitly_empty() {
     let mut props = Properties::new();
     props.set("wrapperPlugins", "");
     let codes = ConnectionPluginChainBuilder::<MockDialect>::get_plugin_codes(&props);
-    assert_eq!(codes, vec!["initialConnection", "failover"]);
+    assert!(codes.is_empty(), "Empty string should mean no plugins");
 
     // Also test whitespace-only
     props.set("wrapperPlugins", "   ");
     let codes = ConnectionPluginChainBuilder::<MockDialect>::get_plugin_codes(&props);
-    assert_eq!(codes, vec!["initialConnection", "failover"]);
+    assert!(codes.is_empty(), "Whitespace-only should mean no plugins");
 }
 
 #[test]
