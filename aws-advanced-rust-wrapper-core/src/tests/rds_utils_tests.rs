@@ -505,7 +505,7 @@ proptest! {
     ) {
         // Register a deterministic transformation that uppercases the host
         let utils_with_func = RdsUtils::new();
-        utils_with_func.set_prepare_host_func(|host: &str| Some(host.to_lowercase()));
+        RdsUtils::set_prepare_host_func(|host: &str| Some(host.to_lowercase()));
 
         let utils_plain = RdsUtils::new();
 
@@ -519,6 +519,10 @@ proptest! {
             utils_with_func.identify_rds_type(&host_mixed),
             utils_plain.identify_rds_type(&host_lower)
         );
+
+        // Clean up global state
+        RdsUtils::reset_prepare_host_func();
+        RdsUtils::clear_cache();
     }
 }
 

@@ -25,7 +25,6 @@
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use regex::Regex;
-use std::sync::Arc;
 use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------
@@ -105,6 +104,16 @@ static RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN: LazyLock<Regex> = LazyLock::new(|| 
     ).unwrap()
 });
 
+/// Matches Aurora Global Database writer cluster endpoints.
+/// Example: global-cluster-test-name.global-XYZ.global.rds.amazonaws.com
+/// Named groups: `instance`, `dns`, `domain`.
+/// Note: No `region` group — global endpoints don't contain a region.
+static AURORA_GLOBAL_WRITER_DNS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?P<instance>.+)\.(?P<dns>global-)?(?P<domain>[a-zA-Z0-9]+\.global\.rds\.amazonaws\.com\.?)$"
+    ).unwrap()
+});
+
 /// Matches ELB endpoints for region extraction fallback.
 /// Named groups: `instance`, `region`.
 static ELB_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -112,6 +121,14 @@ static ELB_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)^(?P<instance>.+)\.elb\.((?P<region>[a-zA-Z0-9\-]+)\.amazonaws\.(com|au|eu|uk)\.?)$"
     ).unwrap()
 });
+
+/// Optional host transformation applied before any classification.
+static PREPARE_HOST_FUNC: LazyLock<RwLock<Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+/// Cache mapping host -> dns_group string for repeated lookups.
+static DNS_PATTERN_CACHE: LazyLock<DashMap<String, Option<String>>> =
+    LazyLock::new(|| DashMap::new());
 
 /// Classification of an RDS endpoint hostname.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,6 +149,8 @@ pub enum RdsUrlType {
     RdsInstance,
     /// The host is an Aurora Limitless Database shard group endpoint.
     RdsAuroraLimitlessDbShardGroup,
+    /// The host is an Aurora Global Database writer cluster endpoint.
+    RdsGlobalWriterCluster,
     /// The host does not match any known RDS endpoint pattern.
     Other,
 }
@@ -142,18 +161,21 @@ impl RdsUrlType {
         !matches!(self, RdsUrlType::IpAddress | RdsUrlType::Other)
     }
 
-    /// Returns true for cluster endpoint types (Writer, Reader, Custom).
+    /// Returns true for cluster endpoint types (Writer, Reader, Custom, Global Writer).
     pub fn is_rds_cluster(&self) -> bool {
         matches!(
             self,
-            RdsUrlType::RdsWriterCluster | RdsUrlType::RdsReaderCluster | RdsUrlType::RdsCustomCluster
+            RdsUrlType::RdsWriterCluster
+                | RdsUrlType::RdsReaderCluster
+                | RdsUrlType::RdsCustomCluster
+                | RdsUrlType::RdsGlobalWriterCluster
         )
     }
 
     /// Returns true for types that contain a region in the hostname.
-    /// This is equivalent to `is_rds()` — all RDS endpoint types have a region.
+    /// Note: Global writer cluster endpoints do NOT contain a region.
     pub fn has_region(&self) -> bool {
-        self.is_rds()
+        self.is_rds() && !matches!(self, RdsUrlType::RdsGlobalWriterCluster)
     }
 }
 
@@ -163,20 +185,14 @@ impl RdsUrlType {
 
 /// Utility for classifying and parsing RDS endpoint hostnames.
 ///
-/// Thread-safe (`Send + Sync`). Regex patterns are compiled once at module level.
-pub struct RdsUtils {
-    /// Optional host transformation applied before any classification.
-    prepare_host_func: Arc<RwLock<Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>>>>,
-    /// Cache mapping host -> dns_group string for repeated lookups.
-    dns_pattern_cache: Arc<DashMap<String, Option<String>>>,
-}
+/// Thread-safe (`Send + Sync`). All state is stored in module-level statics,
+/// matching the JDBC implementation where caches and the prepare-host function
+/// are shared globally across all usages.
+pub struct RdsUtils;
 
 impl RdsUtils {
     pub fn new() -> Self {
-        Self {
-            prepare_host_func: Arc::new(RwLock::new(None)),
-            dns_pattern_cache: Arc::new(DashMap::new()),
-        }
+        Self
     }
 
     /// Strips the port suffix from a `host:port` string.
@@ -197,7 +213,7 @@ impl RdsUtils {
         let mut prepared = host.to_string();
 
         // Apply prepare_host_func if registered
-        let func = self.prepare_host_func.read();
+        let func = PREPARE_HOST_FUNC.read();
         if let Some(ref f) = *func {
             if let Some(result) = f(&prepared) {
                 if !result.is_empty() {
@@ -227,7 +243,7 @@ impl RdsUtils {
         prepared
     }
 
-    /// Returns the dns-group prefix for a host (e.g., "cluster-", "proxy-", "shardgrp-").
+    /// Returns the dns-group prefix for a host (e.g., "cluster-", "proxy-", "global-", "shardgrp-").
     /// Returns None if the host doesn't match any RDS DNS pattern or has no dns-group.
     /// Results are cached in dns_pattern_cache.
     fn get_dns_group(&self, host: &str) -> Option<String> {
@@ -236,29 +252,30 @@ impl RdsUtils {
         }
 
         // Check cache first
-        if let Some(cached) = self.dns_pattern_cache.get(host) {
+        if let Some(cached) = DNS_PATTERN_CACHE.get(host) {
             return cached.value().clone();
         }
 
-        // Try each DNS pattern in order
+        // Try each DNS pattern in order (including global writer pattern)
         let patterns: &[&LazyLock<Regex>] = &[
             &AURORA_DNS_PATTERN,
             &AURORA_CHINA_DNS_PATTERN,
             &AURORA_OLD_CHINA_DNS_PATTERN,
             &AURORA_GOV_DNS_PATTERN,
+            &AURORA_GLOBAL_WRITER_DNS_PATTERN,
         ];
 
         for pattern in patterns {
             if let Some(captures) = pattern.captures(host) {
                 let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
-                self.dns_pattern_cache
+                DNS_PATTERN_CACHE
                     .insert(host.to_string(), dns_group.clone());
                 return dns_group;
             }
         }
 
         // No match
-        self.dns_pattern_cache.insert(host.to_string(), None);
+        DNS_PATTERN_CACHE.insert(host.to_string(), None);
         None
     }
 
@@ -300,6 +317,7 @@ impl RdsUtils {
 
         // Use get_dns_group for classification
         match self.get_dns_group(&prepared) {
+            Some(ref dns) if dns.eq_ignore_ascii_case("global-") => RdsUrlType::RdsGlobalWriterCluster,
             Some(ref dns) if dns.eq_ignore_ascii_case("cluster-") => RdsUrlType::RdsWriterCluster,
             Some(ref dns) if dns.eq_ignore_ascii_case("cluster-ro-") => RdsUrlType::RdsReaderCluster,
             Some(ref dns) if dns.starts_with("cluster-custom-") => RdsUrlType::RdsCustomCluster,
@@ -530,13 +548,14 @@ impl RdsUtils {
             &AURORA_CHINA_DNS_PATTERN,
             &AURORA_OLD_CHINA_DNS_PATTERN,
             &AURORA_GOV_DNS_PATTERN,
+            &AURORA_GLOBAL_WRITER_DNS_PATTERN,
         ];
 
         for pattern in patterns {
             if let Some(captures) = pattern.captures(prepared) {
                 // Cache the dns group as a side effect (matches JDBC's isRdsDns behavior)
                 let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
-                self.dns_pattern_cache
+                DNS_PATTERN_CACHE
                     .insert(prepared.to_string(), dns_group);
                 return true;
             }
@@ -547,6 +566,11 @@ impl RdsUtils {
     pub fn is_limitless_db_shard_group_dns(&self, host: &str) -> bool {
         let prepared = self.prepare_host(host);
         matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("shardgrp-"))
+    }
+
+    pub fn is_global_db_writer_cluster_dns(&self, host: &str) -> bool {
+        let prepared = self.prepare_host(host);
+        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("global-"))
     }
 
     // --- Utility and comparison methods (Task 9) ---
@@ -571,19 +595,19 @@ impl RdsUtils {
     // --- Cache management and prepare host hook (Task 10) ---
 
     /// Clears all internal caches.
-    pub fn clear_cache(&self) {
-        self.dns_pattern_cache.clear();
+    pub fn clear_cache() {
+        DNS_PATTERN_CACHE.clear();
     }
 
     /// Registers a host transformation function applied before any classification.
-    pub fn set_prepare_host_func(&self, func: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
-        let mut lock = self.prepare_host_func.write();
+    pub fn set_prepare_host_func(func: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+        let mut lock = PREPARE_HOST_FUNC.write();
         *lock = Some(Box::new(func));
     }
 
     /// Removes the registered host transformation function.
-    pub fn reset_prepare_host_func(&self) {
-        let mut lock = self.prepare_host_func.write();
+    pub fn reset_prepare_host_func() {
+        let mut lock = PREPARE_HOST_FUNC.write();
         *lock = None;
     }
 }
