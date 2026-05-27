@@ -19,13 +19,6 @@
 
 use crate::properties::Properties;
 
-/// Derive Aurora instance host pattern from a cluster host.
-pub fn instance_host_pattern_from_cluster_host(host: Option<&str>) -> Option<String> {
-    let host = host?;
-    let suffix = host.split(".cluster-").nth(1)?;
-    Some(format!("?.{suffix}"))
-}
-
 /// Driver-specific connection string parsing and URL building.
 ///
 /// Each driver crate implements this for its URL format (postgres://, mysql://, etc.).

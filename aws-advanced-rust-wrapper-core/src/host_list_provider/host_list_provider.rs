@@ -18,9 +18,8 @@
 //! Implementations provide cluster topology via refresh/forceRefresh.
 
 use crate::host_info::HostSpec;
+use crate::plugins::PluginError;
 use async_trait::async_trait;
-
-pub type HostListProviderError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 /// Marker trait for static host list providers that don't dynamically discover hosts.
 pub trait StaticHostListProvider: HostListProvider {}
@@ -32,10 +31,10 @@ pub trait DynamicHostListProvider: HostListProvider {}
 pub trait HostListProvider: Send + Sync {
     /// Refresh the host list. Returns cached topology if still valid,
     /// or queries the database for fresh topology.
-    async fn refresh(&self) -> Result<Vec<HostSpec>, HostListProviderError>;
+    async fn refresh(&self) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh, ignoring any cached data.
-    async fn force_refresh(&self) -> Result<Vec<HostSpec>, HostListProviderError>;
+    async fn force_refresh(&self) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh with verification and timeout options.
     ///
@@ -45,7 +44,7 @@ pub trait HostListProvider: Send + Sync {
         &self,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, HostListProviderError>;
+    ) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Get the cluster identifier for this provider.
     fn cluster_id(&self) -> &str;
@@ -54,5 +53,5 @@ pub trait HostListProvider: Send + Sync {
     async fn identify_connection(
         &self,
         host: &HostSpec,
-    ) -> Result<Option<HostSpec>, HostListProviderError>;
+    ) -> Result<Option<HostSpec>, PluginError>;
 }
