@@ -37,17 +37,19 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 /// Connection plugin manager. Generic over the driver dialect D.
-/// Owns only the plugin chain. Connection state is in PluginService (owned by the caller).
+/// Owns the plugin chain and the chain builder (which owns the registry).
+/// Connection state is in PluginService (owned by the caller).
 pub struct ConnectionPluginManager<D>
 where
-    D: DriverDialect,
+    D: DriverDialect + std::fmt::Debug + 'static,
 {
+    chain_builder: ConnectionPluginChainBuilder<D>,
     plugins: Arc<Vec<Box<dyn ConnectionPlugin<D>>>>,
 }
 
 impl<D> std::fmt::Debug for ConnectionPluginManager<D>
 where
-    D: DriverDialect,
+    D: DriverDialect + std::fmt::Debug + 'static,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConnectionPluginManager")
@@ -62,6 +64,7 @@ where
 {
     pub fn new() -> Self {
         Self {
+            chain_builder: ConnectionPluginChainBuilder::new(),
             plugins: Arc::new(Vec::new()),
         }
     }
@@ -77,7 +80,7 @@ where
     ) -> Result<(), PluginError> {
         log::debug!("[PluginManager] init_plugins() called");
         let props = plugin_service.props();
-        let plugins = ConnectionPluginChainBuilder::get_plugins(&props, driver_dialect, parser, plugin_service)?;
+        let plugins = self.chain_builder.get_plugins(&props, driver_dialect, parser, plugin_service)?;
         log::debug!("[PluginManager] plugin chain built with {} plugin(s)", plugins.len());
         for (i, p) in plugins.iter().enumerate() {
             log::debug!("[PluginManager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());

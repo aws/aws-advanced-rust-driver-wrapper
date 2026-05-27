@@ -23,8 +23,9 @@ use crate::database_dialect::dialect_provider::{DefaultDialectProvider, DialectP
 use crate::database_dialect::Dialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::host_list_provider::{HostListProvider, HostListProviderError};
+use crate::host_list_provider::host_list_provider::HostListProvider;
 use crate::host_list_provider::HostListProviderService;
+use crate::plugins::PluginError;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use std::future::Future;
@@ -185,7 +186,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Create and set the host list provider, then do an initial refresh.
     /// Mirrors Java's `updateHostListProvider()` + `refreshHostList()`.
-    pub async fn update_host_list_provider(&self, driver_dialect: Arc<D>) -> Result<(), HostListProviderError> {
+    pub async fn update_host_list_provider(&self, driver_dialect: Arc<D>) -> Result<(), PluginError> {
         self.init_host_list_provider(driver_dialect);
         self.refresh_host_list().await
     }
@@ -196,7 +197,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// 2. Compare with current hosts — skip if unchanged
     /// 3. Update host availability from cache
     /// 4. Compute diff and notify plugins of node list changes
-    pub async fn refresh_host_list(&self) -> Result<(), HostListProviderError> {
+    pub async fn refresh_host_list(&self) -> Result<(), PluginError> {
         log::debug!("[PluginService] refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.take();
         let Some(provider) = provider else {

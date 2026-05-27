@@ -12,4 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! Test modules for plugin chain builder components.
+
+mod mock;
+
+mod plugin_chain_builder_tests;
+mod plugin_registry_tests;
+mod plugin_weight_map_tests;
+mod rds_utils_tests;
 mod dialect_tests;

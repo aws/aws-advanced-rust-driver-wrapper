@@ -23,20 +23,21 @@
 
 pub mod client_wrapper;
 pub mod connection_props;
+pub mod connection_provider;
 pub mod database_dialect;
 pub mod driver_dialect;
 pub mod failover_error;
 pub mod host_info;
+pub mod host_list_provider;
 pub mod plugins;
 pub mod plugin_manager;
 pub mod plugin_service;
 pub mod plugin_service_trait;
-pub mod host_list_provider;
 pub mod properties;
 pub mod property_definition;
+pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
-pub mod connection_provider;
 
 #[cfg(test)]
 mod tests;
@@ -58,4 +59,8 @@ pub use plugins::{
 pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
+pub use rds_utils::{RdsUrlType, RdsUtils};
 pub use service_utility::ServiceUtility;
+
+#[cfg(test)]
+mod tests;
