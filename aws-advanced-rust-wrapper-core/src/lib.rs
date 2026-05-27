@@ -52,3 +52,6 @@ pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use service_utility::ServiceUtility;
+
+#[cfg(test)]
+mod tests;
