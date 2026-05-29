@@ -22,10 +22,11 @@ pub mod dialect;
 pub(crate) mod aurora_mysql_dialect;
 pub(crate) mod aurora_pg_dialect;
 pub(crate) mod constants;
-pub(crate) mod dialect_trait;
+pub mod dialect_trait;
 pub(crate) mod mysql_dialect;
 pub(crate) mod pg_dialect;
 pub(crate) mod rds_mysql_dialect;
 pub(crate) mod rds_pg_dialect;
 
 pub use self::dialect::DatabaseDialect;
+pub use self::dialect_trait::TopologyDialect;

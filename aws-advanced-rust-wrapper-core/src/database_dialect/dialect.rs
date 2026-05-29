@@ -23,7 +23,7 @@
 
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
-use crate::database_dialect::dialect_trait::Dialect;
+use crate::database_dialect::dialect_trait::{Dialect, TopologyDialect};
 use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
@@ -127,18 +127,25 @@ impl DatabaseDialect {
     /// SQL query for discovering cluster topology (Aurora only).
     /// Returns `None` for non-topology dialects.
     pub fn topology_query(&self) -> Option<&'static str> {
-        delegate!(self, topology_query)
+        self.topology_dialect().map(|t| t.topology_query())
     }
 
     /// SQL query for identifying the current writer instance ID (Aurora only).
     /// Returns `None` for non-topology dialects.
     pub fn writer_id_query(&self) -> Option<&'static str> {
-        delegate!(self, writer_id_query)
+        self.topology_dialect().map(|t| t.writer_id_query())
     }
 
     /// Whether this dialect supports topology discovery.
     pub fn supports_topology(&self) -> bool {
         delegate!(self, supports_topology)
+    }
+
+    /// Get the topology dialect component, if this dialect supports topology.
+    /// Returns `None` for non-topology dialects (Pg, Mysql, RdsPg, RdsMysql).
+    /// Returns `Some(Box<dyn TopologyDialect>)` for Aurora dialects.
+    pub fn topology_dialect(&self) -> Option<Box<dyn TopologyDialect>> {
+        delegate!(self, topology_dialect)
     }
 
     /// Mutate connection properties with dialect-specific settings before connecting.

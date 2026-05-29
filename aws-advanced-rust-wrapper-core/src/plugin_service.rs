@@ -20,8 +20,6 @@
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::database_dialect::DatabaseDialect;
-use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
-use crate::database_dialect::constants::AURORA_PG_TOPOLOGY_QUERY;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::host_list_provider::HostListProvider;
@@ -79,8 +77,10 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
 
 impl<D: DriverDialect + 'static> PluginService<D> {
     pub fn new(props: Properties, original_url: String) -> Self {
-        // Default to AuroraPg; will be confirmed/upgraded after connecting.
-        let dialect = DatabaseDialect::AuroraPg(AuroraPgDialect);
+        // Guess the initial dialect from the connection URL.
+        let host = props.get("host").unwrap_or("localhost");
+        // TODO: detect is_postgres from the driver protocol/connection string
+        let (dialect, _can_upgrade) = DatabaseDialect::guess_from_host(host, true);
 
         // TODO: initialize ExceptionManager (classifies errors via dialect: network, login, read-only)
         // TODO: initialize ExceptionHandler from configuration profile if present
@@ -169,11 +169,13 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             .map(|s| s.to_string())
             .unwrap_or_else(|| "1".to_string());
 
+        let topology_query = self.dialect.topology_query()
+            .unwrap_or_default()
+            .to_string();
+
         let provider = crate::host_list_provider::RdsHostListProvider::new(
             driver_dialect,
-            // TODO: Get topology query from TopologyDialect once DialectManager (TICKET-013)
-            // properly resolves and confirms the dialect. For now, use AuroraPgDialect's query.
-            crate::database_dialect::constants::AURORA_PG_TOPOLOGY_QUERY.to_string(),
+            topology_query,
             props,
             cluster_id,
             Vec::new(),

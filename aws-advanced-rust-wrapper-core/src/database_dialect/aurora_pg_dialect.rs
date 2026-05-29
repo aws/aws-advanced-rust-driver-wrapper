@@ -15,7 +15,7 @@
 //! Aurora PostgreSQL dialect.
 
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::Dialect;
+use crate::database_dialect::dialect_trait::{Dialect, TopologyDialect};
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -71,15 +71,21 @@ impl Dialect for AuroraPgDialect {
         PG_SERVER_VERSION_QUERY
     }
 
-    fn topology_query(&self) -> Option<&'static str> {
-        Some(AURORA_PG_TOPOLOGY_QUERY)
-    }
-
-    fn writer_id_query(&self) -> Option<&'static str> {
-        Some(AURORA_PG_WRITER_ID_QUERY)
-    }
-
     fn supports_topology(&self) -> bool {
         true
+    }
+
+    fn topology_dialect(&self) -> Option<Box<dyn TopologyDialect>> {
+        Some(Box::new(AuroraPgDialect))
+    }
+}
+
+impl TopologyDialect for AuroraPgDialect {
+    fn topology_query(&self) -> &'static str {
+        AURORA_PG_TOPOLOGY_QUERY
+    }
+
+    fn writer_id_query(&self) -> &'static str {
+        AURORA_PG_WRITER_ID_QUERY
     }
 }

@@ -22,6 +22,15 @@ use crate::properties::Properties;
 
 use super::DatabaseDialect;
 
+pub trait TopologyDialect: Send + Sync
+{
+    /// SQL query for discovering cluster topology.
+    fn topology_query(&self) -> &'static str;
+
+    /// SQL query for identifying the current writer instance ID.
+    fn writer_id_query(&self) -> &'static str;
+}
+
 /// Internal trait for dialect implementations.
 /// Each dialect struct implements this; the `DatabaseDialect` enum delegates to them.
 pub(crate) trait Dialect {
@@ -55,19 +64,15 @@ pub(crate) trait Dialect {
     /// SQL query returning the database server version.
     fn server_version_query(&self) -> &'static str;
 
-    /// SQL query for discovering cluster topology (Aurora only).
-    fn topology_query(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// SQL query for identifying the current writer instance ID (Aurora only).
-    fn writer_id_query(&self) -> Option<&'static str> {
-        None
-    }
-
     /// Whether this dialect supports topology discovery.
     fn supports_topology(&self) -> bool {
         false
+    }
+
+    /// Get the topology dialect component, if this dialect supports topology.
+    /// Returns `None` for non-topology dialects.
+    fn topology_dialect(&self) -> Option<Box<dyn TopologyDialect>> {
+        None
     }
 
     /// Mutate connection properties with dialect-specific settings before connecting.
