@@ -18,10 +18,9 @@
 //! host topology, dialect, and properties through this trait rather than the concrete
 //! PluginService struct.
 
-use crate::database_dialect::Dialect;
+use crate::database_dialect::DatabaseDialect;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
-use std::sync::Arc;
 
 /// Interface for plugins to access shared connection state.
 ///
@@ -50,7 +49,7 @@ pub trait PluginServiceTrait: Send + Sync {
 
     // -- Dialect --
 
-    fn dialect(&self) -> &Arc<dyn Dialect>;
+    fn dialect(&self) -> DatabaseDialect;
 
     // TODO: fn is_dialect_confirmed() -> bool
     // TODO: fn update_dialect(connection) — confirm/update dialect after connecting

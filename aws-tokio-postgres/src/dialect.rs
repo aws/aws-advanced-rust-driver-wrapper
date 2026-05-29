@@ -23,7 +23,6 @@ use aws_advanced_rust_wrapper_core::{
     CreateWrapperFuture,
 };
 use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
-use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::query_executor::TokioPgQueryExecutor;
@@ -88,6 +87,7 @@ where
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
     type Wrapper = TokioPgClientWrapper;
+    type Executor<'a> = TokioPgQueryExecutor<'a>;
     type Error = TopologyQueryError;
 
     fn create_client_wrapper(
@@ -106,7 +106,7 @@ where
     fn query_executor<'a>(
         &self,
         wrapper: &'a mut Self::Wrapper,
-    ) -> Box<dyn QueryExecutor + 'a> {
-        Box::new(TokioPgQueryExecutor::new(wrapper.inner_mut()))
+    ) -> Self::Executor<'a> {
+        TokioPgQueryExecutor::new(wrapper.inner_mut())
     }
 }

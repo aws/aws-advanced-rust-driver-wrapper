@@ -38,6 +38,6 @@ pub use query_executor::SqlxPgQueryExecutor;
 pub use aws_advanced_rust_wrapper_core::{
     ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
     HostRole, HostSpec, Properties, ServiceUtility,
-    database_dialect::Dialect,
+    database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect,
 };

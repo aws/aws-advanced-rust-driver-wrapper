@@ -15,7 +15,7 @@
 //! Unit tests for SqlxPgQueryExecutor — compile-time assertions for Send bound
 //! and object safety.
 
-use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
+use aws_advanced_rust_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 
 use crate::query_executor::SqlxPgQueryExecutor;
 

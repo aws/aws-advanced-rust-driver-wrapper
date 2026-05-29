@@ -18,7 +18,7 @@
 //! and parsing native `Row` types into the generic return types.
 
 use async_trait::async_trait;
-use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
+use aws_advanced_rust_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_wrapper_core::PluginError;
 

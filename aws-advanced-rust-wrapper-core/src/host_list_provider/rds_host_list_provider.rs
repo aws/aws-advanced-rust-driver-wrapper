@@ -123,8 +123,8 @@
 //!   using an existing connection.
 //! - TODO: add `stop_monitor()` to the `HostListProvider` or `DynamicHostListProvider` trait.
 
-use crate::database_dialect::Dialect;
 use crate::driver_dialect::DriverDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::host_list_provider::{
     DynamicHostListProvider, HostListProvider,
@@ -138,7 +138,6 @@ use std::sync::Arc;
 
 pub struct RdsHostListProvider<D: DriverDialect> {
     driver_dialect: Arc<D>,
-    dialect: Arc<dyn Dialect>,
     topology_query: String,
     props: Properties,
     cluster_id: String,
@@ -159,7 +158,6 @@ pub struct RdsHostListProvider<D: DriverDialect> {
 impl<D: DriverDialect> RdsHostListProvider<D> {
     pub fn new(
         driver_dialect: Arc<D>,
-        dialect: Arc<dyn Dialect>,
         topology_query: String,
         props: Properties,
         cluster_id: String,
@@ -167,7 +165,6 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     ) -> Self {
         Self {
             driver_dialect,
-            dialect,
             topology_query,
             props,
             cluster_id,
@@ -214,8 +211,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
         let mut executor = self.driver_dialect.query_executor(&mut wrapper);
         let hosts = executor
             .query_topology(&self.topology_query, &pattern, default_port)
-            .await
-            .map_err(|e| Box::new(e) as PluginError)?;
+            .await?;
 
         Ok(hosts)
     }

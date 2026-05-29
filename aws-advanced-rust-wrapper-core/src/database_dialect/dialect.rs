@@ -12,107 +12,186 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Dialect traits — database-engine-specific queries and configuration.
+//! DatabaseDialect — enum-dispatched database-engine-specific queries and configuration.
 //!
-//! - **Dialect**: base trait with probing, host role/ID detection, and static config.
-//! - **TopologyDialect**: extends Dialect with Aurora topology discovery query strings.
-//!
-//! The Dialect uses `&mut dyn QueryExecutor` for methods that need to run SQL,
-//! keeping the core crate datasource-agnostic.
+//! Each variant wraps a dialect struct that implements the internal `Dialect` trait.
+//! The enum delegates all method calls to the inner struct via a macro.
+//! This gives us:
+//! - Separate files per dialect for readability
+//! - Enum dispatch (no heap allocation, no vtable)
+//! - `impl QueryExecutor` instead of `&mut dyn QueryExecutor`
 
-use async_trait::async_trait;
-
-use crate::database_dialect::query_executor::QueryExecutor;
+use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
+use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+use crate::database_dialect::dialect_trait::Dialect;
+use crate::database_dialect::mysql_dialect::MysqlDialect;
+use crate::database_dialect::pg_dialect::PgDialect;
+use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
+use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
 use crate::plugins::PluginError;
 use crate::properties::Properties;
+use crate::rds_utils::{RdsUrlType, RdsUtils};
 
-// ─── Dialect Trait ───────────────────────────────────────────────────────────
+// ─── Delegation macro ────────────────────────────────────────────────────────
 
-/// Database dialect: provides engine-specific queries, probing logic, and configuration.
+/// Delegates a method call to the inner dialect struct for all variants.
+macro_rules! delegate {
+    ($self:expr, $method:ident $(, $arg:expr)*) => {
+        match $self {
+            DatabaseDialect::Pg(d) => d.$method($($arg),*),
+            DatabaseDialect::AuroraPg(d) => d.$method($($arg),*),
+            DatabaseDialect::RdsPg(d) => d.$method($($arg),*),
+            DatabaseDialect::Mysql(d) => d.$method($($arg),*),
+            DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
+        }
+    };
+}
+
+/// Same as `delegate!` but for async methods — appends `.await`.
+macro_rules! delegate_async {
+    ($self:expr, $method:ident $(, $arg:expr)*) => {
+        match $self {
+            DatabaseDialect::Pg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::AuroraPg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::RdsPg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
+        }
+    };
+}
+
+// ─── DatabaseDialect Enum ────────────────────────────────────────────────────
+
+/// Database dialect — provides engine-specific queries, probing logic, and configuration.
 ///
-/// Uses `&mut dyn QueryExecutor` for methods that need to run SQL.
-/// Object-safe via `#[async_trait]`.
-///
-/// # Design
-///
-/// - Async methods (`is_dialect`, `get_host_role`, `get_host_id`) own the validation logic
-///   and delegate query execution to the QueryExecutor.
-/// - Pure methods return query strings or static configuration.
-/// - `prepare_connect_properties` has a default no-op implementation.
-#[async_trait]
-pub trait Dialect: Send + Sync + std::fmt::Debug {
+/// Each variant wraps a zero-sized dialect struct that implements the `Dialect` trait.
+/// Methods are delegated via macro to the inner struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatabaseDialect {
+    Pg(PgDialect),
+    AuroraPg(AuroraPgDialect),
+    RdsPg(RdsPgDialect),
+    Mysql(MysqlDialect),
+    AuroraMysql(AuroraMysqlDialect),
+    RdsMysql(RdsMysqlDialect),
+}
+
+impl DatabaseDialect {
     // ─── Async methods (use QueryExecutor) ───
 
     /// Probe whether this dialect matches the connection.
-    /// Owns the validation logic — decides which queries to run and what values to check.
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError>;
+    pub async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+        delegate_async!(self, is_dialect, executor)
+    }
 
     /// Determine the role of the connected host (Writer or Reader).
-    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError>;
+    pub async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
+        delegate_async!(self, host_role, executor)
+    }
 
     /// Retrieve the instance identifier of the connected host.
     /// Returns `(instance_id, instance_name)` or `None` if not available.
-    async fn get_host_id(
+    pub async fn host_id(
         &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError>;
+        executor: &mut impl QueryExecutor,
+    ) -> Result<Option<(String, String)>, PluginError> {
+        delegate_async!(self, host_id, executor)
+    }
 
     // ─── Pure methods (no I/O) ───
 
-    /// Default port for this database engine (e.g., 5432 for PostgreSQL, 3306 for MySQL).
-    fn get_default_port(&self) -> u16;
+    /// Default port for this database engine.
+    pub fn default_port(&self) -> u16 {
+        delegate!(self, default_port)
+    }
 
     /// Dialect codes to try upgrading to after initial connection.
-    /// Returns an empty slice if no upgrade candidates exist.
-    fn get_dialect_update_candidates(&self) -> &[&str];
+    pub fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
+        delegate!(self, dialect_update_candidates)
+    }
 
     /// SQL query returning the host alias (typically IP:port).
-    fn get_host_alias_query(&self) -> &str;
+    pub fn host_alias_query(&self) -> &'static str {
+        delegate!(self, host_alias_query)
+    }
 
     /// SQL query returning the database server version.
-    fn get_server_version_query(&self) -> &str;
+    pub fn server_version_query(&self) -> &'static str {
+        delegate!(self, server_version_query)
+    }
+
+    /// SQL query for discovering cluster topology (Aurora only).
+    /// Returns `None` for non-topology dialects.
+    pub fn topology_query(&self) -> Option<&'static str> {
+        delegate!(self, topology_query)
+    }
+
+    /// SQL query for identifying the current writer instance ID (Aurora only).
+    /// Returns `None` for non-topology dialects.
+    pub fn writer_id_query(&self) -> Option<&'static str> {
+        delegate!(self, writer_id_query)
+    }
+
+    /// Whether this dialect supports topology discovery.
+    pub fn supports_topology(&self) -> bool {
+        delegate!(self, supports_topology)
+    }
 
     /// Mutate connection properties with dialect-specific settings before connecting.
-    /// Default implementation is a no-op.
-    fn prepare_connect_properties(&self, _properties: &mut Properties, _host_spec: &HostSpec) {}
+    pub fn prepare_connect_properties(&self, properties: &mut Properties, host_spec: &HostSpec) {
+        delegate!(self, prepare_connect_properties, properties, host_spec)
+    }
+
+    // ─── Dialect detection and upgrade ───
+
+    /// Guess the initial dialect from the connection host without probing.
+    pub fn guess_from_host(host: &str, is_postgres: bool) -> (Self, bool) {
+        let rds_utils = RdsUtils::new();
+        let url_type = rds_utils.identify_rds_type(host);
+
+        if is_postgres {
+            match url_type {
+                RdsUrlType::RdsGlobalWriterCluster => (Self::AuroraPg(AuroraPgDialect), false),
+                RdsUrlType::RdsWriterCluster
+                | RdsUrlType::RdsReaderCluster
+                | RdsUrlType::RdsCustomCluster
+                | RdsUrlType::RdsAuroraLimitlessDbShardGroup => (Self::AuroraPg(AuroraPgDialect), true),
+                RdsUrlType::RdsInstance => (Self::RdsPg(RdsPgDialect), true),
+                _ => (Self::Pg(PgDialect), true),
+            }
+        } else {
+            match url_type {
+                RdsUrlType::RdsGlobalWriterCluster => (Self::AuroraMysql(AuroraMysqlDialect), false),
+                RdsUrlType::RdsWriterCluster
+                | RdsUrlType::RdsReaderCluster
+                | RdsUrlType::RdsCustomCluster => (Self::AuroraMysql(AuroraMysqlDialect), true),
+                RdsUrlType::RdsInstance => (Self::RdsMysql(RdsMysqlDialect), true),
+                _ => (Self::Mysql(MysqlDialect), true),
+            }
+        }
+    }
+
+    /// Try to upgrade to a more specific dialect by probing the connection.
+    pub async fn try_upgrade(&self, executor: &mut impl QueryExecutor) -> Result<Self, PluginError> {
+        let mut current = *self;
+        loop {
+            let candidates = current.dialect_update_candidates();
+            let mut upgraded = false;
+            for &candidate in candidates {
+                if candidate.is_dialect(executor).await? {
+                    current = candidate;
+                    upgraded = true;
+                    break;
+                }
+            }
+            if !upgraded {
+                break;
+            }
+        }
+        Ok(current)
+    }
 }
-
-// ─── TopologyDialect Trait ───────────────────────────────────────────────────
-
-/// Extends Dialect with Aurora topology discovery query strings.
-///
-/// The actual execution of these queries is done via `QueryExecutor::query_topology`.
-/// This trait just provides the SQL strings.
-#[async_trait]
-pub trait TopologyDialect: Dialect {
-    /// SQL query for discovering cluster topology (all instances).
-    fn topology_query(&self) -> &str;
-
-    /// SQL query for identifying the current writer instance ID.
-    fn writer_id_query(&self) -> &str;
-}
-
-// ─── Shared PostgreSQL Constants ─────────────────────────────────────────────
-
-pub(crate) const PG_PROC_EXISTS_QUERY: &str = "SELECT 1 FROM pg_catalog.pg_proc LIMIT 1";
-pub(crate) const PG_HOST_ROLE_QUERY: &str = "SELECT pg_catalog.pg_is_in_recovery()";
-pub(crate) const PG_HOST_ALIAS_QUERY: &str =
-    "SELECT pg_catalog.CONCAT(pg_catalog.inet_server_addr(), ':', pg_catalog.inet_server_port())";
-pub(crate) const PG_SERVER_VERSION_QUERY: &str = "SELECT 'version', pg_catalog.VERSION()";
-pub(crate) const PG_HOST_ID_QUERY: &str =
-    "SELECT pg_catalog.inet_server_addr() AS host, \
-     pg_catalog.CONCAT(pg_catalog.inet_server_addr(), ':', pg_catalog.inet_server_port()) AS host_id";
-
-// ─── Shared MySQL Constants ──────────────────────────────────────────────────
-
-pub(crate) const MYSQL_VERSION_QUERY: &str = "SHOW VARIABLES LIKE 'version_comment'";
-pub(crate) const MYSQL_HOST_ALIAS_QUERY: &str =
-    "SELECT CONCAT(@@hostname, ':', @@port) AS host_alias";
-pub(crate) const MYSQL_HOST_ID_QUERY: &str =
-    "SELECT @@hostname AS host, CONCAT(@@hostname, ':', @@port) AS host_id";
-pub(crate) const MYSQL_IS_READER_QUERY: &str = "SELECT @@read_only";
-
-// ─── Re-export of AURORA_PG_TOPOLOGY_QUERY ───────────────────────────────────
-// This constant is used by plugin_service.rs via crate::database_dialect::dialect::AURORA_PG_TOPOLOGY_QUERY
-pub(crate) use super::aurora_pg_dialect::AURORA_PG_TOPOLOGY_QUERY;

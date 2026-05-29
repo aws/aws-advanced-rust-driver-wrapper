@@ -22,7 +22,6 @@ use aws_advanced_rust_wrapper_core::{
     CreateWrapperFuture,
 };
 use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
-use aws_advanced_rust_wrapper_core::database_dialect::query_executor::QueryExecutor;
 use crate::client_wrapper::SqlxPgConnectionWrapper;
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::query_executor::SqlxPgQueryExecutor;
@@ -35,6 +34,7 @@ pub struct SqlxDriverDialect;
 
 impl DriverDialect for SqlxDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
+    type Executor<'a> = SqlxPgQueryExecutor<'a>;
     type Error = sqlx::Error;
 
     fn create_client_wrapper(
@@ -51,7 +51,7 @@ impl DriverDialect for SqlxDriverDialect {
     fn query_executor<'a>(
         &self,
         wrapper: &'a mut Self::Wrapper,
-    ) -> Box<dyn QueryExecutor + 'a> {
-        Box::new(SqlxPgQueryExecutor::new(wrapper.inner_mut()))
+    ) -> Self::Executor<'a> {
+        SqlxPgQueryExecutor::new(wrapper.inner_mut())
     }
 }

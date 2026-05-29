@@ -19,8 +19,9 @@
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
-use crate::database_dialect::dialect_provider::{DefaultDialectProvider, DialectProvider};
-use crate::database_dialect::Dialect;
+use crate::database_dialect::DatabaseDialect;
+use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+use crate::database_dialect::constants::AURORA_PG_TOPOLOGY_QUERY;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::host_list_provider::HostListProvider;
@@ -56,8 +57,7 @@ impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
 /// before returning, never held across plugin calls or .await points.
 pub struct PluginService<D: DriverDialect> {
     state: Mutex<PipelineState<D>>,
-    dialect_provider: Box<dyn DialectProvider>,
-    dialect: Arc<dyn Dialect>,
+    dialect: DatabaseDialect,
     original_url: String,
 }
 
@@ -79,8 +79,8 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
 
 impl<D: DriverDialect + 'static> PluginService<D> {
     pub fn new(props: Properties, original_url: String) -> Self {
-        let dialect_provider = DefaultDialectProvider;
-        let dialect = dialect_provider.get_dialect();
+        // Default to AuroraPg; will be confirmed/upgraded after connecting.
+        let dialect = DatabaseDialect::AuroraPg(AuroraPgDialect);
 
         // TODO: initialize ExceptionManager (classifies errors via dialect: network, login, read-only)
         // TODO: initialize ExceptionHandler from configuration profile if present
@@ -96,7 +96,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 host_list_provider: None,
                 initial_connection_host: None,
             }),
-            dialect_provider: Box::new(dialect_provider),
             dialect,
             original_url,
         }
@@ -172,10 +171,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         let provider = crate::host_list_provider::RdsHostListProvider::new(
             driver_dialect,
-            Arc::clone(&self.dialect),
             // TODO: Get topology query from TopologyDialect once DialectManager (TICKET-013)
             // properly resolves and confirms the dialect. For now, use AuroraPgDialect's query.
-            crate::database_dialect::dialect::AURORA_PG_TOPOLOGY_QUERY.to_string(),
+            crate::database_dialect::constants::AURORA_PG_TOPOLOGY_QUERY.to_string(),
             props,
             cluster_id,
             Vec::new(),
@@ -282,8 +280,8 @@ impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
         self.state.lock().unwrap().current_host.clone()
     }
 
-    fn dialect(&self) -> &Arc<dyn Dialect> {
-        &self.dialect
+    fn dialect(&self) -> DatabaseDialect {
+        self.dialect
     }
 }
 
@@ -325,8 +323,8 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
             .collect()
     }
 
-    fn dialect(&self) -> &Arc<dyn Dialect> {
-        &self.dialect
+    fn dialect(&self) -> DatabaseDialect {
+        self.dialect
     }
 
     fn props(&self) -> Properties {

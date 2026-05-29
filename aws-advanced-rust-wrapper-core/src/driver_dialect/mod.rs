@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Driver dialect — driver-specific connection creation.
+//! Driver dialect — driver-specific connection creation and query execution.
 //!
 //! Each Rust database driver (tokio-postgres, sqlx, etc.) implements DriverDialect
 //! to create ClientWrapper instances. Query execution is handled by QueryExecutor.
 
+pub mod query_executor;
+
+pub use self::query_executor::QueryExecutor;
+
 use crate::client_wrapper::ClientWrapper;
-use crate::database_dialect::query_executor::QueryExecutor;
 use crate::properties::Properties;
 use std::future::Future;
 use std::pin::Pin;
@@ -34,6 +37,9 @@ pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver.
     type Wrapper: ClientWrapper + Send;
 
+    /// The QueryExecutor type for this driver, parameterized by lifetime.
+    type Executor<'a>: QueryExecutor + 'a where Self: 'a;
+
     /// Error type (wrapper creation, etc.).
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -48,5 +54,5 @@ pub trait DriverDialect: Send + Sync {
     fn query_executor<'a>(
         &self,
         wrapper: &'a mut Self::Wrapper,
-    ) -> Box<dyn QueryExecutor + 'a>;
+    ) -> Self::Executor<'a>;
 }

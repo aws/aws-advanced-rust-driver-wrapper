@@ -18,10 +18,9 @@
 //! Provides host list providers with access to connection state, dialect, and host info.
 //! Implemented by PluginService.
 
-use crate::database_dialect::Dialect;
+use crate::database_dialect::DatabaseDialect;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::host_list_provider::HostListProvider;
-use std::sync::Arc;
 
 pub trait HostListProviderService: Send + Sync {
     /// Check if the current host list provider is static (doesn't query the database).
@@ -40,7 +39,7 @@ pub trait HostListProviderService: Send + Sync {
     fn current_host_spec(&self) -> Option<HostSpec>;
 
     /// Get the resolved database dialect.
-    fn dialect(&self) -> &Arc<dyn Dialect>;
+    fn dialect(&self) -> DatabaseDialect;
 
     // TODO: fn get_host_spec_builder(&self) -> HostSpecBuilder;
 }

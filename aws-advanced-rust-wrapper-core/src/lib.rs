@@ -44,12 +44,8 @@ mod tests;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionStringParser;
-pub use database_dialect::{
-    AuroraMysqlDialect, AuroraPgDialect, DefaultDialectProvider, Dialect, DialectProvider,
-    MysqlDialect, PgDialect, QueryExecutor, RdsMysqlDialect, RdsPgDialect,
-    TopologyDialect,
-};
-pub use driver_dialect::{CreateWrapperFuture, DriverDialect};
+pub use database_dialect::DatabaseDialect;
+pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
 pub use failover_error::FailoverError;
 pub use host_info::{HostRole, HostSpec};
 pub use plugins::{
@@ -61,6 +57,3 @@ pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use rds_utils::{RdsUrlType, RdsUtils};
 pub use service_utility::ServiceUtility;
-
-#[cfg(test)]
-mod tests;
