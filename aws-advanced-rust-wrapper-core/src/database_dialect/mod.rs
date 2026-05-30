@@ -14,11 +14,19 @@
 
 //! Database dialect — database-engine-specific query strings and behavior.
 //!
-//! - **Dialect**: provides SQL strings (e.g. topology query for Aurora PG)
-//! - **DialectProvider**: resolves the correct Dialect from connection context
+//! Uses enum dispatch via `DatabaseDialect`. Each variant wraps a dialect struct
+//! that implements the internal `Dialect` trait in its own file.
 
 pub mod dialect;
-pub mod dialect_provider;
 
-pub use self::dialect::{AuroraPgDialect, Dialect};
-pub use self::dialect_provider::{DefaultDialectProvider, DialectProvider};
+pub(crate) mod aurora_mysql_dialect;
+pub(crate) mod aurora_pg_dialect;
+pub(crate) mod constants;
+pub mod dialect_trait;
+pub(crate) mod mysql_dialect;
+pub(crate) mod pg_dialect;
+pub(crate) mod rds_mysql_dialect;
+pub(crate) mod rds_pg_dialect;
+
+pub use self::dialect::DatabaseDialect;
+pub use self::dialect_trait::TopologyInfo;

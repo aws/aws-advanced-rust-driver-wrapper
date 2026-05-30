@@ -16,7 +16,7 @@
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::{CreateWrapperFuture, DriverDialect, TopologyRowFuture};
+use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
 use crate::properties::Properties;
 
 #[derive(Debug)]
@@ -43,22 +43,45 @@ impl ClientWrapper for MockWrapper {
 #[derive(Debug)]
 pub struct MockDialect;
 
+/// A no-op executor for the mock dialect.
+pub struct MockExecutor;
+
+#[async_trait::async_trait]
+impl crate::driver_dialect::QueryExecutor for MockExecutor {
+    async fn check_exists(&mut self, _sql: &str) -> Result<bool, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor")
+    }
+    async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor")
+    }
+    async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor")
+    }
+    async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor")
+    }
+    async fn query_string_pair(&mut self, _sql: &str) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor")
+    }
+    async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<crate::host_info::HostSpec>, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor")
+    }
+}
+
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
+    type Executor<'a> = MockExecutor;
     type Error = std::io::Error;
 
     fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
         Box::pin(async { Ok(MockWrapper::new()) })
     }
 
-    fn query_topology_row<'a>(
-        &'a self,
+    fn query_executor<'a>(
+        &self,
         _wrapper: &'a mut Self::Wrapper,
-        _dialect: &'a (impl crate::database_dialect::Dialect + ?Sized),
-        _pattern: &'a str,
-        _port: u16,
-    ) -> TopologyRowFuture<'a, Self::Error> {
-        Box::pin(async { Ok(None) })
+    ) -> Self::Executor<'a> {
+        MockExecutor
     }
 }
 

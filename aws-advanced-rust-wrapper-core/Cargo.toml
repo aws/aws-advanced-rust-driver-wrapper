@@ -29,4 +29,5 @@ thiserror = "2"
 url = "2"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
 proptest = "1"

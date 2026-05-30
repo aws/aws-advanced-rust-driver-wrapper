@@ -27,7 +27,11 @@ mod connection_props;
 mod dialect;
 mod error;
 mod generic_client;
+pub mod query_executor;
 mod transaction;
+
+#[cfg(test)]
+mod tests;
 
 pub use client::AwsClient;
 pub use generic_client::AwsGenericClient;
@@ -36,6 +40,7 @@ pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::{TokioDriverDialect, TopologyQueryError};
 pub use error::WrapError;
+pub use query_executor::TokioPgQueryExecutor;
 
 pub use tokio_postgres::NoTls;
 

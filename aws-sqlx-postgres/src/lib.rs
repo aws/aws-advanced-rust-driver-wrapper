@@ -24,15 +24,20 @@ pub mod connection;
 pub mod connection_props;
 pub mod dialect;
 pub mod error;
+pub mod query_executor;
+
+#[cfg(test)]
+mod tests;
 
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;
 pub use dialect::SqlxDriverDialect;
 pub use error::WrapError;
+pub use query_executor::SqlxPgQueryExecutor;
 pub use aws_advanced_rust_wrapper_core::{
     ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
     HostRole, HostSpec, Properties, ServiceUtility,
-    database_dialect::Dialect,
+    database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect,
 };

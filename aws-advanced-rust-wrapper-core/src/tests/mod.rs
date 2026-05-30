@@ -20,3 +20,4 @@ mod plugin_chain_builder_tests;
 mod plugin_registry_tests;
 mod plugin_weight_map_tests;
 mod rds_utils_tests;
+mod dialect_tests;

@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Driver dialect — driver-specific connection creation and topology queries.
+//! Driver dialect — driver-specific connection creation and query execution.
 //!
 //! Each Rust database driver (tokio-postgres, sqlx, etc.) implements DriverDialect
-//! to create ClientWrapper instances and run topology queries.
+//! to create ClientWrapper instances. Query execution is handled by QueryExecutor.
+
+pub mod query_executor;
+
+pub use self::query_executor::QueryExecutor;
 
 use crate::client_wrapper::ClientWrapper;
-use crate::database_dialect::Dialect;
-use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use std::future::Future;
 use std::pin::Pin;
@@ -28,15 +30,17 @@ use std::pin::Pin;
 pub type CreateWrapperFuture<'a, W, E> =
     Pin<Box<dyn Future<Output = Result<W, E>> + Send + 'a>>;
 
-/// Future returned by `query_topology_row`. Boxed to allow async trait method.
-pub type TopologyRowFuture<'a, E> =
-    Pin<Box<dyn Future<Output = Result<Option<HostSpec>, E>> + Send + 'a>>;
-
+/// Connection factory and QueryExecutor provider.
+/// Creates ClientWrapper instances from properties and provides QueryExecutor
+/// instances for executing queries against those connections.
 pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver.
     type Wrapper: ClientWrapper + Send;
 
-    /// Error type (wrapper creation, topology query, etc.).
+    /// The QueryExecutor type for this driver, parameterized by lifetime.
+    type Executor<'a>: QueryExecutor + 'a where Self: 'a;
+
+    /// Error type (wrapper creation, etc.).
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Create the ClientWrapper from connection properties.
@@ -45,12 +49,10 @@ pub trait DriverDialect: Send + Sync {
         props: &Properties,
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error>;
 
-    /// Run the topology query and return the first row as HostSpec, or None.
-    fn query_topology_row<'a>(
-        &'a self,
+    /// Create a QueryExecutor wrapping the given ClientWrapper's inner connection.
+    /// The returned executor borrows the wrapper for its lifetime.
+    fn query_executor<'a>(
+        &self,
         wrapper: &'a mut Self::Wrapper,
-        dialect: &'a (impl Dialect + ?Sized),
-        instance_host_pattern: &'a str,
-        default_port: u16,
-    ) -> TopologyRowFuture<'a, Self::Error>;
+    ) -> Self::Executor<'a>;
 }

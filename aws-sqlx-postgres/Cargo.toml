@@ -20,6 +20,7 @@ description = "AWS Advanced Rust Wrapper for sqlx-postgres"
 
 [dependencies]
 async-stream = "0.3"
+async-trait = "0.1"
 aws-advanced-rust-wrapper-core = { path = "../aws-advanced-rust-wrapper-core" }
 url = "2"
 futures-core = "0.3"

@@ -15,18 +15,16 @@
 //! sqlx DriverDialect: creates SqlxPgConnectionWrapper from connection props via open pipeline.
 
 use aws_advanced_rust_wrapper_core::{
-    client_wrapper::ClientWrapper,
-    database_dialect::Dialect,
-    driver_dialect::{DriverDialect, TopologyRowFuture},
-    host_info::{HostRole, HostSpec},
+    ClientWrapper,
+    driver_dialect::DriverDialect,
     properties::Properties,
     property_definition,
     CreateWrapperFuture,
 };
+use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
 use crate::client_wrapper::SqlxPgConnectionWrapper;
 use crate::connection_props::SqlxPgConnectionStringParser;
-use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
-use sqlx::Row;
+use crate::query_executor::SqlxPgQueryExecutor;
 
 /// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
 /// opens the connection inside SqlxPgConnectionWrapper::connect.
@@ -36,6 +34,7 @@ pub struct SqlxDriverDialect;
 
 impl DriverDialect for SqlxDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
+    type Executor<'a> = SqlxPgQueryExecutor<'a>;
     type Error = sqlx::Error;
 
     fn create_client_wrapper(
@@ -49,37 +48,10 @@ impl DriverDialect for SqlxDriverDialect {
         Box::pin(async move { SqlxPgConnectionWrapper::connect(&url).await })
     }
 
-    fn query_topology_row<'a>(
-        &'a self,
+    fn query_executor<'a>(
+        &self,
         wrapper: &'a mut Self::Wrapper,
-        dialect: &'a (impl Dialect + ?Sized),
-        instance_host_pattern: &'a str,
-        default_port: u16,
-    ) -> TopologyRowFuture<'a, Self::Error> {
-        Box::pin(async move {
-            let rows = sqlx::query(dialect.topology_query())
-                .fetch_all(wrapper.inner_mut())
-                .await?;
-            Ok(rows
-                .into_iter()
-                .next()
-                .and_then(|row| parse_topology_row(row, instance_host_pattern, default_port).ok()))
-        })
+    ) -> Self::Executor<'a> {
+        SqlxPgQueryExecutor::new(wrapper.inner_mut())
     }
-}
-
-fn parse_topology_row(
-    row: sqlx::postgres::PgRow,
-    instance_host_pattern: &str,
-    default_port: u16,
-) -> Result<HostSpec, Box<dyn std::error::Error + Send + Sync>> {
-    let server_id: String = row.try_get(0)?;
-    let host = instance_host_pattern.replace('?', &server_id);
-    Ok(HostSpec::new(
-        server_id,
-        host,
-        default_port,
-        HostRole::Reader,
-        0,
-    ))
 }
