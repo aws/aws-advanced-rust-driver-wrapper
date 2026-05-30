@@ -15,7 +15,7 @@
 //! Aurora MySQL dialect.
 
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::{Dialect, TopologyDialect};
+use crate::database_dialect::dialect_trait::{Dialect, TopologyInfo};
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
@@ -64,17 +64,10 @@ impl Dialect for AuroraMysqlDialect {
         true
     }
 
-    fn topology_dialect(&self) -> Option<Box<dyn TopologyDialect>> {
-        Some(Box::new(AuroraMysqlDialect))
-    }
-}
-
-impl TopologyDialect for AuroraMysqlDialect {
-    fn topology_query(&self) -> &'static str {
-        AURORA_MYSQL_TOPOLOGY_QUERY
-    }
-
-    fn writer_id_query(&self) -> &'static str {
-        AURORA_MYSQL_WRITER_ID_QUERY
+    fn topology_info(&self) -> Option<TopologyInfo> {
+        Some(TopologyInfo {
+            topology_query: AURORA_MYSQL_TOPOLOGY_QUERY,
+            writer_id_query: AURORA_MYSQL_WRITER_ID_QUERY,
+        })
     }
 }

@@ -29,4 +29,4 @@ pub(crate) mod rds_mysql_dialect;
 pub(crate) mod rds_pg_dialect;
 
 pub use self::dialect::DatabaseDialect;
-pub use self::dialect_trait::TopologyDialect;
+pub use self::dialect_trait::TopologyInfo;

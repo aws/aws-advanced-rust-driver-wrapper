@@ -22,13 +22,14 @@ use crate::properties::Properties;
 
 use super::DatabaseDialect;
 
-pub trait TopologyDialect: Send + Sync
-{
-    /// SQL query for discovering cluster topology.
-    fn topology_query(&self) -> &'static str;
-
+/// Topology information for Aurora dialects — the SQL queries needed for topology discovery.
+/// Returned by `Dialect::topology_info()` for dialects that support topology.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopologyInfo {
+    /// SQL query for discovering cluster topology (all instances).
+    pub topology_query: &'static str,
     /// SQL query for identifying the current writer instance ID.
-    fn writer_id_query(&self) -> &'static str;
+    pub writer_id_query: &'static str,
 }
 
 /// Internal trait for dialect implementations.
@@ -69,9 +70,9 @@ pub(crate) trait Dialect {
         false
     }
 
-    /// Get the topology dialect component, if this dialect supports topology.
+    /// Get topology info if this dialect supports topology discovery.
     /// Returns `None` for non-topology dialects.
-    fn topology_dialect(&self) -> Option<Box<dyn TopologyDialect>> {
+    fn topology_info(&self) -> Option<TopologyInfo> {
         None
     }
 
