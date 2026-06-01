@@ -1,0 +1,57 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! sqlx DriverDialect: creates SqlxPgConnectionWrapper from connection props via open pipeline.
+
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper,
+    driver_dialect::DriverDialect,
+    properties::Properties,
+    property_definition,
+    CreateWrapperFuture,
+};
+use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
+use crate::client_wrapper::SqlxPgConnectionWrapper;
+use crate::connection_props::SqlxPgConnectionStringParser;
+use crate::query_executor::SqlxPgQueryExecutor;
+
+/// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
+/// opens the connection inside SqlxPgConnectionWrapper::connect.
+/// Database dialect is provided by the plugin manager.
+#[derive(Debug, Default)]
+pub struct SqlxDriverDialect;
+
+impl DriverDialect for SqlxDriverDialect {
+    type Wrapper = SqlxPgConnectionWrapper;
+    type Executor<'a> = SqlxPgQueryExecutor<'a>;
+    type Error = sqlx::Error;
+
+    fn create_client_wrapper(
+        &self,
+        props: &Properties,
+    ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
+        let parser = SqlxPgConnectionStringParser;
+        let host = property_definition::HOST.get_string(props).unwrap_or("localhost");
+        let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
+        let url = parser.build_url(props, host, port);
+        Box::pin(async move { SqlxPgConnectionWrapper::connect(&url).await })
+    }
+
+    fn query_executor<'a>(
+        &self,
+        wrapper: &'a mut Self::Wrapper,
+    ) -> Self::Executor<'a> {
+        SqlxPgQueryExecutor::new(wrapper.inner_mut())
+    }
+}
