@@ -25,6 +25,9 @@ target
 .vscode/
 *.iml
 
+# Environment files (may contain secrets)
+.env
+
 # OS files
 .DS_Store
 Thumbs.db

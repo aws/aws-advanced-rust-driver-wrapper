@@ -20,7 +20,15 @@
 //! - unwrap() for driver-specific access
 //!
 //! Run with: cargo run -p aws-sqlx-postgres --example basic_usage
-//! Set DATABASE_URL for PostgreSQL (e.g. postgres://user:pass@host:5432/db)
+//!
+//! Required env vars:
+//!   DB_HOST     – RDS cluster endpoint
+//!   DB_USER     – database user
+//!   DB_PASSWORD – database password
+//!
+//! Optional env vars:
+//!   DB_PORT     – defaults to 5432
+//!   DB_NAME     – defaults to "postgres"
 
 use aws_sqlx_postgres::AwsPgConnection;
 use sqlx::Row;
@@ -39,8 +47,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .filter_level(log::LevelFilter::Debug)
         .init();
 
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://postgres:MyPasswordIsWeak!1@database-1.cluster-c5sg2o0ks7p7.us-east-1.rds.amazonaws.com/postgres?sslmode=require".to_string());
+    let host = std::env::var("DB_HOST").expect("DB_HOST must be set");
+    let port = std::env::var("DB_PORT").unwrap_or_else(|_| "5432".to_string());
+    let user = std::env::var("DB_USER").expect("DB_USER must be set");
+    let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
+    let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
+
+    let url = format!(
+        "postgres://{user}:{password}@{host}:{port}/{dbname}?sslmode=require"
+    );
 
     // Open pipeline: creates ClientWrapper holding PgConnection
     let mut conn = AwsPgConnection::connect(&url).await?;
