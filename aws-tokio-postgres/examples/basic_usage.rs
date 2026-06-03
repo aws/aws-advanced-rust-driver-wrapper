@@ -18,10 +18,16 @@
 //! `tx.query()` / `tx.query_one()` / `tx.execute()` / `tx.commit().await?`.
 //!
 //! Run with: cargo run -p aws-tokio-postgres --example basic_usage
-//! Set DATABASE_URL or use default (RDS Aurora with sslmode=require).
 //!
-//! Uses rustls with Mozilla roots. Loads the RDS CA bundle from RDS_CA_BUNDLE
-//! or, if unset, from examples/global-bundle.pem (next to this file).
+//! Required env vars:
+//!   DB_HOST     – RDS cluster endpoint
+//!   DB_USER     – database user
+//!   DB_PASSWORD – database password
+//!
+//! Optional env vars:
+//!   DB_PORT     – defaults to 5432
+//!   DB_NAME     – defaults to "postgres"
+//!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
 use aws_tokio_postgres::{connect, AwsGenericClient, WrapError};
 use rustls::ClientConfig;
@@ -58,9 +64,15 @@ async fn main() -> Result<(), WrapError> {
         .filter_level(log::LevelFilter::Debug)
         .init();
 
-    let conn_str = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-        "host=database-1.cluster-c5sg2o0ks7p7.us-east-1.rds.amazonaws.com port=5432 user=postgres password=MyPasswordIsWeak!1 dbname=postgres sslmode=require".to_string()
-    });
+    let host = std::env::var("DB_HOST").expect("DB_HOST must be set");
+    let port = std::env::var("DB_PORT").unwrap_or_else(|_| "5432".to_string());
+    let user = std::env::var("DB_USER").expect("DB_USER must be set");
+    let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
+    let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
+
+    let conn_str = format!(
+        "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
+    );
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(|e| {
         WrapError::Plugin(e)
