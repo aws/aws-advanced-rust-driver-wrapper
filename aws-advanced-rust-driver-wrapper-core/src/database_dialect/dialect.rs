@@ -202,3 +202,377 @@ impl DatabaseDialect {
         Ok(current)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use rstest::rstest;
+    use crate::driver_dialect::query_executor::MockQueryExecutor;
+    use crate::host_info::HostRole;
+
+    // ─── Pure method tests ───────────────────────────────────────────────────────
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    fn test_pg_dialects_use_port_5432(#[case] dialect: DatabaseDialect) {
+        assert_eq!(dialect.default_port(), 5432);
+    }
+
+    #[rstest]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    fn test_mysql_dialects_use_port_3306(#[case] dialect: DatabaseDialect) {
+        assert_eq!(dialect.default_port(), 3306);
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    fn test_dialect_update_candidates_are_unique(#[case] dialect: DatabaseDialect) {
+        let candidates = dialect.dialect_update_candidates();
+        let unique: HashSet<&DatabaseDialect> = candidates.iter().collect();
+        assert_eq!(unique.len(), candidates.len());
+    }
+
+    #[rstest]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), true)]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), false)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    fn test_topology_query(#[case] dialect: DatabaseDialect, #[case] has_topology: bool) {
+        assert_eq!(dialect.topology_query().is_some(), has_topology);
+    }
+
+    #[rstest]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), true)]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), false)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    fn test_writer_id_query(#[case] dialect: DatabaseDialect, #[case] has_writer_id: bool) {
+        assert_eq!(dialect.writer_id_query().is_some(), has_writer_id);
+    }
+
+    #[rstest]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), true)]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), false)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    fn test_supports_topology(#[case] dialect: DatabaseDialect, #[case] expected: bool) {
+        assert_eq!(dialect.supports_topology(), expected);
+    }
+
+    // ─── Async method tests using mockall's MockQueryExecutor ───────────────────
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[tokio::test]
+    async fn test_host_role_true_is_reader(#[case] dialect: DatabaseDialect) {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool()
+            .returning(|_| Ok(Some(true)));
+        let role = dialect.host_role(&mut mock).await.unwrap();
+        assert_eq!(role, HostRole::Reader);
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[tokio::test]
+    async fn test_host_role_false_is_writer(#[case] dialect: DatabaseDialect) {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool()
+            .returning(|_| Ok(Some(false)));
+        let role = dialect.host_role(&mut mock).await.unwrap();
+        assert_eq!(role, HostRole::Writer);
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[tokio::test]
+    async fn test_host_role_returns_error_on_none(#[case] dialect: DatabaseDialect) {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool()
+            .returning(|_| Ok(None));
+        let result = dialect.host_role(&mut mock).await;
+        assert!(result.is_err());
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[tokio::test]
+    async fn test_host_id_preserves_returned_string_pair(#[case] dialect: DatabaseDialect) {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_string_pair()
+            .returning(|_| Ok(Some(("instance-1".to_string(), "instance-1.cluster.rds.amazonaws.com".to_string()))));
+        let result = dialect.host_id(&mut mock).await.unwrap();
+        assert_eq!(result, Some(("instance-1".to_string(), "instance-1.cluster.rds.amazonaws.com".to_string())));
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[tokio::test]
+    async fn test_host_id_returns_none_when_executor_returns_none(#[case] dialect: DatabaseDialect) {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_string_pair()
+            .returning(|_| Ok(None));
+        let result = dialect.host_id(&mut mock).await.unwrap();
+        assert_eq!(result, None);
+    }
+
+    #[tokio::test]
+    async fn test_aurora_pg_is_dialect_short_circuits_on_first_failure() {
+        let dialect = DatabaseDialect::AuroraPg(AuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .times(1)
+            .returning(|_| Ok(false));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn test_aurora_pg_is_dialect_short_circuits_on_second_failure() {
+        let dialect = DatabaseDialect::AuroraPg(AuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .times(1)
+            .returning(|_| Ok(true));
+        mock.expect_query_bool()
+            .times(1)
+            .returning(|_| Ok(Some(false)));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn test_aurora_pg_is_dialect_succeeds_when_all_checks_pass() {
+        let dialect = DatabaseDialect::AuroraPg(AuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .times(2)
+            .returning(|_| Ok(true));
+        mock.expect_query_bool()
+            .times(1)
+            .returning(|_| Ok(Some(true)));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(result);
+    }
+
+    #[tokio::test]
+    async fn test_rds_pg_is_dialect_short_circuits_on_first_failure() {
+        let dialect = DatabaseDialect::RdsPg(RdsPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .times(1)
+            .returning(|_| Ok(false));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn test_rds_pg_is_dialect_succeeds_when_all_checks_pass() {
+        let dialect = DatabaseDialect::RdsPg(RdsPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .times(2)
+            .returning(|_| Ok(true));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(result);
+    }
+
+    #[tokio::test]
+    async fn test_rds_mysql_is_dialect_short_circuits_on_wrong_version() {
+        let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_string()
+            .times(1)
+            .returning(|_| Ok(Some("MySQL Community Server".to_string())));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn test_rds_mysql_is_dialect_succeeds_when_all_checks_pass() {
+        let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        let mut call_count = 0;
+        mock.expect_query_string()
+            .times(2)
+            .returning(move |_| {
+                call_count += 1;
+                if call_count == 1 {
+                    Ok(Some("Source distribution".to_string()))
+                } else {
+                    Ok(Some(String::new()))
+                }
+            });
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(result);
+    }
+
+    #[tokio::test]
+    async fn test_mysql_is_dialect_returns_true_for_mysql_version() {
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_string()
+            .returning(|_| Ok(Some("MySQL Community Server - GPL".to_string())));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(result);
+    }
+
+    #[tokio::test]
+    async fn test_mysql_is_dialect_returns_false_for_non_mysql_version() {
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_string()
+            .returning(|_| Ok(Some("MariaDB Server".to_string())));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn test_aurora_mysql_is_dialect_delegates_to_check_exists() {
+        let dialect = DatabaseDialect::AuroraMysql(AuroraMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .times(1)
+            .returning(|_| Ok(true));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(result);
+    }
+
+    // ─── try_upgrade tests ───────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_try_upgrade_from_pg_to_aurora_pg() {
+        let dialect = DatabaseDialect::Pg(PgDialect);
+        let mut mock = MockQueryExecutor::new();
+        // Pg candidates: [AuroraPg, RdsPg]
+        // AuroraPg.is_dialect: check_exists(true), query_bool(true), check_exists(true) → true
+        // AuroraPg candidates: [RdsPg]
+        // RdsPg.is_dialect: check_exists(true), check_exists(false) → false
+        let check_results = std::sync::Mutex::new(std::collections::VecDeque::from([
+            true, true, true, false,
+        ]));
+        mock.expect_check_exists()
+            .returning(move |_| {
+                Ok(check_results.lock().unwrap().pop_front().unwrap())
+            });
+        mock.expect_query_bool()
+            .returning(|_| Ok(Some(true)));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
+    }
+
+    #[tokio::test]
+    async fn test_try_upgrade_from_pg_to_rds_pg_when_aurora_fails() {
+        let dialect = DatabaseDialect::Pg(PgDialect);
+        let mut mock = MockQueryExecutor::new();
+        // Pg candidates: [AuroraPg, RdsPg]
+        // AuroraPg.is_dialect: check_exists(false) → false
+        // RdsPg.is_dialect: check_exists(true), check_exists(true) → true
+        // RdsPg candidates: [AuroraPg]
+        // AuroraPg.is_dialect: check_exists(false) → false
+        let check_results = std::sync::Mutex::new(std::collections::VecDeque::from([
+            false, true, true, false,
+        ]));
+        mock.expect_check_exists()
+            .returning(move |_| {
+                Ok(check_results.lock().unwrap().pop_front().unwrap())
+            });
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(result, DatabaseDialect::RdsPg(RdsPgDialect));
+    }
+
+    #[tokio::test]
+    async fn test_try_upgrade_no_upgrade_available() {
+        let dialect = DatabaseDialect::Pg(PgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .returning(|_| Ok(false));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(result, DatabaseDialect::Pg(PgDialect));
+    }
+
+    #[tokio::test]
+    async fn test_try_upgrade_aurora_mysql_has_no_candidates() {
+        let dialect = DatabaseDialect::AuroraMysql(AuroraMysqlDialect);
+        let mock = MockQueryExecutor::new();
+        let result = dialect.try_upgrade(&mut { mock }).await.unwrap();
+        assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
+    }
+
+    #[tokio::test]
+    async fn test_try_upgrade_from_mysql_to_aurora_mysql() {
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .returning(|_| Ok(true));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
+    }
+
+    // ─── guess_from_host tests ───────────────────────────────────────────────────
+
+    #[rstest]
+    #[case::aurora_pg_writer("mydb.cluster-abc123.us-east-1.rds.amazonaws.com", true, DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    #[case::aurora_pg_reader("mydb.cluster-ro-abc123.us-east-1.rds.amazonaws.com", true, DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    #[case::rds_pg_instance("mydb-instance-1.abc123.us-east-1.rds.amazonaws.com", true, DatabaseDialect::RdsPg(RdsPgDialect), true)]
+    #[case::plain_pg("localhost", true, DatabaseDialect::Pg(PgDialect), true)]
+    #[case::ip_pg("192.168.1.1", true, DatabaseDialect::Pg(PgDialect), true)]
+    #[case::aurora_mysql_cluster("mydb.cluster-abc123.us-east-1.rds.amazonaws.com", false, DatabaseDialect::AuroraMysql(AuroraMysqlDialect), true)]
+    #[case::rds_mysql_instance("mydb-instance-1.abc123.us-east-1.rds.amazonaws.com", false, DatabaseDialect::RdsMysql(RdsMysqlDialect), true)]
+    #[case::plain_mysql("mysql.example.com", false, DatabaseDialect::Mysql(MysqlDialect), true)]
+    #[case::global_pg("my-global-db.global-abc123.global.rds.amazonaws.com", true, DatabaseDialect::AuroraPg(AuroraPgDialect), false)]
+    #[case::global_mysql("my-global-db.global-abc123.global.rds.amazonaws.com", false, DatabaseDialect::AuroraMysql(AuroraMysqlDialect), false)]
+    #[case::china_pg("mydb.cluster-abc123.rds.cn-northwest-1.amazonaws.com.cn", true, DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    #[case::custom_cluster("my-alias.cluster-custom-abc123.us-east-1.rds.amazonaws.com", true, DatabaseDialect::AuroraPg(AuroraPgDialect), true)]
+    fn test_guess_from_host(
+        #[case] host: &str,
+        #[case] is_postgres: bool,
+        #[case] expected_dialect: DatabaseDialect,
+        #[case] expected_can_upgrade: bool,
+    ) {
+        let (dialect, can_upgrade) = DatabaseDialect::guess_from_host(host, is_postgres);
+        assert_eq!(dialect, expected_dialect);
+        assert_eq!(can_upgrade, expected_can_upgrade);
+    }
+}

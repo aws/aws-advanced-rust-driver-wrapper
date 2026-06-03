@@ -61,3 +61,23 @@ impl Default for PluginWeightMap {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_weights() {
+        let map = PluginWeightMap::new();
+        assert_eq!(map.get("initialConnection"), Some(500));
+        assert_eq!(map.get("failover"), Some(900));
+    }
+
+    #[test]
+    fn test_unknown_code_returns_none() {
+        let map = PluginWeightMap::new();
+        assert_eq!(map.get("nonexistent"), None);
+        assert_eq!(map.get(""), None);
+        assert_eq!(map.get("iam"), None);
+    }
+}

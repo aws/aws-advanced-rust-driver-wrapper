@@ -618,3 +618,393 @@ impl Default for RdsUtils {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::empty("", "")]
+    #[case::no_port("host", "host")]
+    #[case::with_port("host:5432", "host")]
+    #[case::rds_with_port("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:3306", "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com")]
+    fn test_remove_port(#[case] input: &str, #[case] expected: &str) {
+        assert_eq!(RdsUtils::remove_port(input), expected);
+    }
+
+    #[rstest]
+    // Empty / whitespace
+    #[case::empty("", RdsUrlType::Other)]
+    #[case::whitespace("   ", RdsUrlType::Other)]
+    // IPv4
+    #[case::ipv4_private("192.168.1.1", RdsUrlType::IpAddress)]
+    #[case::ipv4_10("10.0.0.1", RdsUrlType::IpAddress)]
+    #[case::ipv4_broadcast("255.255.255.255", RdsUrlType::IpAddress)]
+    #[case::ipv4_with_port("192.168.1.1:3306", RdsUrlType::IpAddress)]
+    // IPv6
+    #[case::ipv6_full("2001:0db8:85a3:0000:0000:8a2e:0370:7334", RdsUrlType::IpAddress)]
+    #[case::ipv6_loopback("::1", RdsUrlType::IpAddress)]
+    #[case::ipv6_bracketed("[::1]", RdsUrlType::IpAddress)]
+    // Writer cluster
+    #[case::writer_standard("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_china("my-cluster.cluster-abc123.rds.cn-north-1.amazonaws.com.cn", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_old_china("my-cluster.cluster-abc123.cn-north-1.rds.amazonaws.com.cn", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_govcloud("my-cluster.cluster-abc123.rds.us-gov-west-1.amazonaws.com", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_with_port("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:5432", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_fips("my-cluster.cluster-abc123.us-east-1.rds-fips.amazonaws.com", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_real("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_china_real("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", RdsUrlType::RdsWriterCluster)]
+    // Reader cluster
+    #[case::reader_standard("my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsReaderCluster)]
+    #[case::reader_china("my-cluster.cluster-ro-abc123.rds.cn-north-1.amazonaws.com.cn", RdsUrlType::RdsReaderCluster)]
+    #[case::reader_real("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsReaderCluster)]
+    #[case::reader_china_real("test-postgres.cluster-ro-123456789012.rds.cn-northwest-1.amazonaws.com.cn", RdsUrlType::RdsReaderCluster)]
+    // Custom cluster
+    #[case::custom("my-alias.cluster-custom-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsCustomCluster)]
+    #[case::custom_real("test-postgres-alias.cluster-custom-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsCustomCluster)]
+    // Proxy
+    #[case::proxy("my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsProxy)]
+    #[case::proxy_real("test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsProxy)]
+    // Proxy endpoint
+    #[case::proxy_ep("my-endpoint.endpoint.proxy-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsProxyEndpoint)]
+    #[case::proxy_ep_real("test-custom-endpoint-name.endpoint.proxy-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsProxyEndpoint)]
+    // Instance
+    #[case::instance("my-instance.abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsInstance)]
+    #[case::instance_real("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsInstance)]
+    #[case::instance_china_real("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", RdsUrlType::RdsInstance)]
+    // Limitless shard group
+    #[case::shard_group("my-cluster.shardgrp-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsAuroraLimitlessDbShardGroup)]
+    // Other
+    #[case::other_plain("example.com", RdsUrlType::Other)]
+    #[case::other_elb("my-lb.elb.us-east-1.amazonaws.com", RdsUrlType::Other)]
+    fn test_identify_rds_type(#[case] host: &str, #[case] expected: RdsUrlType) {
+        let utils = RdsUtils::new();
+        assert_eq!(utils.identify_rds_type(host), expected);
+    }
+
+    #[rstest]
+    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
+    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
+    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
+    #[case::proxy("test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
+    #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("cn-northwest-1"))]
+    #[case::china_instance("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("cn-northwest-1"))]
+    #[case::non_rds("example.com", None)]
+    fn test_get_rds_region(#[case] host: &str, #[case] expected: Option<&str>) {
+        let utils = RdsUtils::new();
+        assert_eq!(utils.get_rds_region(host), expected.map(|s| s.to_string()));
+    }
+
+    #[rstest]
+    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres"))]
+    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres"))]
+    #[case::custom("test-postgres-alias.cluster-custom-123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres-alias"))]
+    #[case::proxy("test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com", Some("test-rds-proxy-name"))]
+    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", None)]
+    #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("test-postgres"))]
+    fn test_get_rds_cluster_id(#[case] host: &str, #[case] expected: Option<&str>) {
+        let utils = RdsUtils::new();
+        assert_eq!(utils.get_rds_cluster_id(host), expected.map(|s| s.to_string()));
+    }
+
+    #[rstest]
+    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres-instance-1"))]
+    #[case::china_instance("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("test-postgres-instance-1"))]
+    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", None)]
+    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", None)]
+    fn test_get_rds_instance_id(#[case] host: &str, #[case] expected: Option<&str>) {
+        let utils = RdsUtils::new();
+        assert_eq!(utils.get_rds_instance_id(host), expected.map(|s| s.to_string()));
+    }
+
+    #[rstest]
+    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", "?.123456789012.us-east-2.rds.amazonaws.com")]
+    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", "?.123456789012.us-east-2.rds.amazonaws.com")]
+    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", "?.123456789012.us-east-2.rds.amazonaws.com")]
+    #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", "?.123456789012.rds.cn-northwest-1.amazonaws.com.cn")]
+    #[case::non_rds("example.com", "?")]
+    fn test_get_rds_instance_host_pattern(#[case] host: &str, #[case] expected: &str) {
+        let utils = RdsUtils::new();
+        assert_eq!(utils.get_rds_instance_host_pattern(host), expected);
+    }
+
+    // Property-based tests
+
+    /// Generates a random alphanumeric+hyphen string suitable for cluster/instance IDs.
+    fn arb_identifier() -> impl Strategy<Value = String> {
+        "[a-z][a-z0-9\\-]{2,20}".prop_filter("no trailing hyphen", |s| !s.ends_with('-'))
+    }
+
+    /// Generates a random alphanumeric dns suffix (like the random ID in cluster endpoints).
+    fn arb_dns_suffix() -> impl Strategy<Value = String> {
+        "[a-z0-9]{8,12}"
+    }
+
+    /// Generates a region from a realistic set.
+    fn arb_region() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just("us-east-1".to_string()),
+            Just("us-west-2".to_string()),
+            Just("eu-west-1".to_string()),
+            Just("ap-southeast-1".to_string()),
+            Just("cn-north-1".to_string()),
+            Just("cn-northwest-1".to_string()),
+            Just("us-gov-west-1".to_string()),
+            Just("us-gov-east-1".to_string()),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn prop_classification_correctness(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&writer), RdsUrlType::RdsWriterCluster);
+
+            let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&reader), RdsUrlType::RdsReaderCluster);
+
+            let custom = format!("{}.cluster-custom-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&custom), RdsUrlType::RdsCustomCluster);
+
+            let proxy = format!("{}.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&proxy), RdsUrlType::RdsProxy);
+
+            let proxy_ep = format!("{}.endpoint.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&proxy_ep), RdsUrlType::RdsProxyEndpoint);
+
+            let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&instance), RdsUrlType::RdsInstance);
+
+            let shard = format!("{}.shardgrp-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.identify_rds_type(&shard), RdsUrlType::RdsAuroraLimitlessDbShardGroup);
+        }
+
+        #[test]
+        fn prop_boolean_query_consistency(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let rds_type = utils.identify_rds_type(&writer);
+            prop_assert_eq!(rds_type, RdsUrlType::RdsWriterCluster);
+            prop_assert!(utils.is_writer_cluster_dns(&writer));
+            prop_assert!(utils.is_rds_cluster_dns(&writer));
+            prop_assert!(utils.is_rds_dns(&writer));
+            prop_assert!(!utils.is_reader_cluster_dns(&writer));
+            prop_assert!(!utils.is_rds_custom_cluster_dns(&writer));
+            prop_assert!(!utils.is_rds_proxy_dns(&writer));
+            prop_assert!(!utils.is_rds_instance(&writer));
+
+            let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let rds_type = utils.identify_rds_type(&reader);
+            prop_assert_eq!(rds_type, RdsUrlType::RdsReaderCluster);
+            prop_assert!(utils.is_reader_cluster_dns(&reader));
+            prop_assert!(utils.is_rds_cluster_dns(&reader));
+            prop_assert!(utils.is_rds_dns(&reader));
+            prop_assert!(!utils.is_writer_cluster_dns(&reader));
+            prop_assert!(!utils.is_rds_instance(&reader));
+
+            let custom = format!("{}.cluster-custom-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let rds_type = utils.identify_rds_type(&custom);
+            prop_assert_eq!(rds_type, RdsUrlType::RdsCustomCluster);
+            prop_assert!(utils.is_rds_custom_cluster_dns(&custom));
+            prop_assert!(utils.is_rds_dns(&custom));
+            prop_assert!(!utils.is_writer_cluster_dns(&custom));
+            prop_assert!(!utils.is_reader_cluster_dns(&custom));
+            prop_assert!(!utils.is_rds_instance(&custom));
+
+            let proxy = format!("{}.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let rds_type = utils.identify_rds_type(&proxy);
+            prop_assert_eq!(rds_type, RdsUrlType::RdsProxy);
+            prop_assert!(utils.is_rds_proxy_dns(&proxy));
+            prop_assert!(utils.is_rds_dns(&proxy));
+            prop_assert!(!utils.is_writer_cluster_dns(&proxy));
+            prop_assert!(!utils.is_rds_instance(&proxy));
+
+            let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
+            let rds_type = utils.identify_rds_type(&instance);
+            prop_assert_eq!(rds_type, RdsUrlType::RdsInstance);
+            prop_assert!(utils.is_rds_instance(&instance));
+            prop_assert!(utils.is_rds_dns(&instance));
+            prop_assert!(!utils.is_writer_cluster_dns(&instance));
+            prop_assert!(!utils.is_reader_cluster_dns(&instance));
+            prop_assert!(!utils.is_rds_proxy_dns(&instance));
+
+            let shard = format!("{}.shardgrp-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let rds_type = utils.identify_rds_type(&shard);
+            prop_assert_eq!(rds_type, RdsUrlType::RdsAuroraLimitlessDbShardGroup);
+            prop_assert!(utils.is_limitless_db_shard_group_dns(&shard));
+            prop_assert!(utils.is_rds_dns(&shard));
+            prop_assert!(!utils.is_rds_instance(&shard));
+        }
+
+        #[test]
+        fn prop_port_stripping_transparency(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+            port in 1u16..=65535u16,
+        ) {
+            let utils = RdsUtils::new();
+
+            let host = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let host_with_port = format!("{}:{}", host, port);
+
+            prop_assert_eq!(
+                utils.identify_rds_type(&host_with_port),
+                utils.identify_rds_type(&host)
+            );
+
+            let instance_host = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
+            let instance_with_port = format!("{}:{}", instance_host, port);
+            prop_assert_eq!(
+                utils.identify_rds_type(&instance_with_port),
+                utils.identify_rds_type(&instance_host)
+            );
+        }
+
+        #[test]
+        fn prop_cluster_id_round_trip(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_cluster_id(&writer), Some(id.clone()));
+
+            let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_cluster_id(&reader), Some(id.clone()));
+
+            let custom = format!("{}.cluster-custom-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_cluster_id(&custom), Some(id.clone()));
+
+            let proxy = format!("{}.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_cluster_id(&proxy), Some(id.clone()));
+
+            let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_cluster_id(&instance), None);
+        }
+
+        #[test]
+        fn prop_instance_id_round_trip(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_instance_id(&instance), Some(id.clone()));
+
+            let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_instance_id(&writer), None);
+
+            let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_instance_id(&reader), None);
+        }
+
+        #[test]
+        fn prop_region_round_trip(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_region(&writer), Some(region.clone()));
+
+            let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_region(&reader), Some(region.clone()));
+
+            let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
+            prop_assert_eq!(utils.get_rds_region(&instance), Some(region.clone()));
+
+            prop_assert_eq!(utils.get_rds_region("example.com"), None);
+        }
+
+        #[test]
+        fn prop_instance_host_pattern_derivation(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let pattern = utils.get_rds_instance_host_pattern(&writer);
+            prop_assert!(pattern.starts_with("?."), "Pattern should start with '?.' but got: {}", pattern);
+
+            let expected_domain = format!("{}.{}.rds.amazonaws.com", suffix, region);
+            prop_assert_eq!(pattern, format!("?.{}", expected_domain));
+
+            prop_assert_eq!(utils.get_rds_instance_host_pattern("example.com"), "?".to_string());
+        }
+
+        #[test]
+        fn prop_dns_pattern_validity(s in ".*") {
+            let result = RdsUtils::is_dns_pattern_valid(&s);
+            prop_assert_eq!(result, s.contains('?'));
+        }
+
+        #[test]
+        fn prop_same_region_comparison(
+            id1 in arb_identifier(),
+            id2 in arb_identifier(),
+            suffix1 in arb_dns_suffix(),
+            suffix2 in arb_dns_suffix(),
+            region1 in arb_region(),
+            region2 in arb_region(),
+        ) {
+            let utils = RdsUtils::new();
+
+            let host1 = format!("{}.cluster-{}.{}.rds.amazonaws.com", id1, suffix1, region1);
+            let host2 = format!("{}.cluster-{}.{}.rds.amazonaws.com", id2, suffix2, region2);
+
+            if region1.eq_ignore_ascii_case(&region2) {
+                prop_assert!(utils.is_same_region(&host1, &host2));
+            } else {
+                prop_assert!(!utils.is_same_region(&host1, &host2));
+            }
+
+            prop_assert!(!utils.is_same_region(&host1, "example.com"));
+            prop_assert!(!utils.is_same_region("example.com", &host2));
+        }
+
+        #[test]
+        fn prop_prepare_host_function_transparency(
+            id in arb_identifier(),
+            suffix in arb_dns_suffix(),
+            region in arb_region(),
+        ) {
+            let utils_with_func = RdsUtils::new();
+            RdsUtils::set_prepare_host_func(|host: &str| Some(host.to_lowercase()));
+
+            let utils_plain = RdsUtils::new();
+
+            let host_mixed = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let host_lower = host_mixed.to_lowercase();
+
+            prop_assert_eq!(
+                utils_with_func.identify_rds_type(&host_mixed),
+                utils_plain.identify_rds_type(&host_lower)
+            );
+
+            RdsUtils::reset_prepare_host_func();
+            RdsUtils::clear_cache();
+        }
+    }
+}

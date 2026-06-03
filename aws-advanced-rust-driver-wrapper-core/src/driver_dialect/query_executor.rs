@@ -23,6 +23,9 @@ use async_trait::async_trait;
 use crate::host_info::HostSpec;
 use crate::plugins::PluginError;
 
+#[cfg(test)]
+use mockall::automock;
+
 /// Object-safe async query executor.
 ///
 /// The single interface for all query execution — scalar primitives and domain-specific queries.
@@ -45,6 +48,7 @@ use crate::plugins::PluginError;
 ///
 /// `query_topology` handles multi-row topology queries that return `Vec<HostSpec>`.
 /// Future domain methods (e.g., blue/green status, limitless endpoints) will be added here.
+#[cfg_attr(test, automock)]
 #[async_trait]
 pub trait QueryExecutor: Send {
     /// Execute a query and return true if it returns at least one row.
