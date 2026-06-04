@@ -47,7 +47,7 @@ pub use connection_props::ConnectionStringParser;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
 pub use failover_error::FailoverError;
-pub use host_info::{HostRole, HostSpec};
+pub use host_info::{HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
     PluginError, PluginService,
