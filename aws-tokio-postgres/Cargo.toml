@@ -15,7 +15,7 @@
 [package]
 name = "aws-tokio-postgres"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "AWS Advanced Rust Wrapper for tokio-postgres"
 
 [dependencies]
