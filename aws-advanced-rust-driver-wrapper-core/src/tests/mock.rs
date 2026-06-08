@@ -16,8 +16,14 @@
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
+use crate::event_publisher::EventPublisher;
+use crate::monitor_service::MonitorService;
+use crate::storage_service::StorageService;
 use crate::properties::Properties;
+use std::any::Any;
+use std::time::Duration;
 
 #[derive(Debug)]
 pub struct MockWrapper {
@@ -97,3 +103,42 @@ impl ConnectionStringParser for MockParser {
         format!("mock://{}:{}", host, port)
     }
 }
+
+// -- Mock services for PluginContext tests --
+
+/// No-op storage service for testing.
+pub struct MockStorageService;
+
+impl StorageService for MockStorageService {
+    fn put(&self, _key: &str, _value: Box<dyn Any + Send + Sync>, _ttl: Duration) {}
+    fn get(&self, _key: &str) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
+    fn remove(&self, _key: &str) {}
+    fn contains(&self, _key: &str) -> bool {
+        false
+    }
+}
+
+/// No-op monitor service for testing.
+pub struct MockMonitorService;
+
+impl MonitorService for MockMonitorService {
+    fn shutdown(&self) {}
+}
+
+/// No-op event publisher for testing.
+pub struct MockEventPublisher;
+
+impl EventPublisher for MockEventPublisher {
+    fn publish(&self, _event_type: &str, _payload: Box<dyn Any + Send + Sync>) {}
+    fn subscribe(&self, _event_type: &str, _handler: Box<dyn Fn(&dyn Any) + Send + Sync>) -> u64 {
+        0
+    }
+    fn unsubscribe(&self, _subscription_id: u64) {}
+}
+
+/// No-op connection provider for testing.
+pub struct MockConnectionProvider;
+
+impl ConnectionProvider for MockConnectionProvider {}

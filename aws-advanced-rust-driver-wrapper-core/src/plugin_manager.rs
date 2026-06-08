@@ -25,6 +25,7 @@
 use crate::connection_props::ConnectionStringParser;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::HostListProviderService;
+use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
@@ -74,13 +75,11 @@ where
     /// sorts by weight, and appends DefaultConnectionPlugin as the terminal plugin.
     pub fn init_plugins(
         &mut self,
-        driver_dialect: Arc<D>,
+        ctx: &PluginContext<'_, D>,
         parser: Arc<dyn ConnectionStringParser>,
-        plugin_service: &PluginService<D>,
     ) -> Result<(), PluginError> {
         log::debug!("[PluginManager] init_plugins() called");
-        let props = plugin_service.props();
-        let plugins = self.chain_builder.get_plugins(&props, driver_dialect, parser, plugin_service)?;
+        let plugins = self.chain_builder.get_plugins(ctx, parser)?;
         log::debug!("[PluginManager] plugin chain built with {} plugin(s)", plugins.len());
         for (i, p) in plugins.iter().enumerate() {
             log::debug!("[PluginManager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());

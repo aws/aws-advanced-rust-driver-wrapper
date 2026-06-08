@@ -18,15 +18,12 @@
 //! and relies on the trait's default pass-through implementations for `open`
 //! and `execute`.
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_service::PluginService;
+use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
-use crate::properties::Properties;
 
 /// Stub failover plugin.
 ///
@@ -54,9 +51,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
 {
     fn create_plugin(
         &self,
-        _plugin_service: &PluginService<D>,
-        _props: &Properties,
-        _driver_dialect: Arc<D>,
+        _ctx: &PluginContext<'_, D>,
     ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
         Ok(Box::new(FailoverPlugin))
     }

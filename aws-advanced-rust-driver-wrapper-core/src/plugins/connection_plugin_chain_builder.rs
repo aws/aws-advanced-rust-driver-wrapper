@@ -21,7 +21,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_service::PluginService;
+use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
@@ -62,14 +62,12 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     /// `DefaultConnectionPlugin` as the terminal element.
     pub fn get_plugins(
         &self,
-        props: &Properties,
-        driver_dialect: Arc<D>,
+        ctx: &PluginContext<'_, D>,
         parser: Arc<dyn ConnectionStringParser>,
-        plugin_service: &PluginService<D>,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, PluginError> {
-        let mut codes = Self::get_plugin_codes(props);
+        let mut codes = Self::get_plugin_codes(ctx.props);
 
-        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
+        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(ctx.props) {
             codes = self.sort_plugin_codes(codes);
         }
 
@@ -82,13 +80,13 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
             })?;
 
             let plugin = factory
-                .create_plugin(plugin_service, props, Arc::clone(&driver_dialect))
+                .create_plugin(ctx)
                 .map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
 
             plugins.push(plugin);
         }
 
-        let default_plugin = DefaultConnectionPlugin::new(driver_dialect, parser);
+        let default_plugin = DefaultConnectionPlugin::new(Arc::clone(&ctx.driver_dialect), parser);
         plugins.push(Box::new(default_plugin));
 
         Ok(plugins)
@@ -164,7 +162,28 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> Default for ConnectionPluginC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::mock::{MockDialect, MockParser};
+    use crate::plugin_service::PluginService;
+    use crate::plugin_context::PluginContext;
+    use crate::tests::mock::{
+        MockDialect, MockParser, MockStorageService, MockMonitorService,
+        MockEventPublisher, MockConnectionProvider,
+    };
+
+    /// Helper to create a PluginContext for tests.
+    fn make_test_context<'a>(
+        plugin_service: &'a PluginService<MockDialect>,
+        props: &'a Properties,
+    ) -> PluginContext<'a, MockDialect> {
+        PluginContext::new(
+            plugin_service,
+            props,
+            Arc::new(MockDialect),
+            Arc::new(MockStorageService),
+            Arc::new(MockMonitorService),
+            Arc::new(MockEventPublisher),
+            Arc::new(MockConnectionProvider),
+        )
+    }
 
     #[test]
     fn test_default_plugins_constant() {
@@ -227,18 +246,12 @@ mod tests {
     #[test]
     fn test_get_plugins_returns_correct_chain_length() {
         let props = Properties::new();
-        let driver_dialect = Arc::new(MockDialect);
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
         let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
+        let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let plugins = builder.get_plugins(
-            &props,
-            driver_dialect,
-            parser,
-            &plugin_service,
-        )
-        .unwrap();
+        let plugins = builder.get_plugins(&ctx, parser).unwrap();
 
         // initialConnection + failover + DefaultConnectionPlugin = 3
         assert_eq!(plugins.len(), 3);
@@ -248,17 +261,12 @@ mod tests {
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
-        let driver_dialect = Arc::new(MockDialect);
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
         let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
+        let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let result = builder.get_plugins(
-            &props,
-            driver_dialect,
-            parser,
-            &plugin_service,
-        );
+        let result = builder.get_plugins(&ctx, parser);
 
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
@@ -270,24 +278,15 @@ mod tests {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
-        let driver_dialect = Arc::new(MockDialect);
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
         let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
+        let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let plugins = builder.get_plugins(
-            &props,
-            driver_dialect,
-            parser,
-            &plugin_service,
-        )
-        .unwrap();
+        let plugins = builder.get_plugins(&ctx, parser).unwrap();
 
         // With auto-sort disabled, order should be: failover, initialConnection, default
         assert_eq!(plugins.len(), 3);
-        // Verify order by checking subscribed_methods (all subscribe to "*")
-        // The key check is that we get 3 plugins without error when order is "wrong"
-        // We can verify the debug output to confirm ordering
         let debug_str = format!("{:?}", plugins[0]);
         assert!(debug_str.contains("FailoverPlugin"), "First plugin should be FailoverPlugin, got: {}", debug_str);
         let debug_str = format!("{:?}", plugins[1]);

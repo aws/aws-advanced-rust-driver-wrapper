@@ -22,13 +22,18 @@
 //! and user-facing API.
 
 pub mod client_wrapper;
+pub mod configuration_profile;
 pub mod connection_props;
 pub mod connection_provider;
 pub mod database_dialect;
+pub mod default_services;
 pub mod driver_dialect;
+pub mod event_publisher;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
+pub mod monitor_service;
+pub mod plugin_context;
 pub mod plugins;
 pub mod plugin_manager;
 pub mod plugin_service;
@@ -38,16 +43,21 @@ pub mod property_definition;
 pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
+pub mod storage_service;
 
 #[cfg(test)]
 mod tests;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
+pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
+pub use event_publisher::EventPublisher;
 pub use failover_error::FailoverError;
 pub use host_info::{HostRole, HostSpec};
+pub use monitor_service::MonitorService;
+pub use plugin_context::PluginContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
     PluginError, PluginService,
@@ -57,3 +67,4 @@ pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use rds_utils::{RdsUrlType, RdsUtils};
 pub use service_utility::ServiceUtility;
+pub use storage_service::StorageService;

@@ -97,7 +97,6 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> Default for PluginRegistry<D>
 mod tests {
     use super::*;
     use crate::tests::mock::MockDialect;
-    use std::sync::Arc;
 
     #[test]
     fn test_new_registers_default_plugins() {
@@ -116,10 +115,9 @@ mod tests {
 
     #[test]
     fn test_register_and_get() {
-        use crate::plugin_service::PluginService;
+        use crate::plugin_context::PluginContext;
         use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
         use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
-        use crate::properties::Properties;
 
         /// A custom test plugin factory.
         struct TestPluginFactory;
@@ -127,9 +125,7 @@ mod tests {
         impl ConnectionPluginFactory<MockDialect> for TestPluginFactory {
             fn create_plugin(
                 &self,
-                _plugin_service: &PluginService<MockDialect>,
-                _props: &Properties,
-                _driver_dialect: Arc<MockDialect>,
+                _ctx: &PluginContext<'_, MockDialect>,
             ) -> Result<Box<dyn ConnectionPlugin<MockDialect>>, PluginError> {
                 #[derive(Debug)]
                 struct TestPlugin;

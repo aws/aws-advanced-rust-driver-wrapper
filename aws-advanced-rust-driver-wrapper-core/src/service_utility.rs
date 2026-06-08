@@ -17,16 +17,22 @@
 //! Mirrors Java's ServiceUtility. Provides factory methods to instantiate
 //! a FullServiceContainer with the standard plugin chain.
 
+use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::DriverDialect;
+use crate::event_publisher::EventPublisher;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
+use crate::monitor_service::MonitorService;
+use crate::plugin_context::PluginContext;
 use crate::plugin_manager::ConnectionPluginManager;
 use crate::plugin_service::PluginService;
-use crate::plugins::connection_plugin::PluginError;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::plugins::connection_plugin::PluginError;
 use crate::property_definition;
 use crate::service_container::FullServiceContainer;
+use crate::storage_service::StorageService;
 use std::sync::Arc;
 
 /// Atomic singleton for creating service containers.
@@ -45,11 +51,27 @@ impl ServiceUtility {
 
     /// Create a standard service container with the default plugin chain.
     /// Parses the connection string into Properties, then runs the open pipeline.
+    ///
+    /// # Arguments
+    ///
+    /// * `driver_dialect` — driver-specific dialect for creating connections.
+    /// * `parser` — connection string parser for building URLs.
+    /// * `conn_str` — the user-provided connection string.
+    /// * `storage_service` — global storage service (shared across connections).
+    /// * `monitor_service` — global monitor service (shared across connections).
+    /// * `event_publisher` — global event publisher (shared across connections).
+    /// * `default_connection_provider` — default connection provider.
+    /// * `configuration_profile` — optional configuration profile.
     pub async fn create_standard_service_container<D>(
         &self,
         driver_dialect: Arc<D>,
         parser: Arc<dyn ConnectionStringParser>,
         conn_str: &str,
+        storage_service: Arc<dyn StorageService>,
+        monitor_service: Arc<dyn MonitorService>,
+        event_publisher: Arc<dyn EventPublisher>,
+        default_connection_provider: Arc<dyn ConnectionProvider>,
+        configuration_profile: Option<ConfigurationProfile>,
     ) -> Result<FullServiceContainer<D>, PluginError>
     where
         D: DriverDialect + std::fmt::Debug + 'static,
@@ -61,7 +83,16 @@ impl ServiceUtility {
         let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
 
         log::debug!("[ServiceUtility] initializing plugin chain");
-        plugin_manager.init_plugins(driver_dialect.clone(), parser, &plugin_service)?;
+        let ctx = PluginContext::new(
+            &plugin_service,
+            &props,
+            Arc::clone(&driver_dialect),
+            Arc::clone(&storage_service),
+            Arc::clone(&monitor_service),
+            Arc::clone(&event_publisher),
+            Arc::clone(&default_connection_provider),
+        );
+        plugin_manager.init_plugins(&ctx, Arc::clone(&parser))?;
 
         log::debug!("[ServiceUtility] initializing host list provider");
         plugin_service.init_host_list_provider(driver_dialect);
@@ -107,8 +138,16 @@ impl ServiceUtility {
             .refresh_host_list()
             .await
             .map_err(|e| -> PluginError { e })?;
-  
+
         log::debug!("[ServiceUtility] create_standard_service_container() completed");
-        Ok(FullServiceContainer::new(plugin_manager, plugin_service))
+        Ok(FullServiceContainer::new(
+            plugin_manager,
+            plugin_service,
+            storage_service,
+            monitor_service,
+            event_publisher,
+            default_connection_provider,
+            configuration_profile,
+        ))
     }
 }

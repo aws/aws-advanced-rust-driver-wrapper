@@ -17,16 +17,12 @@
 //!
 //! Each plugin code in the [`PluginRegistry`](super::plugin_registry::PluginRegistry)
 //! maps to a `ConnectionPluginFactory` implementation that knows how to construct
-//! the corresponding plugin. The factory receives the plugin service (shared state),
-//! connection properties, and the driver dialect so it can produce a fully-configured
-//! plugin instance.
-
-use std::sync::Arc;
+//! the corresponding plugin. The factory receives a [`PluginContext`] containing
+//! all services and configuration needed to produce a fully-configured plugin instance.
 
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_service::PluginService;
+use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::properties::Properties;
 
 /// Factory trait for creating [`ConnectionPlugin`] instances.
 ///
@@ -44,9 +40,8 @@ pub trait ConnectionPluginFactory<D: DriverDialect>: Send + Sync {
     ///
     /// # Arguments
     ///
-    /// * `plugin_service` — shared pipeline state accessible to all plugins.
-    /// * `props` — connection properties (driver-agnostic key-value configuration).
-    /// * `driver_dialect` — the driver-specific dialect for connection creation.
+    /// * `ctx` — plugin context containing all services and configuration
+    ///   the plugin needs. Plugins should clone `Arc`s for services they use.
     ///
     /// # Errors
     ///
@@ -54,8 +49,6 @@ pub trait ConnectionPluginFactory<D: DriverDialect>: Send + Sync {
     /// missing required configuration, resource allocation failure).
     fn create_plugin(
         &self,
-        plugin_service: &PluginService<D>,
-        props: &Properties,
-        driver_dialect: Arc<D>,
+        ctx: &PluginContext<'_, D>,
     ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError>;
 }

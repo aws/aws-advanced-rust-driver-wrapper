@@ -60,8 +60,19 @@ where
         log::debug!("[AwsClient] connect() called with conn_str={}", conn_str);
         let dialect = TokioDriverDialect::new(tls);
         let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
+        let (storage, monitor, events, conn_provider) =
+            aws_advanced_rust_driver_wrapper_core::default_services::default_global_services();
         let container = ServiceUtility::instance()
-            .create_standard_service_container(Arc::new(dialect), parser, conn_str)
+            .create_standard_service_container(
+                Arc::new(dialect),
+                parser,
+                conn_str,
+                storage,
+                monitor,
+                events,
+                conn_provider,
+                None,
+            )
             .await
             .map_err(WrapError::Plugin)?;
         log::debug!("[AwsClient] connect() completed successfully");

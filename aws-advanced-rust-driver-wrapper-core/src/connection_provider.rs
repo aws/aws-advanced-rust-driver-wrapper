@@ -12,12 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Connection provider trait — stub for future implementation.
-
-// TODO: Implement ConnectionProvider for connection creation, host-based routing, pooling.
+//! Connection provider trait — abstracts connection creation to a database host.
+//!
+//! Full implementation in TICKET-017.
 
 use crate::HostSpec;
 
-pub trait ConnectionProvider {
-    fn accepts_url(_url: String, _host_spec: HostSpec) {}
+/// Provides connections to database hosts.
+///
+/// In Java this is `ConnectionProvider` — the default implementation creates
+/// connections via the driver dialect, while custom implementations can route
+/// connections through pools, proxies, or alternate endpoints.
+///
+/// This trait is dyn-compatible (object-safe) so it can be stored as `Arc<dyn ConnectionProvider>`.
+pub trait ConnectionProvider: Send + Sync {
+    /// Whether this provider accepts the given URL and host.
+    fn accepts_url(&self, _url: &str, _host_spec: &HostSpec) -> bool {
+        true
+    }
 }
