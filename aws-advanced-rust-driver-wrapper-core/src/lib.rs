@@ -55,5 +55,5 @@ pub use plugins::{
 pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
-pub use rds_utils::{RdsUrlType, RdsUtils};
-pub use service_utility::ServiceUtility;
+pub use rds_utils::{RdsUrlType, identify_rds_type, get_rds_instance_host_pattern, get_rds_cluster_id, get_rds_instance_id, get_rds_region};
+pub use service_utility::create_standard_service_container;
