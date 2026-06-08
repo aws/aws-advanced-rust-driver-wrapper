@@ -34,7 +34,8 @@ pub use error::WrapError;
 pub use query_executor::SqlxPgQueryExecutor;
 pub use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
-    HostRole, HostSpec, Properties, ServiceUtility,
+    HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
+    Properties, ServiceUtility,
     database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect,
 };
