@@ -180,442 +180,421 @@ impl RdsUrlType {
 }
 
 // ---------------------------------------------------------------------------
-// RdsUtils struct — classification, extraction, and query methods.
+// Public free functions — classification, extraction, and query methods.
 // ---------------------------------------------------------------------------
 
-/// Utility for classifying and parsing RDS endpoint hostnames.
+/// Strips the port suffix from a `host:port` string.
+/// Returns the input unchanged if no port is present or input is empty.
+pub fn remove_port(host_and_port: &str) -> &str {
+    if host_and_port.is_empty() {
+        return host_and_port;
+    }
+    match host_and_port.find(':') {
+        Some(index) => &host_and_port[..index],
+        None => host_and_port,
+    }
+}
+
+/// Applies the prepare_host_func (if set), strips brackets from IPv6 literals,
+/// and removes port suffix. Returns the normalized host string.
+fn prepare_host(host: &str) -> String {
+    let mut prepared = host.to_string();
+
+    // Apply prepare_host_func if registered
+    let func = PREPARE_HOST_FUNC.read();
+    if let Some(ref f) = *func {
+        if let Some(result) = f(&prepared) {
+            if !result.is_empty() {
+                prepared = result;
+            }
+        }
+    }
+
+    // Strip IPv6 brackets — if brackets are present, the content is an IPv6 literal
+    // and colons inside are NOT port separators.
+    if prepared.starts_with('[') {
+        // Handle [ipv6]:port or [ipv6] format
+        if let Some(bracket_end) = prepared.find(']') {
+            prepared = prepared[1..bracket_end].to_string();
+        }
+    } else {
+        // Only remove port for non-IPv6 addresses.
+        // An IPv6 address contains multiple colons; a host:port has exactly one.
+        let colon_count = prepared.chars().filter(|&c| c == ':').count();
+        if colon_count == 1 {
+            if let Some(index) = prepared.find(':') {
+                prepared.truncate(index);
+            }
+        }
+    }
+
+    prepared
+}
+
+/// Returns the dns-group prefix for a host (e.g., "cluster-", "proxy-", "global-", "shardgrp-").
+/// Returns None if the host doesn't match any RDS DNS pattern or has no dns-group.
+/// Results are cached in dns_pattern_cache.
+fn get_dns_group(host: &str) -> Option<String> {
+    if host.is_empty() {
+        return None;
+    }
+
+    // Check cache first
+    if let Some(cached) = DNS_PATTERN_CACHE.get(host) {
+        return cached.value().clone();
+    }
+
+    // Try each DNS pattern in order (including global writer pattern)
+    let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_DNS_PATTERN,
+        &AURORA_CHINA_DNS_PATTERN,
+        &AURORA_OLD_CHINA_DNS_PATTERN,
+        &AURORA_GOV_DNS_PATTERN,
+        &AURORA_GLOBAL_WRITER_DNS_PATTERN,
+    ];
+
+    for pattern in patterns {
+        if let Some(captures) = pattern.captures(host) {
+            let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
+            DNS_PATTERN_CACHE.insert(host.to_string(), dns_group.clone());
+            return dns_group;
+        }
+    }
+
+    // No match
+    DNS_PATTERN_CACHE.insert(host.to_string(), None);
+    None
+}
+
+/// Classifies a host string into an RDS endpoint type.
 ///
-/// Thread-safe (`Send + Sync`). All state is stored in module-level statics,
-/// matching the JDBC implementation where caches and the prepare-host function
-/// are shared globally across all usages.
-pub struct RdsUtils;
-
-impl RdsUtils {
-    pub fn new() -> Self {
-        Self
+/// Applies the prepare_host_func (if set), strips port suffixes, and matches
+/// against all known RDS endpoint patterns.
+pub fn identify_rds_type(host: &str) -> RdsUrlType {
+    if host.is_empty() || host.trim().is_empty() {
+        return RdsUrlType::Other;
     }
 
-    /// Strips the port suffix from a `host:port` string.
-    /// Returns the input unchanged if no port is present or input is empty.
-    pub fn remove_port(host_and_port: &str) -> &str {
-        if host_and_port.is_empty() {
-            return host_and_port;
-        }
-        match host_and_port.find(':') {
-            Some(index) => &host_and_port[..index],
-            None => host_and_port,
-        }
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return RdsUrlType::Other;
     }
 
-    /// Applies the prepare_host_func (if set), strips brackets from IPv6 literals,
-    /// and removes port suffix. Returns the normalized host string.
-    fn prepare_host(&self, host: &str) -> String {
-        let mut prepared = host.to_string();
-
-        // Apply prepare_host_func if registered
-        let func = PREPARE_HOST_FUNC.read();
-        if let Some(ref f) = *func {
-            if let Some(result) = f(&prepared) {
-                if !result.is_empty() {
-                    prepared = result;
-                }
-            }
-        }
-
-        // Strip IPv6 brackets — if brackets are present, the content is an IPv6 literal
-        // and colons inside are NOT port separators.
-        if prepared.starts_with('[') {
-            // Handle [ipv6]:port or [ipv6] format
-            if let Some(bracket_end) = prepared.find(']') {
-                prepared = prepared[1..bracket_end].to_string();
-            }
-        } else {
-            // Only remove port for non-IPv6 addresses.
-            // An IPv6 address contains multiple colons; a host:port has exactly one.
-            let colon_count = prepared.chars().filter(|&c| c == ':').count();
-            if colon_count == 1 {
-                if let Some(index) = prepared.find(':') {
-                    prepared.truncate(index);
-                }
-            }
-        }
-
-        prepared
+    // Check IP addresses first
+    if IP_V4.is_match(&prepared)
+        || IP_V6.is_match(&prepared)
+        || IP_V6_COMPRESSED.is_match(&prepared)
+    {
+        return RdsUrlType::IpAddress;
     }
 
-    /// Returns the dns-group prefix for a host (e.g., "cluster-", "proxy-", "global-", "shardgrp-").
-    /// Returns None if the host doesn't match any RDS DNS pattern or has no dns-group.
-    /// Results are cached in dns_pattern_cache.
-    fn get_dns_group(&self, host: &str) -> Option<String> {
-        if host.is_empty() {
-            return None;
-        }
-
-        // Check cache first
-        if let Some(cached) = DNS_PATTERN_CACHE.get(host) {
-            return cached.value().clone();
-        }
-
-        // Try each DNS pattern in order (including global writer pattern)
-        let patterns: &[&LazyLock<Regex>] = &[
-            &AURORA_DNS_PATTERN,
-            &AURORA_CHINA_DNS_PATTERN,
-            &AURORA_OLD_CHINA_DNS_PATTERN,
-            &AURORA_GOV_DNS_PATTERN,
-            &AURORA_GLOBAL_WRITER_DNS_PATTERN,
-        ];
-
-        for pattern in patterns {
-            if let Some(captures) = pattern.captures(host) {
-                let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
-                DNS_PATTERN_CACHE
-                    .insert(host.to_string(), dns_group.clone());
-                return dns_group;
-            }
-        }
-
-        // No match
-        DNS_PATTERN_CACHE.insert(host.to_string(), None);
-        None
-    }
-
-    /// Classifies a host string into an RDS endpoint type.
-    ///
-    /// Applies the prepare_host_func (if set), strips port suffixes, and matches
-    /// against all known RDS endpoint patterns.
-    pub fn identify_rds_type(&self, host: &str) -> RdsUrlType {
-        if host.is_empty() || host.trim().is_empty() {
-            return RdsUrlType::Other;
-        }
-
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return RdsUrlType::Other;
-        }
-
-        // Check IP addresses first
-        if IP_V4.is_match(&prepared)
-            || IP_V6.is_match(&prepared)
-            || IP_V6_COMPRESSED.is_match(&prepared)
-        {
-            return RdsUrlType::IpAddress;
-        }
-
-        // Check proxy endpoint patterns (before general DNS patterns since they have .endpoint. in them)
-        let proxy_endpoint_patterns: &[&LazyLock<Regex>] = &[
-            &RDS_PROXY_ENDPOINT_PATTERN,
-            &RDS_PROXY_ENDPOINT_CHINA_PATTERN,
-            &RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN,
-        ];
-        for pattern in proxy_endpoint_patterns {
-            if let Some(captures) = pattern.captures(&prepared) {
-                if captures.name("dns").is_some() && captures.name("instance").is_some() {
-                    return RdsUrlType::RdsProxyEndpoint;
-                }
-            }
-        }
-
-        // Use get_dns_group for classification
-        match self.get_dns_group(&prepared) {
-            Some(ref dns) if dns.eq_ignore_ascii_case("global-") => RdsUrlType::RdsGlobalWriterCluster,
-            Some(ref dns) if dns.eq_ignore_ascii_case("cluster-") => RdsUrlType::RdsWriterCluster,
-            Some(ref dns) if dns.eq_ignore_ascii_case("cluster-ro-") => RdsUrlType::RdsReaderCluster,
-            Some(ref dns) if dns.starts_with("cluster-custom-") => RdsUrlType::RdsCustomCluster,
-            Some(ref dns) if dns.eq_ignore_ascii_case("shardgrp-") => {
-                RdsUrlType::RdsAuroraLimitlessDbShardGroup
-            }
-            Some(ref dns) if dns.starts_with("proxy-") => RdsUrlType::RdsProxy,
-            Some(_) => RdsUrlType::Other,
-            None => {
-                // Check if it matches any RDS DNS pattern (instance endpoint has no dns-group)
-                let patterns: &[&LazyLock<Regex>] = &[
-                    &AURORA_DNS_PATTERN,
-                    &AURORA_CHINA_DNS_PATTERN,
-                    &AURORA_OLD_CHINA_DNS_PATTERN,
-                    &AURORA_GOV_DNS_PATTERN,
-                ];
-                for pattern in patterns {
-                    if pattern.is_match(&prepared) {
-                        return RdsUrlType::RdsInstance;
-                    }
-                }
-                RdsUrlType::Other
+    // Check proxy endpoint patterns (before general DNS patterns since they have .endpoint. in them)
+    let proxy_endpoint_patterns: &[&LazyLock<Regex>] = &[
+        &RDS_PROXY_ENDPOINT_PATTERN,
+        &RDS_PROXY_ENDPOINT_CHINA_PATTERN,
+        &RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN,
+    ];
+    for pattern in proxy_endpoint_patterns {
+        if let Some(captures) = pattern.captures(&prepared) {
+            if captures.name("dns").is_some() && captures.name("instance").is_some() {
+                return RdsUrlType::RdsProxyEndpoint;
             }
         }
     }
 
-    // --- Extraction methods (Task 7) ---
-
-    /// Derives the instance host DNS pattern from any RDS endpoint.
-    /// Returns "?." + domain_group if the host matches an RDS pattern, or "?" otherwise.
-    pub fn get_rds_instance_host_pattern(&self, host: &str) -> String {
-        if host.is_empty() {
-            return "?".to_string();
+    // Use get_dns_group for classification
+    match get_dns_group(&prepared) {
+        Some(ref dns) if dns.eq_ignore_ascii_case("global-") => RdsUrlType::RdsGlobalWriterCluster,
+        Some(ref dns) if dns.eq_ignore_ascii_case("cluster-") => RdsUrlType::RdsWriterCluster,
+        Some(ref dns) if dns.eq_ignore_ascii_case("cluster-ro-") => RdsUrlType::RdsReaderCluster,
+        Some(ref dns) if dns.starts_with("cluster-custom-") => RdsUrlType::RdsCustomCluster,
+        Some(ref dns) if dns.eq_ignore_ascii_case("shardgrp-") => {
+            RdsUrlType::RdsAuroraLimitlessDbShardGroup
         }
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return "?".to_string();
-        }
-
-        let patterns: &[&LazyLock<Regex>] = &[
-            &AURORA_DNS_PATTERN,
-            &AURORA_CHINA_DNS_PATTERN,
-            &AURORA_OLD_CHINA_DNS_PATTERN,
-            &AURORA_GOV_DNS_PATTERN,
-        ];
-
-        for pattern in patterns {
-            if let Some(captures) = pattern.captures(&prepared) {
-                if let Some(domain) = captures.name("domain") {
-                    return format!("?.{}", domain.as_str());
+        Some(ref dns) if dns.starts_with("proxy-") => RdsUrlType::RdsProxy,
+        Some(_) => RdsUrlType::Other,
+        None => {
+            // Check if it matches any RDS DNS pattern (instance endpoint has no dns-group)
+            let patterns: &[&LazyLock<Regex>] = &[
+                &AURORA_DNS_PATTERN,
+                &AURORA_CHINA_DNS_PATTERN,
+                &AURORA_OLD_CHINA_DNS_PATTERN,
+                &AURORA_GOV_DNS_PATTERN,
+            ];
+            for pattern in patterns {
+                if pattern.is_match(&prepared) {
+                    return RdsUrlType::RdsInstance;
                 }
             }
+            RdsUrlType::Other
         }
+    }
+}
 
-        "?".to_string()
+// --- Extraction methods ---
+
+/// Derives the instance host DNS pattern from any RDS endpoint.
+/// Returns "?." + domain_group if the host matches an RDS pattern, or "?" otherwise.
+pub fn get_rds_instance_host_pattern(host: &str) -> String {
+    if host.is_empty() {
+        return "?".to_string();
+    }
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return "?".to_string();
     }
 
-    /// Extracts the cluster identifier from an RDS hostname.
-    /// Returns Some(id) for hosts with a dns-group prefix, None otherwise.
-    pub fn get_rds_cluster_id(&self, host: &str) -> Option<String> {
-        if host.is_empty() {
-            return None;
-        }
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return None;
-        }
+    let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_DNS_PATTERN,
+        &AURORA_CHINA_DNS_PATTERN,
+        &AURORA_OLD_CHINA_DNS_PATTERN,
+        &AURORA_GOV_DNS_PATTERN,
+    ];
 
-        let patterns: &[&LazyLock<Regex>] = &[
-            &AURORA_DNS_PATTERN,
-            &AURORA_CHINA_DNS_PATTERN,
-            &AURORA_OLD_CHINA_DNS_PATTERN,
-            &AURORA_GOV_DNS_PATTERN,
-        ];
-
-        for pattern in patterns {
-            if let Some(captures) = pattern.captures(&prepared) {
-                // Only return cluster ID if there IS a dns-group prefix
-                if captures.name("dns").is_some() {
-                    return captures.name("instance").map(|m| m.as_str().to_string());
-                }
+    for pattern in patterns {
+        if let Some(captures) = pattern.captures(&prepared) {
+            if let Some(domain) = captures.name("domain") {
+                return format!("?.{}", domain.as_str());
             }
         }
-
-        None
     }
 
-    /// Extracts the instance identifier from an RDS instance endpoint.
-    /// Returns Some(id) only for plain instance endpoints (no dns-group prefix).
-    pub fn get_rds_instance_id(&self, host: &str) -> Option<String> {
-        if host.is_empty() {
-            return None;
-        }
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return None;
-        }
+    "?".to_string()
+}
 
-        let patterns: &[&LazyLock<Regex>] = &[
-            &AURORA_DNS_PATTERN,
-            &AURORA_CHINA_DNS_PATTERN,
-            &AURORA_OLD_CHINA_DNS_PATTERN,
-            &AURORA_GOV_DNS_PATTERN,
-        ];
-
-        for pattern in patterns {
-            if let Some(captures) = pattern.captures(&prepared) {
-                // Only return instance ID if there is NO dns-group prefix
-                if captures.name("dns").is_none() {
-                    return captures.name("instance").map(|m| m.as_str().to_string());
-                }
-            }
-        }
-
-        None
+/// Extracts the cluster identifier from an RDS hostname.
+/// Returns Some(id) for hosts with a dns-group prefix, None otherwise.
+pub fn get_rds_cluster_id(host: &str) -> Option<String> {
+    if host.is_empty() {
+        return None;
+    }
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return None;
     }
 
-    /// Extracts the AWS region from an RDS or ELB hostname.
-    /// Returns None for IP addresses and unrecognized formats.
-    pub fn get_rds_region(&self, host: &str) -> Option<String> {
-        if host.is_empty() {
-            return None;
-        }
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return None;
-        }
+    let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_DNS_PATTERN,
+        &AURORA_CHINA_DNS_PATTERN,
+        &AURORA_OLD_CHINA_DNS_PATTERN,
+        &AURORA_GOV_DNS_PATTERN,
+    ];
 
-        // Try RDS DNS patterns first
-        let patterns: &[&LazyLock<Regex>] = &[
-            &AURORA_DNS_PATTERN,
-            &AURORA_CHINA_DNS_PATTERN,
-            &AURORA_OLD_CHINA_DNS_PATTERN,
-            &AURORA_GOV_DNS_PATTERN,
-        ];
-
-        for pattern in patterns {
-            if let Some(captures) = pattern.captures(&prepared) {
-                if let Some(region) = captures.name("region") {
-                    return Some(region.as_str().to_string());
-                }
+    for pattern in patterns {
+        if let Some(captures) = pattern.captures(&prepared) {
+            // Only return cluster ID if there IS a dns-group prefix
+            if captures.name("dns").is_some() {
+                return captures.name("instance").map(|m| m.as_str().to_string());
             }
         }
+    }
 
-        // Fallback: try ELB pattern
-        if let Some(captures) = ELB_PATTERN.captures(&prepared) {
+    None
+}
+
+/// Extracts the instance identifier from an RDS instance endpoint.
+/// Returns Some(id) only for plain instance endpoints (no dns-group prefix).
+pub fn get_rds_instance_id(host: &str) -> Option<String> {
+    if host.is_empty() {
+        return None;
+    }
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return None;
+    }
+
+    let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_DNS_PATTERN,
+        &AURORA_CHINA_DNS_PATTERN,
+        &AURORA_OLD_CHINA_DNS_PATTERN,
+        &AURORA_GOV_DNS_PATTERN,
+    ];
+
+    for pattern in patterns {
+        if let Some(captures) = pattern.captures(&prepared) {
+            // Only return instance ID if there is NO dns-group prefix
+            if captures.name("dns").is_none() {
+                return captures.name("instance").map(|m| m.as_str().to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Extracts the AWS region from an RDS or ELB hostname.
+/// Returns None for IP addresses and unrecognized formats.
+pub fn get_rds_region(host: &str) -> Option<String> {
+    if host.is_empty() {
+        return None;
+    }
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return None;
+    }
+
+    // Try RDS DNS patterns first
+    let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_DNS_PATTERN,
+        &AURORA_CHINA_DNS_PATTERN,
+        &AURORA_OLD_CHINA_DNS_PATTERN,
+        &AURORA_GOV_DNS_PATTERN,
+    ];
+
+    for pattern in patterns {
+        if let Some(captures) = pattern.captures(&prepared) {
             if let Some(region) = captures.name("region") {
                 return Some(region.as_str().to_string());
             }
         }
-
-        None
     }
 
-    // --- Convenience boolean methods (Task 8) ---
-
-    pub fn is_writer_cluster_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("cluster-"))
-    }
-
-    pub fn is_reader_cluster_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("cluster-ro-"))
-    }
-
-    pub fn is_rds_cluster_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("cluster-") || dns.eq_ignore_ascii_case("cluster-ro-"))
-    }
-
-    pub fn is_rds_custom_cluster_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.starts_with("cluster-custom-"))
-    }
-
-    pub fn is_rds_proxy_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.starts_with("proxy-"))
-    }
-
-    pub fn is_rds_proxy_endpoint_dns(&self, host: &str) -> bool {
-        if host.is_empty() {
-            return false;
+    // Fallback: try ELB pattern
+    if let Some(captures) = ELB_PATTERN.captures(&prepared) {
+        if let Some(region) = captures.name("region") {
+            return Some(region.as_str().to_string());
         }
-        let prepared = self.prepare_host(host);
-        let proxy_endpoint_patterns: &[&LazyLock<Regex>] = &[
-            &RDS_PROXY_ENDPOINT_PATTERN,
-            &RDS_PROXY_ENDPOINT_CHINA_PATTERN,
-            &RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN,
-        ];
-        for pattern in proxy_endpoint_patterns {
-            if let Some(captures) = pattern.captures(&prepared) {
-                if captures.name("dns").is_some() && captures.name("instance").is_some() {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
-    pub fn is_rds_instance(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return false;
-        }
-        // JDBC: getDnsGroup(host) == null && isRdsDns(host)
-        self.get_dns_group(&prepared).is_none() && self.is_rds_dns_internal(&prepared)
+    None
+}
+
+// --- Convenience boolean methods ---
+
+pub fn is_writer_cluster_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("cluster-"))
+}
+
+pub fn is_reader_cluster_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("cluster-ro-"))
+}
+
+pub fn is_rds_cluster_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("cluster-") || dns.eq_ignore_ascii_case("cluster-ro-"))
+}
+
+pub fn is_rds_custom_cluster_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.starts_with("cluster-custom-"))
+}
+
+pub fn is_rds_proxy_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.starts_with("proxy-"))
+}
+
+pub fn is_rds_proxy_endpoint_dns(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
     }
-
-    pub fn is_rds_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        if prepared.is_empty() {
-            return false;
-        }
-        self.is_rds_dns_internal(&prepared)
-    }
-
-    /// Internal helper that checks if a prepared host matches any RDS DNS pattern,
-    /// populating the dns_pattern_cache as a side effect (matching JDBC behavior).
-    fn is_rds_dns_internal(&self, prepared: &str) -> bool {
-        if prepared.is_empty() {
-            return false;
-        }
-
-        let patterns: &[&LazyLock<Regex>] = &[
-            &AURORA_DNS_PATTERN,
-            &AURORA_CHINA_DNS_PATTERN,
-            &AURORA_OLD_CHINA_DNS_PATTERN,
-            &AURORA_GOV_DNS_PATTERN,
-            &AURORA_GLOBAL_WRITER_DNS_PATTERN,
-        ];
-
-        for pattern in patterns {
-            if let Some(captures) = pattern.captures(prepared) {
-                // Cache the dns group as a side effect (matches JDBC's isRdsDns behavior)
-                let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
-                DNS_PATTERN_CACHE
-                    .insert(prepared.to_string(), dns_group);
+    let prepared = prepare_host(host);
+    let proxy_endpoint_patterns: &[&LazyLock<Regex>] = &[
+        &RDS_PROXY_ENDPOINT_PATTERN,
+        &RDS_PROXY_ENDPOINT_CHINA_PATTERN,
+        &RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN,
+    ];
+    for pattern in proxy_endpoint_patterns {
+        if let Some(captures) = pattern.captures(&prepared) {
+            if captures.name("dns").is_some() && captures.name("instance").is_some() {
                 return true;
             }
         }
-        false
+    }
+    false
+}
+
+pub fn is_rds_instance(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return false;
+    }
+    // JDBC: getDnsGroup(host) == null && isRdsDns(host)
+    get_dns_group(&prepared).is_none() && is_rds_dns_internal(&prepared)
+}
+
+pub fn is_rds_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    if prepared.is_empty() {
+        return false;
+    }
+    is_rds_dns_internal(&prepared)
+}
+
+/// Internal helper that checks if a prepared host matches any RDS DNS pattern,
+/// populating the dns_pattern_cache as a side effect (matching JDBC behavior).
+fn is_rds_dns_internal(prepared: &str) -> bool {
+    if prepared.is_empty() {
+        return false;
     }
 
-    pub fn is_limitless_db_shard_group_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("shardgrp-"))
-    }
+    let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_DNS_PATTERN,
+        &AURORA_CHINA_DNS_PATTERN,
+        &AURORA_OLD_CHINA_DNS_PATTERN,
+        &AURORA_GOV_DNS_PATTERN,
+        &AURORA_GLOBAL_WRITER_DNS_PATTERN,
+    ];
 
-    pub fn is_global_db_writer_cluster_dns(&self, host: &str) -> bool {
-        let prepared = self.prepare_host(host);
-        matches!(self.get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("global-"))
-    }
-
-    // --- Utility and comparison methods (Task 9) ---
-
-    /// Returns true if the pattern contains at least one `?` character.
-    pub fn is_dns_pattern_valid(pattern: &str) -> bool {
-        pattern.contains('?')
-    }
-
-    /// Returns true if both hosts are in the same AWS region (case-insensitive).
-    /// Returns false if either host has no extractable region.
-    pub fn is_same_region(&self, host1: &str, host2: &str) -> bool {
-        if host1.is_empty() || host2.is_empty() {
-            return false;
+    for pattern in patterns {
+        if let Some(captures) = pattern.captures(prepared) {
+            // Cache the dns group as a side effect (matches JDBC's isRdsDns behavior)
+            let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
+            DNS_PATTERN_CACHE.insert(prepared.to_string(), dns_group);
+            return true;
         }
-        match (self.get_rds_region(host1), self.get_rds_region(host2)) {
-            (Some(r1), Some(r2)) => r1.eq_ignore_ascii_case(&r2),
-            _ => false,
-        }
     }
+    false
+}
 
-    // --- Cache management and prepare host hook (Task 10) ---
+pub fn is_limitless_db_shard_group_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("shardgrp-"))
+}
 
-    /// Clears all internal caches.
-    pub fn clear_cache() {
-        DNS_PATTERN_CACHE.clear();
+pub fn is_global_db_writer_cluster_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("global-"))
+}
+
+// --- Utility and comparison methods ---
+
+/// Returns true if the pattern contains at least one `?` character.
+pub fn is_dns_pattern_valid(pattern: &str) -> bool {
+    pattern.contains('?')
+}
+
+/// Returns true if both hosts are in the same AWS region (case-insensitive).
+/// Returns false if either host has no extractable region.
+pub fn is_same_region(host1: &str, host2: &str) -> bool {
+    if host1.is_empty() || host2.is_empty() {
+        return false;
     }
-
-    /// Registers a host transformation function applied before any classification.
-    pub fn set_prepare_host_func(func: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
-        let mut lock = PREPARE_HOST_FUNC.write();
-        *lock = Some(Box::new(func));
-    }
-
-    /// Removes the registered host transformation function.
-    pub fn reset_prepare_host_func() {
-        let mut lock = PREPARE_HOST_FUNC.write();
-        *lock = None;
+    match (get_rds_region(host1), get_rds_region(host2)) {
+        (Some(r1), Some(r2)) => r1.eq_ignore_ascii_case(&r2),
+        _ => false,
     }
 }
 
-impl Default for RdsUtils {
-    fn default() -> Self {
-        Self::new()
-    }
+// --- Cache management and prepare host hook ---
+
+/// Clears all internal caches.
+pub fn clear_cache() {
+    DNS_PATTERN_CACHE.clear();
+}
+
+/// Registers a host transformation function applied before any classification.
+pub fn set_prepare_host_func(func: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+    let mut lock = PREPARE_HOST_FUNC.write();
+    *lock = Some(Box::new(func));
+}
+
+/// Removes the registered host transformation function.
+pub fn reset_prepare_host_func() {
+    let mut lock = PREPARE_HOST_FUNC.write();
+    *lock = None;
 }
 
 
@@ -631,7 +610,7 @@ mod tests {
     #[case::with_port("host:5432", "host")]
     #[case::rds_with_port("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:3306", "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com")]
     fn test_remove_port(#[case] input: &str, #[case] expected: &str) {
-        assert_eq!(RdsUtils::remove_port(input), expected);
+        assert_eq!(remove_port(input), expected);
     }
 
     #[rstest]
@@ -680,8 +659,7 @@ mod tests {
     #[case::other_plain("example.com", RdsUrlType::Other)]
     #[case::other_elb("my-lb.elb.us-east-1.amazonaws.com", RdsUrlType::Other)]
     fn test_identify_rds_type(#[case] host: &str, #[case] expected: RdsUrlType) {
-        let utils = RdsUtils::new();
-        assert_eq!(utils.identify_rds_type(host), expected);
+        assert_eq!(identify_rds_type(host), expected);
     }
 
     #[rstest]
@@ -693,8 +671,7 @@ mod tests {
     #[case::china_instance("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("cn-northwest-1"))]
     #[case::non_rds("example.com", None)]
     fn test_get_rds_region(#[case] host: &str, #[case] expected: Option<&str>) {
-        let utils = RdsUtils::new();
-        assert_eq!(utils.get_rds_region(host), expected.map(|s| s.to_string()));
+        assert_eq!(get_rds_region(host), expected.map(|s| s.to_string()));
     }
 
     #[rstest]
@@ -705,8 +682,7 @@ mod tests {
     #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", None)]
     #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("test-postgres"))]
     fn test_get_rds_cluster_id(#[case] host: &str, #[case] expected: Option<&str>) {
-        let utils = RdsUtils::new();
-        assert_eq!(utils.get_rds_cluster_id(host), expected.map(|s| s.to_string()));
+        assert_eq!(get_rds_cluster_id(host), expected.map(|s| s.to_string()));
     }
 
     #[rstest]
@@ -715,8 +691,7 @@ mod tests {
     #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", None)]
     #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", None)]
     fn test_get_rds_instance_id(#[case] host: &str, #[case] expected: Option<&str>) {
-        let utils = RdsUtils::new();
-        assert_eq!(utils.get_rds_instance_id(host), expected.map(|s| s.to_string()));
+        assert_eq!(get_rds_instance_id(host), expected.map(|s| s.to_string()));
     }
 
     #[rstest]
@@ -726,8 +701,7 @@ mod tests {
     #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", "?.123456789012.rds.cn-northwest-1.amazonaws.com.cn")]
     #[case::non_rds("example.com", "?")]
     fn test_get_rds_instance_host_pattern(#[case] host: &str, #[case] expected: &str) {
-        let utils = RdsUtils::new();
-        assert_eq!(utils.get_rds_instance_host_pattern(host), expected);
+        assert_eq!(get_rds_instance_host_pattern(host), expected);
     }
 
     // Property-based tests
@@ -763,28 +737,26 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&writer), RdsUrlType::RdsWriterCluster);
+            prop_assert_eq!(identify_rds_type(&writer), RdsUrlType::RdsWriterCluster);
 
             let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&reader), RdsUrlType::RdsReaderCluster);
+            prop_assert_eq!(identify_rds_type(&reader), RdsUrlType::RdsReaderCluster);
 
             let custom = format!("{}.cluster-custom-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&custom), RdsUrlType::RdsCustomCluster);
+            prop_assert_eq!(identify_rds_type(&custom), RdsUrlType::RdsCustomCluster);
 
             let proxy = format!("{}.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&proxy), RdsUrlType::RdsProxy);
+            prop_assert_eq!(identify_rds_type(&proxy), RdsUrlType::RdsProxy);
 
             let proxy_ep = format!("{}.endpoint.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&proxy_ep), RdsUrlType::RdsProxyEndpoint);
+            prop_assert_eq!(identify_rds_type(&proxy_ep), RdsUrlType::RdsProxyEndpoint);
 
             let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&instance), RdsUrlType::RdsInstance);
+            prop_assert_eq!(identify_rds_type(&instance), RdsUrlType::RdsInstance);
 
             let shard = format!("{}.shardgrp-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.identify_rds_type(&shard), RdsUrlType::RdsAuroraLimitlessDbShardGroup);
+            prop_assert_eq!(identify_rds_type(&shard), RdsUrlType::RdsAuroraLimitlessDbShardGroup);
         }
 
         #[test]
@@ -793,60 +765,52 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
-            let rds_type = utils.identify_rds_type(&writer);
-            prop_assert_eq!(rds_type, RdsUrlType::RdsWriterCluster);
-            prop_assert!(utils.is_writer_cluster_dns(&writer));
-            prop_assert!(utils.is_rds_cluster_dns(&writer));
-            prop_assert!(utils.is_rds_dns(&writer));
-            prop_assert!(!utils.is_reader_cluster_dns(&writer));
-            prop_assert!(!utils.is_rds_custom_cluster_dns(&writer));
-            prop_assert!(!utils.is_rds_proxy_dns(&writer));
-            prop_assert!(!utils.is_rds_instance(&writer));
+            prop_assert_eq!(identify_rds_type(&writer), RdsUrlType::RdsWriterCluster);
+            prop_assert!(is_writer_cluster_dns(&writer));
+            prop_assert!(is_rds_cluster_dns(&writer));
+            prop_assert!(is_rds_dns(&writer));
+            prop_assert!(!is_reader_cluster_dns(&writer));
+            prop_assert!(!is_rds_custom_cluster_dns(&writer));
+            prop_assert!(!is_rds_proxy_dns(&writer));
+            prop_assert!(!is_rds_instance(&writer));
 
             let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
-            let rds_type = utils.identify_rds_type(&reader);
-            prop_assert_eq!(rds_type, RdsUrlType::RdsReaderCluster);
-            prop_assert!(utils.is_reader_cluster_dns(&reader));
-            prop_assert!(utils.is_rds_cluster_dns(&reader));
-            prop_assert!(utils.is_rds_dns(&reader));
-            prop_assert!(!utils.is_writer_cluster_dns(&reader));
-            prop_assert!(!utils.is_rds_instance(&reader));
+            prop_assert_eq!(identify_rds_type(&reader), RdsUrlType::RdsReaderCluster);
+            prop_assert!(is_reader_cluster_dns(&reader));
+            prop_assert!(is_rds_cluster_dns(&reader));
+            prop_assert!(is_rds_dns(&reader));
+            prop_assert!(!is_writer_cluster_dns(&reader));
+            prop_assert!(!is_rds_instance(&reader));
 
             let custom = format!("{}.cluster-custom-{}.{}.rds.amazonaws.com", id, suffix, region);
-            let rds_type = utils.identify_rds_type(&custom);
-            prop_assert_eq!(rds_type, RdsUrlType::RdsCustomCluster);
-            prop_assert!(utils.is_rds_custom_cluster_dns(&custom));
-            prop_assert!(utils.is_rds_dns(&custom));
-            prop_assert!(!utils.is_writer_cluster_dns(&custom));
-            prop_assert!(!utils.is_reader_cluster_dns(&custom));
-            prop_assert!(!utils.is_rds_instance(&custom));
+            prop_assert_eq!(identify_rds_type(&custom), RdsUrlType::RdsCustomCluster);
+            prop_assert!(is_rds_custom_cluster_dns(&custom));
+            prop_assert!(is_rds_dns(&custom));
+            prop_assert!(!is_writer_cluster_dns(&custom));
+            prop_assert!(!is_reader_cluster_dns(&custom));
+            prop_assert!(!is_rds_instance(&custom));
 
             let proxy = format!("{}.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
-            let rds_type = utils.identify_rds_type(&proxy);
-            prop_assert_eq!(rds_type, RdsUrlType::RdsProxy);
-            prop_assert!(utils.is_rds_proxy_dns(&proxy));
-            prop_assert!(utils.is_rds_dns(&proxy));
-            prop_assert!(!utils.is_writer_cluster_dns(&proxy));
-            prop_assert!(!utils.is_rds_instance(&proxy));
+            prop_assert_eq!(identify_rds_type(&proxy), RdsUrlType::RdsProxy);
+            prop_assert!(is_rds_proxy_dns(&proxy));
+            prop_assert!(is_rds_dns(&proxy));
+            prop_assert!(!is_writer_cluster_dns(&proxy));
+            prop_assert!(!is_rds_instance(&proxy));
 
             let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
-            let rds_type = utils.identify_rds_type(&instance);
-            prop_assert_eq!(rds_type, RdsUrlType::RdsInstance);
-            prop_assert!(utils.is_rds_instance(&instance));
-            prop_assert!(utils.is_rds_dns(&instance));
-            prop_assert!(!utils.is_writer_cluster_dns(&instance));
-            prop_assert!(!utils.is_reader_cluster_dns(&instance));
-            prop_assert!(!utils.is_rds_proxy_dns(&instance));
+            prop_assert_eq!(identify_rds_type(&instance), RdsUrlType::RdsInstance);
+            prop_assert!(is_rds_instance(&instance));
+            prop_assert!(is_rds_dns(&instance));
+            prop_assert!(!is_writer_cluster_dns(&instance));
+            prop_assert!(!is_reader_cluster_dns(&instance));
+            prop_assert!(!is_rds_proxy_dns(&instance));
 
             let shard = format!("{}.shardgrp-{}.{}.rds.amazonaws.com", id, suffix, region);
-            let rds_type = utils.identify_rds_type(&shard);
-            prop_assert_eq!(rds_type, RdsUrlType::RdsAuroraLimitlessDbShardGroup);
-            prop_assert!(utils.is_limitless_db_shard_group_dns(&shard));
-            prop_assert!(utils.is_rds_dns(&shard));
-            prop_assert!(!utils.is_rds_instance(&shard));
+            prop_assert_eq!(identify_rds_type(&shard), RdsUrlType::RdsAuroraLimitlessDbShardGroup);
+            prop_assert!(is_limitless_db_shard_group_dns(&shard));
+            prop_assert!(is_rds_dns(&shard));
+            prop_assert!(!is_rds_instance(&shard));
         }
 
         #[test]
@@ -856,21 +820,19 @@ mod tests {
             region in arb_region(),
             port in 1u16..=65535u16,
         ) {
-            let utils = RdsUtils::new();
-
             let host = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
             let host_with_port = format!("{}:{}", host, port);
 
             prop_assert_eq!(
-                utils.identify_rds_type(&host_with_port),
-                utils.identify_rds_type(&host)
+                identify_rds_type(&host_with_port),
+                identify_rds_type(&host)
             );
 
             let instance_host = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
             let instance_with_port = format!("{}:{}", instance_host, port);
             prop_assert_eq!(
-                utils.identify_rds_type(&instance_with_port),
-                utils.identify_rds_type(&instance_host)
+                identify_rds_type(&instance_with_port),
+                identify_rds_type(&instance_host)
             );
         }
 
@@ -880,22 +842,20 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_cluster_id(&writer), Some(id.clone()));
+            prop_assert_eq!(get_rds_cluster_id(&writer), Some(id.clone()));
 
             let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_cluster_id(&reader), Some(id.clone()));
+            prop_assert_eq!(get_rds_cluster_id(&reader), Some(id.clone()));
 
             let custom = format!("{}.cluster-custom-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_cluster_id(&custom), Some(id.clone()));
+            prop_assert_eq!(get_rds_cluster_id(&custom), Some(id.clone()));
 
             let proxy = format!("{}.proxy-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_cluster_id(&proxy), Some(id.clone()));
+            prop_assert_eq!(get_rds_cluster_id(&proxy), Some(id.clone()));
 
             let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_cluster_id(&instance), None);
+            prop_assert_eq!(get_rds_cluster_id(&instance), None);
         }
 
         #[test]
@@ -904,16 +864,14 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_instance_id(&instance), Some(id.clone()));
+            prop_assert_eq!(get_rds_instance_id(&instance), Some(id.clone()));
 
             let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_instance_id(&writer), None);
+            prop_assert_eq!(get_rds_instance_id(&writer), None);
 
             let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_instance_id(&reader), None);
+            prop_assert_eq!(get_rds_instance_id(&reader), None);
         }
 
         #[test]
@@ -922,18 +880,16 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_region(&writer), Some(region.clone()));
+            prop_assert_eq!(get_rds_region(&writer), Some(region.clone()));
 
             let reader = format!("{}.cluster-ro-{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_region(&reader), Some(region.clone()));
+            prop_assert_eq!(get_rds_region(&reader), Some(region.clone()));
 
             let instance = format!("{}.{}.{}.rds.amazonaws.com", id, suffix, region);
-            prop_assert_eq!(utils.get_rds_region(&instance), Some(region.clone()));
+            prop_assert_eq!(get_rds_region(&instance), Some(region.clone()));
 
-            prop_assert_eq!(utils.get_rds_region("example.com"), None);
+            prop_assert_eq!(get_rds_region("example.com"), None);
         }
 
         #[test]
@@ -942,21 +898,19 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let writer = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
-            let pattern = utils.get_rds_instance_host_pattern(&writer);
+            let pattern = get_rds_instance_host_pattern(&writer);
             prop_assert!(pattern.starts_with("?."), "Pattern should start with '?.' but got: {}", pattern);
 
             let expected_domain = format!("{}.{}.rds.amazonaws.com", suffix, region);
             prop_assert_eq!(pattern, format!("?.{}", expected_domain));
 
-            prop_assert_eq!(utils.get_rds_instance_host_pattern("example.com"), "?".to_string());
+            prop_assert_eq!(get_rds_instance_host_pattern("example.com"), "?".to_string());
         }
 
         #[test]
         fn prop_dns_pattern_validity(s in ".*") {
-            let result = RdsUtils::is_dns_pattern_valid(&s);
+            let result = is_dns_pattern_valid(&s);
             prop_assert_eq!(result, s.contains('?'));
         }
 
@@ -969,19 +923,17 @@ mod tests {
             region1 in arb_region(),
             region2 in arb_region(),
         ) {
-            let utils = RdsUtils::new();
-
             let host1 = format!("{}.cluster-{}.{}.rds.amazonaws.com", id1, suffix1, region1);
             let host2 = format!("{}.cluster-{}.{}.rds.amazonaws.com", id2, suffix2, region2);
 
             if region1.eq_ignore_ascii_case(&region2) {
-                prop_assert!(utils.is_same_region(&host1, &host2));
+                prop_assert!(is_same_region(&host1, &host2));
             } else {
-                prop_assert!(!utils.is_same_region(&host1, &host2));
+                prop_assert!(!is_same_region(&host1, &host2));
             }
 
-            prop_assert!(!utils.is_same_region(&host1, "example.com"));
-            prop_assert!(!utils.is_same_region("example.com", &host2));
+            prop_assert!(!is_same_region(&host1, "example.com"));
+            prop_assert!(!is_same_region("example.com", &host2));
         }
 
         #[test]
@@ -990,21 +942,18 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            let utils_with_func = RdsUtils::new();
-            RdsUtils::set_prepare_host_func(|host: &str| Some(host.to_lowercase()));
-
-            let utils_plain = RdsUtils::new();
+            set_prepare_host_func(|host: &str| Some(host.to_lowercase()));
 
             let host_mixed = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
             let host_lower = host_mixed.to_lowercase();
 
             prop_assert_eq!(
-                utils_with_func.identify_rds_type(&host_mixed),
-                utils_plain.identify_rds_type(&host_lower)
+                identify_rds_type(&host_mixed),
+                identify_rds_type(&host_lower)
             );
 
-            RdsUtils::reset_prepare_host_func();
-            RdsUtils::clear_cache();
+            reset_prepare_host_func();
+            clear_cache();
         }
     }
 }
