@@ -18,7 +18,8 @@
 //! opens the connection inside the ClientWrapper constructor.
 
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionStringParser, FullServiceContainer, ServiceUtility, TransactionState,
+    ClientWrapper, ConnectionStringParser, FullServiceContainer, TransactionState,
+    service_utility,
 };
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
@@ -48,8 +49,7 @@ impl AwsPgConnection {
             let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
             let (storage, monitor, events, conn_provider) =
                 aws_advanced_rust_driver_wrapper_core::default_services::default_global_services();
-            let container = ServiceUtility::instance()
-                .create_standard_service_container(
+            let container = service_utility::create_standard_service_container(
                     Arc::new(SqlxDriverDialect::default()),
                     parser,
                     &url,

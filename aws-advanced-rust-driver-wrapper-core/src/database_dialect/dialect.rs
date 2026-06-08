@@ -32,7 +32,7 @@ use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
 use crate::plugins::PluginError;
 use crate::properties::Properties;
-use crate::rds_utils::{RdsUrlType, RdsUtils};
+use crate::rds_utils::{self, RdsUrlType};
 
 // ─── Delegation macro ────────────────────────────────────────────────────────
 
@@ -157,8 +157,7 @@ impl DatabaseDialect {
 
     /// Guess the initial dialect from the connection host without probing.
     pub fn guess_from_host(host: &str, is_postgres: bool) -> (Self, bool) {
-        let rds_utils = RdsUtils::new();
-        let url_type = rds_utils.identify_rds_type(host);
+        let url_type = rds_utils::identify_rds_type(host);
 
         if is_postgres {
             match url_type {
