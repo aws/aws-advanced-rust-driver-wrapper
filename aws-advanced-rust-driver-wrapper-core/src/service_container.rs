@@ -37,11 +37,12 @@ use std::sync::Arc;
 ///
 /// This is the primary entry point for plugins to access services they need.
 /// Global services are shared via `Arc` from `CoreServicesContainer` (TICKET-025).
-/// Per-connection services are owned by this container.
+/// Per-connection services are shared via `Arc` to allow background tasks
+/// (e.g. failover handlers) to hold references.
 pub struct FullServiceContainer<D: DriverDialect + std::fmt::Debug + 'static> {
-    // -- Per-connection (owned) --
-    plugin_manager: ConnectionPluginManager<D>,
-    plugin_service: PluginService<D>,
+    // -- Per-connection (shared via Arc) --
+    plugin_manager: Arc<ConnectionPluginManager<D>>,
+    plugin_service: Arc<PluginService<D>>,
 
     // -- Global (shared via Arc from CoreServicesContainer) --
     storage_service: Arc<dyn StorageService>,
@@ -73,16 +74,25 @@ where
     /// Create a full service container with all services provided.
     ///
     /// Used for standard user connections where the full plugin chain and all
-    /// services are required.
+    /// services are required. Wraps `plugin_manager` in `Arc` and wires the
+    /// back-reference from `PluginService` → `ConnectionPluginManager`.
+    ///
+    /// `plugin_service` is already `Arc`-wrapped by the caller (since it's needed
+    /// before the container is constructed, e.g. for `PluginContext`).
     pub fn new(
         plugin_manager: ConnectionPluginManager<D>,
-        plugin_service: PluginService<D>,
+        plugin_service: Arc<PluginService<D>>,
         storage_service: Arc<dyn StorageService>,
         monitor_service: Arc<dyn MonitorService>,
         event_publisher: Arc<dyn EventPublisher>,
         default_connection_provider: Arc<dyn ConnectionProvider>,
         configuration_profile: Option<ConfigurationProfile>,
     ) -> Self {
+        let plugin_manager = Arc::new(plugin_manager);
+
+        // Wire the back-reference: PluginService can now call plugin_manager.connect()
+        plugin_service.set_plugin_manager(Arc::clone(&plugin_manager));
+
         Self {
             plugin_manager,
             plugin_service,
@@ -96,11 +106,11 @@ where
 
     // -- Accessors: per-connection services --
 
-    pub fn plugin_manager(&self) -> &ConnectionPluginManager<D> {
+    pub fn plugin_manager(&self) -> &Arc<ConnectionPluginManager<D>> {
         &self.plugin_manager
     }
 
-    pub fn plugin_service(&self) -> &PluginService<D> {
+    pub fn plugin_service(&self) -> &Arc<PluginService<D>> {
         &self.plugin_service
     }
 
@@ -153,11 +163,28 @@ where
     // -- Pipelines (unchanged from before) --
 
     /// Run the open pipeline and store the resulting connection + host.
-    /// Mirrors the post-connect flow in ServiceUtility: sets both the
-    /// client wrapper and current host atomically.
+    /// Resolves the target host from plugin_service state, then delegates
+    /// to the plugin manager's open pipeline.
     pub async fn open(&self) -> Result<(), PluginError> {
         log::debug!("[FullServiceContainer] open() - running open pipeline");
-        let wrapper = self.plugin_manager.open(&self.plugin_service).await?;
+
+        let props = self.plugin_service.props();
+        let host_spec = self.plugin_service.initial_connection_host_spec()
+            .unwrap_or_else(|| {
+                let host = crate::property_definition::HOST
+                    .get_string(&props)
+                    .unwrap_or("localhost")
+                    .to_string();
+                let port = crate::property_definition::PORT
+                    .get_i64(&props)
+                    .map(|p| p as u16)
+                    .unwrap_or(5432);
+                crate::host_info::HostSpec::new(
+                    host.clone(), host, port, crate::host_info::HostRole::Writer, 0,
+                )
+            });
+
+        let wrapper = self.plugin_manager.open(&host_spec, &props).await?;
         let host = self.plugin_service.initial_connection_host_spec()
             .or_else(|| self.plugin_service.current_host());
         self.plugin_service.set_client_wrapper(wrapper);

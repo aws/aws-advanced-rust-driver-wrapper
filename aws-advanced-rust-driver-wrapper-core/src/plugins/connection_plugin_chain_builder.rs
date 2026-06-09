@@ -62,12 +62,12 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     /// `DefaultConnectionPlugin` as the terminal element.
     pub fn get_plugins(
         &self,
-        ctx: &PluginContext<'_, D>,
+        ctx: &PluginContext<D>,
         parser: Arc<dyn ConnectionStringParser>,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, PluginError> {
-        let mut codes = Self::get_plugin_codes(ctx.props);
+        let mut codes = Self::get_plugin_codes(&ctx.props);
 
-        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(ctx.props) {
+        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(&ctx.props) {
             codes = self.sort_plugin_codes(codes);
         }
 
@@ -170,10 +170,10 @@ mod tests {
     };
 
     /// Helper to create a PluginContext for tests.
-    fn make_test_context<'a>(
-        plugin_service: &'a PluginService<MockDialect>,
-        props: &'a Properties,
-    ) -> PluginContext<'a, MockDialect> {
+    fn make_test_context(
+        plugin_service: Arc<PluginService<MockDialect>>,
+        props: Properties,
+    ) -> PluginContext<MockDialect> {
         PluginContext::new(
             plugin_service,
             props,
@@ -247,8 +247,8 @@ mod tests {
     fn test_get_plugins_returns_correct_chain_length() {
         let props = Properties::new();
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
-        let ctx = make_test_context(&plugin_service, &props);
+        let plugin_service = Arc::new(PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string()));
+        let ctx = make_test_context(plugin_service, props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
         let plugins = builder.get_plugins(&ctx, parser).unwrap();
@@ -262,8 +262,8 @@ mod tests {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
-        let ctx = make_test_context(&plugin_service, &props);
+        let plugin_service = Arc::new(PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string()));
+        let ctx = make_test_context(plugin_service, props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
         let result = builder.get_plugins(&ctx, parser);
@@ -279,8 +279,8 @@ mod tests {
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
-        let ctx = make_test_context(&plugin_service, &props);
+        let plugin_service = Arc::new(PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string()));
+        let ctx = make_test_context(plugin_service, props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
         let plugins = builder.get_plugins(&ctx, parser).unwrap();

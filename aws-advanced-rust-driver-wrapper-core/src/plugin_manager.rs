@@ -24,15 +24,12 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::host_info::HostSpec;
-use crate::host_list_provider::HostListProviderService;
 use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
 use crate::plugin_service::PluginService;
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_service_trait::PluginServiceTrait;
-use crate::property_definition;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -75,7 +72,7 @@ where
     /// sorts by weight, and appends DefaultConnectionPlugin as the terminal plugin.
     pub fn init_plugins(
         &mut self,
-        ctx: &PluginContext<'_, D>,
+        ctx: &PluginContext<D>,
         parser: Arc<dyn ConnectionStringParser>,
     ) -> Result<(), PluginError> {
         log::debug!("[PluginManager] init_plugins() called");
@@ -89,22 +86,20 @@ where
         Ok(())
     }
 
-    /// Open pipeline: resolves the target HostSpec from PluginService, then runs
-    /// the plugin chain to create a connection. Returns the wrapper so the caller
-    /// can set both the connection and current host atomically.
-    ///
-    /// The HostSpec comes from `initial_connection_host_spec` (set by the caller
-    /// after topology refresh), falling back to HOST/PORT from properties.
-    pub async fn open(&self, plugin_service: &PluginService<D>) -> Result<D::Wrapper, PluginError> {
-        log::debug!("[PluginManager] open() - starting open pipeline");
-        let props = plugin_service.props();
-
-        let host_spec = plugin_service.initial_connection_host_spec()
-            .unwrap_or_else(|| host_spec_from_props(&props));
-        log::debug!("[PluginManager] open() - target host: {}:{} role={:?}", host_spec.host, host_spec.port, host_spec.role);
+    /// Open pipeline: runs the plugin chain to create a connection to the given host.
+    /// Returns the wrapper so the caller can store the connection and set the current host.
+    pub async fn open(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+    ) -> Result<D::Wrapper, PluginError> {
+        log::debug!(
+            "[PluginManager] open() - running open pipeline for {}:{} role={:?}",
+            host_spec.host, host_spec.port, host_spec.role
+        );
 
         let plugins = Arc::clone(&self.plugins);
-        let result = run_open_chain::<D>(&plugins, &host_spec, &props).await;
+        let result = run_open_chain::<D>(&plugins, host_spec, props).await;
         match &result {
             Ok(_) => log::debug!("[PluginManager] open() - connection established"),
             Err(e) => log::debug!("[PluginManager] open() - failed: {}", e),
@@ -207,25 +202,6 @@ where
             Err(_) => (wrapper, Err(ExecuteError::DowncastFailed)),
         }
     }
-}
-
-/// Build a fallback HostSpec from HOST/PORT properties when no topology is available.
-fn host_spec_from_props(props: &Properties) -> HostSpec {
-    let host = property_definition::HOST
-        .get_string(props)
-        .unwrap_or("localhost")
-        .to_string();
-    let port = property_definition::PORT
-        .get_i64(props)
-        .map(|p| p as u16)
-        .unwrap_or(5432);
-    HostSpec::new(
-        host.clone(),
-        host,
-        port,
-        crate::host_info::HostRole::Writer,
-        0,
-    )
 }
 
 fn call_execute_at<'a, D>(

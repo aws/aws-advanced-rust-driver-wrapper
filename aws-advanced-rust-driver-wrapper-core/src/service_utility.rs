@@ -63,12 +63,12 @@ where
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
     let mut plugin_manager = ConnectionPluginManager::new();
-    let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
+    let plugin_service = Arc::new(PluginService::new(props.clone(), conn_str.to_string()));
 
     log::debug!("[ServiceUtility] initializing plugin chain");
     let ctx = PluginContext::new(
-        &plugin_service,
-        &props,
+        Arc::clone(&plugin_service),
+        props.clone(),
         Arc::clone(&driver_dialect),
         Arc::clone(&storage_service),
         Arc::clone(&monitor_service),
@@ -108,7 +108,7 @@ where
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = plugin_manager.open(&plugin_service).await?;
+    let wrapper = plugin_manager.open(&initial_host, &props).await?;
 
     // Post-connect: set both the connection and current host together.
     log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");

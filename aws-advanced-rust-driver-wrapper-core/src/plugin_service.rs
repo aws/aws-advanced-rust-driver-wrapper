@@ -53,18 +53,25 @@ impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
 /// Shared state store for the plugin chain, wrapped in Mutex.
 /// All methods take &self — locks are acquired briefly and released
 /// before returning, never held across plugin calls or .await points.
-pub struct PluginService<D: DriverDialect> {
+///
+/// Holds an `Arc<ConnectionPluginManager>` to allow plugins to initiate
+/// new connections (e.g. during failover) by calling `connect()` or
+/// `force_connect()`. This is a one-way reference (no cycle) since
+/// `ConnectionPluginManager` does not hold a reference back to `PluginService`.
+pub struct PluginService<D: DriverDialect + std::fmt::Debug + 'static> {
     state: Mutex<PipelineState<D>>,
     dialect: DatabaseDialect,
     original_url: String,
+    plugin_manager: Mutex<Option<Arc<crate::plugin_manager::ConnectionPluginManager<D>>>>,
 }
 
-impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
+impl<D: DriverDialect + std::fmt::Debug + 'static> std::fmt::Debug for PluginService<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Ok(state) = self.state.try_lock() {
             f.debug_struct("PluginService")
                 .field("state", &*state)
                 .field("dialect", &self.dialect)
+                .field("has_plugin_manager", &self.plugin_manager.lock().unwrap().is_some())
                 .finish()
         } else {
             f.debug_struct("PluginService")
@@ -75,7 +82,7 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
     }
 }
 
-impl<D: DriverDialect + 'static> PluginService<D> {
+impl<D: DriverDialect + std::fmt::Debug + 'static> PluginService<D> {
     pub fn new(props: Properties, original_url: String) -> Self {
         // Guess the initial dialect from the connection URL.
         let host = props.get("host").unwrap_or("localhost");
@@ -98,7 +105,19 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             }),
             dialect,
             original_url,
+            plugin_manager: Mutex::new(None),
         }
+    }
+
+    /// Set the plugin manager reference. Called by `FullServiceContainer` after
+    /// both `PluginService` and `ConnectionPluginManager` are constructed.
+    pub fn set_plugin_manager(&self, pm: Arc<crate::plugin_manager::ConnectionPluginManager<D>>) {
+        *self.plugin_manager.lock().unwrap() = Some(pm);
+    }
+
+    /// Get a clone of the Arc<ConnectionPluginManager> for use in connect/force_connect.
+    fn get_plugin_manager(&self) -> Option<Arc<crate::plugin_manager::ConnectionPluginManager<D>>> {
+        self.plugin_manager.lock().unwrap().clone()
     }
 
 
@@ -155,6 +174,52 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     pub fn set_props(&self, props: Properties) {
         self.state.lock().unwrap().props = props;
+    }
+
+    // -- Connect pipelines (delegates to plugin manager) --
+
+    /// Establish a new connection to the given host through the full plugin chain.
+    /// Mirrors Java's `PluginServiceImpl.connect(hostSpec, props)`.
+    ///
+    /// This runs the open pipeline on the plugin manager, allowing all plugins
+    /// (IAM, secrets manager, failover, etc.) to participate in connection creation.
+    pub async fn connect(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+    ) -> Result<D::Wrapper, PluginError> {
+        let pm = self.get_plugin_manager()
+            .ok_or_else(|| -> PluginError { "plugin manager not set on PluginService".into() })?;
+        log::debug!(
+            "[PluginService] connect() - delegating to plugin manager for {}:{}",
+            host_spec.host, host_spec.port
+        );
+        pm.open(host_spec, props).await
+    }
+
+    /// Establish a new connection bypassing custom connection providers.
+    /// Mirrors Java's `PluginServiceImpl.forceConnect(hostSpec, props)`.
+    ///
+    /// Uses only the default connection provider, ignoring any user-configured
+    /// custom providers. Used internally by failover handlers to ensure reliable
+    /// reconnection even if a custom provider is misconfigured.
+    ///
+    /// TODO: Once connection providers are implemented, differentiate from `connect()`
+    /// by passing a flag to the open pipeline so DefaultConnectionPlugin uses only
+    /// the default provider.
+    pub async fn force_connect(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+    ) -> Result<D::Wrapper, PluginError> {
+        let pm = self.get_plugin_manager()
+            .ok_or_else(|| -> PluginError { "plugin manager not set on PluginService".into() })?;
+        log::debug!(
+            "[PluginService] force_connect() - delegating to plugin manager for {}:{}",
+            host_spec.host, host_spec.port
+        );
+        // TODO: pass force-connect flag to distinguish from regular connect
+        pm.open(host_spec, props).await
     }
 
     // -- Host topology --
@@ -247,12 +312,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
 /// Drop guard that restores the wrapper to PluginService if it hasn't been
 /// taken back yet (e.g. due to a panic in the closure).
-struct WrapperGuard<'a, D: DriverDialect + 'static> {
+struct WrapperGuard<'a, D: DriverDialect + std::fmt::Debug + 'static> {
     service: &'a PluginService<D>,
     wrapper: Option<D::Wrapper>,
 }
 
-impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
+impl<D: DriverDialect + std::fmt::Debug + 'static> Drop for WrapperGuard<'_, D> {
     fn drop(&mut self) {
         if let Some(wrapper) = self.wrapper.take() {
             self.service.set_client_wrapper(wrapper);
@@ -260,7 +325,7 @@ impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
     }
 }
 
-impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
+impl<D: DriverDialect + std::fmt::Debug + 'static> HostListProviderService for PluginService<D> {
     fn is_static_host_list_provider(&self) -> bool {
         // TODO: implement once StaticHostListProvider has concrete implementations
         false
@@ -287,7 +352,7 @@ impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
     }
 }
 
-impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
+impl<D: DriverDialect + std::fmt::Debug + 'static> PluginServiceTrait for PluginService<D> {
     fn current_host(&self) -> Option<HostSpec> {
         self.state.lock().unwrap().current_host.clone()
     }

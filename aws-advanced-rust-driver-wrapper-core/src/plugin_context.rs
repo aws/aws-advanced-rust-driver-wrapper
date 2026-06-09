@@ -36,12 +36,13 @@ use std::sync::Arc;
 ///
 /// This struct is constructed once per service container creation and passed
 /// by reference to each plugin factory's `create_plugin` method.
-pub struct PluginContext<'a, D: DriverDialect> {
+pub struct PluginContext<D: DriverDialect + std::fmt::Debug + 'static> {
     /// Per-connection plugin state (hosts, connection, topology).
-    pub plugin_service: &'a PluginService<D>,
+    /// Plugins that need background-task access can clone this Arc.
+    pub plugin_service: Arc<PluginService<D>>,
 
     /// Connection properties (driver-agnostic key-value config).
-    pub props: &'a Properties,
+    pub props: Properties,
 
     /// Driver dialect for creating connections.
     pub driver_dialect: Arc<D>,
@@ -59,11 +60,11 @@ pub struct PluginContext<'a, D: DriverDialect> {
     pub default_connection_provider: Arc<dyn ConnectionProvider>,
 }
 
-impl<'a, D: DriverDialect> PluginContext<'a, D> {
+impl<D: DriverDialect + std::fmt::Debug + 'static> PluginContext<D> {
     /// Create a new plugin context with all services.
     pub fn new(
-        plugin_service: &'a PluginService<D>,
-        props: &'a Properties,
+        plugin_service: Arc<PluginService<D>>,
+        props: Properties,
         driver_dialect: Arc<D>,
         storage_service: Arc<dyn StorageService>,
         monitor_service: Arc<dyn MonitorService>,

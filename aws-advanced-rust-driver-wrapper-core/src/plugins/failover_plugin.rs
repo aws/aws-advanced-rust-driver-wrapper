@@ -51,7 +51,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
 {
     fn create_plugin(
         &self,
-        _ctx: &PluginContext<'_, D>,
+        _ctx: &PluginContext<D>,
     ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
         Ok(Box::new(FailoverPlugin))
     }

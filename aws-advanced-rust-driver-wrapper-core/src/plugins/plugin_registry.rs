@@ -125,7 +125,7 @@ mod tests {
         impl ConnectionPluginFactory<MockDialect> for TestPluginFactory {
             fn create_plugin(
                 &self,
-                _ctx: &PluginContext<'_, MockDialect>,
+                _ctx: &PluginContext<MockDialect>,
             ) -> Result<Box<dyn ConnectionPlugin<MockDialect>>, PluginError> {
                 #[derive(Debug)]
                 struct TestPlugin;

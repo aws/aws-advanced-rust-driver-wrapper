@@ -35,7 +35,7 @@ use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 ///
 /// Factories must be `Send + Sync` to allow sharing across threads (e.g., via
 /// `Arc<PluginRegistry<D>>`).
-pub trait ConnectionPluginFactory<D: DriverDialect>: Send + Sync {
+pub trait ConnectionPluginFactory<D: DriverDialect + std::fmt::Debug + 'static>: Send + Sync {
     /// Create a new plugin instance.
     ///
     /// # Arguments
@@ -49,6 +49,6 @@ pub trait ConnectionPluginFactory<D: DriverDialect>: Send + Sync {
     /// missing required configuration, resource allocation failure).
     fn create_plugin(
         &self,
-        ctx: &PluginContext<'_, D>,
+        ctx: &PluginContext<D>,
     ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError>;
 }
