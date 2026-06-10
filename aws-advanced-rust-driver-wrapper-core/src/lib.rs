@@ -59,8 +59,8 @@ pub use host_info::{HostRole, HostSpec};
 pub use monitor_service::MonitorService;
 pub use plugin_context::PluginContext;
 pub use plugins::{
-    AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
-    PluginError, PluginService,
+    AnyResult, ConnectionPlugin, DefaultConnectionPlugin,
+    PluginChain, PluginError, PluginService, build_plugin_chain, run_open, run_execute,
 };
 pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};

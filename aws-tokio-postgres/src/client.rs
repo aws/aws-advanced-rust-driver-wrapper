@@ -25,14 +25,14 @@ use aws_advanced_rust_driver_wrapper_core::{
 use std::sync::Arc;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
-use aws_advanced_rust_driver_wrapper_core::plugin_manager::ExecuteError;
+use aws_advanced_rust_driver_wrapper_core::PluginError;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
 use crate::generic_client::AwsGenericClient;
 use crate::transaction::AwsTransaction;
 
-fn execute_error_to_wrap(e: ExecuteError) -> WrapError {
+fn plugin_error_to_wrap(e: PluginError) -> WrapError {
     WrapError::from(e)
 }
 
@@ -91,7 +91,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver));
         match &result {
             Ok(_) => log::debug!("[AwsClient] transaction() completed successfully"),
@@ -111,7 +111,7 @@ where
     }
 
     /// Execute a closure with the inner tokio_postgres::Client (for plugin/advanced use).
-    pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, ExecuteError>
+    pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, PluginError>
     where
         F: FnOnce(&mut tokio_postgres::Client) -> Fut + Send,
         Fut: std::future::Future<Output = R> + Send,
@@ -147,7 +147,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver));
         log::debug!("[AwsClient] execute() completed");
         result
@@ -168,7 +168,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver));
         log::debug!("[AwsClient] query() completed");
         result
@@ -189,7 +189,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver));
         log::debug!("[AwsClient] query_one() completed");
         result
@@ -209,7 +209,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
@@ -220,7 +220,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
@@ -235,7 +235,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
@@ -246,7 +246,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 
@@ -260,7 +260,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver))
     }
 }

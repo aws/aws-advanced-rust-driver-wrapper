@@ -25,5 +25,5 @@ pub mod plugin_weight_map;
 
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 pub use default_connection_plugin::DefaultConnectionPlugin;
-pub use crate::plugin_manager::{ConnectionPluginManager, ExecuteError};
+pub use crate::plugin_manager::{PluginChain, build_plugin_chain, run_open, run_execute};
 pub use crate::plugin_service::PluginService;

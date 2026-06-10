@@ -33,8 +33,9 @@ pub use dialect::SqlxDriverDialect;
 pub use error::WrapError;
 pub use query_executor::SqlxPgQueryExecutor;
 pub use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
+    ClientWrapper, PluginChain, ConnectionStringParser, FullServiceContainer,
     HostRole, HostSpec, Properties, create_standard_service_container,
+    build_plugin_chain, run_open, run_execute,
     database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect,
 };

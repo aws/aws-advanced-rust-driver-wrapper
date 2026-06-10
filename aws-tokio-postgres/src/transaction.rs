@@ -25,9 +25,7 @@ use std::marker::PhantomData;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Socket, Statement, ToStatement};
 
-fn execute_error_to_wrap(e: aws_advanced_rust_driver_wrapper_core::plugin_manager::ExecuteError) -> WrapError {
-    WrapError::from(e)
-}
+fn plugin_error_to_wrap(e: aws_advanced_rust_driver_wrapper_core::PluginError) -> WrapError { WrapError::from(e) }
 
 fn ensure_transaction_usable(state: TransactionState) -> Result<(), WrapError> {
     match state {
@@ -93,7 +91,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r)
     }
 
@@ -119,7 +117,7 @@ where
                 (w, r)
             })
             .await
-            .map_err(execute_error_to_wrap)
+            .map_err(plugin_error_to_wrap)
             .and_then(|r| r)
     }
 }
@@ -139,7 +137,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().execute(statement, params).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn query<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, WrapError>
@@ -149,7 +147,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().query(statement, params).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn query_one<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Row, WrapError>
@@ -159,7 +157,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().query_one(statement, params).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn query_opt<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Option<Row>, WrapError>
@@ -169,7 +167,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().query_opt(statement, params).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
@@ -178,7 +176,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().prepare(query).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn prepare_typed(&mut self, query: &str, parameter_types: &[Type]) -> Result<Statement, WrapError> {
@@ -187,7 +185,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().prepare_typed(query, parameter_types).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
@@ -196,7 +194,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().batch_execute(query).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, WrapError> {
@@ -205,7 +203,7 @@ where
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().simple_query(query).await.map_err(WrapError::Driver);
             (w, r)
-        }).await.map_err(execute_error_to_wrap).and_then(|r| r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r)
     }
 }
 

@@ -10,7 +10,6 @@
 //! control flow with Rust's explicit Result + match pattern.
 
 use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
-use aws_advanced_rust_driver_wrapper_core::plugin_manager::ExecuteError;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use thiserror::Error;
 
@@ -75,17 +74,12 @@ impl WrapError {
     }
 }
 
-impl From<ExecuteError> for WrapError {
-    fn from(e: ExecuteError) -> Self {
-        match e {
-            ExecuteError::PluginError(pe) => {
-                // Try to downcast to FailoverError
-                match pe.downcast::<FailoverError>() {
-                    Ok(fe) => WrapError::Failover(*fe),
-                    Err(other) => WrapError::Plugin(other),
-                }
-            }
-            _ => WrapError::Plugin(e.to_string().into()),
+impl From<PluginError> for WrapError {
+    fn from(pe: PluginError) -> Self {
+        // Try to downcast to FailoverError
+        match pe.downcast::<FailoverError>() {
+            Ok(fe) => WrapError::Failover(*fe),
+            Err(other) => WrapError::Plugin(other),
         }
     }
 }

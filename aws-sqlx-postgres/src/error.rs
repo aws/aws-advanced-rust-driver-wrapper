@@ -4,7 +4,6 @@
 //! failover outcomes (FailoverError from core), and plugin errors.
 
 use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
-use aws_advanced_rust_driver_wrapper_core::plugin_manager::ExecuteError;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use thiserror::Error;
 
@@ -45,14 +44,11 @@ impl WrapError {
     }
 }
 
-impl From<ExecuteError> for WrapError {
-    fn from(e: ExecuteError) -> Self {
-        match e {
-            ExecuteError::PluginError(pe) => match pe.downcast::<FailoverError>() {
-                Ok(fe) => WrapError::Failover(*fe),
-                Err(other) => WrapError::Plugin(other),
-            },
-            _ => WrapError::Plugin(e.to_string().into()),
+impl From<PluginError> for WrapError {
+    fn from(pe: PluginError) -> Self {
+        match pe.downcast::<FailoverError>() {
+            Ok(fe) => WrapError::Failover(*fe),
+            Err(other) => WrapError::Plugin(other),
         }
     }
 }

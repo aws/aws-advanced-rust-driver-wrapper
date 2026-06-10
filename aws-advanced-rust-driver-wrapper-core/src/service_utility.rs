@@ -20,32 +20,19 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::DriverDialect;
 use crate::event_publisher::EventPublisher;
-use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::monitor_service::MonitorService;
 use crate::plugin_context::PluginContext;
-use crate::plugin_manager::ConnectionPluginManager;
+use crate::plugin_manager::{build_plugin_chain, run_open, host_spec_from_props};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
-use crate::property_definition;
 use crate::service_container::FullServiceContainer;
 use crate::storage_service::StorageService;
 use std::sync::Arc;
 
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
-///
-/// # Arguments
-///
-/// * `driver_dialect` - driver-specific dialect for creating connections.
-/// * `parser` - connection string parser for building URLs.
-/// * `conn_str` - the user-provided connection string.
-/// * `storage_service` - global storage service (shared across connections).
-/// * `monitor_service` - global monitor service (shared across connections).
-/// * `event_publisher` - global event publisher (shared across connections).
-/// * `default_connection_provider` - default connection provider.
-/// * `configuration_profile` - optional configuration profile.
 pub async fn create_standard_service_container<D>(
     driver_dialect: Arc<D>,
     parser: Arc<dyn ConnectionStringParser>,
@@ -62,20 +49,19 @@ where
     log::debug!("[ServiceUtility] create_standard_service_container() called");
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
-    let mut plugin_manager = ConnectionPluginManager::new();
-    let plugin_service = Arc::new(PluginService::new(props.clone(), conn_str.to_string()));
+    let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
 
-    log::debug!("[ServiceUtility] initializing plugin chain");
+    log::debug!("[ServiceUtility] building plugin chain");
     let ctx = PluginContext::new(
-        Arc::clone(&plugin_service),
-        props.clone(),
+        &plugin_service,
+        &props,
         Arc::clone(&driver_dialect),
         Arc::clone(&storage_service),
         Arc::clone(&monitor_service),
         Arc::clone(&event_publisher),
         Arc::clone(&default_connection_provider),
     );
-    plugin_manager.init_plugins(&ctx, Arc::clone(&parser))?;
+    let plugins = build_plugin_chain(&ctx, Arc::clone(&parser))?;
 
     log::debug!("[ServiceUtility] initializing host list provider");
     plugin_service.init_host_list_provider(driver_dialect);
@@ -93,22 +79,12 @@ where
     let initial_host = plugin_service
         .writer()
         .or_else(|| plugin_service.hosts().into_iter().next())
-        .unwrap_or_else(|| {
-            let host = property_definition::HOST
-                .get_string(&props)
-                .unwrap_or("localhost")
-                .to_string();
-            let port = property_definition::PORT
-                .get_i64(&props)
-                .map(|p| p as u16)
-                .unwrap_or(5432);
-            HostSpec::new(host.clone(), host, port, HostRole::Writer, 0)
-        });
+        .unwrap_or_else(|| host_spec_from_props(&props));
     log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = plugin_manager.open(&initial_host, &props).await?;
+    let wrapper = run_open::<D>(&plugins, &initial_host, &props).await?;
 
     // Post-connect: set both the connection and current host together.
     log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");
@@ -124,7 +100,7 @@ where
 
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
     Ok(FullServiceContainer::new(
-        plugin_manager,
+        plugins,
         plugin_service,
         storage_service,
         monitor_service,
