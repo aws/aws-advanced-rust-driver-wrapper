@@ -31,7 +31,7 @@ use std::sync::Arc;
 /// Parses the connection string into Properties, then runs the open pipeline.
 pub async fn create_standard_service_container<D>(
     driver_dialect: Arc<D>,
-    parser: Arc<dyn ConnectionStringParser>,
+    parser: impl ConnectionStringParser + 'static,
     conn_str: &str,
 ) -> Result<FullServiceContainer<D>, PluginError>
 where

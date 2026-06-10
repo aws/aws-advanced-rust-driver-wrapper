@@ -19,7 +19,7 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionStringParser, FullServiceContainer, TransactionState,
+    ClientWrapper, FullServiceContainer, TransactionState,
     service_utility,
 };
 use std::sync::Arc;
@@ -60,7 +60,7 @@ where
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, WrapError> {
         log::debug!("[AwsClient] connect() called with conn_str={}", conn_str);
         let dialect = TokioDriverDialect::new(tls);
-        let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
+        let parser = TokioPgConnectionStringParser;
         let container = service_utility::create_standard_service_container(Arc::new(dialect), parser, conn_str)
             .await
             .map_err(WrapError::Plugin)?;

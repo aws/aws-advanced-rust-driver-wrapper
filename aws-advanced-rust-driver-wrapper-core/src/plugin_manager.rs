@@ -75,7 +75,7 @@ where
     pub fn init_plugins(
         &mut self,
         driver_dialect: Arc<D>,
-        parser: Arc<dyn ConnectionStringParser>,
+        parser: impl ConnectionStringParser + 'static,
         plugin_service: &PluginService<D>,
     ) -> Result<(), PluginError> {
         log::debug!("[PluginManager] init_plugins() called");
