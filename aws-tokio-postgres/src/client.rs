@@ -14,8 +14,8 @@
 
 //! AWS-wrapped tokio-postgres client.
 //!
-//! `AwsClient` only calls the open pipeline; the dialect's create_client_wrapper
-//! opens the connection inside the ClientWrapper constructor.
+//! `AwsClient` only calls the open pipeline; the dialect's `create_client_wrapper`
+//! opens the underlying connection during wrapper construction.
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::{

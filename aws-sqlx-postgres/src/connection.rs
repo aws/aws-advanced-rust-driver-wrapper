@@ -14,8 +14,8 @@
 
 //! Connection types for AWS RDS PostgreSQL.
 //!
-//! AwsPgConnection only calls the open pipeline; the dialect's create_client_wrapper
-//! opens the connection inside the ClientWrapper constructor.
+//! AwsPgConnection only calls the open pipeline; the dialect's `create_client_wrapper`
+//! opens the underlying connection during wrapper construction.
 
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState,
@@ -48,7 +48,7 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
-                    Arc::new(SqlxDriverDialect::default()),
+                    Arc::new(SqlxDriverDialect),
                     parser,
                     &url,
                 )
