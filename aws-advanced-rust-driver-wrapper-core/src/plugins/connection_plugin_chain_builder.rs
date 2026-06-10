@@ -64,7 +64,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
         &self,
         props: &Properties,
         driver_dialect: Arc<D>,
-        parser: Arc<dyn ConnectionStringParser>,
+        parser: impl ConnectionStringParser + 'static,
         plugin_service: &PluginService<D>,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, PluginError> {
         let mut codes = Self::get_plugin_codes(props);

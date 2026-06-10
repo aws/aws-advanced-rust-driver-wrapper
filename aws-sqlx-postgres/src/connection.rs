@@ -18,7 +18,7 @@
 //! opens the underlying connection during wrapper construction.
 
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionStringParser, FullServiceContainer, TransactionState,
+    ClientWrapper, FullServiceContainer, TransactionState,
     service_utility,
 };
 use crate::connection_props::SqlxPgConnectionStringParser;
@@ -46,7 +46,7 @@ impl AwsPgConnection {
         let url = url.to_string();
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
-            let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
+            let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
                     Arc::new(SqlxDriverDialect),
                     parser,
