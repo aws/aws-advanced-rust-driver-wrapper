@@ -20,7 +20,7 @@ description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers
 
 [dependencies]
 async-trait = "0.1"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 log = "0.4"
 parking_lot = "0.12"

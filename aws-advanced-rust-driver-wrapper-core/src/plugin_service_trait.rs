@@ -45,7 +45,7 @@ pub trait PluginServiceTrait: Send + Sync {
 
     // TODO: fn accepts_strategy(role, strategy) -> bool
     // TODO: fn get_host_spec_by_strategy(role, strategy) -> Result<HostSpec, ...>
-    // TODO: fn set_availability(host_aliases, availability)
+    // TODO: fn set_availability(host: &HostSpec, availability: HostAvailability)
 
     // -- Dialect --
 
