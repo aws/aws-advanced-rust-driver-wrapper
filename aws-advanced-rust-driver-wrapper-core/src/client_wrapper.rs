@@ -14,7 +14,8 @@
 
 //! ClientWrapper trait — driver-specific wrapper implemented by each driver.
 //!
-//! Access to the underlying driver is via `inner_mut()` for both normal and transaction paths.
+//! Access to the underlying driver connection is via `inner_mut()`, `with_inner()`,
+//! or `with_inner_async()` for both normal and transaction paths.
 
 use std::fmt;
 
@@ -31,8 +32,8 @@ pub enum TransactionState {
 }
 
 /// Driver-specific connection wrapper. Implemented by each driver (sqlx, tokio-postgres).
-/// The inner connection is created when the wrapper is instantiated; access is only
-/// via `inner_mut()` or `unwrap()`.
+/// The inner connection is created when the wrapper is instantiated; access is
+/// via `inner_mut()`, `with_inner()`, or `with_inner_async()`.
 pub trait ClientWrapper: Send + fmt::Debug {
     /// The underlying connection/client type (e.g. `PgConnection`, `tokio_postgres::Client`).
     type Inner: Send + fmt::Debug;

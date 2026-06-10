@@ -25,7 +25,6 @@ use tokio_postgres::Socket;
 /// so the Client remains usable (Connection is driven in a background task).
 pub struct TokioPgClientWrapper {
     pub(crate) client: tokio_postgres::Client,
-    #[allow(dead_code)]
     _connection_handle: JoinHandle<()>,
     tx_state: TransactionState,
 }

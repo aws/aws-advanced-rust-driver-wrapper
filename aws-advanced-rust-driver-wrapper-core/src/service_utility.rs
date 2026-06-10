@@ -31,17 +31,26 @@ use crate::service_container::FullServiceContainer;
 use crate::storage::StorageService;
 use std::sync::Arc;
 
+/// Configuration for creating a standard service container.
+///
+/// Bundles the global services and optional settings needed by
+/// [`create_standard_service_container`].
+pub struct ServiceContainerConfig {
+    pub storage_service: Arc<dyn StorageService>,
+    pub monitor_service: Arc<dyn MonitorService>,
+    pub event_publisher: Arc<dyn EventPublisher>,
+    pub default_connection_provider: Arc<dyn ConnectionProvider>,
+    pub configuration_profile: Option<ConfigurationProfile>,
+}
+
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_standard_service_container<D>(
     driver_dialect: Arc<D>,
     parser: Arc<dyn ConnectionStringParser>,
     conn_str: &str,
-    storage_service: Arc<dyn StorageService>,
-    monitor_service: Arc<dyn MonitorService>,
-    event_publisher: Arc<dyn EventPublisher>,
-    default_connection_provider: Arc<dyn ConnectionProvider>,
-    configuration_profile: Option<ConfigurationProfile>,
+    config: ServiceContainerConfig,
 ) -> Result<FullServiceContainer<D>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
@@ -56,10 +65,10 @@ where
         &plugin_service,
         &props,
         Arc::clone(&driver_dialect),
-        Arc::clone(&storage_service),
-        Arc::clone(&monitor_service),
-        Arc::clone(&event_publisher),
-        Arc::clone(&default_connection_provider),
+        Arc::clone(&config.storage_service),
+        Arc::clone(&config.monitor_service),
+        Arc::clone(&config.event_publisher),
+        Arc::clone(&config.default_connection_provider),
     );
     let plugins = build_plugin_chain(&ctx, Arc::clone(&parser))?;
 
@@ -102,10 +111,10 @@ where
     Ok(FullServiceContainer::new(
         plugins,
         plugin_service,
-        storage_service,
-        monitor_service,
-        event_publisher,
-        default_connection_provider,
-        configuration_profile,
+        config.storage_service,
+        config.monitor_service,
+        config.event_publisher,
+        config.default_connection_provider,
+        config.configuration_profile,
     ))
 }

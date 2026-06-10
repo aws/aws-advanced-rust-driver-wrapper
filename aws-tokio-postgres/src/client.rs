@@ -14,12 +14,12 @@
 
 //! AWS-wrapped tokio-postgres client.
 //!
-//! `AwsClient` only calls the open pipeline; the dialect's create_client_wrapper
-//! opens the connection inside the ClientWrapper constructor.
+//! `AwsClient` only calls the open pipeline; the dialect's `create_client_wrapper`
+//! opens the underlying connection during wrapper construction.
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionStringParser, FullServiceContainer, TransactionState,
+    ClientWrapper, FullServiceContainer, TransactionState,
     service_utility,
 };
 use std::sync::Arc;
@@ -60,18 +60,21 @@ where
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, WrapError> {
         log::debug!("[AwsClient] connect() called with conn_str={}", conn_str);
         let dialect = TokioDriverDialect::new(tls);
-        let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
+        let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn aws_advanced_rust_driver_wrapper_core::ConnectionStringParser>;
         let (storage, monitor, events, conn_provider) =
             aws_advanced_rust_driver_wrapper_core::default_services::default_global_services();
+        let config = aws_advanced_rust_driver_wrapper_core::ServiceContainerConfig {
+            storage_service: storage,
+            monitor_service: monitor,
+            event_publisher: events,
+            default_connection_provider: conn_provider,
+            configuration_profile: None,
+        };
         let container = service_utility::create_standard_service_container(
                 Arc::new(dialect),
                 parser,
                 conn_str,
-                storage,
-                monitor,
-                events,
-                conn_provider,
-                None,
+                config,
             )
             .await
             .map_err(WrapError::Plugin)?;

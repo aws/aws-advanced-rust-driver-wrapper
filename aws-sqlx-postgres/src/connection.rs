@@ -14,11 +14,11 @@
 
 //! Connection types for AWS RDS PostgreSQL.
 //!
-//! AwsPgConnection only calls the open pipeline; the dialect's create_client_wrapper
-//! opens the connection inside the ClientWrapper constructor.
+//! AwsPgConnection only calls the open pipeline; the dialect's `create_client_wrapper`
+//! opens the underlying connection during wrapper construction.
 
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionStringParser, FullServiceContainer, TransactionState,
+    ClientWrapper, FullServiceContainer, TransactionState,
     service_utility,
 };
 use crate::connection_props::SqlxPgConnectionStringParser;
@@ -46,18 +46,21 @@ impl AwsPgConnection {
         let url = url.to_string();
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
-            let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
+            let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn aws_advanced_rust_driver_wrapper_core::ConnectionStringParser>;
             let (storage, monitor, events, conn_provider) =
                 aws_advanced_rust_driver_wrapper_core::default_services::default_global_services();
+            let config = aws_advanced_rust_driver_wrapper_core::ServiceContainerConfig {
+                storage_service: storage,
+                monitor_service: monitor,
+                event_publisher: events,
+                default_connection_provider: conn_provider,
+                configuration_profile: None,
+            };
             let container = service_utility::create_standard_service_container(
-                    Arc::new(SqlxDriverDialect::default()),
+                    Arc::new(SqlxDriverDialect),
                     parser,
                     &url,
-                    storage,
-                    monitor,
-                    events,
-                    conn_provider,
-                    None,
+                    config,
                 )
                 .await
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;

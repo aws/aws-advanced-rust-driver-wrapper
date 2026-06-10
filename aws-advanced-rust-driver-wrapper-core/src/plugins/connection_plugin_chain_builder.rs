@@ -65,9 +65,9 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
         ctx: &PluginContext<D>,
         parser: Arc<dyn ConnectionStringParser>,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, PluginError> {
-        let mut codes = Self::get_plugin_codes(&ctx.props);
+        let mut codes = Self::get_plugin_codes(ctx.props);
 
-        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(&ctx.props) {
+        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(ctx.props) {
             codes = self.sort_plugin_codes(codes);
         }
 

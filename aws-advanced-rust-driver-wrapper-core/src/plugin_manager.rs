@@ -39,6 +39,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// Boxed future for execute chain results, used to reduce type complexity
+/// in recursive async chain functions.
+type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>;
+
 /// The plugin chain — a reference-counted list of plugins that can be cheaply
 /// cloned and shared with background tasks (e.g. topology monitors).
 pub type PluginChain<D> = Arc<Vec<Box<dyn ConnectionPlugin<D>>>>;
@@ -167,7 +171,7 @@ where
 
     // Wrap the user closure as the terminal function that takes/returns owned wrapper.
     let terminal: ExecuteFunc<'_, D> = Box::new(
-        move |w: D::Wrapper| -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send>> {
+        move |w: D::Wrapper| -> ChainFuture<'_, D> {
         Box::pin(async move {
             let (w, result) = f(w).await;
             (w, Ok(Box::new(result) as AnyResult))
@@ -221,7 +225,7 @@ fn call_execute_at<'a, D>(
     wrapper: D::Wrapper,
     method_name: &'a str,
     terminal: ExecuteFunc<'a, D>,
-) -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
+) -> ChainFuture<'a, D>
 where
     D: DriverDialect + 'static,
 {
@@ -241,7 +245,7 @@ where
 
         let next_pos = pos + 1;
         let next_func: ExecuteFunc<'a, D> = Box::new(
-            move |w: D::Wrapper| -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>> {
+            move |w: D::Wrapper| -> ChainFuture<'a, D> {
                 call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, terminal)
             },
         );

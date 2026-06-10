@@ -14,10 +14,9 @@
 
 //! Example demonstrating AwsPgConnection as a drop-in replacement for PgConnection.
 //!
-//! Shows Proposal B integration:
+//! Shows the plugin chain integration:
 //! - Open pipeline: instantiates ClientWrapper holding PgConnection
-//! - Execute pipeline: Executor methods use inner via client_wrapper
-//! - unwrap() for driver-specific access
+//! - Execute pipeline: Executor methods route through the plugin chain via client_wrapper
 //!
 //! Run with: cargo run -p aws-sqlx-postgres --example basic_usage
 //!

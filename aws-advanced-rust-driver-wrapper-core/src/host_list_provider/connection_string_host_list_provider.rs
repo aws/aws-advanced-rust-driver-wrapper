@@ -18,7 +18,7 @@
 //! Parses hosts from the initial connection string and returns them unchanged on every refresh.
 
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::host_list_provider::{
+use crate::host_list_provider::traits::{
     HostListProvider, StaticHostListProvider,
 };
 use crate::plugins::PluginError;

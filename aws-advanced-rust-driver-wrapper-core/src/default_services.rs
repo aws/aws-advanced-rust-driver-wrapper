@@ -133,13 +133,16 @@ impl ConnectionProvider for NoOpConnectionProvider {}
 // Factory
 // ---------------------------------------------------------------------------
 
-/// Create a set of default no-op global services.
-pub fn default_global_services() -> (
+/// Tuple of default global services returned by [`default_global_services`].
+pub type GlobalServices = (
     Arc<dyn StorageService>,
     Arc<dyn MonitorService>,
     Arc<dyn EventPublisher>,
     Arc<dyn ConnectionProvider>,
-) {
+);
+
+/// Create a set of default no-op global services.
+pub fn default_global_services() -> GlobalServices {
     (
         Arc::new(NoOpStorageService),
         Arc::new(NoOpMonitorService),

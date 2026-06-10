@@ -16,7 +16,7 @@
 
 //! Core plugin chain and dialect infrastructure for AWS RDS wrappers.
 //!
-//! Implements Proposal B: driver-agnostic plugin chain with per-driver ClientWrapper types.
+//! Provides a driver-agnostic plugin chain with per-driver ClientWrapper types.
 //! The plugin chain operates on owned wrappers via the execute pipeline (ownership-passing).
 //! Each driver crate (aws-tokio-postgres, aws-sqlx-postgres) provides its own ClientWrapper
 //! and user-facing API.
@@ -66,5 +66,5 @@ pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use rds_utils::{RdsUrlType, identify_rds_type, get_rds_instance_host_pattern, get_rds_cluster_id, get_rds_instance_id, get_rds_region};
-pub use service_utility::create_standard_service_container;
+pub use service_utility::{create_standard_service_container, ServiceContainerConfig};
 pub use storage::StorageService;
