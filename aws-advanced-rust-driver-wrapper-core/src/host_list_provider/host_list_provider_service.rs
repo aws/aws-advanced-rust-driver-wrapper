@@ -20,7 +20,7 @@
 
 use crate::database_dialect::DatabaseDialect;
 use crate::host_info::HostSpec;
-use crate::host_list_provider::host_list_provider::HostListProvider;
+use crate::host_list_provider::traits::HostListProvider;
 
 pub trait HostListProviderService: Send + Sync {
     /// Check if the current host list provider is static (doesn't query the database).

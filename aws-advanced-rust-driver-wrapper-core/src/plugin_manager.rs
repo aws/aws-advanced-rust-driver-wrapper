@@ -36,12 +36,16 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// Boxed future for execute chain results, used to reduce type complexity
+/// in recursive async chain functions.
+type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>;
+
 /// Connection plugin manager. Generic over the driver dialect D.
 /// Owns the plugin chain and the chain builder (which owns the registry).
 /// Connection state is in PluginService (owned by the caller).
 pub struct ConnectionPluginManager<D>
 where
-    D: DriverDialect + std::fmt::Debug + 'static,
+    D: DriverDialect,
 {
     chain_builder: ConnectionPluginChainBuilder<D>,
     plugins: Arc<Vec<Box<dyn ConnectionPlugin<D>>>>,
@@ -55,6 +59,15 @@ where
         f.debug_struct("ConnectionPluginManager")
             .field("plugin_count", &self.plugins.len())
             .finish()
+    }
+}
+
+impl<D> Default for ConnectionPluginManager<D>
+where
+    D: DriverDialect + std::fmt::Debug + 'static,
+{
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -75,7 +88,7 @@ where
     pub fn init_plugins(
         &mut self,
         driver_dialect: Arc<D>,
-        parser: Arc<dyn ConnectionStringParser>,
+        parser: impl ConnectionStringParser + 'static,
         plugin_service: &PluginService<D>,
     ) -> Result<(), PluginError> {
         log::debug!("[PluginManager] init_plugins() called");
@@ -116,40 +129,38 @@ where
     /// Execute pipeline: runs an async closure through the plugin chain using
     /// ownership passing. The wrapper is taken out of PluginService, moved through
     /// the chain, and put back after — no unsafe needed.
-    pub fn execute<'a, F, Fut, R>(
+    pub async fn execute<'a, F, Fut, R>(
         &'a self,
         plugin_service: &'a PluginService<D>,
         method_name: &'a str,
         f: F,
-    ) -> impl Future<Output = Result<R, ExecuteError>> + 'a
+    ) -> Result<R, ExecuteError>
     where
         F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
         Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
         R: Send + 'static,
     {
-        async move {
-            log::debug!("[PluginManager] execute() called for method=\"{}\"", method_name);
-            log::debug!("[PluginManager] execute() - taking client wrapper from PluginService");
-            let wrapper = plugin_service
-                .take_client_wrapper()
-                .ok_or(ExecuteError::NotConnected)?;
+        log::debug!("[PluginManager] execute() called for method=\"{}\"", method_name);
+        log::debug!("[PluginManager] execute() - taking client wrapper from PluginService");
+        let wrapper = plugin_service
+            .take_client_wrapper()
+            .ok_or(ExecuteError::NotConnected)?;
 
-            log::debug!("[PluginManager] execute() - running execute chain through {} plugin(s)", self.plugins.len());
-            let (wrapper, result) = Self::execute_inner(
-                &self.plugins, method_name, f, wrapper,
-            )
-            .await;
+        log::debug!("[PluginManager] execute() - running execute chain through {} plugin(s)", self.plugins.len());
+        let (wrapper, result) = Self::execute_inner(
+            &self.plugins, method_name, f, wrapper,
+        )
+        .await;
 
-            // Always restore the wrapper, regardless of success or failure.
-            log::debug!("[PluginManager] execute() - restoring client wrapper to PluginService");
-            plugin_service.set_client_wrapper(wrapper);
+        // Always restore the wrapper, regardless of success or failure.
+        log::debug!("[PluginManager] execute() - restoring client wrapper to PluginService");
+        plugin_service.set_client_wrapper(wrapper);
 
-            match &result {
-                Ok(_) => log::debug!("[PluginManager] execute() method=\"{}\" completed OK", method_name),
-                Err(e) => log::debug!("[PluginManager] execute() method=\"{}\" failed: {}", method_name, e),
-            }
-            result
+        match &result {
+            Ok(_) => log::debug!("[PluginManager] execute() method=\"{}\" completed OK", method_name),
+            Err(e) => log::debug!("[PluginManager] execute() method=\"{}\" failed: {}", method_name, e),
         }
+        result
     }
 
     /// Inner execute logic using ownership passing.
@@ -181,7 +192,7 @@ where
 
         // Wrap the user closure as the terminal function that takes/returns owned wrapper.
         let terminal: ExecuteFunc<'_, D> = Box::new(
-            move |w: D::Wrapper| -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send>> {
+            move |w: D::Wrapper| -> ChainFuture<'_, D> {
             Box::pin(async move {
                 let (w, result) = f(w).await;
                 (w, Ok(Box::new(result) as AnyResult))
@@ -236,7 +247,7 @@ fn call_execute_at<'a, D>(
     wrapper: D::Wrapper,
     method_name: &'a str,
     terminal: ExecuteFunc<'a, D>,
-) -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
+) -> ChainFuture<'a, D>
 where
     D: DriverDialect + 'static,
 {
@@ -256,7 +267,7 @@ where
 
         let next_pos = pos + 1;
         let next_func: ExecuteFunc<'a, D> = Box::new(
-            move |w: D::Wrapper| -> Pin<Box<dyn Future<Output = (D::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>> {
+            move |w: D::Wrapper| -> ChainFuture<'a, D> {
                 call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, terminal)
             },
         );

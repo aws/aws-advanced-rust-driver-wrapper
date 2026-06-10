@@ -30,15 +30,15 @@ use std::sync::Arc;
 /// Terminal plugin in the chain. Owns the driver dialect and connection string
 /// parser needed to create connections.
 #[derive(Debug)]
-pub struct DefaultConnectionPlugin<D: DriverDialect> {
+pub struct DefaultConnectionPlugin<D: DriverDialect, P> {
     driver_dialect: Arc<D>,
-    parser: Arc<dyn ConnectionStringParser>,
+    parser: P,
 }
 
-impl<D: DriverDialect> DefaultConnectionPlugin<D> {
+impl<D: DriverDialect, P: ConnectionStringParser> DefaultConnectionPlugin<D, P> {
     pub fn new(
         driver_dialect: Arc<D>,
-        parser: Arc<dyn ConnectionStringParser>,
+        parser: P,
     ) -> Self {
         Self {
             driver_dialect,
@@ -48,9 +48,10 @@ impl<D: DriverDialect> DefaultConnectionPlugin<D> {
 }
 
 #[async_trait]
-impl<D> ConnectionPlugin<D> for DefaultConnectionPlugin<D>
+impl<D, P> ConnectionPlugin<D> for DefaultConnectionPlugin<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser,
 {
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]

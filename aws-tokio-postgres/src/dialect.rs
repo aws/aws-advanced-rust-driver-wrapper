@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! tokio-postgres DriverDialect: creates TokioPgClientWrapper from connection props via open pipeline.
-//! Holds TLS so that create_client_wrapper can open the connection inside the wrapper.
+//! tokio-postgres DriverDialect: creates TokioPgClientWrapper from connection props via the open pipeline.
+//! Holds TLS configuration used when opening connections.
 
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper,
@@ -60,8 +60,8 @@ impl From<tokio_postgres::Error> for TopologyQueryError {
     }
 }
 
-/// tokio-postgres Aurora PostgreSQL driver dialect. Holds TLS; create_client_wrapper
-/// opens the connection inside TokioPgClientWrapper::connect.
+/// tokio-postgres Aurora PostgreSQL driver dialect. Holds TLS configuration;
+/// `create_client_wrapper` opens the connection via TokioPgClientWrapper::connect.
 /// Database dialect (e.g. topology query string) is provided by the plugin manager.
 pub struct TokioDriverDialect<T> {
     tls: T,

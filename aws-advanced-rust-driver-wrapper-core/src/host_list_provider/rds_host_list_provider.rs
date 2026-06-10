@@ -126,7 +126,7 @@
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
-use crate::host_list_provider::host_list_provider::{
+use crate::host_list_provider::traits::{
     DynamicHostListProvider, HostListProvider,
 };
 use crate::plugins::PluginError;
@@ -193,7 +193,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     async fn query_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
         let host = property_definition::HOST.get_string(&self.props).map(|s| s.to_string());
         let port = property_definition::PORT.get_i64(&self.props).map(|p| p as u16);
-        let rds_utils_pattern = host.as_deref().map(|h| rds_utils::get_rds_instance_host_pattern(h));
+        let rds_utils_pattern = host.as_deref().map(rds_utils::get_rds_instance_host_pattern);
 
         let Some(pattern) = rds_utils_pattern else {
             return Ok(Vec::new());
