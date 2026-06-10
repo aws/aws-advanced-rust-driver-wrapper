@@ -30,7 +30,7 @@ use std::sync::Arc;
 /// Terminal plugin in the chain. Owns the driver dialect and connection string
 /// parser needed to create connections.
 #[derive(Debug)]
-pub struct DefaultConnectionPlugin<D: DriverDialect, P: ConnectionStringParser> {
+pub struct DefaultConnectionPlugin<D: DriverDialect, P> {
     driver_dialect: Arc<D>,
     parser: P,
 }
