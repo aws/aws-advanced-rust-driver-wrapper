@@ -13,26 +13,23 @@
 // limitations under the License.
 
 //! Event publisher trait — pub/sub event bus for cross-component communication.
-//!
-//! Shared across all connections. Used for data access events, monitor stop events,
-//! and other inter-component notifications.
-//!
-//! Full implementation in TICKET-026.
 
-use std::any::Any;
+use std::collections::HashSet;
+
+use super::event::Event;
+use super::event_subscriber::EventSubscriber;
 
 /// Pub/sub event bus for cross-component communication.
 ///
-/// In Java this is `EventPublisher` — components publish events and other
-/// components subscribe to receive them. Used for monitor lifecycle events,
-/// data access events, etc.
+/// Shared globally via `Arc<dyn EventPublisher>`.
 pub trait EventPublisher: Send + Sync {
-    /// Publish an event. The event payload is type-erased for object safety.
-    fn publish(&self, event_type: &str, payload: Box<dyn Any + Send + Sync>);
+    /// Register a subscriber to receive events of the given types.
+    fn subscribe(&self, subscriber: Box<dyn EventSubscriber>, event_types: HashSet<String>);
 
-    /// Subscribe to events of a given type. Returns a subscription ID.
-    fn subscribe(&self, event_type: &str, handler: Box<dyn Fn(&dyn Any) + Send + Sync>) -> u64;
+    /// Unsubscribe from the given event types by subscriber ID.
+    fn unsubscribe(&self, subscriber_id: u64, event_types: HashSet<String>);
 
-    /// Unsubscribe by subscription ID.
-    fn unsubscribe(&self, subscription_id: u64);
+    /// Publish an event to all subscribers registered for its type.
+    /// Immediate-delivery events are delivered synchronously; others may be batched.
+    fn publish(&self, event: Box<dyn Event>);
 }

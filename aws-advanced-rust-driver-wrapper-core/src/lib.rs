@@ -28,11 +28,11 @@ pub mod connection_provider;
 pub mod database_dialect;
 pub mod default_services;
 pub mod driver_dialect;
-pub mod event_publisher;
+pub mod events;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
-pub mod monitor_service;
+pub mod monitoring;
 pub mod plugin_context;
 pub mod plugins;
 pub mod plugin_manager;
@@ -43,7 +43,7 @@ pub mod property_definition;
 pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
-pub mod storage_service;
+pub mod storage;
 
 #[cfg(test)]
 mod tests;
@@ -53,10 +53,10 @@ pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
-pub use event_publisher::EventPublisher;
+pub use events::EventPublisher;
 pub use failover_error::FailoverError;
 pub use host_info::{HostRole, HostSpec};
-pub use monitor_service::MonitorService;
+pub use monitoring::MonitorService;
 pub use plugin_context::PluginContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin,
@@ -67,4 +67,4 @@ pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
 pub use rds_utils::{RdsUrlType, identify_rds_type, get_rds_instance_host_pattern, get_rds_cluster_id, get_rds_instance_id, get_rds_region};
 pub use service_utility::create_standard_service_container;
-pub use storage_service::StorageService;
+pub use storage::StorageService;

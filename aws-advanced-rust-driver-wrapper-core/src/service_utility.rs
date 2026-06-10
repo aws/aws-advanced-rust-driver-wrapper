@@ -19,16 +19,16 @@ use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::DriverDialect;
-use crate::event_publisher::EventPublisher;
+use crate::events::EventPublisher;
 use crate::host_list_provider::HostListProviderService;
-use crate::monitor_service::MonitorService;
+use crate::monitoring::MonitorService;
 use crate::plugin_context::PluginContext;
 use crate::plugin_manager::{build_plugin_chain, run_open, host_spec_from_props};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
-use crate::storage_service::StorageService;
+use crate::storage::StorageService;
 use std::sync::Arc;
 
 /// Create a standard service container with the default plugin chain.

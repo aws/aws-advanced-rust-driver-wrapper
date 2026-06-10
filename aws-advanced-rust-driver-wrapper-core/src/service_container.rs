@@ -21,14 +21,14 @@
 use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::DriverDialect;
-use crate::event_publisher::EventPublisher;
+use crate::events::EventPublisher;
 use crate::host_list_provider::HostListProviderService;
-use crate::monitor_service::MonitorService;
+use crate::monitoring::MonitorService;
 use crate::plugin_manager::{PluginChain, run_open, run_execute, host_spec_from_props};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
-use crate::storage_service::StorageService;
+use crate::storage::StorageService;
 use std::future::Future;
 use std::sync::Arc;
 

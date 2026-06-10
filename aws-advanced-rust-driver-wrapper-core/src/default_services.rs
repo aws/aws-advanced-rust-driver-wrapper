@@ -14,59 +14,126 @@
 
 //! Default no-op service implementations.
 //!
-//! These are placeholders used until `CoreServicesContainer` (TICKET-025) provides
-//! real implementations. They satisfy the trait bounds so that downstream crates
-//! can create `FullServiceContainer` instances without implementing real services.
+//! Placeholders used until real implementations are provided.
+//! They satisfy the trait bounds so downstream crates can construct
+//! `FullServiceContainer` instances without implementing real services.
 
 use crate::connection_provider::ConnectionProvider;
-use crate::event_publisher::EventPublisher;
-use crate::monitor_service::MonitorService;
-use crate::storage_service::StorageService;
+use crate::events::{Event, EventPublisher, EventSubscriber};
+use crate::monitoring::{
+    Monitor, MonitorInitContext, MonitorInitializer, MonitorService, MonitorServiceError,
+    MonitorTypeConfig,
+};
+use crate::storage::{ItemClassConfig, StateSnapshot, StorageService};
 use std::any::Any;
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
-/// No-op storage service — returns `None` for all lookups.
+// ---------------------------------------------------------------------------
+// No-op StorageService
+// ---------------------------------------------------------------------------
+
+/// No-op storage service — returns `None` for all lookups, discards all writes.
 pub struct NoOpStorageService;
 
 impl StorageService for NoOpStorageService {
-    fn put(&self, _key: &str, _value: Box<dyn Any + Send + Sync>, _ttl: Duration) {}
-    fn get(&self, _key: &str) -> Option<Box<dyn Any + Send + Sync>> {
+    fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
+
+    fn set(&self, _item_class: &str, _key: &str, _item: Box<dyn Any + Send + Sync>) {}
+
+    fn get(&self, _item_class: &str, _key: &str, _register_data_access: bool) -> Option<Box<dyn Any + Send + Sync>> {
         None
     }
-    fn remove(&self, _key: &str) {}
-    fn contains(&self, _key: &str) -> bool {
+
+    fn exists(&self, _item_class: &str, _key: &str) -> bool {
         false
     }
+
+    fn remove(&self, _item_class: &str, _key: &str) {}
+
+    fn clear(&self, _item_class: &str) {}
+
+    fn clear_all(&self) {}
+
+    fn size(&self, _item_class: &str) -> usize {
+        0
+    }
+
+    fn snapshot_state(&self) -> Option<StateSnapshot> {
+        None
+    }
 }
+
+// ---------------------------------------------------------------------------
+// No-op MonitorService
+// ---------------------------------------------------------------------------
 
 /// No-op monitor service — does nothing.
 pub struct NoOpMonitorService;
 
 impl MonitorService for NoOpMonitorService {
-    fn shutdown(&self) {}
+    fn register_monitor_type_if_absent(&self, _monitor_type: &str, _config: MonitorTypeConfig) {}
+
+    fn run_if_absent(
+        &self,
+        _monitor_type: &str,
+        _key: &str,
+        _init_context: MonitorInitContext,
+        _initializer: MonitorInitializer,
+    ) -> Result<Arc<dyn Monitor>, MonitorServiceError> {
+        Err(MonitorServiceError::Internal("no-op monitor service".to_string()))
+    }
+
+    fn get(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> {
+        None
+    }
+
+    fn remove(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> {
+        None
+    }
+
+    fn stop_and_remove(&self, _monitor_type: &str, _key: &str) {}
+
+    fn stop_and_remove_monitors(&self, _monitor_type: &str) {}
+
+    fn stop_and_remove_all(&self) {}
+
+    fn release_resources(&self) {}
+
+    fn snapshot_state(&self) -> Option<StateSnapshot> {
+        None
+    }
 }
 
-/// No-op event publisher — discards all events.
+// ---------------------------------------------------------------------------
+// No-op EventPublisher
+// ---------------------------------------------------------------------------
+
+/// No-op event publisher — discards all events, ignores subscriptions.
 pub struct NoOpEventPublisher;
 
 impl EventPublisher for NoOpEventPublisher {
-    fn publish(&self, _event_type: &str, _payload: Box<dyn Any + Send + Sync>) {}
-    fn subscribe(&self, _event_type: &str, _handler: Box<dyn Fn(&dyn Any) + Send + Sync>) -> u64 {
-        0
-    }
-    fn unsubscribe(&self, _subscription_id: u64) {}
+    fn subscribe(&self, _subscriber: Box<dyn EventSubscriber>, _event_types: HashSet<String>) {}
+
+    fn unsubscribe(&self, _subscriber_id: u64, _event_types: HashSet<String>) {}
+
+    fn publish(&self, _event: Box<dyn Event>) {}
 }
+
+// ---------------------------------------------------------------------------
+// No-op ConnectionProvider
+// ---------------------------------------------------------------------------
 
 /// No-op connection provider — stub that accepts nothing.
 pub struct NoOpConnectionProvider;
 
 impl ConnectionProvider for NoOpConnectionProvider {}
 
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+
 /// Create a set of default no-op global services.
-///
-/// Returns `(StorageService, MonitorService, EventPublisher, ConnectionProvider)` as `Arc<dyn Trait>`.
-/// Use this until `CoreServicesContainer` is implemented.
 pub fn default_global_services() -> (
     Arc<dyn StorageService>,
     Arc<dyn MonitorService>,

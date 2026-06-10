@@ -18,12 +18,19 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
-use crate::event_publisher::EventPublisher;
-use crate::monitor_service::MonitorService;
-use crate::storage_service::StorageService;
+use crate::events::{Event, EventPublisher, EventSubscriber};
+use crate::host_info::HostSpec;
+use crate::monitoring::{
+    Monitor, MonitorInitContext, MonitorInitializer, MonitorService, MonitorServiceError,
+    MonitorTypeConfig,
+};
+use crate::storage::{ItemClassConfig, StateSnapshot, StorageService};
 use crate::properties::Properties;
 use std::any::Any;
-use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+// -- Hand-written mocks for traits with associated types / GATs --
 
 #[derive(Debug)]
 pub struct MockWrapper {
@@ -104,41 +111,54 @@ impl ConnectionStringParser for MockParser {
     }
 }
 
-// -- Mock services for PluginContext tests --
+// -- No-op mock services for PluginContext tests --
 
-/// No-op storage service for testing.
 pub struct MockStorageService;
 
 impl StorageService for MockStorageService {
-    fn put(&self, _key: &str, _value: Box<dyn Any + Send + Sync>, _ttl: Duration) {}
-    fn get(&self, _key: &str) -> Option<Box<dyn Any + Send + Sync>> {
+    fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
+    fn set(&self, _item_class: &str, _key: &str, _item: Box<dyn Any + Send + Sync>) {}
+    fn get(&self, _item_class: &str, _key: &str, _register_data_access: bool) -> Option<Box<dyn Any + Send + Sync>> {
         None
     }
-    fn remove(&self, _key: &str) {}
-    fn contains(&self, _key: &str) -> bool {
-        false
-    }
+    fn exists(&self, _item_class: &str, _key: &str) -> bool { false }
+    fn remove(&self, _item_class: &str, _key: &str) {}
+    fn clear(&self, _item_class: &str) {}
+    fn clear_all(&self) {}
+    fn size(&self, _item_class: &str) -> usize { 0 }
+    fn snapshot_state(&self) -> Option<StateSnapshot> { None }
 }
 
-/// No-op monitor service for testing.
 pub struct MockMonitorService;
 
 impl MonitorService for MockMonitorService {
-    fn shutdown(&self) {}
+    fn register_monitor_type_if_absent(&self, _monitor_type: &str, _config: MonitorTypeConfig) {}
+    fn run_if_absent(
+        &self,
+        _monitor_type: &str,
+        _key: &str,
+        _init_context: MonitorInitContext,
+        _initializer: MonitorInitializer,
+    ) -> Result<Arc<dyn Monitor>, MonitorServiceError> {
+        Err(MonitorServiceError::Internal("mock".to_string()))
+    }
+    fn get(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> { None }
+    fn remove(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> { None }
+    fn stop_and_remove(&self, _monitor_type: &str, _key: &str) {}
+    fn stop_and_remove_monitors(&self, _monitor_type: &str) {}
+    fn stop_and_remove_all(&self) {}
+    fn release_resources(&self) {}
+    fn snapshot_state(&self) -> Option<StateSnapshot> { None }
 }
 
-/// No-op event publisher for testing.
 pub struct MockEventPublisher;
 
 impl EventPublisher for MockEventPublisher {
-    fn publish(&self, _event_type: &str, _payload: Box<dyn Any + Send + Sync>) {}
-    fn subscribe(&self, _event_type: &str, _handler: Box<dyn Fn(&dyn Any) + Send + Sync>) -> u64 {
-        0
-    }
-    fn unsubscribe(&self, _subscription_id: u64) {}
+    fn subscribe(&self, _subscriber: Box<dyn EventSubscriber>, _event_types: HashSet<String>) {}
+    fn unsubscribe(&self, _subscriber_id: u64, _event_types: HashSet<String>) {}
+    fn publish(&self, _event: Box<dyn Event>) {}
 }
 
-/// No-op connection provider for testing.
 pub struct MockConnectionProvider;
 
 impl ConnectionProvider for MockConnectionProvider {}

@@ -22,11 +22,11 @@
 
 use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::DriverDialect;
-use crate::event_publisher::EventPublisher;
-use crate::monitor_service::MonitorService;
+use crate::events::EventPublisher;
+use crate::monitoring::MonitorService;
 use crate::plugin_service::PluginService;
 use crate::properties::Properties;
-use crate::storage_service::StorageService;
+use crate::storage::StorageService;
 use std::sync::Arc;
 
 /// Context passed to plugin factories during chain construction.
