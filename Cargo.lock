@@ -140,6 +140,7 @@ dependencies = [
  "log",
  "mockall",
  "parking_lot",
+ "percent-encoding",
  "proptest",
  "regex",
  "rstest",

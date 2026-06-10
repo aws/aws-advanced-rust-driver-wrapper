@@ -24,6 +24,7 @@
 pub mod client_wrapper;
 pub mod connection_props;
 pub mod connection_provider;
+pub mod connection_url_parser;
 pub mod database_dialect;
 pub mod driver_dialect;
 pub mod failover_error;
