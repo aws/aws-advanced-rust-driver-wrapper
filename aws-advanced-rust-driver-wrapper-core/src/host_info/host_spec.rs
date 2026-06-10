@@ -14,7 +14,7 @@
 
 //! [`HostSpec`] — represents a single database instance in the cluster topology.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -93,7 +93,7 @@ pub struct HostSpec {
     /// Weight for host selection. Lower values indicate healthier nodes.
     pub weight: i64,
     /// Timestamp of the last topology update for this host.
-    pub last_update_time: DateTime<Utc>,
+    pub last_update_time: Timestamp,
 }
 
 impl HostSpec {
@@ -112,7 +112,7 @@ impl HostSpec {
                 strategy: HostAvailabilityStrategy::Simple,
             })),
             weight,
-            last_update_time: Utc::now(),
+            last_update_time: Timestamp::now(),
         }
     }
 

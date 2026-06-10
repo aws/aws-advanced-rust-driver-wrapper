@@ -14,7 +14,7 @@
 
 //! [`HostSpecBuilder`] — fluent builder for constructing [`HostSpec`] instances.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::sync::{Arc, Mutex};
 
 use super::host_availability::{HostAvailability, HostAvailabilityStrategy};
@@ -47,7 +47,7 @@ pub struct HostSpecBuilder {
     availability: HostAvailability,
     role: HostRole,
     weight: i64,
-    last_update_time: Option<DateTime<Utc>>,
+    last_update_time: Option<Timestamp>,
     availability_strategy: HostAvailabilityStrategy,
 }
 
@@ -111,7 +111,7 @@ impl HostSpecBuilder {
         self
     }
 
-    pub fn last_update_time(mut self, time: DateTime<Utc>) -> Self {
+    pub fn last_update_time(mut self, time: Timestamp) -> Self {
         self.last_update_time = Some(time);
         self
     }
@@ -134,7 +134,7 @@ impl HostSpecBuilder {
                 strategy: self.availability_strategy,
             })),
             weight: self.weight,
-            last_update_time: self.last_update_time.unwrap_or_else(Utc::now),
+            last_update_time: self.last_update_time.unwrap_or_else(Timestamp::now),
         })
     }
 }
