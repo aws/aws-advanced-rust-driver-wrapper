@@ -40,7 +40,7 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         if let Some(password) = parsed.password() {
             property_definition::PASSWORD.set(&mut props, password);
         }
-        if let Some(db) = parsed.path_segments().and_then(|s| s.filter(|p| !p.is_empty()).next()) {
+        if let Some(db) = parsed.path_segments().and_then(|mut s| s.find(|p| !p.is_empty())) {
             property_definition::DATABASE.set(&mut props, db);
         }
         for (k, v) in parsed.query_pairs() {

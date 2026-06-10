@@ -48,7 +48,7 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn ConnectionStringParser>;
             let container = service_utility::create_standard_service_container(
-                    Arc::new(SqlxDriverDialect::default()),
+                    Arc::new(SqlxDriverDialect),
                     parser,
                     &url,
                 )

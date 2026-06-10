@@ -22,7 +22,7 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::host_list_provider::HostListProvider;
+use crate::host_list_provider::traits::HostListProvider;
 use crate::host_list_provider::HostListProviderService;
 use crate::plugins::PluginError;
 use crate::plugin_service_trait::PluginServiceTrait;

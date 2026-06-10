@@ -122,13 +122,16 @@ static ELB_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ).unwrap()
 });
 
+/// Type alias for the host preparation function.
+type PrepareHostFn = dyn Fn(&str) -> Option<String> + Send + Sync;
+
 /// Optional host transformation applied before any classification.
-static PREPARE_HOST_FUNC: LazyLock<RwLock<Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>>>> =
+static PREPARE_HOST_FUNC: LazyLock<RwLock<Option<Box<PrepareHostFn>>>> =
     LazyLock::new(|| RwLock::new(None));
 
 /// Cache mapping host -> dns_group string for repeated lookups.
 static DNS_PATTERN_CACHE: LazyLock<DashMap<String, Option<String>>> =
-    LazyLock::new(|| DashMap::new());
+    LazyLock::new(DashMap::new);
 
 /// Classification of an RDS endpoint hostname.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -202,12 +205,11 @@ fn prepare_host(host: &str) -> String {
 
     // Apply prepare_host_func if registered
     let func = PREPARE_HOST_FUNC.read();
-    if let Some(ref f) = *func {
-        if let Some(result) = f(&prepared) {
-            if !result.is_empty() {
-                prepared = result;
-            }
-        }
+    if let Some(ref f) = *func
+        && let Some(result) = f(&prepared)
+        && !result.is_empty()
+    {
+        prepared = result;
     }
 
     // Strip IPv6 brackets — if brackets are present, the content is an IPv6 literal
@@ -221,10 +223,10 @@ fn prepare_host(host: &str) -> String {
         // Only remove port for non-IPv6 addresses.
         // An IPv6 address contains multiple colons; a host:port has exactly one.
         let colon_count = prepared.chars().filter(|&c| c == ':').count();
-        if colon_count == 1 {
-            if let Some(index) = prepared.find(':') {
-                prepared.truncate(index);
-            }
+        if colon_count == 1
+            && let Some(index) = prepared.find(':')
+        {
+            prepared.truncate(index);
         }
     }
 
@@ -295,10 +297,11 @@ pub fn identify_rds_type(host: &str) -> RdsUrlType {
         &RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN,
     ];
     for pattern in proxy_endpoint_patterns {
-        if let Some(captures) = pattern.captures(&prepared) {
-            if captures.name("dns").is_some() && captures.name("instance").is_some() {
-                return RdsUrlType::RdsProxyEndpoint;
-            }
+        if let Some(captures) = pattern.captures(&prepared)
+            && captures.name("dns").is_some()
+            && captures.name("instance").is_some()
+        {
+            return RdsUrlType::RdsProxyEndpoint;
         }
     }
 
@@ -352,10 +355,10 @@ pub fn get_rds_instance_host_pattern(host: &str) -> String {
     ];
 
     for pattern in patterns {
-        if let Some(captures) = pattern.captures(&prepared) {
-            if let Some(domain) = captures.name("domain") {
-                return format!("?.{}", domain.as_str());
-            }
+        if let Some(captures) = pattern.captures(&prepared)
+            && let Some(domain) = captures.name("domain")
+        {
+            return format!("?.{}", domain.as_str());
         }
     }
 
@@ -442,18 +445,18 @@ pub fn get_rds_region(host: &str) -> Option<String> {
     ];
 
     for pattern in patterns {
-        if let Some(captures) = pattern.captures(&prepared) {
-            if let Some(region) = captures.name("region") {
-                return Some(region.as_str().to_string());
-            }
+        if let Some(captures) = pattern.captures(&prepared)
+            && let Some(region) = captures.name("region")
+        {
+            return Some(region.as_str().to_string());
         }
     }
 
     // Fallback: try ELB pattern
-    if let Some(captures) = ELB_PATTERN.captures(&prepared) {
-        if let Some(region) = captures.name("region") {
-            return Some(region.as_str().to_string());
-        }
+    if let Some(captures) = ELB_PATTERN.captures(&prepared)
+        && let Some(region) = captures.name("region")
+    {
+        return Some(region.as_str().to_string());
     }
 
     None
@@ -497,10 +500,11 @@ pub fn is_rds_proxy_endpoint_dns(host: &str) -> bool {
         &RDS_PROXY_ENDPOINT_OLD_CHINA_PATTERN,
     ];
     for pattern in proxy_endpoint_patterns {
-        if let Some(captures) = pattern.captures(&prepared) {
-            if captures.name("dns").is_some() && captures.name("instance").is_some() {
-                return true;
-            }
+        if let Some(captures) = pattern.captures(&prepared)
+            && captures.name("dns").is_some()
+            && captures.name("instance").is_some()
+        {
+            return true;
         }
     }
     false
