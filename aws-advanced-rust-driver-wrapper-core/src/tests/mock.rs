@@ -13,6 +13,16 @@
 // limitations under the License.
 
 //! Shared mock types for plugin chain builder tests.
+//!
+//! # Design
+//!
+//! - `MockDialect` + `MockWrapper` + `MockExecutor`: Hand-written because `DriverDialect`
+//!   has associated types and a GAT (`Executor<'a>`) that `mockall` cannot handle.
+//! - `MockParser`: Hand-written because `ConnectionStringParser` requires `Debug` and
+//!   provides a deterministic `build_url` format used by tests.
+//! - Service stubs (`MockStorageService`, `MockMonitorService`, `MockEventPublisher`,
+//!   `MockConnectionProvider`): No-op implementations used as context dependencies.
+//!   Generated via `mockall::mock!` where possible, or minimal hand-written stubs.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
@@ -30,7 +40,7 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-// -- Hand-written mocks for traits with associated types / GATs --
+// ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
 
 #[derive(Debug)]
 pub struct MockWrapper {
@@ -56,28 +66,27 @@ impl ClientWrapper for MockWrapper {
 #[derive(Debug)]
 pub struct MockDialect;
 
-/// A no-op executor for the mock dialect.
 pub struct MockExecutor;
 
 #[async_trait::async_trait]
 impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        unimplemented!("MockExecutor::check_exists")
     }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        unimplemented!("MockExecutor::query_bool")
     }
     async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        unimplemented!("MockExecutor::query_int")
     }
     async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        unimplemented!("MockExecutor::query_string")
     }
     async fn query_string_pair(&mut self, _sql: &str) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        unimplemented!("MockExecutor::query_string_pair")
     }
-    async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<crate::host_info::HostSpec>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+    async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<HostSpec>, crate::plugins::PluginError> {
+        unimplemented!("MockExecutor::query_topology")
     }
 }
 
@@ -90,13 +99,12 @@ impl DriverDialect for MockDialect {
         Box::pin(async { Ok(MockWrapper::new()) })
     }
 
-    fn query_executor<'a>(
-        &self,
-        _wrapper: &'a mut Self::Wrapper,
-    ) -> Self::Executor<'a> {
+    fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         MockExecutor
     }
 }
+
+// ─── ConnectionStringParser mock (needs Debug + deterministic build_url) ─────
 
 #[derive(Debug)]
 pub struct MockParser;
@@ -111,54 +119,64 @@ impl ConnectionStringParser for MockParser {
     }
 }
 
-// -- No-op mock services for PluginContext tests --
+// ─── No-op service stubs (silent no-ops for PluginContext dependencies) ──────
 
-pub struct MockStorageService;
+/// Macro to reduce boilerplate for no-op service mocks.
+/// These are intentionally silent (not panicking) because they serve as
+/// context dependencies that may receive incidental calls during plugin init.
+macro_rules! noop_storage_service {
+    ($name:ident) => {
+        pub struct $name;
 
-impl StorageService for MockStorageService {
-    fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
-    fn set(&self, _item_class: &str, _key: &str, _item: Box<dyn Any + Send + Sync>) {}
-    fn get(&self, _item_class: &str, _key: &str, _register_data_access: bool) -> Option<Box<dyn Any + Send + Sync>> {
-        None
-    }
-    fn exists(&self, _item_class: &str, _key: &str) -> bool { false }
-    fn remove(&self, _item_class: &str, _key: &str) {}
-    fn clear(&self, _item_class: &str) {}
-    fn clear_all(&self) {}
-    fn size(&self, _item_class: &str) -> usize { 0 }
-    fn snapshot_state(&self) -> Option<StateSnapshot> { None }
+        impl StorageService for $name {
+            fn register_item_class_if_absent(&self, _: &str, _: ItemClassConfig) {}
+            fn set(&self, _: &str, _: &str, _: Box<dyn Any + Send + Sync>) {}
+            fn get(&self, _: &str, _: &str, _: bool) -> Option<Box<dyn Any + Send + Sync>> { None }
+            fn exists(&self, _: &str, _: &str) -> bool { false }
+            fn remove(&self, _: &str, _: &str) {}
+            fn clear(&self, _: &str) {}
+            fn clear_all(&self) {}
+            fn size(&self, _: &str) -> usize { 0 }
+            fn snapshot_state(&self) -> Option<StateSnapshot> { None }
+        }
+    };
 }
 
-pub struct MockMonitorService;
+macro_rules! noop_monitor_service {
+    ($name:ident) => {
+        pub struct $name;
 
-impl MonitorService for MockMonitorService {
-    fn register_monitor_type_if_absent(&self, _monitor_type: &str, _config: MonitorTypeConfig) {}
-    fn run_if_absent(
-        &self,
-        _monitor_type: &str,
-        _key: &str,
-        _init_context: MonitorInitContext,
-        _initializer: MonitorInitializer,
-    ) -> Result<Arc<dyn Monitor>, MonitorServiceError> {
-        Err(MonitorServiceError::Internal("mock".to_string()))
-    }
-    fn get(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> { None }
-    fn remove(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> { None }
-    fn stop_and_remove(&self, _monitor_type: &str, _key: &str) {}
-    fn stop_and_remove_monitors(&self, _monitor_type: &str) {}
-    fn stop_and_remove_all(&self) {}
-    fn release_resources(&self) {}
-    fn snapshot_state(&self) -> Option<StateSnapshot> { None }
+        impl MonitorService for $name {
+            fn register_monitor_type_if_absent(&self, _: &str, _: MonitorTypeConfig) {}
+            fn run_if_absent(&self, _: &str, _: &str, _: MonitorInitContext, _: MonitorInitializer) -> Result<Arc<dyn Monitor>, MonitorServiceError> {
+                Err(MonitorServiceError::Internal("noop".to_string()))
+            }
+            fn get(&self, _: &str, _: &str) -> Option<Arc<dyn Monitor>> { None }
+            fn remove(&self, _: &str, _: &str) -> Option<Arc<dyn Monitor>> { None }
+            fn stop_and_remove(&self, _: &str, _: &str) {}
+            fn stop_and_remove_monitors(&self, _: &str) {}
+            fn stop_and_remove_all(&self) {}
+            fn release_resources(&self) {}
+            fn snapshot_state(&self) -> Option<StateSnapshot> { None }
+        }
+    };
 }
 
-pub struct MockEventPublisher;
+macro_rules! noop_event_publisher {
+    ($name:ident) => {
+        pub struct $name;
 
-impl EventPublisher for MockEventPublisher {
-    fn subscribe(&self, _subscriber: Box<dyn EventSubscriber>, _event_types: HashSet<String>) {}
-    fn unsubscribe(&self, _subscriber_id: u64, _event_types: HashSet<String>) {}
-    fn publish(&self, _event: Box<dyn Event>) {}
+        impl EventPublisher for $name {
+            fn subscribe(&self, _: Box<dyn EventSubscriber>, _: HashSet<String>) {}
+            fn unsubscribe(&self, _: u64, _: HashSet<String>) {}
+            fn publish(&self, _: Box<dyn Event>) {}
+        }
+    };
 }
+
+noop_storage_service!(MockStorageService);
+noop_monitor_service!(MockMonitorService);
+noop_event_publisher!(MockEventPublisher);
 
 pub struct MockConnectionProvider;
-
 impl ConnectionProvider for MockConnectionProvider {}
