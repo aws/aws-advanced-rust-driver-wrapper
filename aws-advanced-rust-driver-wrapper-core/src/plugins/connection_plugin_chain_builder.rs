@@ -164,9 +164,9 @@ mod tests {
     use super::*;
     use crate::plugin_service::PluginService;
     use crate::plugin_context::PluginContext;
+    use crate::core_services_container::CoreServicesContainer;
     use crate::tests::mock::{
-        MockDialect, MockParser, MockStorageService, MockMonitorService,
-        MockEventPublisher, MockConnectionProvider,
+        MockDialect, MockParser,
     };
 
     /// Helper to create a PluginContext for tests.
@@ -178,10 +178,7 @@ mod tests {
             plugin_service,
             props,
             Arc::new(MockDialect),
-            Arc::new(MockStorageService),
-            Arc::new(MockMonitorService),
-            Arc::new(MockEventPublisher),
-            Arc::new(MockConnectionProvider),
+            CoreServicesContainer::instance(),
         )
     }
 

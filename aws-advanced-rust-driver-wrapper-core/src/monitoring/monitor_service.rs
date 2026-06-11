@@ -43,8 +43,7 @@ pub type MonitorInitializer = Box<
 
 /// Context provided to a `MonitorInitializer` when creating a new monitor.
 pub struct MonitorInitContext {
-    pub storage_service: Option<Arc<dyn crate::storage::StorageService>>,
-    pub event_publisher: Option<Arc<dyn crate::events::EventPublisher>>,
+    pub core_services: Option<Arc<crate::core_services_container::CoreServicesContainer>>,
     pub original_url: Option<String>,
     pub properties: Option<crate::properties::Properties>,
 }

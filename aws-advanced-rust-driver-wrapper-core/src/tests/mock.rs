@@ -20,13 +20,12 @@
 //!   has associated types and a GAT (`Executor<'a>`) that `mockall` cannot handle.
 //! - `MockParser`: Hand-written because `ConnectionStringParser` requires `Debug` and
 //!   provides a deterministic `build_url` format used by tests.
-//! - Service stubs (`MockStorageService`, `MockMonitorService`, `MockEventPublisher`,
-//!   `MockConnectionProvider`): No-op implementations used as context dependencies.
+//! - Service stubs (`MockStorageService`, `MockMonitorService`, `MockEventPublisher`):
+//!   No-op implementations used as context dependencies.
 //!   Generated via `mockall::mock!` where possible, or minimal hand-written stubs.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
-use crate::connection_provider::ConnectionProvider;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
 use crate::events::{Event, EventPublisher, EventSubscriber};
 use crate::host_info::HostSpec;
@@ -177,6 +176,3 @@ macro_rules! noop_event_publisher {
 noop_storage_service!(MockStorageService);
 noop_monitor_service!(MockMonitorService);
 noop_event_publisher!(MockEventPublisher);
-
-pub struct MockConnectionProvider;
-impl ConnectionProvider for MockConnectionProvider {}

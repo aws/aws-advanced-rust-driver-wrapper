@@ -14,12 +14,12 @@
 
 //! Full service container — per-connection service locator.
 //!
-//! Owns both per-connection services (plugin chain, plugin service) and holds
-//! shared references to global services (storage, monitor, event publisher).
-//! Mirrors Java's `FullServicesContainerImpl`.
+//! Owns per-connection services (plugin chain, plugin service, connection provider)
+//! and holds an `Arc<CoreServicesContainer>` for global shared services (storage,
+//! monitor, event publisher).
 
 use crate::configuration_profile::ConfigurationProfile;
-use crate::connection_provider::ConnectionProvider;
+use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::events::EventPublisher;
 use crate::host_list_provider::HostListProviderService;
@@ -35,25 +35,22 @@ use std::sync::Arc;
 /// Per-connection container holding the plugin chain, plugin service (state),
 /// and references to all global and per-connection services.
 ///
-/// The plugin chain is stored as `PluginChain<D>` (an `Arc<Vec<...>>`) which
-/// can be cheaply cloned and passed to background tasks that need to open
-/// connections (e.g. topology monitors).
+/// Global services (`StorageService`, `MonitorService`, `EventPublisher`) are
+/// accessed through the `core_services` field — an `Arc<CoreServicesContainer>`
+/// shared across connections.
 ///
-/// Pipeline execution uses free functions (`run_open`, `run_execute`) that
-/// accept the chain as a parameter — no back-references needed.
+/// Connections are obtained via the `DriverDialect` (available through the
+/// plugin service), which *is* the connection provider.
 pub struct FullServiceContainer<D: DriverDialect + std::fmt::Debug + 'static> {
     // -- Per-connection --
     plugins: PluginChain<D>,
     plugin_service: PluginService<D>,
 
-    // -- Global (shared via Arc from CoreServicesContainer) --
-    storage_service: Arc<dyn StorageService>,
-    monitor_service: Arc<dyn MonitorService>,
-    event_publisher: Arc<dyn EventPublisher>,
+    // -- Global (shared via Arc<CoreServicesContainer>) --
+    core_services: Arc<CoreServicesContainer>,
 
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<ConfigurationProfile>,
-    default_connection_provider: Arc<dyn ConnectionProvider>,
 }
 
 impl<D> std::fmt::Debug for FullServiceContainer<D>
@@ -77,20 +74,14 @@ where
     pub fn new(
         plugins: PluginChain<D>,
         plugin_service: PluginService<D>,
-        storage_service: Arc<dyn StorageService>,
-        monitor_service: Arc<dyn MonitorService>,
-        event_publisher: Arc<dyn EventPublisher>,
-        default_connection_provider: Arc<dyn ConnectionProvider>,
+        core_services: Arc<CoreServicesContainer>,
         configuration_profile: Option<ConfigurationProfile>,
     ) -> Self {
         Self {
             plugins,
             plugin_service,
-            storage_service,
-            monitor_service,
-            event_publisher,
+            core_services,
             configuration_profile,
-            default_connection_provider,
         }
     }
 
@@ -105,18 +96,23 @@ where
         &self.plugin_service
     }
 
-    // -- Accessors: global services --
+    // -- Accessors: global services (via CoreServicesContainer) --
 
-    pub fn storage_service(&self) -> &Arc<dyn StorageService> {
-        &self.storage_service
+    /// Get the core services container.
+    pub fn core_services(&self) -> &Arc<CoreServicesContainer> {
+        &self.core_services
     }
 
-    pub fn monitor_service(&self) -> &Arc<dyn MonitorService> {
-        &self.monitor_service
+    pub fn storage_service(&self) -> &dyn StorageService {
+        &self.core_services.storage_service
     }
 
-    pub fn event_publisher(&self) -> &Arc<dyn EventPublisher> {
-        &self.event_publisher
+    pub fn monitor_service(&self) -> &dyn MonitorService {
+        &self.core_services.monitor_service
+    }
+
+    pub fn event_publisher(&self) -> &dyn EventPublisher {
+        &self.core_services.event_publisher
     }
 
     // -- Accessors: per-connection optional services --
@@ -125,30 +121,10 @@ where
         self.configuration_profile.as_ref()
     }
 
-    pub fn default_connection_provider(&self) -> &Arc<dyn ConnectionProvider> {
-        &self.default_connection_provider
-    }
-
     // -- Setters for late initialization --
-
-    pub fn set_storage_service(&mut self, service: Arc<dyn StorageService>) {
-        self.storage_service = service;
-    }
-
-    pub fn set_monitor_service(&mut self, service: Arc<dyn MonitorService>) {
-        self.monitor_service = service;
-    }
-
-    pub fn set_event_publisher(&mut self, publisher: Arc<dyn EventPublisher>) {
-        self.event_publisher = publisher;
-    }
 
     pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile>) {
         self.configuration_profile = profile;
-    }
-
-    pub fn set_default_connection_provider(&mut self, provider: Arc<dyn ConnectionProvider>) {
-        self.default_connection_provider = provider;
     }
 
     // -- Pipelines --

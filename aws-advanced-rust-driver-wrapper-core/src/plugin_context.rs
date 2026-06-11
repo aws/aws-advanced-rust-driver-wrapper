@@ -16,11 +16,12 @@
 //!
 //! This replaces the Java pattern of passing `FullServicesContainer` to plugins.
 //! Instead of giving plugins a mutable reference to a god-object, we give them
-//! an immutable snapshot of services they can clone `Arc`s from.
+//! an immutable snapshot of services they can borrow from.
 //!
-//! New services are added here as fields — the factory trait signature stays stable.
+//! Plugins that need long-lived access to global services (e.g., for background
+//! tasks) should clone the `Arc<CoreServicesContainer>` from the context.
 
-use crate::connection_provider::ConnectionProvider;
+use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
@@ -31,8 +32,10 @@ use std::sync::Arc;
 
 /// Context passed to plugin factories during chain construction.
 ///
-/// Contains references to all services a plugin might need. Plugins clone
-/// the `Arc`s for services they use and ignore the rest.
+/// Contains references to all services a plugin might need. Plugins can:
+/// - Borrow service references for immediate use during `create_plugin`
+/// - Clone the `core_services` Arc if they need long-lived access (e.g., monitors)
+/// - Use `driver_dialect` to create connections (it *is* the connection provider)
 ///
 /// This struct is constructed once per service container creation and passed
 /// by reference to each plugin factory's `create_plugin` method.
@@ -43,20 +46,13 @@ pub struct PluginContext<'a, D: DriverDialect> {
     /// Connection properties (driver-agnostic key-value config).
     pub props: &'a Properties,
 
-    /// Driver dialect for creating connections.
+    /// Driver dialect for creating connections. This is the connection provider —
+    /// call `driver_dialect.create_client_wrapper(props)` to open a connection.
     pub driver_dialect: Arc<D>,
 
-    /// Global storage service (topology cache, host availability, etc.).
-    pub storage_service: Arc<dyn StorageService>,
-
-    /// Global monitor service (background topology monitors, EFM, etc.).
-    pub monitor_service: Arc<dyn MonitorService>,
-
-    /// Global event publisher (cross-component pub/sub).
-    pub event_publisher: Arc<dyn EventPublisher>,
-
-    /// Default connection provider for establishing raw connections.
-    pub default_connection_provider: Arc<dyn ConnectionProvider>,
+    /// Global services container (storage, monitor, event publisher).
+    /// Clone this Arc if you need long-lived access from a background task.
+    pub core_services: Arc<CoreServicesContainer>,
 }
 
 impl<'a, D: DriverDialect> PluginContext<'a, D> {
@@ -65,19 +61,30 @@ impl<'a, D: DriverDialect> PluginContext<'a, D> {
         plugin_service: &'a PluginService<D>,
         props: &'a Properties,
         driver_dialect: Arc<D>,
-        storage_service: Arc<dyn StorageService>,
-        monitor_service: Arc<dyn MonitorService>,
-        event_publisher: Arc<dyn EventPublisher>,
-        default_connection_provider: Arc<dyn ConnectionProvider>,
+        core_services: Arc<CoreServicesContainer>,
     ) -> Self {
         Self {
             plugin_service,
             props,
             driver_dialect,
-            storage_service,
-            monitor_service,
-            event_publisher,
-            default_connection_provider,
+            core_services,
         }
+    }
+
+    // -- Convenience accessors (trait-object borrows from concrete types) --
+
+    /// Access the storage service.
+    pub fn storage_service(&self) -> &dyn StorageService {
+        &self.core_services.storage_service
+    }
+
+    /// Access the monitor service.
+    pub fn monitor_service(&self) -> &dyn MonitorService {
+        &self.core_services.monitor_service
+    }
+
+    /// Access the event publisher.
+    pub fn event_publisher(&self) -> &dyn EventPublisher {
+        &self.core_services.event_publisher
     }
 }

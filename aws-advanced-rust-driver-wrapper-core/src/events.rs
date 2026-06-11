@@ -19,8 +19,10 @@
 
 pub mod event;
 pub mod event_publisher;
+pub mod event_publisher_impl;
 pub mod event_subscriber;
 
 pub use event::Event;
 pub use event_publisher::EventPublisher;
+pub use event_publisher_impl::EventPublisherImpl;
 pub use event_subscriber::EventSubscriber;

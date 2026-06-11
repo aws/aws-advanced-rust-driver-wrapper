@@ -20,8 +20,10 @@
 
 pub mod monitor;
 pub mod monitor_service;
+pub mod monitor_service_impl;
 
 pub use monitor::{Monitor, MonitorErrorResponse, MonitorState};
 pub use monitor_service::{
     MonitorInitContext, MonitorInitializer, MonitorService, MonitorServiceError, MonitorTypeConfig,
 };
+pub use monitor_service_impl::MonitorServiceImpl;

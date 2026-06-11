@@ -17,34 +17,33 @@
 
 use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
-use crate::connection_provider::ConnectionProvider;
+use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
-use crate::events::EventPublisher;
 use crate::host_list_provider::HostListProviderService;
-use crate::monitoring::MonitorService;
 use crate::plugin_context::PluginContext;
 use crate::plugin_manager::{build_plugin_chain, run_open, host_spec_from_props};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
-use crate::storage::StorageService;
 use std::sync::Arc;
 
 /// Configuration for creating a standard service container.
 ///
-/// Bundles the global services and optional settings needed by
-/// [`create_standard_service_container`].
+/// Bundles the global `CoreServicesContainer` reference and per-connection
+/// settings needed by [`create_standard_service_container`].
 pub struct ServiceContainerConfig {
-    pub storage_service: Arc<dyn StorageService>,
-    pub monitor_service: Arc<dyn MonitorService>,
-    pub event_publisher: Arc<dyn EventPublisher>,
-    pub default_connection_provider: Arc<dyn ConnectionProvider>,
+    /// Global services (storage, monitor, event publisher).
+    pub core_services: Arc<CoreServicesContainer>,
+    /// Optional named configuration profile.
     pub configuration_profile: Option<ConfigurationProfile>,
 }
 
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
+///
+/// Connections are created via the `driver_dialect` — it *is* the connection
+/// provider. There is no separate `ConnectionProvider` abstraction.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_standard_service_container<D>(
     driver_dialect: Arc<D>,
@@ -65,10 +64,7 @@ where
         &plugin_service,
         &props,
         Arc::clone(&driver_dialect),
-        Arc::clone(&config.storage_service),
-        Arc::clone(&config.monitor_service),
-        Arc::clone(&config.event_publisher),
-        Arc::clone(&config.default_connection_provider),
+        Arc::clone(&config.core_services),
     );
     let plugins = build_plugin_chain(&ctx, parser)?;
 
@@ -111,10 +107,7 @@ where
     Ok(FullServiceContainer::new(
         plugins,
         plugin_service,
-        config.storage_service,
-        config.monitor_service,
-        config.event_publisher,
-        config.default_connection_provider,
+        config.core_services,
         config.configuration_profile,
     ))
 }

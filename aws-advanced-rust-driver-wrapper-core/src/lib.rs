@@ -26,7 +26,7 @@ pub mod configuration_profile;
 pub mod connection_props;
 pub mod connection_provider;
 pub mod database_dialect;
-pub mod default_services;
+pub mod core_services_container;
 pub mod driver_dialect;
 pub mod events;
 pub mod failover_error;
@@ -65,6 +65,7 @@ pub use plugins::{
 pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
 pub use service_container::FullServiceContainer;
+pub use core_services_container::CoreServicesContainer;
 pub use rds_utils::{RdsUrlType, identify_rds_type, get_rds_instance_host_pattern, get_rds_cluster_id, get_rds_instance_id, get_rds_region};
 pub use service_utility::{create_standard_service_container, ServiceContainerConfig};
 pub use storage::StorageService;
