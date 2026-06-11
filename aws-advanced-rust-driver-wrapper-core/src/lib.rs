@@ -55,7 +55,7 @@ pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
 pub use events::EventPublisher;
 pub use failover_error::FailoverError;
-pub use host_info::{HostRole, HostSpec};
+pub use host_info::{HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 pub use monitoring::MonitorService;
 pub use plugin_context::PluginContext;
 pub use plugins::{

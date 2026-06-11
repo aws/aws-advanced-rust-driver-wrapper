@@ -13,43 +13,29 @@
 // limitations under the License.
 
 //! Host information for cluster topology.
+//!
+//! Provides [`HostSpec`] representing a database instance in the cluster,
+//! [`HostRole`] for writer/reader classification, [`HostSpecBuilder`]
+//! for ergonomic construction, and [`HostAvailabilityStrategy`] for
+//! determining effective host availability.
+//!
+//! # Shared availability state
+//!
+//! Availability is stored behind `Arc<Mutex<>>` so that cloning a `HostSpec`
+//! shares the same availability state — matching Java's behavior where multiple
+//! threads holding references to the same `HostSpec` see availability updates
+//! from monitoring threads immediately.
 
-use chrono::{DateTime, Utc};
-use std::fmt;
+pub mod host_availability;
+pub mod host_spec;
+pub mod host_spec_builder;
 
-/// Role of a host in the cluster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostRole {
-    Writer,
-    Reader,
-}
+pub use host_availability::{HostAvailability, HostAvailabilityStrategy};
+pub use host_spec::{HostRole, HostSpec};
+pub use host_spec_builder::HostSpecBuilder;
 
-/// Specification for a cluster host (instance).
-#[derive(Debug, Clone, PartialEq)]
-pub struct HostSpec {
-    pub host_id: String,
-    pub host: String,
-    pub port: u16,
-    pub role: HostRole,
-    pub weight: i64,
-    pub last_update_time: DateTime<Utc>,
-}
+/// Sentinel value indicating no port was specified.
+pub const NO_PORT: u16 = 0;
 
-impl HostSpec {
-    pub fn new(host_id: String, host: String, port: u16, role: HostRole, weight: i64) -> Self {
-        Self {
-            host_id,
-            host,
-            port,
-            role,
-            weight,
-            last_update_time: Utc::now(),
-        }
-    }
-}
-
-impl fmt::Display for HostSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{} ({:?})", self.host, self.port, self.role)
-    }
-}
+/// Default weight for a host (lower = healthier).
+pub const DEFAULT_WEIGHT: i64 = 100;
