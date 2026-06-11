@@ -372,6 +372,7 @@ fn url_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     // -- get_hosts_from_connection_url --
 
@@ -416,17 +417,11 @@ mod tests {
         assert_eq!(hosts[0].port, NO_PORT);
     }
 
-    #[test]
-    fn url_no_hosts() {
-        let url = "jdbc:postgresql:///mydb";
+    #[rstest]
+    #[case("jdbc:postgresql:///mydb")]
+    #[case("not a url at all")]
+    fn url_returns_empty_hosts(#[case] url: &str) {
         let hosts = get_hosts_from_connection_url(url, false);
-        assert!(hosts.is_empty());
-    }
-
-    #[test]
-    fn invalid_url_returns_empty() {
-        let hosts = get_hosts_from_connection_url("not a url at all", false);
-        // The regex is quite permissive, but with no // there are no hosts
         assert!(hosts.is_empty());
     }
 
@@ -440,26 +435,40 @@ mod tests {
 
     // -- parse_host_port_pair --
 
-    #[test]
-    fn parse_host_port_pair_with_port() {
-        let spec = parse_host_port_pair("instance-1.abc123.us-east-1.rds.amazonaws.com:5432");
-        assert_eq!(spec.host, "instance-1.abc123.us-east-1.rds.amazonaws.com");
-        assert_eq!(spec.port, 5432);
-        assert_eq!(spec.host_id, "instance-1");
-        assert_eq!(spec.role, HostRole::Writer);
-    }
-
-    #[test]
-    fn parse_host_port_pair_without_port() {
-        let spec = parse_host_port_pair("instance-1.abc123.us-east-1.rds.amazonaws.com");
-        assert_eq!(spec.host, "instance-1.abc123.us-east-1.rds.amazonaws.com");
-        assert_eq!(spec.port, NO_PORT);
-    }
-
-    #[test]
-    fn parse_host_port_pair_reader_cluster() {
-        let spec = parse_host_port_pair("my-cluster.cluster-ro-abc.us-east-1.rds.amazonaws.com");
-        assert_eq!(spec.role, HostRole::Reader);
+    #[rstest]
+    #[case(
+        "instance-1.abc123.us-east-1.rds.amazonaws.com:5432",
+        "instance-1.abc123.us-east-1.rds.amazonaws.com",
+        5432,
+        "instance-1",
+        HostRole::Writer
+    )]
+    #[case(
+        "instance-1.abc123.us-east-1.rds.amazonaws.com",
+        "instance-1.abc123.us-east-1.rds.amazonaws.com",
+        NO_PORT,
+        "instance-1",
+        HostRole::Writer
+    )]
+    #[case(
+        "my-cluster.cluster-ro-abc.us-east-1.rds.amazonaws.com",
+        "my-cluster.cluster-ro-abc.us-east-1.rds.amazonaws.com",
+        NO_PORT,
+        "",
+        HostRole::Reader
+    )]
+    fn parse_host_port_pair_cases(
+        #[case] input: &str,
+        #[case] expected_host: &str,
+        #[case] expected_port: u16,
+        #[case] expected_host_id: &str,
+        #[case] expected_role: HostRole,
+    ) {
+        let spec = parse_host_port_pair(input);
+        assert_eq!(spec.host, expected_host);
+        assert_eq!(spec.port, expected_port);
+        assert_eq!(spec.host_id, expected_host_id);
+        assert_eq!(spec.role, expected_role);
     }
 
     // -- parse_host_port_pair_with_role --
@@ -474,45 +483,41 @@ mod tests {
 
     // -- parse_host_port_pair_with_region_prefix --
 
-    #[test]
-    fn region_prefix_explicit() {
-        let result = parse_host_port_pair_with_region_prefix(
-            "[us-east-2]instance-1.abc123.us-east-2.rds.amazonaws.com:5432",
-        );
-        let (region, spec) = result.unwrap();
-        assert_eq!(region, "us-east-2");
-        assert_eq!(spec.host, "instance-1.abc123.us-east-2.rds.amazonaws.com");
-        assert_eq!(spec.port, 5432);
-    }
-
-    #[test]
-    fn region_prefix_inferred_from_hostname() {
-        let result = parse_host_port_pair_with_region_prefix(
-            "instance-1.abc123.us-east-2.rds.amazonaws.com:5432",
-        );
-        let (region, spec) = result.unwrap();
-        assert_eq!(region, "us-east-2");
-        assert_eq!(spec.host, "instance-1.abc123.us-east-2.rds.amazonaws.com");
-        assert_eq!(spec.port, 5432);
-    }
-
-    #[test]
-    fn region_prefix_no_port() {
-        let result = parse_host_port_pair_with_region_prefix(
-            "[test-region]?.xyz.us-east-2.rds.amazonaws.com",
-        );
-        let (region, spec) = result.unwrap();
-        assert_eq!(region, "test-region");
-        assert_eq!(spec.port, NO_PORT);
-    }
-
-    #[test]
-    fn region_prefix_custom_domain_with_region() {
-        let result = parse_host_port_pair_with_region_prefix("[us-west-2]?.custom-domain.com:9999");
-        let (region, spec) = result.unwrap();
-        assert_eq!(region, "us-west-2");
-        assert_eq!(spec.host, "?.custom-domain.com");
-        assert_eq!(spec.port, 9999);
+    #[rstest]
+    #[case(
+        "[us-east-2]instance-1.abc123.us-east-2.rds.amazonaws.com:5432",
+        "us-east-2",
+        "instance-1.abc123.us-east-2.rds.amazonaws.com",
+        5432
+    )]
+    #[case(
+        "instance-1.abc123.us-east-2.rds.amazonaws.com:5432",
+        "us-east-2",
+        "instance-1.abc123.us-east-2.rds.amazonaws.com",
+        5432
+    )]
+    #[case(
+        "[test-region]?.xyz.us-east-2.rds.amazonaws.com",
+        "test-region",
+        "?.xyz.us-east-2.rds.amazonaws.com",
+        NO_PORT
+    )]
+    #[case(
+        "[us-west-2]?.custom-domain.com:9999",
+        "us-west-2",
+        "?.custom-domain.com",
+        9999
+    )]
+    fn region_prefix_valid_cases(
+        #[case] input: &str,
+        #[case] expected_region: &str,
+        #[case] expected_host: &str,
+        #[case] expected_port: u16,
+    ) {
+        let (region, spec) = parse_host_port_pair_with_region_prefix(input).unwrap();
+        assert_eq!(region, expected_region);
+        assert_eq!(spec.host, expected_host);
+        assert_eq!(spec.port, expected_port);
     }
 
     #[test]
@@ -527,46 +532,31 @@ mod tests {
 
     // -- parse_database_from_url --
 
-    #[test]
-    fn parse_database_present() {
-        let db = parse_database_from_url("jdbc:postgresql://host:5432/mydb?param=val");
-        assert_eq!(db, Some("mydb".to_string()));
-    }
-
-    #[test]
-    fn parse_database_absent() {
-        let db = parse_database_from_url("jdbc:postgresql://host:5432?param=val");
-        assert_eq!(db, None);
-    }
-
-    #[test]
-    fn parse_database_trailing_slash() {
-        let db = parse_database_from_url("jdbc:postgresql://host:5432/");
-        assert_eq!(db, None);
+    #[rstest]
+    #[case("jdbc:postgresql://host:5432/mydb?param=val", Some("mydb".to_string()))]
+    #[case("jdbc:postgresql://host:5432?param=val", None)]
+    #[case("jdbc:postgresql://host:5432/", None)]
+    fn parse_database_cases(#[case] url: &str, #[case] expected: Option<String>) {
+        assert_eq!(parse_database_from_url(url), expected);
     }
 
     // -- parse_properties_from_url --
 
-    #[test]
-    fn parse_properties_basic() {
+    #[rstest]
+    #[case("proto://host/db?user=admin&port=5432", "user", Some("admin"))]
+    #[case("proto://host/db?user=admin&port=5432", "port", Some("5432"))]
+    #[case("proto://host/db?password=hello%20world", "password", Some("hello world"))]
+    #[case("proto://host/db?key=", "key", Some(""))]
+    #[case("proto://host/db?flagonly", "flagonly", Some(""))]
+    #[case("proto://host/db?param=%22%20%22", "param", Some(""))]
+    fn parse_properties_cases(
+        #[case] url: &str,
+        #[case] key: &str,
+        #[case] expected: Option<&str>,
+    ) {
         let mut props = Properties::new();
-        parse_properties_from_url("proto://host/db?user=admin&port=5432", &mut props);
-        assert_eq!(props.get("user"), Some("admin"));
-        assert_eq!(props.get("port"), Some("5432"));
-    }
-
-    #[test]
-    fn parse_properties_url_encoded() {
-        let mut props = Properties::new();
-        parse_properties_from_url("proto://host/db?password=hello%20world", &mut props);
-        assert_eq!(props.get("password"), Some("hello world"));
-    }
-
-    #[test]
-    fn parse_properties_empty_value() {
-        let mut props = Properties::new();
-        parse_properties_from_url("proto://host/db?key=", &mut props);
-        assert_eq!(props.get("key"), Some(""));
+        parse_properties_from_url(url, &mut props);
+        assert_eq!(props.get(key), expected);
     }
 
     #[test]
@@ -576,33 +566,19 @@ mod tests {
         assert!(props.is_empty());
     }
 
-    #[test]
-    fn parse_properties_key_without_value() {
-        let mut props = Properties::new();
-        parse_properties_from_url("proto://host/db?flagonly", &mut props);
-        assert_eq!(props.get("flagonly"), Some(""));
-    }
-
-    #[test]
-    fn parse_properties_quoted_empty_string() {
-        let mut props = Properties::new();
-        parse_properties_from_url("proto://host/db?param=%22%20%22", &mut props);
-        // URL-decoded: "param" = "\" \""  which is " " in quotes → empty
-        assert_eq!(props.get("param"), Some(""));
-    }
-
     // -- get_protocol --
 
     #[test]
     fn get_protocol_valid() {
-        let proto = get_protocol("jdbc:postgresql://host:5432/db");
-        assert_eq!(proto.unwrap(), "jdbc:postgresql://");
+        assert_eq!(
+            get_protocol("jdbc:postgresql://host:5432/db").unwrap(),
+            "jdbc:postgresql://"
+        );
     }
 
     #[test]
     fn get_protocol_missing() {
         let proto = get_protocol("no-protocol-here");
-        assert!(proto.is_err());
         assert!(matches!(
             proto.unwrap_err(),
             ConnectionUrlParseError::MissingProtocol(_)
@@ -611,46 +587,28 @@ mod tests {
 
     // -- split_host_port --
 
-    #[test]
-    fn split_host_port_with_port() {
-        let (host, port) = split_host_port("myhost:5432");
-        assert_eq!(host, "myhost");
-        assert_eq!(port, Some("5432"));
-    }
-
-    #[test]
-    fn split_host_port_with_port_and_db() {
-        let (host, port) = split_host_port("myhost:5432/db");
-        assert_eq!(host, "myhost");
-        assert_eq!(port, Some("5432/db"));
-    }
-
-    #[test]
-    fn split_host_port_no_port() {
-        let (host, port) = split_host_port("myhost");
-        assert_eq!(host, "myhost");
-        assert_eq!(port, None);
+    #[rstest]
+    #[case("myhost:5432", "myhost", Some("5432"))]
+    #[case("myhost:5432/db", "myhost", Some("5432/db"))]
+    #[case("myhost", "myhost", None)]
+    fn split_host_port_cases(
+        #[case] input: &str,
+        #[case] expected_host: &str,
+        #[case] expected_port: Option<&str>,
+    ) {
+        let (host, port) = split_host_port(input);
+        assert_eq!(host, expected_host);
+        assert_eq!(port, expected_port);
     }
 
     // -- parse_port --
 
-    #[test]
-    fn parse_port_valid() {
-        assert_eq!(parse_port(Some("5432")), 5432);
-    }
-
-    #[test]
-    fn parse_port_with_database() {
-        assert_eq!(parse_port(Some("5432/mydb")), 5432);
-    }
-
-    #[test]
-    fn parse_port_invalid() {
-        assert_eq!(parse_port(Some("notanumber")), NO_PORT);
-    }
-
-    #[test]
-    fn parse_port_none() {
-        assert_eq!(parse_port(None), NO_PORT);
+    #[rstest]
+    #[case(Some("5432"), 5432)]
+    #[case(Some("5432/mydb"), 5432)]
+    #[case(Some("notanumber"), NO_PORT)]
+    #[case(None, NO_PORT)]
+    fn parse_port_cases(#[case] input: Option<&str>, #[case] expected: u16) {
+        assert_eq!(parse_port(input), expected);
     }
 }
