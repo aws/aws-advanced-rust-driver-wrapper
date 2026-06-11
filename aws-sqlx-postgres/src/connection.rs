@@ -46,7 +46,7 @@ impl AwsPgConnection {
         let url = url.to_string();
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
-            let parser = Arc::new(SqlxPgConnectionStringParser) as Arc<dyn aws_advanced_rust_driver_wrapper_core::ConnectionStringParser>;
+            let parser = SqlxPgConnectionStringParser;
             let (storage, monitor, events, conn_provider) =
                 aws_advanced_rust_driver_wrapper_core::default_services::default_global_services();
             let config = aws_advanced_rust_driver_wrapper_core::ServiceContainerConfig {

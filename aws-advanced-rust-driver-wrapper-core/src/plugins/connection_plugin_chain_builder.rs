@@ -63,7 +63,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     pub fn get_plugins(
         &self,
         ctx: &PluginContext<D>,
-        parser: Arc<dyn ConnectionStringParser>,
+        parser: impl ConnectionStringParser + 'static,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, PluginError> {
         let mut codes = Self::get_plugin_codes(ctx.props);
 
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn test_get_plugins_returns_correct_chain_length() {
         let props = Properties::new();
-        let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
+        let parser = MockParser;
         let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
         let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
@@ -261,7 +261,7 @@ mod tests {
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
-        let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
+        let parser = MockParser;
         let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
         let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
@@ -278,7 +278,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
-        let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
+        let parser = MockParser;
         let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
         let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();

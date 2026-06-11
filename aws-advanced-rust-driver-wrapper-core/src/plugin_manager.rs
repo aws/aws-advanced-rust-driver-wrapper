@@ -57,7 +57,7 @@ pub type PluginChain<D> = Arc<Vec<Box<dyn ConnectionPlugin<D>>>>;
 /// to pipeline functions as needed.
 pub fn build_plugin_chain<D>(
     ctx: &PluginContext<'_, D>,
-    parser: Arc<dyn ConnectionStringParser>,
+    parser: impl ConnectionStringParser + 'static,
 ) -> Result<PluginChain<D>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,

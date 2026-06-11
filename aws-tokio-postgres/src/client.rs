@@ -60,7 +60,7 @@ where
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, WrapError> {
         log::debug!("[AwsClient] connect() called with conn_str={}", conn_str);
         let dialect = TokioDriverDialect::new(tls);
-        let parser = Arc::new(TokioPgConnectionStringParser) as Arc<dyn aws_advanced_rust_driver_wrapper_core::ConnectionStringParser>;
+        let parser = TokioPgConnectionStringParser;
         let (storage, monitor, events, conn_provider) =
             aws_advanced_rust_driver_wrapper_core::default_services::default_global_services();
         let config = aws_advanced_rust_driver_wrapper_core::ServiceContainerConfig {

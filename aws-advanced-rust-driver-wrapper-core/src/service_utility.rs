@@ -48,7 +48,7 @@ pub struct ServiceContainerConfig {
 #[allow(clippy::too_many_arguments)]
 pub async fn create_standard_service_container<D>(
     driver_dialect: Arc<D>,
-    parser: Arc<dyn ConnectionStringParser>,
+    parser: impl ConnectionStringParser + 'static,
     conn_str: &str,
     config: ServiceContainerConfig,
 ) -> Result<FullServiceContainer<D>, PluginError>
@@ -70,7 +70,7 @@ where
         Arc::clone(&config.event_publisher),
         Arc::clone(&config.default_connection_provider),
     );
-    let plugins = build_plugin_chain(&ctx, Arc::clone(&parser))?;
+    let plugins = build_plugin_chain(&ctx, parser)?;
 
     log::debug!("[ServiceUtility] initializing host list provider");
     plugin_service.init_host_list_provider(driver_dialect);
