@@ -19,8 +19,8 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, CoreServicesContainer, FullServiceContainer,
-    ServiceContainerConfig, TransactionState, service_utility, run_execute,
+    ClientWrapper, FullServiceContainer,
+    TransactionState, service_utility, run_execute,
 };
 use std::sync::Arc;
 use tokio_postgres::types::{ToSql, Type};
@@ -61,16 +61,11 @@ where
         log::debug!("[AwsClient] connect() called with conn_str={}", conn_str);
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
-        let core_services = CoreServicesContainer::instance();
-        let config = ServiceContainerConfig {
-            core_services,
-            configuration_profile: None,
-        };
         let container = service_utility::create_standard_service_container(
                 Arc::new(dialect),
                 parser,
                 conn_str,
-                config,
+                None,
             )
             .await
             .map_err(WrapError::Plugin)?;

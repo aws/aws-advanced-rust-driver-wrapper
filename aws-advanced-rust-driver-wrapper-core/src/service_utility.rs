@@ -29,33 +29,26 @@ use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
 
-/// Configuration for creating a standard service container.
-///
-/// Bundles the global `CoreServicesContainer` reference and per-connection
-/// settings needed by [`create_standard_service_container`].
-pub struct ServiceContainerConfig {
-    /// Global services (storage, monitor, event publisher).
-    pub core_services: Arc<CoreServicesContainer>,
-    /// Optional named configuration profile.
-    pub configuration_profile: Option<ConfigurationProfile>,
-}
-
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
 /// Connections are created via the `driver_dialect` — it *is* the connection
 /// provider. There is no separate `ConnectionProvider` abstraction.
-#[allow(clippy::too_many_arguments)]
+///
+/// The global `CoreServicesContainer` is obtained internally via
+/// [`CoreServicesContainer::instance()`].
 pub async fn create_standard_service_container<D>(
     driver_dialect: Arc<D>,
     parser: impl ConnectionStringParser + 'static,
     conn_str: &str,
-    config: ServiceContainerConfig,
+    configuration_profile: Option<ConfigurationProfile>,
 ) -> Result<FullServiceContainer<D>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
 {
     log::debug!("[ServiceUtility] create_standard_service_container() called");
+    let core_services = CoreServicesContainer::instance();
+
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
     let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
@@ -65,7 +58,7 @@ where
         &plugin_service,
         &props,
         Arc::clone(&driver_dialect),
-        Arc::clone(&config.core_services),
+        Arc::clone(&core_services),
     );
     let plugins = build_plugin_chain(&ctx, parser)?;
 
@@ -108,7 +101,7 @@ where
     Ok(FullServiceContainer::new(
         plugins,
         plugin_service,
-        config.core_services,
-        config.configuration_profile,
+        core_services,
+        configuration_profile,
     ))
 }
