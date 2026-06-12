@@ -20,12 +20,12 @@
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CoreServicesContainer, FullServiceContainer,
-    ServiceContainerConfig, TransactionState, service_utility,
+    ServiceContainerConfig, TransactionState, service_utility, run_execute,
 };
 use std::sync::Arc;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::plugins::connection_plugin::PluginError;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
@@ -81,14 +81,18 @@ where
     /// Begin a transaction. Same API as `tokio_postgres::Client::transaction`.
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, WrapError> {
         log::debug!("[AwsClient] transaction() called");
-        let result = self.container
-            .execute("begin", |mut w| async move {
-                let r = w.inner_mut().batch_execute("BEGIN").await;
-                if r.is_ok() {
-                    w.set_transaction_state(TransactionState::Active);
-                }
-                (w, r)
-            })
+        let result = run_execute(
+                self.container.plugins(),
+                self.container.plugin_service(),
+                "begin",
+                |mut w| async move {
+                    let r = w.inner_mut().batch_execute("BEGIN").await;
+                    if r.is_ok() {
+                        w.set_transaction_state(TransactionState::Active);
+                    }
+                    (w, r)
+                },
+            )
             .await
             .map_err(plugin_error_to_wrap)
             .and_then(|r| r.map_err(WrapError::Driver));
@@ -116,10 +120,15 @@ where
         Fut: std::future::Future<Output = R> + Send,
         R: Send + 'static,
     {
-        self.container.execute("execute_with", |mut w| async move {
-            let r = f(w.inner_mut()).await;
-            (w, r)
-        }).await
+        run_execute(
+            self.container.plugins(),
+            self.container.plugin_service(),
+            "execute_with",
+            |mut w| async move {
+                let r = f(w.inner_mut()).await;
+                (w, r)
+            },
+        ).await
     }
 }
 
@@ -131,135 +140,72 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    async fn execute<T>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, WrapError>
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
+    async fn execute<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<u64, WrapError>
+    where T: ?Sized + ToStatement + Sync + Send {
         log::debug!("[AwsClient] execute() called");
-        let result = self.container
-            .execute("execute", |mut w| async move {
-                let r = w.inner_mut().execute(statement, params).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver));
+        let result = run_execute(self.container.plugins(), self.container.plugin_service(), "execute", |mut w| async move {
+            let r = w.inner_mut().execute(statement, params).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver));
         log::debug!("[AwsClient] execute() completed");
         result
     }
 
-    async fn query<T>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, WrapError>
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
+    async fn query<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, WrapError>
+    where T: ?Sized + ToStatement + Sync + Send {
         log::debug!("[AwsClient] query() called");
-        let result = self.container
-            .execute("query", |mut w| async move {
-                let r = w.inner_mut().query(statement, params).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver));
+        let result = run_execute(self.container.plugins(), self.container.plugin_service(), "query", |mut w| async move {
+            let r = w.inner_mut().query(statement, params).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver));
         log::debug!("[AwsClient] query() completed");
         result
     }
 
-    async fn query_one<T>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, WrapError>
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
+    async fn query_one<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Row, WrapError>
+    where T: ?Sized + ToStatement + Sync + Send {
         log::debug!("[AwsClient] query_one() called");
-        let result = self.container
-            .execute("query_one", |mut w| async move {
-                let r = w.inner_mut().query_one(statement, params).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver));
+        let result = run_execute(self.container.plugins(), self.container.plugin_service(), "query_one", |mut w| async move {
+            let r = w.inner_mut().query_one(statement, params).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver));
         log::debug!("[AwsClient] query_one() completed");
         result
     }
 
-    async fn query_opt<T>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, WrapError>
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        self.container
-            .execute("query_opt", |mut w| async move {
-                let r = w.inner_mut().query_opt(statement, params).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+    async fn query_opt<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Option<Row>, WrapError>
+    where T: ?Sized + ToStatement + Sync + Send {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "query_opt", |mut w| async move {
+            let r = w.inner_mut().query_opt(statement, params).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver))
     }
 
     async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
-        self.container
-            .execute("prepare", |mut w| async move {
-                let r = w.inner_mut().prepare(query).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+        run_execute(self.container.plugins(), self.container.plugin_service(), "prepare", |mut w| async move {
+            let r = w.inner_mut().prepare(query).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver))
     }
 
-    async fn prepare_typed(
-        &mut self,
-        query: &str,
-        parameter_types: &[Type],
-    ) -> Result<Statement, WrapError> {
-        self.container
-            .execute("prepare_typed", |mut w| async move {
-                let r = w.inner_mut().prepare_typed(query, parameter_types).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+    async fn prepare_typed(&mut self, query: &str, parameter_types: &[Type]) -> Result<Statement, WrapError> {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "prepare_typed", |mut w| async move {
+            let r = w.inner_mut().prepare_typed(query, parameter_types).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver))
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
-        self.container
-            .execute("batch_execute", |mut w| async move {
-                let r = w.inner_mut().batch_execute(query).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+        run_execute(self.container.plugins(), self.container.plugin_service(), "batch_execute", |mut w| async move {
+            let r = w.inner_mut().batch_execute(query).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver))
     }
 
-    async fn simple_query(
-        &mut self,
-        query: &str,
-    ) -> Result<Vec<SimpleQueryMessage>, WrapError> {
-        self.container
-            .execute("simple_query", |mut w| async move {
-                let r = w.inner_mut().simple_query(query).await;
-                (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r.map_err(WrapError::Driver))
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, WrapError> {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "simple_query", |mut w| async move {
+            let r = w.inner_mut().simple_query(query).await;
+            (w, r)
+        }).await.map_err(plugin_error_to_wrap).and_then(|r| r.map_err(WrapError::Driver))
     }
 }

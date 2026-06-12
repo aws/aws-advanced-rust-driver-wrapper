@@ -34,7 +34,6 @@ use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilde
 use crate::properties::Properties;
 use crate::plugin_service::PluginService;
 use crate::driver_dialect::DriverDialect;
-use crate::property_definition;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -77,7 +76,7 @@ where
 /// Run the open pipeline: creates a new connection through the plugin chain.
 ///
 /// This is the core function for establishing connections. It can be called from:
-/// - `FullServiceContainer::open()` for the initial connection
+/// - Driver-level clients for the initial connection
 /// - `PluginService::connect()` / `force_connect()` when plugins need reconnection
 /// - Background tasks (e.g. topology monitors) that hold a clone of the plugin chain
 pub async fn run_open<D>(
@@ -199,24 +198,7 @@ where
     }
 }
 
-/// Build a fallback HostSpec from HOST/PORT properties when no topology is available.
-pub fn host_spec_from_props(props: &Properties) -> HostSpec {
-    let host = property_definition::HOST
-        .get_string(props)
-        .unwrap_or("localhost")
-        .to_string();
-    let port = property_definition::PORT
-        .get_i64(props)
-        .map(|p| p as u16)
-        .unwrap_or(5432);
-    HostSpec::new(
-        host.clone(),
-        host,
-        port,
-        crate::host_info::HostRole::Writer,
-        0,
-    )
-}
+
 
 fn call_execute_at<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],

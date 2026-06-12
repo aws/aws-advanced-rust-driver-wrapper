@@ -67,9 +67,10 @@ const EXPONENTIAL_BACKOFF_STRATEGY_NAME: &str = "exponentialBackoff";
 /// - [`Simple`](HostAvailabilityStrategy::Simple) — pass-through, returns raw availability unchanged.
 /// - [`ExponentialBackoff`](HostAvailabilityStrategy::ExponentialBackoff) — tracks consecutive
 ///   failures and applies exponential backoff before allowing retry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum HostAvailabilityStrategy {
     /// Pass-through: effective availability equals raw availability.
+    #[default]
     Simple,
 
     /// Exponential backoff: after marking a host `NotAvailable`, waits
@@ -189,11 +190,7 @@ impl HostAvailabilityStrategy {
     }
 }
 
-impl Default for HostAvailabilityStrategy {
-    fn default() -> Self {
-        Self::Simple
-    }
-}
+
 
 #[cfg(test)]
 mod tests {

@@ -14,22 +14,22 @@
 
 //! Full service container — per-connection service locator.
 //!
-//! Owns per-connection services (plugin chain, plugin service, connection provider)
-//! and holds an `Arc<CoreServicesContainer>` for global shared services (storage,
-//! monitor, event publisher).
+//! Owns per-connection services (plugin chain, plugin service) and holds an
+//! `Arc<CoreServicesContainer>` for global shared services (storage, monitor,
+//! event publisher).
+//!
+//! Pipeline execution (`run_open`, `run_execute`) lives in `plugin_manager` as
+//! free functions. Driver-level clients call those directly with the pieces
+//! they get from this container.
 
 use crate::configuration_profile::ConfigurationProfile;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::events::EventPublisher;
-use crate::host_list_provider::HostListProviderService;
 use crate::monitoring::MonitorService;
-use crate::plugin_manager::{PluginChain, run_open, run_execute, host_spec_from_props};
+use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
-use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::connection_plugin::PluginError;
 use crate::storage::StorageService;
-use std::future::Future;
 use std::sync::Arc;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
@@ -106,7 +106,6 @@ where
     pub fn storage_service(&self) -> &dyn StorageService {
         &self.core_services.storage_service
     }
-
     pub fn monitor_service(&self) -> &dyn MonitorService {
         &self.core_services.monitor_service
     }
@@ -125,48 +124,5 @@ where
 
     pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile>) {
         self.configuration_profile = profile;
-    }
-
-    // -- Pipelines --
-
-    /// Run the open pipeline and store the resulting connection + host.
-    pub async fn open(&self) -> Result<(), PluginError> {
-        log::debug!("[FullServiceContainer] open() - running open pipeline");
-        let props = self.plugin_service.props();
-        let host_spec = self.plugin_service.initial_connection_host_spec()
-            .unwrap_or_else(|| host_spec_from_props(&props));
-
-        let wrapper = run_open::<D>(&self.plugins, &host_spec, &props).await?;
-        let host = self.plugin_service.initial_connection_host_spec()
-            .or_else(|| self.plugin_service.current_host());
-        self.plugin_service.set_client_wrapper(wrapper);
-        if let Some(ref host) = host {
-            log::debug!("[FullServiceContainer] open() - setting current host: {}:{}", host.host, host.port);
-            self.plugin_service.set_current_host(host.clone());
-        }
-        log::debug!("[FullServiceContainer] open() completed");
-        Ok(())
-    }
-
-    /// Run the execute pipeline.
-    pub fn execute<'a, F, Fut, R>(
-        &'a self,
-        method_name: &'a str,
-        f: F,
-    ) -> impl Future<Output = Result<R, PluginError>> + 'a
-    where
-        F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-        Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
-        R: Send + 'static,
-    {
-        log::debug!("[FullServiceContainer] execute() called for method=\"{}\"", method_name);
-        async move {
-            let result = run_execute(&self.plugins, &self.plugin_service, method_name, f).await;
-            match &result {
-                Ok(_) => log::debug!("[FullServiceContainer] execute() method=\"{}\" completed OK", method_name),
-                Err(e) => log::debug!("[FullServiceContainer] execute() method=\"{}\" failed: {}", method_name, e),
-            }
-            result
-        }
     }
 }

@@ -19,9 +19,10 @@ use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
+use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::HostListProviderService;
 use crate::plugin_context::PluginContext;
-use crate::plugin_manager::{build_plugin_chain, run_open, host_spec_from_props};
+use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
@@ -84,7 +85,7 @@ where
     let initial_host = plugin_service
         .writer()
         .or_else(|| plugin_service.hosts().into_iter().next())
-        .unwrap_or_else(|| host_spec_from_props(&props));
+        .unwrap_or_else(|| HostSpecBuilder::from_properties(&props).build().unwrap());
     log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 

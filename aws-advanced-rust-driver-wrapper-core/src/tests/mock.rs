@@ -22,7 +22,7 @@
 //!   provides a deterministic `build_url` format used by tests.
 //! - Service stubs (`MockStorageService`, `MockMonitorService`, `MockEventPublisher`):
 //!   No-op implementations used as context dependencies.
-//!   Generated via `mockall::mock!` where possible, or minimal hand-written stubs.
+//!   Generated via `mockall::mock!`.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
@@ -118,61 +118,54 @@ impl ConnectionStringParser for MockParser {
     }
 }
 
-// ─── No-op service stubs (silent no-ops for PluginContext dependencies) ──────
+// ─── Service mocks (mockall-generated for PluginContext dependencies) ────────
 
-/// Macro to reduce boilerplate for no-op service mocks.
-/// These are intentionally silent (not panicking) because they serve as
-/// context dependencies that may receive incidental calls during plugin init.
-macro_rules! noop_storage_service {
-    ($name:ident) => {
-        pub struct $name;
+use mockall::mock;
 
-        impl StorageService for $name {
-            fn register_item_class_if_absent(&self, _: &str, _: ItemClassConfig) {}
-            fn set(&self, _: &str, _: &str, _: Box<dyn Any + Send + Sync>) {}
-            fn get(&self, _: &str, _: &str, _: bool) -> Option<Box<dyn Any + Send + Sync>> { None }
-            fn exists(&self, _: &str, _: &str) -> bool { false }
-            fn remove(&self, _: &str, _: &str) {}
-            fn clear(&self, _: &str) {}
-            fn clear_all(&self) {}
-            fn size(&self, _: &str) -> usize { 0 }
-            fn snapshot_state(&self) -> Option<StateSnapshot> { None }
-        }
-    };
+mock! {
+    pub StorageService {}
+
+    impl StorageService for StorageService {
+        fn register_item_class_if_absent(&self, item_class: &str, config: ItemClassConfig);
+        fn set(&self, item_class: &str, key: &str, item: Box<dyn Any + Send + Sync>);
+        fn get(&self, item_class: &str, key: &str, register_data_access: bool) -> Option<Box<dyn Any + Send + Sync>>;
+        fn exists(&self, item_class: &str, key: &str) -> bool;
+        fn remove(&self, item_class: &str, key: &str);
+        fn clear(&self, item_class: &str);
+        fn clear_all(&self);
+        fn size(&self, item_class: &str) -> usize;
+        fn snapshot_state(&self) -> Option<StateSnapshot>;
+    }
 }
 
-macro_rules! noop_monitor_service {
-    ($name:ident) => {
-        pub struct $name;
+mock! {
+    pub MonitorService {}
 
-        impl MonitorService for $name {
-            fn register_monitor_type_if_absent(&self, _: &str, _: MonitorTypeConfig) {}
-            fn run_if_absent(&self, _: &str, _: &str, _: MonitorInitContext, _: MonitorInitializer) -> Result<Arc<dyn Monitor>, MonitorServiceError> {
-                Err(MonitorServiceError::Internal("noop".to_string()))
-            }
-            fn get(&self, _: &str, _: &str) -> Option<Arc<dyn Monitor>> { None }
-            fn remove(&self, _: &str, _: &str) -> Option<Arc<dyn Monitor>> { None }
-            fn stop_and_remove(&self, _: &str, _: &str) {}
-            fn stop_and_remove_monitors(&self, _: &str) {}
-            fn stop_and_remove_all(&self) {}
-            fn release_resources(&self) {}
-            fn snapshot_state(&self) -> Option<StateSnapshot> { None }
-        }
-    };
+    impl MonitorService for MonitorService {
+        fn register_monitor_type_if_absent(&self, monitor_type: &str, config: MonitorTypeConfig);
+        fn run_if_absent(
+            &self,
+            monitor_type: &str,
+            key: &str,
+            init_context: MonitorInitContext,
+            initializer: MonitorInitializer,
+        ) -> Result<Arc<dyn Monitor>, MonitorServiceError>;
+        fn get(&self, monitor_type: &str, key: &str) -> Option<Arc<dyn Monitor>>;
+        fn remove(&self, monitor_type: &str, key: &str) -> Option<Arc<dyn Monitor>>;
+        fn stop_and_remove(&self, monitor_type: &str, key: &str);
+        fn stop_and_remove_monitors(&self, monitor_type: &str);
+        fn stop_and_remove_all(&self);
+        fn release_resources(&self);
+        fn snapshot_state(&self) -> Option<StateSnapshot>;
+    }
 }
 
-macro_rules! noop_event_publisher {
-    ($name:ident) => {
-        pub struct $name;
+mock! {
+    pub EventPublisher {}
 
-        impl EventPublisher for $name {
-            fn subscribe(&self, _: Box<dyn EventSubscriber>, _: HashSet<String>) {}
-            fn unsubscribe(&self, _: u64, _: HashSet<String>) {}
-            fn publish(&self, _: Box<dyn Event>) {}
-        }
-    };
+    impl EventPublisher for EventPublisher {
+        fn subscribe(&self, subscriber: Box<dyn EventSubscriber>, event_types: HashSet<String>);
+        fn unsubscribe(&self, subscriber_id: u64, event_types: HashSet<String>);
+        fn publish(&self, event: Box<dyn Event>);
+    }
 }
-
-noop_storage_service!(MockStorageService);
-noop_monitor_service!(MockMonitorService);
-noop_event_publisher!(MockEventPublisher);

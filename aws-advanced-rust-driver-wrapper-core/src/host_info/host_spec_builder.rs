@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use super::host_availability::{HostAvailability, HostAvailabilityStrategy};
 use super::host_spec::{AvailabilityState, HostRole, HostSpec};
 use super::{DEFAULT_WEIGHT, NO_PORT};
+use crate::properties::Properties;
+use crate::property_definition;
 
 /// Builder for constructing [`HostSpec`] instances.
 ///
@@ -64,6 +66,22 @@ impl HostSpecBuilder {
             last_update_time: None,
             availability_strategy: HostAvailabilityStrategy::Simple,
         }
+    }
+
+    /// Create a builder pre-populated with HOST and PORT from connection properties.
+    ///
+    /// Defaults to `"localhost"` / `5432` when properties are absent.
+    /// Role defaults to `Writer` and can be overridden with `.role()`.
+    pub fn from_properties(props: &Properties) -> Self {
+        let host = property_definition::HOST
+            .get_string(props)
+            .unwrap_or("localhost")
+            .to_string();
+        let port = property_definition::PORT
+            .get_i64(props)
+            .map(|p| p as u16)
+            .unwrap_or(5432);
+        Self::new().host(host).port(port)
     }
 
     /// Copy all fields from an existing `HostSpec`.

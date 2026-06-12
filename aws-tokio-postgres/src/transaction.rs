@@ -14,10 +14,10 @@
 
 //! Transaction guard for aws-tokio-postgres.
 //!
-//! Uses FullServiceContainer for execute and plugin service access.
+//! Uses run_execute from plugin_manager for pipeline execution.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, FullServiceContainer, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, FullServiceContainer, TransactionState, run_execute};
 use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
 use crate::generic_client::AwsGenericClient;
@@ -70,8 +70,11 @@ where
     }
 
     pub async fn commit(self) -> Result<(), WrapError> {
-        self.container
-            .execute("commit", |mut w| async move {
+        run_execute(
+            self.container.plugins(),
+            self.container.plugin_service(),
+            "commit",
+            |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
                     return (w, Err(WrapError::Failover(
@@ -89,15 +92,19 @@ where
                     w.set_transaction_state(TransactionState::None);
                 }
                 (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r)
+            },
+        )
+        .await
+        .map_err(plugin_error_to_wrap)
+        .and_then(|r| r)
     }
 
     pub async fn rollback(self) -> Result<(), WrapError> {
-        self.container
-            .execute("rollback", |mut w| async move {
+        run_execute(
+            self.container.plugins(),
+            self.container.plugin_service(),
+            "rollback",
+            |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
                     return (w, Err(WrapError::Failover(
@@ -115,10 +122,11 @@ where
                     w.set_transaction_state(TransactionState::None);
                 }
                 (w, r)
-            })
-            .await
-            .map_err(plugin_error_to_wrap)
-            .and_then(|r| r)
+            },
+        )
+        .await
+        .map_err(plugin_error_to_wrap)
+        .and_then(|r| r)
     }
 }
 
@@ -132,7 +140,7 @@ where
 {
     async fn execute<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<u64, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("execute", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "execute", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().execute(statement, params).await.map_err(WrapError::Driver);
@@ -142,7 +150,7 @@ where
 
     async fn query<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("query", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "query", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().query(statement, params).await.map_err(WrapError::Driver);
@@ -152,7 +160,7 @@ where
 
     async fn query_one<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Row, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("query_one", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "query_one", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().query_one(statement, params).await.map_err(WrapError::Driver);
@@ -162,7 +170,7 @@ where
 
     async fn query_opt<T>(&mut self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Option<Row>, WrapError>
     where T: ?Sized + ToStatement + Sync + Send {
-        self.container.execute("query_opt", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "query_opt", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().query_opt(statement, params).await.map_err(WrapError::Driver);
@@ -171,7 +179,7 @@ where
     }
 
     async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError> {
-        self.container.execute("prepare", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "prepare", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().prepare(query).await.map_err(WrapError::Driver);
@@ -180,7 +188,7 @@ where
     }
 
     async fn prepare_typed(&mut self, query: &str, parameter_types: &[Type]) -> Result<Statement, WrapError> {
-        self.container.execute("prepare_typed", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "prepare_typed", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().prepare_typed(query, parameter_types).await.map_err(WrapError::Driver);
@@ -189,7 +197,7 @@ where
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError> {
-        self.container.execute("batch_execute", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "batch_execute", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().batch_execute(query).await.map_err(WrapError::Driver);
@@ -198,7 +206,7 @@ where
     }
 
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, WrapError> {
-        self.container.execute("simple_query", |mut w| async move {
+        run_execute(self.container.plugins(), self.container.plugin_service(), "simple_query", |mut w| async move {
             if let Err(e) = ensure_transaction_usable(w.transaction_state()) { return (w, Err(e)); }
             if w.transaction_state() != TransactionState::Active { return (w, Err(WrapError::TransactionNotActive)); }
             let r = w.inner_mut().simple_query(query).await.map_err(WrapError::Driver);

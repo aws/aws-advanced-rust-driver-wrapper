@@ -19,7 +19,7 @@
 
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CoreServicesContainer, FullServiceContainer,
-    ServiceContainerConfig, TransactionState, service_utility,
+    ServiceContainerConfig, TransactionState, service_utility, run_execute,
 };
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
@@ -84,15 +84,18 @@ impl AwsPgConnection {
     ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] begin() called");
-            let res = self
-                .container
-                .execute("begin", |mut w| async move {
-                    let r = PgTransactionManager::begin(w.inner_mut(), None).await;
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::Active);
-                    }
-                    (w, r)
-                })
+            let res = run_execute(
+                    self.container.plugins(),
+                    self.container.plugin_service(),
+                    "begin",
+                    |mut w| async move {
+                        let r = PgTransactionManager::begin(w.inner_mut(), None).await;
+                        if r.is_ok() {
+                            w.set_transaction_state(TransactionState::Active);
+                        }
+                        (w, r)
+                    },
+                )
                 .await
                 .map_err(|_| Error::PoolTimedOut)?;
 
@@ -119,14 +122,17 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         Box::pin(async_stream::stream! {
-            let collected = self
-                .container
-                .execute("fetch_many", |mut w| async move {
-                    use futures_util::TryStreamExt;
-                    let stream = w.inner_mut().fetch_many(query);
-                    let r = stream.try_collect::<Vec<_>>().await;
-                    (w, r)
-                })
+            let collected = run_execute(
+                    self.container.plugins(),
+                    self.container.plugin_service(),
+                    "fetch_many",
+                    |mut w| async move {
+                        use futures_util::TryStreamExt;
+                        let stream = w.inner_mut().fetch_many(query);
+                        let r = stream.try_collect::<Vec<_>>().await;
+                        (w, r)
+                    },
+                )
                 .await;
 
             match collected {
@@ -151,13 +157,17 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         Box::pin(async move {
-            self.container
-                .execute("fetch_optional", |mut w| async move {
+            run_execute(
+                self.container.plugins(),
+                self.container.plugin_service(),
+                "fetch_optional",
+                |mut w| async move {
                     let r = w.inner_mut().fetch_optional(query).await;
                     (w, r)
-                })
-                .await
-                .map_err(|_| Error::PoolTimedOut)?
+                },
+            )
+            .await
+            .map_err(|_| Error::PoolTimedOut)?
         })
     }
 
