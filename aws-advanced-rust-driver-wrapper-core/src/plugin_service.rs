@@ -184,9 +184,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Establish a new connection bypassing custom connection providers.
     /// Mirrors Java's `PluginServiceImpl.forceConnect(hostSpec, props)`.
     ///
-    /// TODO: Once connection providers are implemented, differentiate from
-    /// `connect()` by passing a flag to the open pipeline so
-    /// DefaultConnectionPlugin uses only the default provider.
+    /// TODO: Create a `force_open` pipeline and use it here instead of
+    /// passing a flag, so DefaultConnectionPlugin uses only the default provider.
     pub async fn force_connect(
         &self,
         plugins: &crate::plugin_manager::PluginChain<D>,
@@ -197,7 +196,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             "[PluginService] force_connect() - running open pipeline for {}:{}",
             host_spec.host, host_spec.port
         );
-        // TODO: pass force-connect flag to distinguish from regular connect
+        // TODO: use the force_open pipeline instead of run_open
         crate::plugin_manager::run_open::<D>(plugins, host_spec, props).await
     }
 

@@ -74,17 +74,14 @@ where
         let url = self.parser.build_url(props, &host_spec.host, host_spec.port);
         log::debug!("[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect");
         let connect_props = self.parser.parse(&url).map_err(|e| {
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("failed to parse connection URL: {e}"),
-            )) as PluginError
+            PluginError::configuration(format!("failed to parse connection URL: {e}"))
         })?;
 
         let wrapper = self
             .driver_dialect
             .create_client_wrapper(&connect_props)
             .await
-            .map_err(|e| Box::new(e) as PluginError)?;
+            .map_err(PluginError::driver)?;
 
         log::debug!(
             "[DefaultConnectionPlugin] open() - connected to {}:{}",

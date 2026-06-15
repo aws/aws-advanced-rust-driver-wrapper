@@ -70,8 +70,7 @@ where
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     plugin_service
         .refresh_host_list()
-        .await
-        .map_err(|e| -> PluginError { e })?;
+        .await?;
 
     // Resolve the initial host to connect to: prefer writer from topology,
     // fall back to HOST/PORT from the original connection string.
@@ -94,8 +93,7 @@ where
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
     plugin_service
         .refresh_host_list()
-        .await
-        .map_err(|e| -> PluginError { e })?;
+        .await?;
 
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
     Ok(FullServiceContainer::new(

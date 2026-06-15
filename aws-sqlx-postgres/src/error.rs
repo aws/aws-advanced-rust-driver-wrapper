@@ -46,9 +46,9 @@ impl WrapError {
 
 impl From<PluginError> for WrapError {
     fn from(pe: PluginError) -> Self {
-        match pe.downcast::<FailoverError>() {
-            Ok(fe) => WrapError::Failover(*fe),
-            Err(other) => WrapError::Plugin(other),
+        match pe {
+            PluginError::Failover(fe) => WrapError::Failover(fe),
+            other => WrapError::Plugin(other),
         }
     }
 }

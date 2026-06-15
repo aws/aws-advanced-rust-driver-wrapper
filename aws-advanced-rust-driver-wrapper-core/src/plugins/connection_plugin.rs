@@ -25,15 +25,79 @@
 //! even on error, so the connection is never lost.
 
 use crate::driver_dialect::DriverDialect;
+use crate::failover_error::FailoverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use async_trait::async_trait;
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
+use thiserror::Error;
 
-/// Boxed error type used across the plugin chain.
-pub type PluginError = Box<dyn std::error::Error + Send + Sync + 'static>;
+/// Structured error type used across the plugin chain.
+///
+/// Replaces the previous `Box<dyn Error>` type alias with enum variants
+/// that can be pattern-matched without downcasting. This ensures type safety
+/// at crate boundaries.
+#[derive(Debug, Error)]
+pub enum PluginError {
+    /// A failover event occurred during the operation.
+    #[error(transparent)]
+    Failover(#[from] FailoverError),
+
+    /// A driver-level error (query failure, connection refused, etc.).
+    /// Holds the driver-specific error as a boxed trait object since the core
+    /// crate cannot depend on driver crates directly.
+    #[error("driver error: {0}")]
+    Driver(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+
+    /// A configuration or infrastructure error (plugin not found, invalid state, etc.).
+    #[error("{0}")]
+    Configuration(String),
+
+    /// A connection string parsing error.
+    #[error("connection string parse error: {0}")]
+    ParseError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+impl PluginError {
+    /// Create a driver error from any error type that implements Error + Send + Sync.
+    pub fn driver(err: impl std::error::Error + Send + Sync + 'static) -> Self {
+        PluginError::Driver(Box::new(err))
+    }
+
+    /// Create a configuration error from a string message.
+    pub fn configuration(msg: impl Into<String>) -> Self {
+        PluginError::Configuration(msg.into())
+    }
+
+    /// Create a parse error from any error type.
+    pub fn parse_error(err: impl std::error::Error + Send + Sync + 'static) -> Self {
+        PluginError::ParseError(Box::new(err))
+    }
+}
+
+/// Allow `"string".into()` and `format!(...).into()` to produce PluginError::Configuration.
+/// This maintains ergonomic usage for sites that previously relied on `Box<dyn Error>` from strings.
+impl From<String> for PluginError {
+    fn from(s: String) -> Self {
+        PluginError::Configuration(s)
+    }
+}
+
+impl From<&str> for PluginError {
+    fn from(s: &str) -> Self {
+        PluginError::Configuration(s.to_string())
+    }
+}
+
+/// Allow conversion from Box<dyn Error> for backward compatibility with
+/// ConnectionStringParser::parse() and other interfaces returning Box<dyn Error>.
+impl From<Box<dyn std::error::Error + Send + Sync + 'static>> for PluginError {
+    fn from(err: Box<dyn std::error::Error + Send + Sync + 'static>) -> Self {
+        PluginError::ParseError(err)
+    }
+}
 
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;

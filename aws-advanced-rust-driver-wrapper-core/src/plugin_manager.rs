@@ -119,7 +119,7 @@ where
     log::debug!("[pipeline] run_execute() - taking client wrapper from PluginService");
     let wrapper = plugin_service
         .take_client_wrapper()
-        .ok_or_else(|| -> PluginError { "connection not established; call open first".into() })?;
+        .ok_or_else(|| PluginError::configuration("connection not established; call open first"))?;
 
     log::debug!("[pipeline] run_execute() - running execute chain through {} plugin(s)", plugins.len());
     let (wrapper, result) = execute_inner::<D, F, Fut, R>(
@@ -194,7 +194,7 @@ where
 
     match any_result.downcast::<R>() {
         Ok(b) => (wrapper, Ok(*b)),
-        Err(_) => (wrapper, Err("execute chain: failed to downcast result to expected type".into())),
+        Err(_) => (wrapper, Err(PluginError::configuration("execute chain: failed to downcast result to expected type"))),
     }
 }
 

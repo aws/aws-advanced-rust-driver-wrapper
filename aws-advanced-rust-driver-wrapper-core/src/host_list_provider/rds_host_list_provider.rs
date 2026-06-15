@@ -205,7 +205,7 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
             .driver_dialect
             .create_client_wrapper(&self.props)
             .await
-            .map_err(|e| Box::new(e) as PluginError)?;
+            .map_err(PluginError::driver)?;
 
         let mut executor = self.driver_dialect.query_executor(&mut wrapper);
         let hosts = executor
