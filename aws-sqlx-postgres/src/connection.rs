@@ -37,7 +37,7 @@ use transaction::AwsPgTransaction;
 /// Owns a FullServiceContainer that holds the plugin manager and plugin service.
 #[derive(Debug)]
 pub struct AwsPgConnection {
-    container: FullServiceContainer<SqlxDriverDialect>,
+    container: FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
 }
 
 impl AwsPgConnection {
@@ -69,7 +69,7 @@ impl AwsPgConnection {
         })
     }
 
-    pub fn container(&self) -> &FullServiceContainer<SqlxDriverDialect> {
+    pub fn container(&self) -> &FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser> {
         &self.container
     }
 

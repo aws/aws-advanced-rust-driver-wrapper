@@ -17,7 +17,7 @@
 
 use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
-use crate::core_services_container::CoreServicesContainer;
+use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::HostListProviderService;
@@ -33,17 +33,18 @@ use crate::service_container::FullServiceContainer;
 ///
 /// Connections are created via the `driver_dialect` — it *is* the connection
 /// provider. There is no separate `ConnectionProvider` abstraction.
-pub async fn create_standard_service_container<D>(
+pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
-    parser: impl ConnectionStringParser + 'static,
+    parser: P,
     conn_str: &str,
     configuration_profile: Option<ConfigurationProfile>,
-) -> Result<FullServiceContainer<D>, PluginError>
+) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser,
 {
     log::debug!("[ServiceUtility] create_standard_service_container() called");
-    let core_services = CoreServicesContainer::instance();
+    let core_services = get_core_services();
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;

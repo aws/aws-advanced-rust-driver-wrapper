@@ -25,7 +25,7 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    pub(crate) container: FullServiceContainer<TokioDriverDialect<Tls>>,
+    pub(crate) container: FullServiceContainer<TokioDriverDialect<Tls>, TokioPgConnectionStringParser>,
 }
 
 impl<Tls> AwsClient<Tls>

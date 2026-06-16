@@ -18,6 +18,7 @@
 
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, FullServiceContainer, TransactionState, run_execute};
 use crate::dialect::SqlxDriverDialect;
+use crate::connection_props::SqlxPgConnectionStringParser;
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::postgres::{
@@ -35,7 +36,7 @@ fn tx_not_active_error() -> Error {
 
 #[derive(Debug)]
 pub struct AwsPgTransaction<'a> {
-    pub(crate) container: &'a FullServiceContainer<SqlxDriverDialect>,
+    pub(crate) container: &'a FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
 }
 
 impl<'a> AwsPgTransaction<'a> {

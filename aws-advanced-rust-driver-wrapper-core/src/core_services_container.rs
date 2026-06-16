@@ -33,7 +33,7 @@
 use crate::events::EventPublisherImpl;
 use crate::monitoring::MonitorServiceImpl;
 use crate::storage::StorageServiceImpl;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 /// Global container holding services shared across all connections.
 ///
@@ -44,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 /// `default_connection_provider` is intentionally **not** owned here — it is
 /// per-connection and lives on `FullServiceContainer`.
 ///
-/// Initialized lazily on first access via [`CoreServicesContainer::instance()`].
+/// Initialized lazily on first access via [`get_core_services()`].
 /// Callers may also construct their own instance via `CoreServicesContainer::new()`
 /// for testing or custom configurations.
 pub struct CoreServicesContainer {
@@ -53,27 +53,29 @@ pub struct CoreServicesContainer {
     pub event_publisher: EventPublisherImpl,
 }
 
-static INSTANCE: OnceLock<Arc<CoreServicesContainer>> = OnceLock::new();
+static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
+
+/// Get the lazily-initialized global `CoreServicesContainer` instance.
+///
+/// The container is created on first access and lives for the duration of
+/// the program. Returns a `&'static` reference that can be freely shared
+/// across threads and async tasks.
+pub fn get_core_services() -> &'static CoreServicesContainer {
+    INSTANCE.get_or_init(CoreServicesContainer::new)
+}
 
 impl CoreServicesContainer {
     /// Create a new `CoreServicesContainer` with default service implementations.
+    ///
+    /// For production use, prefer [`get_core_services()`] which returns the
+    /// lazily-initialized global singleton. Use `new()` for testing or custom
+    /// configurations where an independent instance is needed.
     pub fn new() -> Self {
         Self {
             storage_service: StorageServiceImpl::new(),
             monitor_service: MonitorServiceImpl::new(),
             event_publisher: EventPublisherImpl::new(),
         }
-    }
-
-    /// Get the lazily-initialized global instance as an `Arc`.
-    ///
-    /// Convenient for the common case where a single shared set of services
-    /// is sufficient. For testing or custom configurations, construct your own
-    /// via [`CoreServicesContainer::new()`] and wrap in `Arc`.
-    pub fn instance() -> Arc<CoreServicesContainer> {
-        Arc::clone(INSTANCE.get_or_init(|| {
-            Arc::new(CoreServicesContainer::new())
-        }))
     }
 }
 

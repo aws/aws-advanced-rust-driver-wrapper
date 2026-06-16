@@ -15,8 +15,8 @@
 //! Full service container — per-connection service locator.
 //!
 //! Owns per-connection services (plugin chain, plugin service, driver dialect,
-//! parser) and holds an `Arc<CoreServicesContainer>` for global shared services
-//! (storage, monitor, event publisher).
+//! parser) and holds a `&'static CoreServicesContainer` for global shared
+//! services (storage, monitor, event publisher).
 //!
 //! Pipeline execution (`run_open`, `run_execute`) lives in `plugin_manager` as
 //! free functions. Driver-level clients call those directly, building a
@@ -33,34 +33,34 @@ use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::storage::StorageService;
-use std::sync::Arc;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
 /// driver dialect, parser, and references to global services.
 ///
 /// Global services (`StorageService`, `MonitorService`, `EventPublisher`) are
-/// accessed through the `core_services` field — an `Arc<CoreServicesContainer>`
-/// shared across connections.
+/// accessed through the `core_services` field — a `&'static CoreServicesContainer`
+/// reference to the lazily-initialized global singleton.
 ///
 /// Use [`pipeline_context()`](Self::pipeline_context) to build a `PipelineContext`
 /// for pipeline invocations.
-pub struct FullServiceContainer<D: DriverDialect + std::fmt::Debug + 'static> {
+pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
     plugins: PluginChain<D>,
     plugin_service: PluginService<D>,
     driver_dialect: D,
-    parser: Box<dyn ConnectionStringParser>,
+    parser: P,
 
-    // -- Global (shared via Arc<CoreServicesContainer>) --
-    core_services: Arc<CoreServicesContainer>,
+    // -- Global (shared via &'static reference) --
+    core_services: &'static CoreServicesContainer,
 
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<ConfigurationProfile>,
 }
 
-impl<D> std::fmt::Debug for FullServiceContainer<D>
+impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FullServiceContainer")
@@ -71,24 +71,25 @@ where
     }
 }
 
-impl<D> FullServiceContainer<D>
+impl<D, P> FullServiceContainer<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser,
 {
     /// Create a full service container with all services provided.
     pub fn new(
         plugins: PluginChain<D>,
         plugin_service: PluginService<D>,
         driver_dialect: D,
-        parser: impl ConnectionStringParser + 'static,
-        core_services: Arc<CoreServicesContainer>,
+        parser: P,
+        core_services: &'static CoreServicesContainer,
         configuration_profile: Option<ConfigurationProfile>,
     ) -> Self {
         Self {
             plugins,
             plugin_service,
             driver_dialect,
-            parser: Box::new(parser),
+            parser,
             core_services,
             configuration_profile,
         }
@@ -104,7 +105,7 @@ where
         PipelineContext::new(
             self.plugin_service.props(),
             &self.driver_dialect,
-            self.parser.as_ref(),
+            &self.parser,
             &self.plugin_service,
             &self.core_services,
         )
@@ -125,15 +126,15 @@ where
         &self.driver_dialect
     }
 
-    pub fn parser(&self) -> &dyn ConnectionStringParser {
-        self.parser.as_ref()
+    pub fn parser(&self) -> &P {
+        &self.parser
     }
 
     // -- Accessors: global services (via CoreServicesContainer) --
 
     /// Get the core services container.
-    pub fn core_services(&self) -> &Arc<CoreServicesContainer> {
-        &self.core_services
+    pub fn core_services(&self) -> &'static CoreServicesContainer {
+        self.core_services
     }
 
     pub fn storage_service(&self) -> &dyn StorageService {

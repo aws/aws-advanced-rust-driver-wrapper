@@ -18,6 +18,7 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, FullServiceContainer, TransactionState, run_execute};
+use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::error::WrapError;
 use crate::generic_client::AwsGenericClient;
@@ -49,7 +50,7 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
-    pub(crate) container: &'a FullServiceContainer<TokioDriverDialect<Tls>>,
+    pub(crate) container: &'a FullServiceContainer<TokioDriverDialect<Tls>, TokioPgConnectionStringParser>,
     _tls: PhantomData<Tls>,
 }
 
@@ -61,7 +62,7 @@ where
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
     pub(crate) fn new(
-        container: &'a FullServiceContainer<TokioDriverDialect<Tls>>,
+        container: &'a FullServiceContainer<TokioDriverDialect<Tls>, TokioPgConnectionStringParser>,
     ) -> Self {
         Self {
             container,
