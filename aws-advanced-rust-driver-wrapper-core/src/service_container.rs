@@ -107,7 +107,7 @@ where
             &self.driver_dialect,
             &self.parser,
             &self.plugin_service,
-            &self.core_services,
+            self.core_services,
         )
     }
 

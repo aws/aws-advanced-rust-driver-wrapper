@@ -54,9 +54,6 @@ impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
 /// Shared state store for the plugin chain, wrapped in Mutex.
 /// All methods take &self — locks are acquired briefly and released
 /// before returning, never held across plugin calls or .await points.
-/// Shared state store for the plugin chain, wrapped in Mutex.
-/// All methods take &self — locks are acquired briefly and released
-/// before returning, never held across plugin calls or .await points.
 pub struct PluginService<D: DriverDialect> {
     state: Mutex<PipelineState<D>>,
     dialect: DatabaseDialect,

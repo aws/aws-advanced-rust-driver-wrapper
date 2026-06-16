@@ -81,7 +81,7 @@ where
         &driver_dialect,
         &parser,
         &plugin_service,
-        &core_services,
+        core_services,
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
