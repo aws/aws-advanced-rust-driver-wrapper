@@ -15,12 +15,15 @@
 //! Connection plugin manager — builds the plugin chain and provides pipeline
 //! free functions for open and execute.
 //!
-//! The plugin chain is an `Arc<Vec<Box<dyn ConnectionPlugin<D>>>>` (type-aliased
-//! as `PluginChain<D>`). Once built, it lives in `FullServiceContainer` and is
-//! passed to pipeline functions. This keeps pipeline execution as free functions
-//! with no back-references — plugins that need to open new connections (e.g.
-//! during failover) receive the chain as a parameter and call the free function
-//! directly.
+//! The plugin chain is a `Vec<Box<dyn ConnectionPlugin<D>>>` (type-aliased as
+//! `PluginChain<D>`). Once built, it lives in `FullServiceContainer` and is
+//! passed to pipeline functions by reference. This keeps pipeline execution as
+//! free functions with no back-references — plugins that need to open new
+//! connections (e.g. during failover) receive the chain as a parameter and call
+//! the free function directly.
+//!
+//! Monitors create their own independent plugin chain and services, so shared
+//! ownership (`Arc`) is not needed.
 //!
 //! All services are provided to plugins at call time via `PipelineContext`,
 //! eliminating the need for plugins to store `Arc` references.
@@ -36,14 +39,14 @@ use crate::properties::Properties;
 use crate::driver_dialect::DriverDialect;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 /// Boxed future for execute chain results.
 type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>;
 
-/// The plugin chain — a reference-counted list of plugins that can be cheaply
-/// cloned and shared with background tasks (e.g. topology monitors).
-pub type PluginChain<D> = Arc<Vec<Box<dyn ConnectionPlugin<D>>>>;
+/// The plugin chain — an owned list of plugins built once per connection (or
+/// per monitor). Monitors create their own independent chain via
+/// `build_plugin_chain()`.
+pub type PluginChain<D> = Vec<Box<dyn ConnectionPlugin<D>>>;
 
 /// Build the plugin chain from configuration.
 ///
@@ -63,7 +66,7 @@ where
     for (i, p) in plugins.iter().enumerate() {
         log::debug!("[plugin_manager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());
     }
-    Ok(Arc::new(plugins))
+    Ok(plugins)
 }
 
 // ===== Public pipeline free functions =====
@@ -73,7 +76,7 @@ where
 /// This is the core function for establishing connections. It can be called from:
 /// - Driver-level clients for the initial connection
 /// - `PluginService::connect()` / `force_connect()` when plugins need reconnection
-/// - Background tasks (e.g. topology monitors) that hold a clone of the plugin chain
+/// - Monitors that own their own plugin chain and services
 pub async fn run_open<D>(
     plugins: &PluginChain<D>,
     host_spec: &HostSpec,

@@ -113,7 +113,7 @@ where
 
     // -- Accessors: per-connection services --
 
-    /// Get the plugin chain. Clone the `Arc` to share with background tasks.
+    /// Get the plugin chain.
     pub fn plugins(&self) -> &PluginChain<D> {
         &self.plugins
     }
