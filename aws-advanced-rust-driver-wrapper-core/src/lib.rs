@@ -33,7 +33,7 @@ pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
 pub mod monitoring;
-pub mod plugin_context;
+pub mod pipeline_context;
 pub mod plugins;
 pub mod plugin_manager;
 pub mod plugin_service;
@@ -57,7 +57,7 @@ pub use events::EventPublisher;
 pub use failover_error::FailoverError;
 pub use host_info::{HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 pub use monitoring::MonitorService;
-pub use plugin_context::PluginContext;
+pub use pipeline_context::PipelineContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin,
     PluginChain, PluginError, PluginService, build_plugin_chain, run_open, run_execute,

@@ -1,0 +1,83 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Pipeline context — runtime context passed through the plugin chain on each
+//! open/execute call.
+//!
+//! Instead of plugins storing services at construction time (which requires
+//! `Arc` cloning), services are passed by reference through each pipeline
+//! invocation. This keeps plugins lightweight and stateless while giving them
+//! access to everything they need at call time.
+
+use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::CoreServicesContainer;
+use crate::driver_dialect::DriverDialect;
+use crate::plugin_service::PluginService;
+use crate::properties::Properties;
+
+/// Runtime context threaded through the plugin pipeline.
+///
+/// Owns a snapshot of `Properties` (cloned from `PluginService` at pipeline
+/// start) and borrows all other services. Plugins that need to modify
+/// properties for downstream plugins can use [`with_props`](Self::with_props)
+/// to create a new context with modified properties.
+pub struct PipelineContext<'a, D: DriverDialect> {
+    /// Connection properties (owned snapshot, cloned at pipeline start).
+    pub props: Properties,
+
+    /// Driver dialect for creating connections.
+    pub driver_dialect: &'a D,
+
+    /// Connection string parser for building URLs from properties.
+    pub parser: &'a dyn ConnectionStringParser,
+
+    /// Per-connection plugin state (hosts, current connection, topology).
+    pub plugin_service: &'a PluginService<D>,
+
+    /// Global services container (storage, monitor, event publisher).
+    pub core_services: &'a CoreServicesContainer,
+}
+
+impl<'a, D: DriverDialect> PipelineContext<'a, D> {
+    /// Create a new pipeline context with all services.
+    pub fn new(
+        props: Properties,
+        driver_dialect: &'a D,
+        parser: &'a dyn ConnectionStringParser,
+        plugin_service: &'a PluginService<D>,
+        core_services: &'a CoreServicesContainer,
+    ) -> Self {
+        Self {
+            props,
+            driver_dialect,
+            parser,
+            plugin_service,
+            core_services,
+        }
+    }
+
+    /// Create a new context with different properties (clone-on-modify pattern).
+    ///
+    /// Used by plugins that need to override properties for downstream plugins
+    /// (e.g., IAM plugin injecting a token as the password).
+    pub fn with_props(&self, props: Properties) -> PipelineContext<'_, D> {
+        PipelineContext {
+            props,
+            driver_dialect: self.driver_dialect,
+            parser: self.parser,
+            plugin_service: self.plugin_service,
+            core_services: self.core_services,
+        }
+    }
+}

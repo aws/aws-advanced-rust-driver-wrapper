@@ -21,7 +21,6 @@
 use async_trait::async_trait;
 
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 
@@ -49,10 +48,7 @@ pub struct InitialConnectionPluginFactory;
 impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
     for InitialConnectionPluginFactory
 {
-    fn create_plugin(
-        &self,
-        _ctx: &PluginContext<D>,
-    ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
+    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
         Ok(Box::new(InitialConnectionPlugin))
     }
 }

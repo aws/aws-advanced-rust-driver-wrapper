@@ -118,7 +118,7 @@ impl ConnectionStringParser for MockParser {
     }
 }
 
-// ─── Service mocks (mockall-generated for PluginContext dependencies) ────────
+// ─── Service mocks (mockall-generated for PipelineContext dependencies) ────────
 
 use mockall::mock;
 

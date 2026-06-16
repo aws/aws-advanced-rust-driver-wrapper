@@ -23,12 +23,13 @@ use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::traits::HostListProvider;
+use crate::pipeline_context::PipelineContext;
 use crate::host_list_provider::HostListProviderService;
 use crate::plugins::PluginError;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -36,7 +37,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
-    pub(crate) host_list_provider: Option<Box<dyn HostListProvider>>,
+    pub(crate) host_list_provider: Option<Box<dyn HostListProvider<D>>>,
     pub(crate) initial_connection_host: Option<HostSpec>,
 }
 
@@ -163,63 +164,47 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     // -- Connect pipelines (use free functions from plugin_manager) --
 
     /// Establish a new connection to the given host through the plugin chain.
-    /// Mirrors Java's `PluginServiceImpl.connect(hostSpec, props)`.
-    ///
-    /// The plugin chain is passed in by the caller — no back-reference needed.
-    /// Plugins (e.g. failover) that need to reconnect mid-execute receive the
-    /// chain as part of their execution context and call this method.
     pub async fn connect(
         &self,
         plugins: &crate::plugin_manager::PluginChain<D>,
         host_spec: &HostSpec,
-        props: &Properties,
+        ctx: &PipelineContext<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PluginService] connect() - running open pipeline for {}:{}",
             host_spec.host, host_spec.port
         );
-        crate::plugin_manager::run_open::<D>(plugins, host_spec, props).await
+        crate::plugin_manager::run_open::<D>(plugins, host_spec, ctx).await
     }
 
     /// Establish a new connection bypassing custom connection providers.
-    /// Mirrors Java's `PluginServiceImpl.forceConnect(hostSpec, props)`.
-    ///
-    /// TODO: Create a `force_open` pipeline and use it here instead of
-    /// passing a flag, so DefaultConnectionPlugin uses only the default provider.
     pub async fn force_connect(
         &self,
         plugins: &crate::plugin_manager::PluginChain<D>,
         host_spec: &HostSpec,
-        props: &Properties,
+        ctx: &PipelineContext<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PluginService] force_connect() - running open pipeline for {}:{}",
             host_spec.host, host_spec.port
         );
         // TODO: use the force_open pipeline instead of run_open
-        crate::plugin_manager::run_open::<D>(plugins, host_spec, props).await
+        crate::plugin_manager::run_open::<D>(plugins, host_spec, ctx).await
     }
 
     // -- Host topology --
 
     /// Create and set the host list provider.
-    /// The provider is generic over D and creates its own connection to query topology.
     /// Does NOT refresh — call `refresh_host_list()` separately.
-    pub fn init_host_list_provider(&self, driver_dialect: Arc<D>) {
-        let props = self.state.lock().unwrap().props.clone();
+    pub fn init_host_list_provider(&self, topology_query: &str, props: &Properties) {
         let cluster_id = props
             .get("clusterInstanceHostPattern")
             .map(|s| s.to_string())
             .unwrap_or_else(|| "1".to_string());
 
-        let topology_query = self.dialect.topology_query()
-            .unwrap_or_default()
-            .to_string();
-
         let provider = crate::host_list_provider::RdsHostListProvider::new(
-            driver_dialect,
-            topology_query,
-            props,
+            topology_query.to_string(),
+            props.clone(),
             cluster_id,
             Vec::new(),
         );
@@ -228,19 +213,22 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
 
     /// Create and set the host list provider, then do an initial refresh.
-    /// Mirrors Java's `updateHostListProvider()` + `refreshHostList()`.
-    pub async fn update_host_list_provider(&self, driver_dialect: Arc<D>) -> Result<(), PluginError> {
-        self.init_host_list_provider(driver_dialect);
-        self.refresh_host_list().await
+    pub async fn update_host_list_provider(
+        &self,
+        topology_query: &str,
+        props: &Properties,
+        dialect: &D,
+    ) -> Result<(), PluginError> {
+        self.init_host_list_provider(topology_query, props);
+        self.refresh_host_list(dialect, props).await
     }
 
     /// Refresh the host list from the current provider.
-    /// Only updates if the topology changed. Mirrors Java's `refreshHostList()`:
-    /// 1. provider.refresh()
-    /// 2. Compare with current hosts — skip if unchanged
-    /// 3. Update host availability from cache
-    /// 4. Compute diff and notify plugins of node list changes
-    pub async fn refresh_host_list(&self) -> Result<(), PluginError> {
+    pub async fn refresh_host_list(
+        &self,
+        dialect: &D,
+        props: &Properties,
+    ) -> Result<(), PluginError> {
         log::debug!("[PluginService] refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.take();
         let Some(provider) = provider else {
@@ -248,7 +236,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             return Ok(());
         };
         // Provider is taken out so the Mutex is not held across .await
-        let result = provider.refresh().await;
+        let result = provider.refresh(dialect, props).await;
         // Always restore provider before inspecting the result
         {
             let mut state = self.state.lock().unwrap();
@@ -303,13 +291,13 @@ impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
     }
 }
 
-impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
+impl<D: DriverDialect + 'static> HostListProviderService<D> for PluginService<D> {
     fn is_static_host_list_provider(&self) -> bool {
         // TODO: implement once StaticHostListProvider has concrete implementations
         false
     }
 
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>) {
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider<D>>) {
         self.state.lock().unwrap().host_list_provider = Some(provider);
     }
 

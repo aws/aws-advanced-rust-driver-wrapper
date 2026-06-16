@@ -17,11 +17,13 @@
 //! Mirrors Java's ConnectionStringHostListProvider / C#'s ConnectionStringHostListProvider.
 //! Parses hosts from the initial connection string and returns them unchanged on every refresh.
 
+use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::traits::{
     HostListProvider, StaticHostListProvider,
 };
 use crate::plugins::PluginError;
+use crate::properties::Properties;
 use async_trait::async_trait;
 
 pub struct ConnectionStringHostListProvider {
@@ -51,20 +53,22 @@ impl ConnectionStringHostListProvider {
     }
 }
 
-impl StaticHostListProvider for ConnectionStringHostListProvider {}
+impl<D: DriverDialect + 'static> StaticHostListProvider<D> for ConnectionStringHostListProvider {}
 
 #[async_trait]
-impl HostListProvider for ConnectionStringHostListProvider {
-    async fn refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
+impl<D: DriverDialect + 'static> HostListProvider<D> for ConnectionStringHostListProvider {
+    async fn refresh(&self, _dialect: &D, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 
-    async fn force_refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(&self, _dialect: &D, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 
     async fn force_refresh_with_timeout(
         &self,
+        _dialect: &D,
+        _props: &Properties,
         _verify_writer: bool,
         _timeout_ms: u64,
     ) -> Result<Vec<HostSpec>, PluginError> {
@@ -77,6 +81,8 @@ impl HostListProvider for ConnectionStringHostListProvider {
 
     async fn identify_connection(
         &self,
+        _dialect: &D,
+        _props: &Properties,
         _host: &HostSpec,
     ) -> Result<Option<HostSpec>, PluginError> {
         Ok(None)

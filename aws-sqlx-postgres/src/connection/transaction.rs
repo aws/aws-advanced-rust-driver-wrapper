@@ -1,4 +1,4 @@
-// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+﻿// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License").
 // You may not use this file except in compliance with the License.
@@ -41,9 +41,10 @@ pub struct AwsPgTransaction<'a> {
 impl<'a> AwsPgTransaction<'a> {
     pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
+            let ctx = self.container.pipeline_context();
             run_execute(
                 self.container.plugins(),
-                self.container.plugin_service(),
+                &ctx,
                 "commit",
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
@@ -60,9 +61,10 @@ impl<'a> AwsPgTransaction<'a> {
 
     pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
+            let ctx = self.container.pipeline_context();
             run_execute(
                 self.container.plugins(),
-                self.container.plugin_service(),
+                &ctx,
                 "rollback",
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
@@ -105,9 +107,10 @@ where
     {
         let this = self;
         Box::pin(async_stream::stream! {
+            let ctx = this.container.pipeline_context();
             let collected = run_execute(
                     this.container.plugins(),
-                    this.container.plugin_service(),
+                    &ctx,
                     "fetch_many",
                     |mut w| async move {
                         if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
@@ -138,9 +141,10 @@ where
     {
         let this = self;
         Box::pin(async move {
+            let ctx = this.container.pipeline_context();
             run_execute(
                 this.container.plugins(),
-                this.container.plugin_service(),
+                &ctx,
                 "fetch_optional",
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }

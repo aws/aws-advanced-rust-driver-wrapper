@@ -19,9 +19,7 @@
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
-use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
@@ -29,7 +27,6 @@ use crate::plugins::plugin_registry::PluginRegistry;
 use crate::plugins::plugin_weight_map::PluginWeightMap;
 use crate::properties::Properties;
 use crate::property_definition;
-use std::sync::Arc;
 
 /// Owns the [`PluginRegistry`] and [`PluginWeightMap`], removing the need to pass
 /// the registry as a parameter through the call chain.
@@ -60,14 +57,16 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     /// Reads plugin codes from properties, optionally sorts by weight, resolves
     /// each code against the registry, instantiates plugins, and appends
     /// `DefaultConnectionPlugin` as the terminal element.
+    ///
+    /// Plugins are constructed without context — all services are available at
+    /// call time through `PipelineContext`.
     pub fn get_plugins(
         &self,
-        ctx: &PluginContext<D>,
-        parser: impl ConnectionStringParser + 'static,
+        props: &Properties,
     ) -> Result<Vec<Box<dyn ConnectionPlugin<D>>>, PluginError> {
-        let mut codes = Self::get_plugin_codes(ctx.props);
+        let mut codes = Self::get_plugin_codes(props);
 
-        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(ctx.props) {
+        if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             codes = self.sort_plugin_codes(codes);
         }
 
@@ -80,14 +79,13 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
             })?;
 
             let plugin = factory
-                .create_plugin(ctx)
+                .create_plugin()
                 .map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
 
             plugins.push(plugin);
         }
 
-        let default_plugin = DefaultConnectionPlugin::new(Arc::clone(&ctx.driver_dialect), parser);
-        plugins.push(Box::new(default_plugin));
+        plugins.push(Box::new(DefaultConnectionPlugin::new()));
 
         Ok(plugins)
     }
@@ -100,8 +98,6 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     ///   `DefaultConnectionPlugin` is appended by the caller).
     /// - Otherwise, splits by comma and trims each code.
     pub(crate) fn get_plugin_codes(props: &Properties) -> Vec<String> {
-        // `get_string` returns `None` when the property is absent (PLUGINS has
-        // default_value = None), and `Some(value)` when explicitly set.
         let raw = props.get(property_definition::PLUGINS.name);
 
         match raw {
@@ -126,10 +122,6 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     }
 
     /// Sort plugin codes by weight (stable sort, ascending).
-    ///
-    /// For each code:
-    /// - If the weight map has a value, use it and update `last_weight`.
-    /// - Otherwise, assign `last_weight + 1` and update `last_weight`.
     pub(crate) fn sort_plugin_codes(&self, codes: Vec<String>) -> Vec<String> {
         let mut last_weight: i32 = 0;
         let mut weighted: Vec<(String, i32)> = Vec::with_capacity(codes.len());
@@ -162,25 +154,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> Default for ConnectionPluginC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_service::PluginService;
-    use crate::plugin_context::PluginContext;
-    use crate::core_services_container::CoreServicesContainer;
-    use crate::tests::mock::{
-        MockDialect, MockParser,
-    };
-
-    /// Helper to create a PluginContext for tests.
-    fn make_test_context<'a>(
-        plugin_service: &'a PluginService<MockDialect>,
-        props: &'a Properties,
-    ) -> PluginContext<'a, MockDialect> {
-        PluginContext::new(
-            plugin_service,
-            props,
-            Arc::new(MockDialect),
-            CoreServicesContainer::instance(),
-        )
-    }
+    use crate::tests::mock::MockDialect;
 
     #[test]
     fn test_default_plugins_constant() {
@@ -243,12 +217,9 @@ mod tests {
     #[test]
     fn test_get_plugins_returns_correct_chain_length() {
         let props = Properties::new();
-        let parser = MockParser;
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
-        let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let plugins = builder.get_plugins(&ctx, parser).unwrap();
+        let plugins = builder.get_plugins(&props).unwrap();
 
         // initialConnection + failover + DefaultConnectionPlugin = 3
         assert_eq!(plugins.len(), 3);
@@ -258,12 +229,9 @@ mod tests {
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
-        let parser = MockParser;
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
-        let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let result = builder.get_plugins(&ctx, parser);
+        let result = builder.get_plugins(&props);
 
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
@@ -275,12 +243,9 @@ mod tests {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
-        let parser = MockParser;
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
-        let ctx = make_test_context(&plugin_service, &props);
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let plugins = builder.get_plugins(&ctx, parser).unwrap();
+        let plugins = builder.get_plugins(&props).unwrap();
 
         // With auto-sort disabled, order should be: failover, initialConnection, default
         assert_eq!(plugins.len(), 3);

@@ -12,16 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Connection plugin factory trait — creates `ConnectionPlugin` instances from
-//! configuration and shared services.
+//! Connection plugin factory trait — creates `ConnectionPlugin` instances.
 //!
 //! Each plugin code in the [`PluginRegistry`](super::plugin_registry::PluginRegistry)
 //! maps to a `ConnectionPluginFactory` implementation that knows how to construct
-//! the corresponding plugin. The factory receives a [`PluginContext`] containing
-//! all services and configuration needed to produce a fully-configured plugin instance.
+//! the corresponding plugin.
+//!
+//! Plugins no longer receive a build-time context. All services are accessed at
+//! call time through [`PipelineContext`](crate::pipeline_context::PipelineContext).
 
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_context::PluginContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 
 /// Factory trait for creating [`ConnectionPlugin`] instances.
@@ -38,17 +38,12 @@ use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 pub trait ConnectionPluginFactory<D: DriverDialect + std::fmt::Debug + 'static>: Send + Sync {
     /// Create a new plugin instance.
     ///
-    /// # Arguments
-    ///
-    /// * `ctx` — plugin context containing all services and configuration
-    ///   the plugin needs. Plugins should clone `Arc`s for services they use.
+    /// Plugins are constructed without context — all services are available at
+    /// call time through `PipelineContext`. This keeps plugins lightweight and
+    /// avoids `Arc` proliferation.
     ///
     /// # Errors
     ///
-    /// Returns a [`PluginError`] if the plugin cannot be instantiated (e.g.,
-    /// missing required configuration, resource allocation failure).
-    fn create_plugin(
-        &self,
-        ctx: &PluginContext<D>,
-    ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError>;
+    /// Returns a [`PluginError`] if the plugin cannot be instantiated.
+    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError>;
 }

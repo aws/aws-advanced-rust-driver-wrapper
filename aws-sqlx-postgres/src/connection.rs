@@ -29,7 +29,6 @@ use sqlx::postgres::{
     PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
 };
 use sqlx::{ConnectOptions, Describe, Either, Error, Executor, Postgres, TransactionManager};
-use std::sync::Arc;
 
 mod transaction;
 use transaction::AwsPgTransaction;
@@ -48,7 +47,7 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
-                    Arc::new(SqlxDriverDialect),
+                    SqlxDriverDialect,
                     parser,
                     &url,
                     None,
@@ -79,9 +78,10 @@ impl AwsPgConnection {
     ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] begin() called");
+            let ctx = self.container.pipeline_context();
             let res = run_execute(
                     self.container.plugins(),
-                    self.container.plugin_service(),
+                    &ctx,
                     "begin",
                     |mut w| async move {
                         let r = PgTransactionManager::begin(w.inner_mut(), None).await;
@@ -117,9 +117,10 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         Box::pin(async_stream::stream! {
+            let ctx = self.container.pipeline_context();
             let collected = run_execute(
                     self.container.plugins(),
-                    self.container.plugin_service(),
+                    &ctx,
                     "fetch_many",
                     |mut w| async move {
                         use futures_util::TryStreamExt;
@@ -152,9 +153,10 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         Box::pin(async move {
+            let ctx = self.container.pipeline_context();
             run_execute(
                 self.container.plugins(),
-                self.container.plugin_service(),
+                &ctx,
                 "fetch_optional",
                 |mut w| async move {
                     let r = w.inner_mut().fetch_optional(query).await;

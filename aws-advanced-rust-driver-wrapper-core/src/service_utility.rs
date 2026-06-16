@@ -21,24 +21,20 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::HostListProviderService;
-use crate::plugin_context::PluginContext;
+use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
-use std::sync::Arc;
 
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
 /// Connections are created via the `driver_dialect` — it *is* the connection
 /// provider. There is no separate `ConnectionProvider` abstraction.
-///
-/// The global `CoreServicesContainer` is obtained internally via
-/// [`CoreServicesContainer::instance()`].
 pub async fn create_standard_service_container<D>(
-    driver_dialect: Arc<D>,
+    driver_dialect: D,
     parser: impl ConnectionStringParser + 'static,
     conn_str: &str,
     configuration_profile: Option<ConfigurationProfile>,
@@ -51,25 +47,22 @@ where
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
-    let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
+    let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string());
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let ctx = PluginContext::new(
-        &plugin_service,
-        &props,
-        Arc::clone(&driver_dialect),
-        Arc::clone(&core_services),
-    );
-    let plugins = build_plugin_chain(&ctx, parser)?;
+    let plugins = build_plugin_chain::<D>(&props)?;
+
+    // Build the topology connection factory for host list refresh calls.
+    let topology_query = PluginServiceTrait::dialect(&plugin_service).topology_query()
+        .unwrap_or_default()
+        .to_string();
 
     log::debug!("[ServiceUtility] initializing host list provider");
-    plugin_service.init_host_list_provider(driver_dialect);
-
-    // TODO: run initHostProvider pipeline through plugins
+    plugin_service.init_host_list_provider(&topology_query, &props);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     plugin_service
-        .refresh_host_list()
+        .refresh_host_list(&driver_dialect, &props)
         .await?;
 
     // Resolve the initial host to connect to: prefer writer from topology,
@@ -81,24 +74,34 @@ where
     log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
+    // Build the pipeline context for the open call.
+    let ctx = PipelineContext::new(
+        props.clone(),
+        &driver_dialect,
+        &parser,
+        &plugin_service,
+        &core_services,
+    );
+
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = run_open::<D>(&plugins, &initial_host, &props).await?;
+    let wrapper = run_open::<D>(&plugins, &initial_host, &ctx).await?;
 
     // Post-connect: set both the connection and current host together.
     log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");
     plugin_service.set_client_wrapper(wrapper);
     plugin_service.set_current_host(initial_host);
-    // TODO: notifyConnectionChanged(INITIAL_CONNECTION) through plugin chain
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
     plugin_service
-        .refresh_host_list()
+        .refresh_host_list(&driver_dialect, &props)
         .await?;
 
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
     Ok(FullServiceContainer::new(
         plugins,
         plugin_service,
+        driver_dialect,
+        parser,
         core_services,
         configuration_profile,
     ))

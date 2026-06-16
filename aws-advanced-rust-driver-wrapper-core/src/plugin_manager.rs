@@ -22,24 +22,23 @@
 //! during failover) receive the chain as a parameter and call the free function
 //! directly.
 //!
+//! All services are provided to plugins at call time via `PipelineContext`,
+//! eliminating the need for plugins to store `Arc` references.
+//!
 //! The execute pipeline uses ownership passing: the wrapper is taken out of
 //! PluginService, moved through the plugin chain, and put back after.
-//! No unsafe code is needed.
 
-use crate::connection_props::ConnectionStringParser;
 use crate::host_info::HostSpec;
-use crate::plugin_context::PluginContext;
+use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
-use crate::plugin_service::PluginService;
 use crate::driver_dialect::DriverDialect;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// Boxed future for execute chain results, used to reduce type complexity
-/// in recursive async chain functions.
+/// Boxed future for execute chain results.
 type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>;
 
 /// The plugin chain — a reference-counted list of plugins that can be cheaply
@@ -51,19 +50,15 @@ pub type PluginChain<D> = Arc<Vec<Box<dyn ConnectionPlugin<D>>>>;
 /// Creates a `ConnectionPluginChainBuilder`, reads plugin codes from properties,
 /// resolves them against the registry, sorts by weight, and appends
 /// `DefaultConnectionPlugin` as the terminal plugin.
-///
-/// The returned `PluginChain<D>` is stored in `FullServiceContainer` and passed
-/// to pipeline functions as needed.
 pub fn build_plugin_chain<D>(
-    ctx: &PluginContext<'_, D>,
-    parser: impl ConnectionStringParser + 'static,
+    props: &Properties,
 ) -> Result<PluginChain<D>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
 {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
-    let plugins = builder.get_plugins(ctx, parser)?;
+    let plugins = builder.get_plugins(props)?;
     log::debug!("[plugin_manager] plugin chain built with {} plugin(s)", plugins.len());
     for (i, p) in plugins.iter().enumerate() {
         log::debug!("[plugin_manager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());
@@ -82,7 +77,7 @@ where
 pub async fn run_open<D>(
     plugins: &PluginChain<D>,
     host_spec: &HostSpec,
-    props: &Properties,
+    ctx: &PipelineContext<'_, D>,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -91,7 +86,7 @@ where
         "[pipeline] run_open() for {}:{} role={:?}",
         host_spec.host, host_spec.port, host_spec.role
     );
-    let result = run_open_chain::<D>(plugins, host_spec, props).await;
+    let result = run_open_chain::<D>(plugins, host_spec, ctx).await;
     match &result {
         Ok(_) => log::debug!("[pipeline] run_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_open() - failed: {}", e),
@@ -105,7 +100,7 @@ where
 /// puts it back after — regardless of success or failure.
 pub async fn run_execute<'a, D, F, Fut, R>(
     plugins: &'a PluginChain<D>,
-    plugin_service: &'a PluginService<D>,
+    ctx: &'a PipelineContext<'a, D>,
     method_name: &'a str,
     f: F,
 ) -> Result<R, PluginError>
@@ -117,19 +112,19 @@ where
 {
     log::debug!("[pipeline] run_execute() called for method=\"{}\"", method_name);
     log::debug!("[pipeline] run_execute() - taking client wrapper from PluginService");
-    let wrapper = plugin_service
+    let wrapper = ctx.plugin_service
         .take_client_wrapper()
         .ok_or_else(|| PluginError::configuration("connection not established; call open first"))?;
 
     log::debug!("[pipeline] run_execute() - running execute chain through {} plugin(s)", plugins.len());
     let (wrapper, result) = execute_inner::<D, F, Fut, R>(
-        plugins, method_name, f, wrapper,
+        plugins, method_name, ctx, f, wrapper,
     )
     .await;
 
     // Always restore the wrapper, regardless of success or failure.
     log::debug!("[pipeline] run_execute() - restoring client wrapper to PluginService");
-    plugin_service.set_client_wrapper(wrapper);
+    ctx.plugin_service.set_client_wrapper(wrapper);
 
     match &result {
         Ok(_) => log::debug!("[pipeline] run_execute() method=\"{}\" completed OK", method_name),
@@ -144,6 +139,7 @@ where
 async fn execute_inner<'a, D, F, Fut, R>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
     method_name: &'a str,
+    ctx: &'a PipelineContext<'a, D>,
     f: F,
     wrapper: D::Wrapper,
 ) -> (D::Wrapper, Result<R, PluginError>)
@@ -168,7 +164,7 @@ where
         return (wrapper, Ok(result));
     }
 
-    // Wrap the user closure as the terminal function that takes/returns owned wrapper.
+    // Wrap the user closure as the terminal function.
     let terminal: ExecuteFunc<'_, D> = Box::new(
         move |w: D::Wrapper| -> ChainFuture<'_, D> {
         Box::pin(async move {
@@ -183,6 +179,7 @@ where
         0,
         wrapper,
         method_name,
+        ctx,
         terminal,
     )
     .await;
@@ -198,14 +195,13 @@ where
     }
 }
 
-
-
 fn call_execute_at<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
     subscribed: &'a [usize],
     pos: usize,
     wrapper: D::Wrapper,
     method_name: &'a str,
+    ctx: &'a PipelineContext<'a, D>,
     terminal: ExecuteFunc<'a, D>,
 ) -> ChainFuture<'a, D>
 where
@@ -228,18 +224,18 @@ where
         let next_pos = pos + 1;
         let next_func: ExecuteFunc<'a, D> = Box::new(
             move |w: D::Wrapper| -> ChainFuture<'a, D> {
-                call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, terminal)
+                call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, ctx, terminal)
             },
         );
 
-        plugin.execute(wrapper, method_name, next_func).await
+        plugin.execute(wrapper, method_name, ctx, next_func).await
     })
 }
 
 fn run_open_chain<'a, D>(
     plugins: &'a [Box<dyn ConnectionPlugin<D>>],
     host_spec: &'a HostSpec,
-    props: &'a Properties,
+    ctx: &'a PipelineContext<'a, D>,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -255,7 +251,7 @@ where
         if subscribed.is_empty() {
             return Err("no plugins subscribed to open".into());
         }
-        call_open_at::<D>(plugins, &subscribed, 0, host_spec, props).await
+        call_open_at::<D>(plugins, &subscribed, 0, host_spec, ctx).await
     })
 }
 
@@ -264,7 +260,7 @@ fn call_open_at<'a, D>(
     subscribed: &'a [usize],
     pos: usize,
     host_spec: &'a HostSpec,
-    props: &'a Properties,
+    ctx: &'a PipelineContext<'a, D>,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -283,15 +279,14 @@ where
             pos, plugin_idx, host_spec.host, host_spec.port
         );
 
-        let next_func = |h: &HostSpec, p: &Properties| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+        let next_func = |h: &HostSpec| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
             let h_clone = h.clone();
-            let p_clone = p.clone();
             Box::pin(async move {
-                call_open_at::<D>(plugins, subscribed, pos + 1, &h_clone, &p_clone).await
+                call_open_at::<D>(plugins, subscribed, pos + 1, &h_clone, ctx).await
             })
         };
 
-        plugin.open(host_spec, props, &next_func).await
+        plugin.open(host_spec, ctx, &next_func).await
     })
 }
 

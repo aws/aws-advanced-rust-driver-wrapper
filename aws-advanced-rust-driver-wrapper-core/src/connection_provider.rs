@@ -23,7 +23,7 @@
 //!
 //! Trait defined with TODOs for TICKET-017. Currently the `DriverDialect` is used
 //! directly for connection creation. When pooling or custom routing is needed,
-//! this trait will be integrated into `FullServiceContainer` and `PluginContext`.
+//! this trait will be integrated into `FullServiceContainer` and `PipelineContext`.
 
 use crate::host_info::{HostRole, HostSpec};
 use crate::plugins::connection_plugin::PluginError;
