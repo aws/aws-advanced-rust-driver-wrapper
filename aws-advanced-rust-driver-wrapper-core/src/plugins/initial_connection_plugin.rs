@@ -22,8 +22,7 @@ use async_trait::async_trait;
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 
 /// Stub initial connection plugin.
 ///
@@ -37,19 +36,5 @@ pub struct InitialConnectionPlugin;
 impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPlugin<D, P> for InitialConnectionPlugin {
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
-    }
-}
-
-/// Factory for creating [`InitialConnectionPlugin`] instances.
-///
-/// Stub implementation. Full Aurora initial connection strategy is future work.
-#[derive(Debug)]
-pub struct InitialConnectionPluginFactory;
-
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPluginFactory<D, P>
-    for InitialConnectionPluginFactory
-{
-    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D, P>>, PluginError> {
-        Ok(Box::new(InitialConnectionPlugin))
     }
 }

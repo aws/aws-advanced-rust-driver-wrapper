@@ -35,7 +35,7 @@ use crate::properties::Properties;
 ///
 /// Generic over `D` (driver dialect) and `P` (connection string parser),
 /// giving monomorphized access to both without dynamic dispatch.
-pub struct PipelineContext<'a, D: DriverDialect, P: ConnectionStringParser> {
+pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Connection properties (owned snapshot, cloned at pipeline start).
     pub props: Properties,
 

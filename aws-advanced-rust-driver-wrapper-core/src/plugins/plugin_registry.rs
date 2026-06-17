@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Plugin registry — maps plugin codes to their [`ConnectionPluginFactory`] implementations.
+//! Plugin registry — maps plugin codes to their [`PluginFactory`] functions.
 //!
 //! The registry is generic over `D: DriverDialect`, meaning each concrete driver
 //! (tokio-postgres, sqlx, etc.) gets its own registry instance.
@@ -21,13 +21,13 @@ use std::collections::HashMap;
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
-use crate::plugins::failover_plugin::FailoverPluginFactory;
-use crate::plugins::initial_connection_plugin::InitialConnectionPluginFactory;
+use crate::plugins::connection_plugin::PluginFactory;
+use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
-/// Maps plugin codes to their factories.
-pub struct PluginRegistry<D: DriverDialect, P: ConnectionStringParser> {
-    factories: HashMap<String, Box<dyn ConnectionPluginFactory<D, P>>>,
+/// Maps plugin codes to their factory functions.
+pub struct PluginRegistry<D, P> {
+    factories: HashMap<String, PluginFactory<D, P>>,
 }
 
 impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> PluginRegistry<D, P> {
@@ -36,23 +36,23 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
         let mut registry = Self {
             factories: HashMap::new(),
         };
-        registry.register("initialConnection", Box::new(InitialConnectionPluginFactory));
-        registry.register("failover", Box::new(FailoverPluginFactory));
+        registry.register("initialConnection", || Ok(Box::new(InitialConnectionPlugin)));
+        registry.register("failover", || Ok(Box::new(FailoverPlugin)));
         registry
     }
 
-    /// Register an additional plugin factory under the given code.
+    /// Register a plugin factory function under the given code.
     pub fn register(
         &mut self,
         code: impl Into<String>,
-        factory: Box<dyn ConnectionPluginFactory<D, P>>,
+        factory: PluginFactory<D, P>,
     ) {
         self.factories.insert(code.into(), factory);
     }
 
     /// Look up a factory by plugin code.
-    pub fn get(&self, code: &str) -> Option<&dyn ConnectionPluginFactory<D, P>> {
-        self.factories.get(code).map(|f| f.as_ref())
+    pub fn get(&self, code: &str) -> Option<PluginFactory<D, P>> {
+        self.factories.get(code).copied()
     }
 
     /// Return all registered plugin codes.
@@ -89,27 +89,22 @@ mod tests {
 
     #[test]
     fn test_register_and_get() {
-        use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-        use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
+        use crate::plugins::connection_plugin::ConnectionPlugin;
 
-        struct TestPluginFactory;
-
-        impl ConnectionPluginFactory<MockDialect, MockParser> for TestPluginFactory {
-            fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<MockDialect, MockParser>>, PluginError> {
-                #[derive(Debug)]
-                struct TestPlugin;
-                #[async_trait::async_trait]
-                impl ConnectionPlugin<MockDialect, MockParser> for TestPlugin {
-                    fn subscribed_methods(&self) -> &[&str] {
-                        &["*"]
-                    }
+        fn make_test_plugin() -> Result<Box<dyn ConnectionPlugin<MockDialect, MockParser>>, crate::plugins::connection_plugin::PluginError> {
+            #[derive(Debug)]
+            struct TestPlugin;
+            #[async_trait::async_trait]
+            impl ConnectionPlugin<MockDialect, MockParser> for TestPlugin {
+                fn subscribed_methods(&self) -> &[&str] {
+                    &["*"]
                 }
-                Ok(Box::new(TestPlugin))
             }
+            Ok(Box::new(TestPlugin))
         }
 
         let mut registry = PluginRegistry::<MockDialect, MockParser>::new();
-        registry.register("customPlugin", Box::new(TestPluginFactory));
+        registry.register("customPlugin", make_test_plugin);
         assert!(registry.get("customPlugin").is_some());
     }
 

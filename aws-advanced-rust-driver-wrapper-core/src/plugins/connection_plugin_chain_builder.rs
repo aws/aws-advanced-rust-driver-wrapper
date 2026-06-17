@@ -21,8 +21,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
+use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError, PluginFactory};
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
 use crate::plugins::plugin_weight_map::PluginWeightMap;
@@ -31,7 +30,7 @@ use crate::property_definition;
 
 /// Owns the [`PluginRegistry`] and [`PluginWeightMap`], removing the need to pass
 /// the registry as a parameter through the call chain.
-pub struct ConnectionPluginChainBuilder<D: DriverDialect, P: ConnectionStringParser> {
+pub struct ConnectionPluginChainBuilder<D, P> {
     registry: PluginRegistry<D, P>,
     weight_map: PluginWeightMap,
 }
@@ -49,7 +48,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 
     /// Allow external code to register additional plugin factories.
-    pub fn register_plugin(&mut self, code: impl Into<String>, factory: Box<dyn ConnectionPluginFactory<D, P>>) {
+    pub fn register_plugin(&mut self, code: impl Into<String>, factory: PluginFactory<D, P>) {
         self.registry.register(code, factory);
     }
 
@@ -79,8 +78,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
                 format!("Unknown plugin code \"{}\". Valid codes: {}", code, valid)
             })?;
 
-            let plugin = factory
-                .create_plugin()
+            let plugin = factory()
                 .map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
 
             plugins.push(plugin);
