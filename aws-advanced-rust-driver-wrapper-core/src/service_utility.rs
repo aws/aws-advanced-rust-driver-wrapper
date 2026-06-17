@@ -41,7 +41,7 @@ pub async fn create_standard_service_container<D, P>(
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
-    P: ConnectionStringParser,
+    P: ConnectionStringParser + 'static,
 {
     log::debug!("[ServiceUtility] create_standard_service_container() called");
     let core_services = get_core_services();
@@ -51,7 +51,7 @@ where
     let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string());
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain::<D>(&props)?;
+    let plugins = build_plugin_chain::<D, P>(&props)?;
 
     // Build the topology connection factory for host list refresh calls.
     let topology_query = PluginServiceTrait::dialect(&plugin_service).topology_query()
@@ -85,7 +85,7 @@ where
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = run_open::<D>(&plugins, &initial_host, &ctx).await?;
+    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx).await?;
 
     // Post-connect: set both the connection and current host together.
     log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");

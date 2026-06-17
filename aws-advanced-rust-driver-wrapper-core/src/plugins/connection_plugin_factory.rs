@@ -21,21 +21,23 @@
 //! Plugins no longer receive a build-time context. All services are accessed at
 //! call time through [`PipelineContext`](crate::pipeline_context::PipelineContext).
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 
 /// Factory trait for creating [`ConnectionPlugin`] instances.
 ///
-/// Generic over `D: DriverDialect` to produce plugins for any supported database
-/// driver. The trait is object-safe (no generic methods, no `Self` in return
-/// position) so that it can be stored as `Box<dyn ConnectionPluginFactory<D>>`
+/// Generic over `D: DriverDialect` and `P: ConnectionStringParser` to produce
+/// plugins for any supported database driver and parser combination.
+/// The trait is object-safe (no generic methods, no `Self` in return
+/// position) so that it can be stored as `Box<dyn ConnectionPluginFactory<D, P>>`
 /// in the plugin registry.
 ///
 /// # Thread Safety
 ///
 /// Factories must be `Send + Sync` to allow sharing across threads (e.g., via
-/// `Arc<PluginRegistry<D>>`).
-pub trait ConnectionPluginFactory<D: DriverDialect + std::fmt::Debug + 'static>: Send + Sync {
+/// `Arc<PluginRegistry<D, P>>`).
+pub trait ConnectionPluginFactory<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>: Send + Sync {
     /// Create a new plugin instance.
     ///
     /// Plugins are constructed without context — all services are available at
@@ -45,5 +47,5 @@ pub trait ConnectionPluginFactory<D: DriverDialect + std::fmt::Debug + 'static>:
     /// # Errors
     ///
     /// Returns a [`PluginError`] if the plugin cannot be instantiated.
-    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError>;
+    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D, P>>, PluginError>;
 }

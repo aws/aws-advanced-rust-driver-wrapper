@@ -20,24 +20,14 @@
 //!   has associated types and a GAT (`Executor<'a>`) that `mockall` cannot handle.
 //! - `MockParser`: Hand-written because `ConnectionStringParser` requires `Debug` and
 //!   provides a deterministic `build_url` format used by tests.
-//! - Service stubs (`MockStorageService`, `MockMonitorService`, `MockEventPublisher`):
-//!   No-op implementations used as context dependencies.
-//!   Generated via `mockall::mock!`.
+//! - For service stubs (`StorageService`, `MonitorService`, `EventPublisher`),
+//!   the concrete no-op implementations can be used directly in tests — no mocking needed.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
-use crate::events::{Event, EventPublisher, EventSubscriber};
 use crate::host_info::HostSpec;
-use crate::monitoring::{
-    Monitor, MonitorInitContext, MonitorInitializer, MonitorService, MonitorServiceError,
-    MonitorTypeConfig,
-};
-use crate::storage::{ItemClassConfig, StateSnapshot, StorageService};
 use crate::properties::Properties;
-use std::any::Any;
-use std::collections::HashSet;
-use std::sync::Arc;
 
 // ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
 
@@ -115,57 +105,5 @@ impl ConnectionStringParser for MockParser {
 
     fn build_url(&self, _props: &Properties, host: &str, port: u16) -> String {
         format!("mock://{}:{}", host, port)
-    }
-}
-
-// ─── Service mocks (mockall-generated for PipelineContext dependencies) ────────
-
-use mockall::mock;
-
-mock! {
-    pub StorageService {}
-
-    impl StorageService for StorageService {
-        fn register_item_class_if_absent(&self, item_class: &str, config: ItemClassConfig);
-        fn set(&self, item_class: &str, key: &str, item: Box<dyn Any + Send + Sync>);
-        fn get(&self, item_class: &str, key: &str, register_data_access: bool) -> Option<Box<dyn Any + Send + Sync>>;
-        fn exists(&self, item_class: &str, key: &str) -> bool;
-        fn remove(&self, item_class: &str, key: &str);
-        fn clear(&self, item_class: &str);
-        fn clear_all(&self);
-        fn size(&self, item_class: &str) -> usize;
-        fn snapshot_state(&self) -> Option<StateSnapshot>;
-    }
-}
-
-mock! {
-    pub MonitorService {}
-
-    impl MonitorService for MonitorService {
-        fn register_monitor_type_if_absent(&self, monitor_type: &str, config: MonitorTypeConfig);
-        fn run_if_absent(
-            &self,
-            monitor_type: &str,
-            key: &str,
-            init_context: MonitorInitContext,
-            initializer: MonitorInitializer,
-        ) -> Result<Arc<dyn Monitor>, MonitorServiceError>;
-        fn get(&self, monitor_type: &str, key: &str) -> Option<Arc<dyn Monitor>>;
-        fn remove(&self, monitor_type: &str, key: &str) -> Option<Arc<dyn Monitor>>;
-        fn stop_and_remove(&self, monitor_type: &str, key: &str);
-        fn stop_and_remove_monitors(&self, monitor_type: &str);
-        fn stop_and_remove_all(&self);
-        fn release_resources(&self);
-        fn snapshot_state(&self) -> Option<StateSnapshot>;
-    }
-}
-
-mock! {
-    pub EventPublisher {}
-
-    impl EventPublisher for EventPublisher {
-        fn subscribe(&self, subscriber: Box<dyn EventSubscriber>, event_types: HashSet<String>);
-        fn unsubscribe(&self, subscriber_id: u64, event_types: HashSet<String>);
-        fn publish(&self, event: Box<dyn Event>);
     }
 }

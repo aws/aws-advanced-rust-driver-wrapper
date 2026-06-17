@@ -22,6 +22,7 @@
 //! This plugin is stateless — all services come from `PipelineContext` at call time.
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
@@ -29,7 +30,7 @@ use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
 /// from PipelineContext at call time.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DefaultConnectionPlugin;
 
 impl DefaultConnectionPlugin {
@@ -38,16 +39,11 @@ impl DefaultConnectionPlugin {
     }
 }
 
-impl Default for DefaultConnectionPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[async_trait]
-impl<D> ConnectionPlugin<D> for DefaultConnectionPlugin
+impl<D, P> ConnectionPlugin<D, P> for DefaultConnectionPlugin
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser + 'static,
 {
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
@@ -58,7 +54,7 @@ where
     async fn open(
         &self,
         host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D>,
+        ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
@@ -92,7 +88,7 @@ where
         &'a self,
         wrapper: D::Wrapper,
         method_name: &str,
-        _ctx: &PipelineContext<'_, D>,
+        _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
     where

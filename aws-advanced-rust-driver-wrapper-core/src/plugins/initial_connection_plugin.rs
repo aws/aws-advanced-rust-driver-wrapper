@@ -20,6 +20,7 @@
 
 use async_trait::async_trait;
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
 use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
@@ -33,7 +34,7 @@ use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 pub struct InitialConnectionPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPlugin<D> for InitialConnectionPlugin {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPlugin<D, P> for InitialConnectionPlugin {
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
     }
@@ -45,10 +46,10 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPlugin<D> for Initi
 #[derive(Debug)]
 pub struct InitialConnectionPluginFactory;
 
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPluginFactory<D, P>
     for InitialConnectionPluginFactory
 {
-    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
+    fn create_plugin(&self) -> Result<Box<dyn ConnectionPlugin<D, P>>, PluginError> {
         Ok(Box::new(InitialConnectionPlugin))
     }
 }

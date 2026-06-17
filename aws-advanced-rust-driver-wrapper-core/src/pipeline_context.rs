@@ -32,7 +32,10 @@ use crate::properties::Properties;
 /// start) and borrows all other services. Plugins that need to modify
 /// properties for downstream plugins can use [`with_props`](Self::with_props)
 /// to create a new context with modified properties.
-pub struct PipelineContext<'a, D: DriverDialect> {
+///
+/// Generic over `D` (driver dialect) and `P` (connection string parser),
+/// giving monomorphized access to both without dynamic dispatch.
+pub struct PipelineContext<'a, D: DriverDialect, P: ConnectionStringParser> {
     /// Connection properties (owned snapshot, cloned at pipeline start).
     pub props: Properties,
 
@@ -40,7 +43,7 @@ pub struct PipelineContext<'a, D: DriverDialect> {
     pub driver_dialect: &'a D,
 
     /// Connection string parser for building URLs from properties.
-    pub parser: &'a dyn ConnectionStringParser,
+    pub parser: &'a P,
 
     /// Per-connection plugin state (hosts, current connection, topology).
     pub plugin_service: &'a PluginService<D>,
@@ -49,12 +52,12 @@ pub struct PipelineContext<'a, D: DriverDialect> {
     pub core_services: &'a CoreServicesContainer,
 }
 
-impl<'a, D: DriverDialect> PipelineContext<'a, D> {
+impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> {
     /// Create a new pipeline context with all services.
     pub fn new(
         props: Properties,
         driver_dialect: &'a D,
-        parser: &'a dyn ConnectionStringParser,
+        parser: &'a P,
         plugin_service: &'a PluginService<D>,
         core_services: &'a CoreServicesContainer,
     ) -> Self {
@@ -71,7 +74,7 @@ impl<'a, D: DriverDialect> PipelineContext<'a, D> {
     ///
     /// Used by plugins that need to override properties for downstream plugins
     /// (e.g., IAM plugin injecting a token as the password).
-    pub fn with_props(&self, props: Properties) -> PipelineContext<'_, D> {
+    pub fn with_props(&self, props: Properties) -> PipelineContext<'_, D, P> {
         PipelineContext {
             props,
             driver_dialect: self.driver_dialect,

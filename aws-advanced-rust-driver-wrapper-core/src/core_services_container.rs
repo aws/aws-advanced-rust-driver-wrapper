@@ -14,32 +14,30 @@
 
 //! Global container for services shared across all connections.
 //!
-//! Holds concrete `StorageServiceImpl`, `MonitorServiceImpl`, and
-//! `EventPublisherImpl` instances shared by every `FullServiceContainer`
+//! Holds concrete `StorageService`, `MonitorService`, and
+//! `EventPublisher` instances shared by every `FullServiceContainer`
 //! (per-connection).
 //!
-//! Uses concrete types instead of trait objects — the compiler can inline
-//! service method calls and there's no vtable overhead. Plugins still
-//! receive `&dyn StorageService` etc. at the API boundary via coercion.
+//! Uses concrete types — the compiler can inline service method calls and
+//! there's no vtable overhead.
 //!
 //! # Implementation status
 //!
 //! Currently uses no-op stub implementations. Real implementations will be
 //! added by:
-//! - TICKET-018: StorageServiceImpl (shared caching with TTL)
-//! - TICKET-019: MonitorServiceImpl (background monitor lifecycle)
-//! - TICKET-026: EventPublisherImpl (pub/sub event bus)
+//! - TICKET-018: StorageService (shared caching with TTL)
+//! - TICKET-019: MonitorService (background monitor lifecycle)
+//! - TICKET-026: EventPublisher (pub/sub event bus)
 
-use crate::events::EventPublisherImpl;
-use crate::monitoring::MonitorServiceImpl;
-use crate::storage::StorageServiceImpl;
+use crate::events::EventPublisher;
+use crate::monitoring::MonitorService;
+use crate::storage::StorageService;
 use std::sync::OnceLock;
 
 /// Global container holding services shared across all connections.
 ///
-/// Owns concrete implementations of `StorageService`, `MonitorService`, and
-/// `EventPublisher`. These are cluster-scoped services that multiple
-/// connections coordinate through.
+/// Owns `StorageService`, `MonitorService`, and `EventPublisher`.
+/// These are cluster-scoped services that multiple connections coordinate through.
 ///
 /// `default_connection_provider` is intentionally **not** owned here — it is
 /// per-connection and lives on `FullServiceContainer`.
@@ -48,9 +46,9 @@ use std::sync::OnceLock;
 /// Callers may also construct their own instance via `CoreServicesContainer::new()`
 /// for testing or custom configurations.
 pub struct CoreServicesContainer {
-    pub storage_service: StorageServiceImpl,
-    pub monitor_service: MonitorServiceImpl,
-    pub event_publisher: EventPublisherImpl,
+    pub storage_service: StorageService,
+    pub monitor_service: MonitorService,
+    pub event_publisher: EventPublisher,
 }
 
 static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
@@ -71,16 +69,16 @@ impl CoreServicesContainer {
     /// lazily-initialized global singleton. Use `new()` for testing or custom
     /// configurations where an independent instance is needed.
     pub fn new() -> Self {
-        Self {
-            storage_service: StorageServiceImpl::new(),
-            monitor_service: MonitorServiceImpl::new(),
-            event_publisher: EventPublisherImpl::new(),
-        }
+        Self::default()
     }
 }
 
 impl Default for CoreServicesContainer {
     fn default() -> Self {
-        Self::new()
+        Self {
+            storage_service: StorageService::default(),
+            monitor_service: MonitorService::default(),
+            event_publisher: EventPublisher::default(),
+        }
     }
 }

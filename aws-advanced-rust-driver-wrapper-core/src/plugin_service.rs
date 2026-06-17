@@ -19,6 +19,7 @@
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
@@ -161,32 +162,32 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     // -- Connect pipelines (use free functions from plugin_manager) --
 
     /// Establish a new connection to the given host through the plugin chain.
-    pub async fn connect(
+    pub async fn connect<P: ConnectionStringParser + 'static>(
         &self,
-        plugins: &crate::plugin_manager::PluginChain<D>,
+        plugins: &crate::plugin_manager::PluginChain<D, P>,
         host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D>,
+        ctx: &PipelineContext<'_, D, P>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PluginService] connect() - running open pipeline for {}:{}",
             host_spec.host, host_spec.port
         );
-        crate::plugin_manager::run_open::<D>(plugins, host_spec, ctx).await
+        crate::plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
     }
 
     /// Establish a new connection bypassing custom connection providers.
-    pub async fn force_connect(
+    pub async fn force_connect<P: ConnectionStringParser + 'static>(
         &self,
-        plugins: &crate::plugin_manager::PluginChain<D>,
+        plugins: &crate::plugin_manager::PluginChain<D, P>,
         host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D>,
+        ctx: &PipelineContext<'_, D, P>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PluginService] force_connect() - running open pipeline for {}:{}",
             host_spec.host, host_spec.port
         );
         // TODO: use the force_open pipeline instead of run_open
-        crate::plugin_manager::run_open::<D>(plugins, host_spec, ctx).await
+        crate::plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
     }
 
     // -- Host topology --

@@ -53,10 +53,10 @@ pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
-pub use events::EventPublisher;
+pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
 pub use host_info::{HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
-pub use monitoring::MonitorService;
+pub use monitoring::{MonitorService, MonitorServiceError};
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin,

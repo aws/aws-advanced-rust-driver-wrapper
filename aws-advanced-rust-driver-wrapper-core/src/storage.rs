@@ -18,9 +18,7 @@
 //! host availability status, allowed/blocked hosts, custom endpoint info, etc.
 
 pub mod storage_service;
-pub mod storage_service_impl;
 
 pub use storage_service::{
     ItemClassConfig, ItemDisposalFunc, ShouldDisposeFunc, StateSnapshot, StorageService,
 };
-pub use storage_service_impl::StorageServiceImpl;

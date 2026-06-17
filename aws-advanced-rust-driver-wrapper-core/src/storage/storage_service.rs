@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Storage service trait and supporting types.
+//! Storage service — typed key-value cache with TTL and lifecycle hooks.
+//!
+//! Currently a no-op stub. Will be replaced with a real TTL-based cache in TICKET-018.
 
 use std::any::Any;
 use std::time::Duration;
@@ -48,34 +50,57 @@ pub type StateSnapshot = Vec<(String, Box<dyn Any + Send + Sync>)>;
 ///
 /// Items are stored under a two-level key: `(item_class, key)` where `item_class`
 /// identifies the type of data and `key` is the specific instance identifier.
-pub trait StorageService: Send + Sync {
+///
+/// Currently a no-op stub — all operations are silent no-ops and `get` always
+/// returns `None`. Will be replaced with a `DashMap`-backed TTL cache in TICKET-018.
+#[derive(Default)]
+pub struct StorageService;
+
+impl StorageService {
+    pub fn new() -> Self {
+        Self
+    }
+
     /// Register a new item class. Must be called before storing items of that class.
     /// No-op if already registered.
-    fn register_item_class_if_absent(&self, item_class: &str, config: ItemClassConfig);
+    pub fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
 
     /// Store an item. Starts or resets the item's expiration timer.
-    fn set(&self, item_class: &str, key: &str, item: Box<dyn Any + Send + Sync>);
+    pub fn set(&self, _item_class: &str, _key: &str, _item: Box<dyn Any + Send + Sync>) {}
 
     /// Retrieve an item. Returns `None` if missing or disposed.
     /// If `register_data_access` is true and the class has renewable expiration,
     /// the TTL is renewed on this access.
-    fn get(&self, item_class: &str, key: &str, register_data_access: bool) -> Option<Box<dyn Any + Send + Sync>>;
+    pub fn get(
+        &self,
+        _item_class: &str,
+        _key: &str,
+        _register_data_access: bool,
+    ) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
 
     /// Check whether an item exists under the given class and key.
-    fn exists(&self, item_class: &str, key: &str) -> bool;
+    pub fn exists(&self, _item_class: &str, _key: &str) -> bool {
+        false
+    }
 
     /// Remove an item. Calls the disposal function if configured.
-    fn remove(&self, item_class: &str, key: &str);
+    pub fn remove(&self, _item_class: &str, _key: &str) {}
 
     /// Remove all items of the given class.
-    fn clear(&self, item_class: &str);
+    pub fn clear(&self, _item_class: &str) {}
 
     /// Remove all items from all classes.
-    fn clear_all(&self);
+    pub fn clear_all(&self) {}
 
     /// Number of items stored under the given class.
-    fn size(&self, item_class: &str) -> usize;
+    pub fn size(&self, _item_class: &str) -> usize {
+        0
+    }
 
     /// Return a diagnostic snapshot of current state.
-    fn snapshot_state(&self) -> Option<StateSnapshot>;
+    pub fn snapshot_state(&self) -> Option<StateSnapshot> {
+        None
+    }
 }

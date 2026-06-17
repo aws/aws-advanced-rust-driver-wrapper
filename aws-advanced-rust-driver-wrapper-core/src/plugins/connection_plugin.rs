@@ -27,6 +27,7 @@
 //! wrapper back as part of the return tuple. The wrapper is always returned,
 //! even on error, so the connection is never lost.
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::failover_error::FailoverError;
 use crate::host_info::HostSpec;
@@ -121,7 +122,7 @@ pub type ExecuteFunc<'a, D> = Box<
 /// Default implementations pass through to the next callable.
 /// All services are available through `ctx: &PipelineContext`.
 #[async_trait]
-pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
+pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>: Send + Sync + std::fmt::Debug {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     fn subscribed_methods(&self) -> &[&str];
 
@@ -130,7 +131,7 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
     async fn open(
         &self,
         host_spec: &HostSpec,
-        _ctx: &PipelineContext<'_, D>,
+        _ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         open_func(host_spec).await
@@ -144,7 +145,7 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
         &'a self,
         wrapper: D::Wrapper,
         _method_name: &str,
-        _ctx: &PipelineContext<'_, D>,
+        _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
     where

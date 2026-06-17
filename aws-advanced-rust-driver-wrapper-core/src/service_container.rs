@@ -45,7 +45,7 @@ use crate::storage::StorageService;
 /// for pipeline invocations.
 pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
-    plugins: PluginChain<D>,
+    plugins: PluginChain<D, P>,
     plugin_service: PluginService<D>,
     driver_dialect: D,
     parser: P,
@@ -78,7 +78,7 @@ where
 {
     /// Create a full service container with all services provided.
     pub fn new(
-        plugins: PluginChain<D>,
+        plugins: PluginChain<D, P>,
         plugin_service: PluginService<D>,
         driver_dialect: D,
         parser: P,
@@ -101,7 +101,7 @@ where
     ///
     /// Clones the current properties from `plugin_service` into the context.
     /// This snapshot is used for the duration of the pipeline call.
-    pub fn pipeline_context(&self) -> PipelineContext<'_, D> {
+    pub fn pipeline_context(&self) -> PipelineContext<'_, D, P> {
         PipelineContext::new(
             self.plugin_service.props(),
             &self.driver_dialect,
@@ -114,7 +114,7 @@ where
     // -- Accessors: per-connection services --
 
     /// Get the plugin chain.
-    pub fn plugins(&self) -> &PluginChain<D> {
+    pub fn plugins(&self) -> &PluginChain<D, P> {
         &self.plugins
     }
 
@@ -137,15 +137,15 @@ where
         self.core_services
     }
 
-    pub fn storage_service(&self) -> &dyn StorageService {
+    pub fn storage_service(&self) -> &StorageService {
         &self.core_services.storage_service
     }
 
-    pub fn monitor_service(&self) -> &dyn MonitorService {
+    pub fn monitor_service(&self) -> &MonitorService {
         &self.core_services.monitor_service
     }
 
-    pub fn event_publisher(&self) -> &dyn EventPublisher {
+    pub fn event_publisher(&self) -> &EventPublisher {
         &self.core_services.event_publisher
     }
 

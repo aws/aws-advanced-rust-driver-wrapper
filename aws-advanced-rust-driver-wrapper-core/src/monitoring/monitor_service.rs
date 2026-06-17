@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Monitor service trait — manages background monitors keyed by type and key.
+//! Monitor service — manages background monitors keyed by type and key.
+//!
+//! Currently a no-op stub. Will be replaced with a real background monitor
+//! manager in TICKET-019.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,39 +68,59 @@ pub enum MonitorServiceError {
 ///
 /// Handles registration, lazy creation (run-if-absent), stuck detection via
 /// heartbeat timeouts, error recovery, and periodic cleanup of expired monitors.
-pub trait MonitorService: Send + Sync {
+///
+/// Currently a no-op stub — monitor creation always returns an error.
+/// Will be replaced with a real implementation in TICKET-019.
+#[derive(Default)]
+pub struct MonitorService;
+
+impl MonitorService {
+    pub fn new() -> Self {
+        Self
+    }
+
     /// Register a new monitor type. Must be called before `run_if_absent` for that type.
     /// No-op if already registered.
-    fn register_monitor_type_if_absent(&self, monitor_type: &str, config: MonitorTypeConfig);
+    pub fn register_monitor_type_if_absent(&self, _monitor_type: &str, _config: MonitorTypeConfig) {}
 
     /// Get or create a monitor. If one exists at (type, key), renew its expiration
     /// and return it. Otherwise call `initializer` to create, start, and store it.
-    fn run_if_absent(
+    pub fn run_if_absent(
         &self,
-        monitor_type: &str,
-        key: &str,
-        init_context: MonitorInitContext,
-        initializer: MonitorInitializer,
-    ) -> Result<Arc<dyn Monitor>, MonitorServiceError>;
+        _monitor_type: &str,
+        _key: &str,
+        _init_context: MonitorInitContext,
+        _initializer: MonitorInitializer,
+    ) -> Result<Arc<dyn Monitor>, MonitorServiceError> {
+        Err(MonitorServiceError::Internal(
+            "stub: MonitorService not yet implemented (TICKET-019)".to_string(),
+        ))
+    }
 
     /// Get the monitor at (type, key), if it exists.
-    fn get(&self, monitor_type: &str, key: &str) -> Option<Arc<dyn Monitor>>;
+    pub fn get(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> {
+        None
+    }
 
     /// Remove the monitor at (type, key) without stopping it.
-    fn remove(&self, monitor_type: &str, key: &str) -> Option<Arc<dyn Monitor>>;
+    pub fn remove(&self, _monitor_type: &str, _key: &str) -> Option<Arc<dyn Monitor>> {
+        None
+    }
 
     /// Stop and remove the monitor at (type, key).
-    fn stop_and_remove(&self, monitor_type: &str, key: &str);
+    pub fn stop_and_remove(&self, _monitor_type: &str, _key: &str) {}
 
     /// Stop and remove all monitors of the given type.
-    fn stop_and_remove_monitors(&self, monitor_type: &str);
+    pub fn stop_and_remove_monitors(&self, _monitor_type: &str) {}
 
     /// Stop and remove all monitors.
-    fn stop_and_remove_all(&self);
+    pub fn stop_and_remove_all(&self) {}
 
     /// Release all resources and shut down the service.
-    fn release_resources(&self);
+    pub fn release_resources(&self) {}
 
     /// Return a diagnostic snapshot of current state.
-    fn snapshot_state(&self) -> Option<StateSnapshot>;
+    pub fn snapshot_state(&self) -> Option<StateSnapshot> {
+        None
+    }
 }
