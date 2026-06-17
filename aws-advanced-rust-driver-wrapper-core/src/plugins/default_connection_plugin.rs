@@ -33,12 +33,6 @@ use async_trait::async_trait;
 #[derive(Debug, Default)]
 pub struct DefaultConnectionPlugin;
 
-impl DefaultConnectionPlugin {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
 #[async_trait]
 impl<D, P> ConnectionPlugin<D, P> for DefaultConnectionPlugin
 where

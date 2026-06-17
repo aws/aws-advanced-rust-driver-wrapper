@@ -86,7 +86,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
             plugins.push(plugin);
         }
 
-        plugins.push(Box::new(DefaultConnectionPlugin::new()));
+        plugins.push(Box::new(DefaultConnectionPlugin));
 
         Ok(plugins)
     }
