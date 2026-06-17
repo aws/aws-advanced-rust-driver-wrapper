@@ -38,12 +38,12 @@ impl EventPublisher {
     }
 
     /// Register a subscriber to receive events of the given types.
-    pub fn subscribe(&self, _subscriber: Box<dyn EventSubscriber>, _event_types: HashSet<String>) {}
+    pub fn subscribe(&self, _subscriber: impl EventSubscriber + 'static, _event_types: HashSet<String>) {}
 
     /// Unsubscribe from the given event types by subscriber ID.
     pub fn unsubscribe(&self, _subscriber_id: u64, _event_types: HashSet<String>) {}
 
     /// Publish an event to all subscribers registered for its type.
     /// Immediate-delivery events are delivered synchronously; others may be batched.
-    pub fn publish(&self, _event: Box<dyn Event>) {}
+    pub fn publish(&self, _event: impl Event + 'static) {}
 }
