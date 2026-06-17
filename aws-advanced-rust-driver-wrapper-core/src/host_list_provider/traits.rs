@@ -50,8 +50,5 @@ pub trait HostListProvider: Send + Sync {
     fn cluster_id(&self) -> &str;
 
     /// Identify which host in the topology the given connection is connected to.
-    async fn identify_connection(
-        &self,
-        host: &HostSpec,
-    ) -> Result<Option<HostSpec>, PluginError>;
+    async fn identify_connection(&self, host: &HostSpec) -> Result<Option<HostSpec>, PluginError>;
 }

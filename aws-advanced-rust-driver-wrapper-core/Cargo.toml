@@ -27,6 +27,7 @@ parking_lot = "0.12"
 regex = "1"
 thiserror = "2"
 url = "2"
+enumset = "1"
 
 [dev-dependencies]
 mockall = "0.14"

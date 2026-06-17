@@ -68,7 +68,10 @@ pub trait QueryExecutor: Send {
 
     /// Execute a query and return the first two string columns from the first row.
     /// Returns `Ok(None)` if the query returns no rows.
-    async fn query_string_pair(&mut self, sql: &str) -> Result<Option<(String, String)>, PluginError>;
+    async fn query_string_pair(
+        &mut self,
+        sql: &str,
+    ) -> Result<Option<(String, String)>, PluginError>;
 
     /// Execute a topology query and parse results into HostSpec entries.
     ///

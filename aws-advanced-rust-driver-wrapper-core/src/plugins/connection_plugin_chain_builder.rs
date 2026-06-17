@@ -51,7 +51,11 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
     }
 
     /// Allow external code to register additional plugin factories.
-    pub fn register_plugin(&mut self, code: impl Into<String>, factory: Box<dyn ConnectionPluginFactory<D>>) {
+    pub fn register_plugin(
+        &mut self,
+        code: impl Into<String>,
+        factory: Box<dyn ConnectionPluginFactory<D>>,
+    ) {
         self.registry.register(code, factory);
     }
 
@@ -120,9 +124,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginChainBuilder<
             }
             Some(s) => {
                 // Explicit plugin list
-                s.split(',')
-                    .map(|s| s.trim().to_string())
-                    .collect()
+                s.split(',').map(|s| s.trim().to_string()).collect()
             }
         }
     }
@@ -229,16 +231,15 @@ mod tests {
         let props = Properties::new();
         let driver_dialect = Arc::new(MockDialect);
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
+        let plugin_service = PluginService::<MockDialect>::new(
+            Properties::new(),
+            "mock://localhost:5432".to_string(),
+        );
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let plugins = builder.get_plugins(
-            &props,
-            driver_dialect,
-            parser,
-            &plugin_service,
-        )
-        .unwrap();
+        let plugins = builder
+            .get_plugins(&props, driver_dialect, parser, &plugin_service)
+            .unwrap();
 
         // initialConnection + failover + DefaultConnectionPlugin = 3
         assert_eq!(plugins.len(), 3);
@@ -250,19 +251,21 @@ mod tests {
         props.set("wrapperPlugins", "nonexistent");
         let driver_dialect = Arc::new(MockDialect);
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
+        let plugin_service = PluginService::<MockDialect>::new(
+            Properties::new(),
+            "mock://localhost:5432".to_string(),
+        );
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let result = builder.get_plugins(
-            &props,
-            driver_dialect,
-            parser,
-            &plugin_service,
-        );
+        let result = builder.get_plugins(&props, driver_dialect, parser, &plugin_service);
 
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Unknown plugin code"), "Error message was: {}", err_msg);
+        assert!(
+            err_msg.contains("Unknown plugin code"),
+            "Error message was: {}",
+            err_msg
+        );
     }
 
     #[test]
@@ -272,16 +275,15 @@ mod tests {
         props.set("autoSortWrapperPluginOrder", "false");
         let driver_dialect = Arc::new(MockDialect);
         let parser: Arc<dyn ConnectionStringParser> = Arc::new(MockParser);
-        let plugin_service = PluginService::<MockDialect>::new(Properties::new(), "mock://localhost:5432".to_string());
+        let plugin_service = PluginService::<MockDialect>::new(
+            Properties::new(),
+            "mock://localhost:5432".to_string(),
+        );
         let builder = ConnectionPluginChainBuilder::<MockDialect>::new();
 
-        let plugins = builder.get_plugins(
-            &props,
-            driver_dialect,
-            parser,
-            &plugin_service,
-        )
-        .unwrap();
+        let plugins = builder
+            .get_plugins(&props, driver_dialect, parser, &plugin_service)
+            .unwrap();
 
         // With auto-sort disabled, order should be: failover, initialConnection, default
         assert_eq!(plugins.len(), 3);
@@ -289,8 +291,16 @@ mod tests {
         // The key check is that we get 3 plugins without error when order is "wrong"
         // We can verify the debug output to confirm ordering
         let debug_str = format!("{:?}", plugins[0]);
-        assert!(debug_str.contains("FailoverPlugin"), "First plugin should be FailoverPlugin, got: {}", debug_str);
+        assert!(
+            debug_str.contains("FailoverPlugin"),
+            "First plugin should be FailoverPlugin, got: {}",
+            debug_str
+        );
         let debug_str = format!("{:?}", plugins[1]);
-        assert!(debug_str.contains("InitialConnectionPlugin"), "Second plugin should be InitialConnectionPlugin, got: {}", debug_str);
+        assert!(
+            debug_str.contains("InitialConnectionPlugin"),
+            "Second plugin should be InitialConnectionPlugin, got: {}",
+            debug_str
+        );
     }
 }

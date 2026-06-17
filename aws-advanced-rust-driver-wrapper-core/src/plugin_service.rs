@@ -22,10 +22,10 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::traits::HostListProvider;
 use crate::host_list_provider::HostListProviderService;
-use crate::plugins::PluginError;
+use crate::host_list_provider::traits::HostListProvider;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::plugins::PluginError;
 use crate::properties::Properties;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -101,14 +101,16 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         }
     }
 
-
     // -- Connection state (short locks only) --
 
-    /// Take the wrapper out of state. Used by execute to avoid holding 
+    /// Take the wrapper out of state. Used by execute to avoid holding
     /// the Mutex lock across the async plugin chain.
     pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
         let result = self.state.lock().unwrap().client_wrapper.take();
-        log::trace!("PluginService::take_client_wrapper() → {}", if result.is_some() { "Some" } else { "None" });
+        log::trace!(
+            "PluginService::take_client_wrapper() → {}",
+            if result.is_some() { "Some" } else { "None" }
+        );
         result
     }
 
@@ -131,7 +133,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         F: FnOnce(&mut D::Wrapper) -> R,
     {
         let wrapper = self.take_client_wrapper()?;
-        let mut guard = WrapperGuard { service: self, wrapper: Some(wrapper) };
+        let mut guard = WrapperGuard {
+            service: self,
+            wrapper: Some(wrapper),
+        };
         let result = f(guard.wrapper.as_mut().unwrap());
         // Explicitly restore before guard drops (guard.drop is a no-op if already taken).
         self.set_client_wrapper(guard.wrapper.take().unwrap());
@@ -169,7 +174,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             .map(|s| s.to_string())
             .unwrap_or_else(|| "1".to_string());
 
-        let topology_query = self.dialect.topology_query()
+        let topology_query = self
+            .dialect
+            .topology_query()
             .unwrap_or_default()
             .to_string();
 
@@ -183,10 +190,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         self.state.lock().unwrap().host_list_provider = Some(Box::new(provider));
     }
 
-
     /// Create and set the host list provider, then do an initial refresh.
     /// Mirrors Java's `updateHostListProvider()` + `refreshHostList()`.
-    pub async fn update_host_list_provider(&self, driver_dialect: Arc<D>) -> Result<(), PluginError> {
+    pub async fn update_host_list_provider(
+        &self,
+        driver_dialect: Arc<D>,
+    ) -> Result<(), PluginError> {
         self.init_host_list_provider(driver_dialect);
         self.refresh_host_list().await
     }
@@ -215,7 +224,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         let current_hosts = self.state.lock().unwrap().hosts.clone();
         if updated_hosts == current_hosts {
-            log::debug!("[PluginService] refresh_host_list() - topology unchanged ({} hosts)", current_hosts.len());
+            log::debug!(
+                "[PluginService] refresh_host_list() - topology unchanged ({} hosts)",
+                current_hosts.len()
+            );
             return Ok(());
         }
 
@@ -224,9 +236,18 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         //       PROMOTED_TO_READER, WENT_UP, WENT_DOWN) and call
         //       pluginManager.notifyNodeListChanged(changes)
 
-        log::debug!("[PluginService] refresh_host_list() - topology updated: {} -> {} hosts", current_hosts.len(), updated_hosts.len());
+        log::debug!(
+            "[PluginService] refresh_host_list() - topology updated: {} -> {} hosts",
+            current_hosts.len(),
+            updated_hosts.len()
+        );
         for h in &updated_hosts {
-            log::debug!("[PluginService] refresh_host_list() - host: {}:{} role={:?}", h.host, h.port, h.role);
+            log::debug!(
+                "[PluginService] refresh_host_list() - host: {}:{} role={:?}",
+                h.host,
+                h.port,
+                h.role
+            );
         }
         self.state.lock().unwrap().hosts = updated_hosts;
         log::debug!("[PluginService] refresh_host_list() done");

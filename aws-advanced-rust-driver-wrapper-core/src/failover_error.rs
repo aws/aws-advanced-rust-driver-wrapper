@@ -19,7 +19,9 @@ pub enum FailoverError {
     /// Failover succeeded. The connection is valid but now points to a different host.
     /// Session state (schema, isolation level, etc.) may need reconfiguration.
     /// The original operation was NOT completed — retry it.
-    #[error("failover succeeded (new host: {new_host}), reconfigure session state. Original error: {cause}")]
+    #[error(
+        "failover succeeded (new host: {new_host}), reconfigure session state. Original error: {cause}"
+    )]
     Success {
         #[source]
         cause: Box<dyn std::error::Error + Send + Sync>,
@@ -29,7 +31,9 @@ pub enum FailoverError {
     /// Failover succeeded during an active transaction. The transaction's
     /// commit/rollback outcome is unknown. The connection is valid.
     /// The user should retry the entire transaction from the beginning.
-    #[error("failover succeeded (new host: {new_host}), but transaction outcome is unknown. Retry the transaction. Original error: {cause}")]
+    #[error(
+        "failover succeeded (new host: {new_host}), but transaction outcome is unknown. Retry the transaction. Original error: {cause}"
+    )]
     TransactionStateUnknown {
         #[source]
         cause: Box<dyn std::error::Error + Send + Sync>,
@@ -48,7 +52,10 @@ pub enum FailoverError {
 impl FailoverError {
     /// Returns true if the connection is still valid after this error.
     pub fn is_connection_valid(&self) -> bool {
-        matches!(self, Self::Success { .. } | Self::TransactionStateUnknown { .. })
+        matches!(
+            self,
+            Self::Success { .. } | Self::TransactionStateUnknown { .. }
+        )
     }
 
     /// Returns true if the failed operation can be retried on the same connection.

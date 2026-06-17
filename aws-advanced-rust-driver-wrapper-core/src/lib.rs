@@ -29,10 +29,12 @@ pub mod driver_dialect;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
-pub mod plugins;
+pub mod node_change_options;
+pub mod old_connection_suggested_action;
 pub mod plugin_manager;
 pub mod plugin_service;
 pub mod plugin_service_trait;
+pub mod plugins;
 pub mod properties;
 pub mod property_definition;
 pub mod rds_utils;
@@ -47,13 +49,18 @@ pub use connection_props::ConnectionStringParser;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
 pub use failover_error::FailoverError;
-pub use host_info::{HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
+pub use host_info::{
+    HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
+};
+pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
     AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
     PluginError, PluginService,
 };
-pub use plugin_service_trait::PluginServiceTrait;
 pub use properties::{Properties, WrapperProperty};
+pub use rds_utils::{
+    RdsUrlType, get_rds_cluster_id, get_rds_instance_host_pattern, get_rds_instance_id,
+    get_rds_region, identify_rds_type,
+};
 pub use service_container::FullServiceContainer;
-pub use rds_utils::{RdsUrlType, identify_rds_type, get_rds_instance_host_pattern, get_rds_cluster_id, get_rds_instance_id, get_rds_region};
 pub use service_utility::create_standard_service_container;

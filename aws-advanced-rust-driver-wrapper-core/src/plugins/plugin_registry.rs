@@ -50,7 +50,10 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> PluginRegistry<D> {
         let mut registry = Self {
             factories: HashMap::new(),
         };
-        registry.register("initialConnection", Box::new(InitialConnectionPluginFactory));
+        registry.register(
+            "initialConnection",
+            Box::new(InitialConnectionPluginFactory),
+        );
         registry.register("failover", Box::new(FailoverPluginFactory));
         registry
     }

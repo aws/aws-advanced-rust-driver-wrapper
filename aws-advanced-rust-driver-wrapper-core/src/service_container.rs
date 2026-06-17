@@ -71,11 +71,17 @@ where
     pub async fn open(&self) -> Result<(), PluginError> {
         log::debug!("[FullServiceContainer] open() - running open pipeline");
         let wrapper = self.plugin_manager.open(&self.plugin_service).await?;
-        let host = self.plugin_service.initial_connection_host_spec()
+        let host = self
+            .plugin_service
+            .initial_connection_host_spec()
             .or_else(|| self.plugin_service.current_host());
         self.plugin_service.set_client_wrapper(wrapper);
         if let Some(ref host) = host {
-            log::debug!("[FullServiceContainer] open() - setting current host: {}:{}", host.host, host.port);
+            log::debug!(
+                "[FullServiceContainer] open() - setting current host: {}:{}",
+                host.host,
+                host.port
+            );
             self.plugin_service.set_current_host(host.clone());
         }
         log::debug!("[FullServiceContainer] open() completed");
@@ -92,14 +98,25 @@ where
         Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
         R: Send + 'static,
     {
-        log::debug!("[FullServiceContainer] execute() called for method=\"{}\"", method_name);
-        let fut = self.plugin_manager
+        log::debug!(
+            "[FullServiceContainer] execute() called for method=\"{}\"",
+            method_name
+        );
+        let fut = self
+            .plugin_manager
             .execute(&self.plugin_service, method_name, f);
         async move {
             let result = fut.await;
             match &result {
-                Ok(_) => log::debug!("[FullServiceContainer] execute() method=\"{}\" completed OK", method_name),
-                Err(e) => log::debug!("[FullServiceContainer] execute() method=\"{}\" failed: {}", method_name, e),
+                Ok(_) => log::debug!(
+                    "[FullServiceContainer] execute() method=\"{}\" completed OK",
+                    method_name
+                ),
+                Err(e) => log::debug!(
+                    "[FullServiceContainer] execute() method=\"{}\" failed: {}",
+                    method_name,
+                    e
+                ),
             }
             result
         }

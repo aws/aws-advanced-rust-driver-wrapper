@@ -22,9 +22,14 @@
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::HostListProviderService;
+use crate::node_change_options::NodeChangeOptions;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::properties::Properties;
 use async_trait::async_trait;
+use enumset::EnumSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Terminal plugin in the chain. Owns the driver dialect and connection string
@@ -36,10 +41,7 @@ pub struct DefaultConnectionPlugin<D: DriverDialect, P> {
 }
 
 impl<D: DriverDialect, P: ConnectionStringParser> DefaultConnectionPlugin<D, P> {
-    pub fn new(
-        driver_dialect: Arc<D>,
-        parser: P,
-    ) -> Self {
+    pub fn new(driver_dialect: Arc<D>, parser: P) -> Self {
         Self {
             driver_dialect,
             parser,
@@ -71,8 +73,12 @@ where
             host_spec.port
         );
 
-        let url = self.parser.build_url(props, &host_spec.host, host_spec.port);
-        log::debug!("[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect");
+        let url = self
+            .parser
+            .build_url(props, &host_spec.host, host_spec.port);
+        log::debug!(
+            "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
+        );
         let connect_props = self.parser.parse(&url).map_err(|e| {
             Box::new(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -104,10 +110,68 @@ where
     where
         D::Wrapper: 'a,
     {
-        log::debug!("[DefaultConnectionPlugin] execute() called for method=\"{}\"", method_name);
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
+            method_name
+        );
         log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
         let result = execute_func(wrapper).await;
-        log::debug!("[DefaultConnectionPlugin] execute() method=\"{}\" done", method_name);
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() method=\"{}\" done",
+            method_name
+        );
         result
+    }
+
+    async fn force_connect(
+        &self,
+        _host_spec: &HostSpec,
+        _props: &Properties,
+        _is_initial_connection: bool,
+        _open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError> {
+        todo!()
+    }
+
+    fn accepts_strategy(&self, _role: Option<&HostRole>, _strategy: &str) -> bool {
+        todo!()
+    }
+
+    fn get_host_spec_by_strategy(
+        &self,
+        _role: Option<&HostRole>,
+        _strategy: &str,
+    ) -> Result<HostSpec, PluginError> {
+        todo!()
+    }
+
+    fn get_host_spec_by_strategy_from_hosts(
+        &self,
+        _hosts: &[HostSpec],
+        _role: Option<&HostRole>,
+        _strategy: &str,
+    ) -> Result<HostSpec, PluginError> {
+        todo!()
+    }
+
+    fn init_host_provider(
+        &mut self,
+        _initial_url: &str,
+        _props: &Properties,
+        _host_list_provider_service: &dyn HostListProviderService,
+        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
+    ) -> Result<(), PluginError> {
+        todo!()
+    }
+
+    fn notify_connection_changed(
+        &self,
+        _changes: EnumSet<NodeChangeOptions>,
+    ) -> OldConnectionSuggestedAction {
+        todo!()
+    }
+
+    fn notify_node_list_changed(&self, _changes: HashMap<String, EnumSet<NodeChangeOptions>>) {
+        todo!()
     }
 }

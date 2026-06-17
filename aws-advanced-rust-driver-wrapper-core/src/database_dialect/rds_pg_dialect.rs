@@ -14,10 +14,10 @@
 
 //! RDS PostgreSQL dialect (non-Aurora).
 
+use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
-use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
 use crate::plugins::PluginError;

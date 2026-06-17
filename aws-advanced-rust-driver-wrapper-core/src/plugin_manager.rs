@@ -23,14 +23,14 @@
 //! No unsafe code is needed.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::HostListProviderService;
+use crate::plugin_service::PluginService;
+use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
-use crate::plugin_service::PluginService;
-use crate::driver_dialect::DriverDialect;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::property_definition;
 use std::future::Future;
 use std::pin::Pin;
@@ -38,7 +38,17 @@ use std::sync::Arc;
 
 /// Boxed future for execute chain results, used to reduce type complexity
 /// in recursive async chain functions.
-type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>;
+type ChainFuture<'a, D> = Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    <D as DriverDialect>::Wrapper,
+                    Result<AnyResult, PluginError>,
+                ),
+            > + Send
+            + 'a,
+    >,
+>;
 
 /// Connection plugin manager. Generic over the driver dialect D.
 /// Owns the plugin chain and the chain builder (which owns the registry).
@@ -93,10 +103,19 @@ where
     ) -> Result<(), PluginError> {
         log::debug!("[PluginManager] init_plugins() called");
         let props = plugin_service.props();
-        let plugins = self.chain_builder.get_plugins(&props, driver_dialect, parser, plugin_service)?;
-        log::debug!("[PluginManager] plugin chain built with {} plugin(s)", plugins.len());
+        let plugins =
+            self.chain_builder
+                .get_plugins(&props, driver_dialect, parser, plugin_service)?;
+        log::debug!(
+            "[PluginManager] plugin chain built with {} plugin(s)",
+            plugins.len()
+        );
         for (i, p) in plugins.iter().enumerate() {
-            log::debug!("[PluginManager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());
+            log::debug!(
+                "[PluginManager] plugin[{}] subscribed_methods={:?}",
+                i,
+                p.subscribed_methods()
+            );
         }
         self.plugins = Arc::new(plugins);
         log::debug!("[PluginManager] init_plugins() done");
@@ -113,9 +132,15 @@ where
         log::debug!("[PluginManager] open() - starting open pipeline");
         let props = plugin_service.props();
 
-        let host_spec = plugin_service.initial_connection_host_spec()
+        let host_spec = plugin_service
+            .initial_connection_host_spec()
             .unwrap_or_else(|| host_spec_from_props(&props));
-        log::debug!("[PluginManager] open() - target host: {}:{} role={:?}", host_spec.host, host_spec.port, host_spec.role);
+        log::debug!(
+            "[PluginManager] open() - target host: {}:{} role={:?}",
+            host_spec.host,
+            host_spec.port,
+            host_spec.role
+        );
 
         let plugins = Arc::clone(&self.plugins);
         let result = run_open_chain::<D>(&plugins, &host_spec, &props).await;
@@ -140,25 +165,35 @@ where
         Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
         R: Send + 'static,
     {
-        log::debug!("[PluginManager] execute() called for method=\"{}\"", method_name);
+        log::debug!(
+            "[PluginManager] execute() called for method=\"{}\"",
+            method_name
+        );
         log::debug!("[PluginManager] execute() - taking client wrapper from PluginService");
         let wrapper = plugin_service
             .take_client_wrapper()
             .ok_or(ExecuteError::NotConnected)?;
 
-        log::debug!("[PluginManager] execute() - running execute chain through {} plugin(s)", self.plugins.len());
-        let (wrapper, result) = Self::execute_inner(
-            &self.plugins, method_name, f, wrapper,
-        )
-        .await;
+        log::debug!(
+            "[PluginManager] execute() - running execute chain through {} plugin(s)",
+            self.plugins.len()
+        );
+        let (wrapper, result) = Self::execute_inner(&self.plugins, method_name, f, wrapper).await;
 
         // Always restore the wrapper, regardless of success or failure.
         log::debug!("[PluginManager] execute() - restoring client wrapper to PluginService");
         plugin_service.set_client_wrapper(wrapper);
 
         match &result {
-            Ok(_) => log::debug!("[PluginManager] execute() method=\"{}\" completed OK", method_name),
-            Err(e) => log::debug!("[PluginManager] execute() method=\"{}\" failed: {}", method_name, e),
+            Ok(_) => log::debug!(
+                "[PluginManager] execute() method=\"{}\" completed OK",
+                method_name
+            ),
+            Err(e) => log::debug!(
+                "[PluginManager] execute() method=\"{}\" failed: {}",
+                method_name,
+                e
+            ),
         }
         result
     }
@@ -182,32 +217,30 @@ where
             .map(|(i, _)| i)
             .collect();
 
-        log::debug!("[PluginManager] execute_inner: {} plugin(s) subscribed to \"{}\"", subscribed.len(), method_name);
+        log::debug!(
+            "[PluginManager] execute_inner: {} plugin(s) subscribed to \"{}\"",
+            subscribed.len(),
+            method_name
+        );
 
         if subscribed.is_empty() {
-            log::debug!("[PluginManager] execute_inner: no subscribed plugins, calling user closure directly");
+            log::debug!(
+                "[PluginManager] execute_inner: no subscribed plugins, calling user closure directly"
+            );
             let (wrapper, result) = f(wrapper).await;
             return (wrapper, Ok(result));
         }
 
         // Wrap the user closure as the terminal function that takes/returns owned wrapper.
-        let terminal: ExecuteFunc<'_, D> = Box::new(
-            move |w: D::Wrapper| -> ChainFuture<'_, D> {
+        let terminal: ExecuteFunc<'_, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'_, D> {
             Box::pin(async move {
                 let (w, result) = f(w).await;
                 (w, Ok(Box::new(result) as AnyResult))
             })
         });
 
-        let (wrapper, chain_result) = call_execute_at::<D>(
-            plugins,
-            &subscribed,
-            0,
-            wrapper,
-            method_name,
-            terminal,
-        )
-        .await;
+        let (wrapper, chain_result) =
+            call_execute_at::<D>(plugins, &subscribed, 0, wrapper, method_name, terminal).await;
 
         let any_result = match chain_result {
             Ok(any) => any,
@@ -262,15 +295,15 @@ where
 
         log::debug!(
             "[PluginManager] execute chain step {}: plugin[{}] handling method=\"{}\"",
-            pos, plugin_idx, method_name
+            pos,
+            plugin_idx,
+            method_name
         );
 
         let next_pos = pos + 1;
-        let next_func: ExecuteFunc<'a, D> = Box::new(
-            move |w: D::Wrapper| -> ChainFuture<'a, D> {
-                call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, terminal)
-            },
-        );
+        let next_func: ExecuteFunc<'a, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'a, D> {
+            call_execute_at::<D>(plugins, subscribed, next_pos, w, method_name, terminal)
+        });
 
         plugin.execute(wrapper, method_name, next_func).await
     })
@@ -320,10 +353,17 @@ where
 
         log::debug!(
             "[PluginManager] open chain step {}: plugin[{}] handling open for {}:{}",
-            pos, plugin_idx, host_spec.host, host_spec.port
+            pos,
+            plugin_idx,
+            host_spec.host,
+            host_spec.port
         );
 
-        let next_func = |h: &HostSpec, p: &Properties| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+        let next_func = |h: &HostSpec,
+                         p: &Properties|
+         -> Pin<
+            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+        > {
             let h_clone = h.clone();
             let p_clone = p.clone();
             Box::pin(async move {

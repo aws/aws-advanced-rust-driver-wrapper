@@ -21,8 +21,8 @@ use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::plugin_manager::ConnectionPluginManager;
 use crate::plugin_service::PluginService;
-use crate::plugins::connection_plugin::PluginError;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::plugins::connection_plugin::PluginError;
 use crate::property_definition;
 use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
@@ -73,7 +73,12 @@ where
                 .unwrap_or(5432);
             HostSpec::new(host.clone(), host, port, HostRole::Writer, 0)
         });
-    log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
+    log::debug!(
+        "[ServiceUtility] resolved initial host: {}:{} role={:?}",
+        initial_host.host,
+        initial_host.port,
+        initial_host.role
+    );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     log::debug!("[ServiceUtility] running open pipeline");

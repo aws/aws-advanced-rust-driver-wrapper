@@ -126,9 +126,7 @@
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
-use crate::host_list_provider::traits::{
-    DynamicHostListProvider, HostListProvider,
-};
+use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
 use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::property_definition;
@@ -191,9 +189,15 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     // TODO: add `pub fn stop_monitor(&self)`
 
     async fn query_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
-        let host = property_definition::HOST.get_string(&self.props).map(|s| s.to_string());
-        let port = property_definition::PORT.get_i64(&self.props).map(|p| p as u16);
-        let rds_utils_pattern = host.as_deref().map(rds_utils::get_rds_instance_host_pattern);
+        let host = property_definition::HOST
+            .get_string(&self.props)
+            .map(|s| s.to_string());
+        let port = property_definition::PORT
+            .get_i64(&self.props)
+            .map(|p| p as u16);
+        let rds_utils_pattern = host
+            .as_deref()
+            .map(rds_utils::get_rds_instance_host_pattern);
 
         let Some(pattern) = rds_utils_pattern else {
             return Ok(Vec::new());
@@ -261,10 +265,7 @@ impl<D: DriverDialect + 'static> HostListProvider for RdsHostListProvider<D> {
         &self.cluster_id
     }
 
-    async fn identify_connection(
-        &self,
-        _host: &HostSpec,
-    ) -> Result<Option<HostSpec>, PluginError> {
+    async fn identify_connection(&self, _host: &HostSpec) -> Result<Option<HostSpec>, PluginError> {
         // TODO: query the database to identify which instance we're connected to:
         //   1. use an Aurora-specific query (e.g. SELECT @@aurora_server_id or equivalent)
         //   2. match the result against the current topology to find the corresponding HostSpec

@@ -20,8 +20,6 @@ pub mod rds_host_list_provider;
 pub mod traits;
 
 pub use connection_string_host_list_provider::ConnectionStringHostListProvider;
-pub use traits::{
-    DynamicHostListProvider, HostListProvider, StaticHostListProvider,
-};
 pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
+pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};

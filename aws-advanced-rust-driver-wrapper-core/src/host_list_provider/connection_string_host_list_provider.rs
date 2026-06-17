@@ -18,9 +18,7 @@
 //! Parses hosts from the initial connection string and returns them unchanged on every refresh.
 
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::traits::{
-    HostListProvider, StaticHostListProvider,
-};
+use crate::host_list_provider::traits::{HostListProvider, StaticHostListProvider};
 use crate::plugins::PluginError;
 use async_trait::async_trait;
 
@@ -40,13 +38,7 @@ impl ConnectionStringHostListProvider {
 
     /// Create a provider from a single host/port (common case for simple connection strings).
     pub fn from_host_port(host: String, port: u16) -> Self {
-        let host_spec = HostSpec::new(
-            String::new(),
-            host,
-            port,
-            HostRole::Writer,
-            0,
-        );
+        let host_spec = HostSpec::new(String::new(), host, port, HostRole::Writer, 0);
         Self::new(vec![host_spec])
     }
 }
@@ -75,10 +67,7 @@ impl HostListProvider for ConnectionStringHostListProvider {
         &self.cluster_id
     }
 
-    async fn identify_connection(
-        &self,
-        _host: &HostSpec,
-    ) -> Result<Option<HostSpec>, PluginError> {
+    async fn identify_connection(&self, _host: &HostSpec) -> Result<Option<HostSpec>, PluginError> {
         Ok(None)
     }
 }

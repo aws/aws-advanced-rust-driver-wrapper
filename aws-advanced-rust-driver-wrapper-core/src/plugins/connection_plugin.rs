@@ -25,10 +25,15 @@
 //! even on error, so the connection is never lost.
 
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::HostListProviderService;
+use crate::node_change_options::NodeChangeOptions;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::properties::Properties;
 use async_trait::async_trait;
+use enumset::EnumSet;
 use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -40,17 +45,31 @@ pub type AnyResult = Box<dyn Any + Send>;
 
 /// Next-callable for the open pipeline.
 /// Receives the target host and connection properties; plugins call this to delegate downstream.
-pub type OpenFunc<'a, D> =
-    dyn Fn(&HostSpec, &Properties) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
-        + Send
-        + Sync
-        + 'a;
+pub type OpenFunc<'a, D> = dyn Fn(
+        &HostSpec,
+        &Properties,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>,
+    > + Send
+    + Sync
+    + 'a;
 
 /// Owned next-callable for the execute pipeline. Takes owned Wrapper, returns
 /// (Wrapper, Result) — the wrapper is always returned so the connection is never lost.
 pub type ExecuteFunc<'a, D> = Box<
-    dyn FnOnce(<D as DriverDialect>::Wrapper) -> Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
-        + Send
+    dyn FnOnce(
+            <D as DriverDialect>::Wrapper,
+        ) -> Pin<
+            Box<
+                dyn Future<
+                        Output = (
+                            <D as DriverDialect>::Wrapper,
+                            Result<AnyResult, PluginError>,
+                        ),
+                    > + Send
+                    + 'a,
+            >,
+        > + Send
         + 'a,
 >;
 
@@ -92,4 +111,42 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
     {
         execute_func(wrapper).await
     }
+
+    async fn force_connect(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+        is_initial_connection: bool,
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>;
+
+    fn accepts_strategy(&self, role: Option<&HostRole>, strategy: &str) -> bool;
+
+    fn get_host_spec_by_strategy(
+        &self,
+        role: Option<&HostRole>,
+        strategy: &str,
+    ) -> Result<HostSpec, PluginError>;
+
+    fn get_host_spec_by_strategy_from_hosts(
+        &self,
+        hosts: &[HostSpec],
+        role: Option<&HostRole>,
+        strategy: &str,
+    ) -> Result<HostSpec, PluginError>;
+
+    fn init_host_provider(
+        &mut self,
+        initial_url: &str,
+        props: &Properties,
+        host_list_provider_service: &dyn HostListProviderService,
+        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
+    ) -> Result<(), PluginError>;
+
+    fn notify_connection_changed(
+        &self,
+        changes: EnumSet<NodeChangeOptions>,
+    ) -> OldConnectionSuggestedAction;
+
+    fn notify_node_list_changed(&self, changes: HashMap<String, EnumSet<NodeChangeOptions>>);
 }

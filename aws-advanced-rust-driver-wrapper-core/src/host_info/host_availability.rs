@@ -174,9 +174,8 @@ impl HostAvailabilityStrategy {
                     return HostAvailability::NotAvailable;
                 }
 
-                let retry_delay_ms = 2u64.pow(*not_available_count)
-                    * (*initial_backoff_time_seconds as u64)
-                    * 1000;
+                let retry_delay_ms =
+                    2u64.pow(*not_available_count) * (*initial_backoff_time_seconds as u64) * 1000;
                 let elapsed_ms = last_changed.elapsed().as_millis() as u64;
 
                 if elapsed_ms >= retry_delay_ms {
@@ -227,13 +226,21 @@ mod tests {
         strategy.set_host_availability(HostAvailability::NotAvailable);
         strategy.set_host_availability(HostAvailability::NotAvailable);
 
-        if let HostAvailabilityStrategy::ExponentialBackoff { not_available_count, .. } = &strategy {
+        if let HostAvailabilityStrategy::ExponentialBackoff {
+            not_available_count,
+            ..
+        } = &strategy
+        {
             assert_eq!(*not_available_count, 2);
         }
 
         strategy.set_host_availability(HostAvailability::Available);
 
-        if let HostAvailabilityStrategy::ExponentialBackoff { not_available_count, .. } = &strategy {
+        if let HostAvailabilityStrategy::ExponentialBackoff {
+            not_available_count,
+            ..
+        } = &strategy
+        {
             assert_eq!(*not_available_count, 0);
         }
     }
