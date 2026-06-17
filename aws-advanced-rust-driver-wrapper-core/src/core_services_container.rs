@@ -39,12 +39,9 @@ use std::sync::OnceLock;
 /// Owns `StorageService`, `MonitorService`, and `EventPublisher`.
 /// These are cluster-scoped services that multiple connections coordinate through.
 ///
-/// `default_connection_provider` is intentionally **not** owned here — it is
-/// per-connection and lives on `FullServiceContainer`.
-///
 /// Initialized lazily on first access via [`get_core_services()`].
-/// Callers may also construct their own instance via `CoreServicesContainer::new()`
-/// for testing or custom configurations.
+/// In test builds, callers may construct their own instance via
+/// `CoreServicesContainer::new()` for isolated testing.
 pub struct CoreServicesContainer {
     pub storage_service: StorageService,
     pub monitor_service: MonitorService,
@@ -59,22 +56,21 @@ static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
 /// the program. Returns a `&'static` reference that can be freely shared
 /// across threads and async tasks.
 pub fn get_core_services() -> &'static CoreServicesContainer {
-    INSTANCE.get_or_init(CoreServicesContainer::new)
+    INSTANCE.get_or_init(|| CoreServicesContainer {
+        storage_service: StorageService::default(),
+        monitor_service: MonitorService::default(),
+        event_publisher: EventPublisher::default(),
+    })
 }
 
+#[cfg(test)]
 impl CoreServicesContainer {
     /// Create a new `CoreServicesContainer` with default service implementations.
     ///
-    /// For production use, prefer [`get_core_services()`] which returns the
-    /// lazily-initialized global singleton. Use `new()` for testing or custom
-    /// configurations where an independent instance is needed.
+    /// Only available in test builds. For production use, prefer
+    /// [`get_core_services()`] which returns the lazily-initialized global
+    /// singleton.
     pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Default for CoreServicesContainer {
-    fn default() -> Self {
         Self {
             storage_service: StorageService::default(),
             monitor_service: MonitorService::default(),
