@@ -186,23 +186,31 @@ pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
         host_spec: &HostSpec,
         props: &Properties,
         is_initial_connection: bool,
-        open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>;
+        force_connect_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError> {
+        force_connect_func(host_spec).await
+    }
 
-    fn accepts_strategy(&self, role: Option<&HostRole>, strategy: &str) -> bool;
+    fn accepts_strategy(&self, role: Option<&HostRole>, strategy: &str) -> bool {
+        false
+    }
 
     fn get_host_spec_by_strategy(
         &self,
         role: Option<&HostRole>,
         strategy: &str,
-    ) -> Result<HostSpec, PluginError>;
+    ) -> Result<HostSpec, PluginError> {
+        panic!("get_host_spec_by_strategy is not supported by this plugin.")
+    }
 
     fn get_host_spec_by_strategy_from_hosts(
         &self,
         hosts: &[HostSpec],
         role: Option<&HostRole>,
         strategy: &str,
-    ) -> Result<HostSpec, PluginError>;
+    ) -> Result<HostSpec, PluginError> {
+        panic!("get_host_spec_by_strategy_from_host is not supported by this plugin.")
+    }
 
     fn init_host_provider(
         &mut self,
@@ -210,12 +218,16 @@ pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
         props: &Properties,
         host_list_provider_service: &dyn HostListProviderService,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError>;
+    ) -> Result<(), PluginError> {
+        init_host_provider_func()
+    }
 
     fn notify_connection_changed(
         &self,
         changes: EnumSet<NodeChangeOptions>,
-    ) -> OldConnectionSuggestedAction;
+    ) -> OldConnectionSuggestedAction {
+        OldConnectionSuggestedAction::NoOpinion
+    }
 
-    fn notify_node_list_changed(&self, changes: HashMap<String, EnumSet<NodeChangeOptions>>);
+    fn notify_node_list_changed(&self, changes: HashMap<String, EnumSet<NodeChangeOptions>>) {}
 }
