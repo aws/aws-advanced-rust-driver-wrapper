@@ -27,8 +27,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 /// Future returned by `create_client_wrapper`. Boxed to allow async trait method.
-pub type CreateWrapperFuture<'a, W, E> =
-    Pin<Box<dyn Future<Output = Result<W, E>> + Send + 'a>>;
+pub type CreateWrapperFuture<'a, W, E> = Pin<Box<dyn Future<Output = Result<W, E>> + Send + 'a>>;
 
 /// Connection factory and QueryExecutor provider.
 /// Creates ClientWrapper instances from properties and provides QueryExecutor
@@ -38,7 +37,9 @@ pub trait DriverDialect: Send + Sync {
     type Wrapper: ClientWrapper + Send;
 
     /// The QueryExecutor type for this driver, parameterized by lifetime.
-    type Executor<'a>: QueryExecutor + 'a where Self: 'a;
+    type Executor<'a>: QueryExecutor + 'a
+    where
+        Self: 'a;
 
     /// Error type (wrapper creation, etc.).
     type Error: std::error::Error + Send + Sync + 'static;
@@ -51,8 +52,5 @@ pub trait DriverDialect: Send + Sync {
 
     /// Create a QueryExecutor wrapping the given ClientWrapper's inner connection.
     /// The returned executor borrows the wrapper for its lifetime.
-    fn query_executor<'a>(
-        &self,
-        wrapper: &'a mut Self::Wrapper,
-    ) -> Self::Executor<'a>;
+    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a>;
 }

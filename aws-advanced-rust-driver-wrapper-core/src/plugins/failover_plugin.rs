@@ -18,15 +18,11 @@
 //! and relies on the trait's default pass-through implementations for `open`
 //! and `execute`.
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_service::PluginService;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
-use crate::properties::Properties;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 
 /// Stub failover plugin.
 ///
@@ -37,27 +33,10 @@ use crate::properties::Properties;
 pub struct FailoverPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPlugin<D> for FailoverPlugin {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    ConnectionPlugin<D, P> for FailoverPlugin
+{
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
-    }
-}
-
-/// Factory for creating [`FailoverPlugin`] instances.
-///
-/// Stub implementation. Full enhanced failover is future work.
-#[derive(Debug)]
-pub struct FailoverPluginFactory;
-
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
-    for FailoverPluginFactory
-{
-    fn create_plugin(
-        &self,
-        _plugin_service: &PluginService<D>,
-        _props: &Properties,
-        _driver_dialect: Arc<D>,
-    ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
-        Ok(Box::new(FailoverPlugin))
     }
 }

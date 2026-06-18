@@ -19,8 +19,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+use super::NO_PORT;
 use super::host_availability::{HostAvailability, HostAvailabilityStrategy};
-use super::{NO_PORT};
 
 /// Role of a host in the cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -230,18 +230,29 @@ impl fmt::Display for HostSpec {
         write!(
             f,
             "HostSpec [hostId={}, host={}, port={}, {}, {}, weight={}, {}]",
-            self.host_id, self.host, self.port, self.role, avail, self.weight, self.last_update_time
+            self.host_id,
+            self.host,
+            self.port,
+            self.role,
+            avail,
+            self.weight,
+            self.last_update_time
         )
     }
 }
 
-
 #[cfg(test)]
 mod tests {
+    use super::super::{HostAvailability, HostAvailabilityStrategy, NO_PORT};
     use super::*;
-    use super::super::{NO_PORT, HostAvailability, HostAvailabilityStrategy};
+    use rstest::*;
 
-    #[test]
+    #[fixture]
+    fn writer_spec() -> HostSpec {
+        HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0)
+    }
+
+    #[rstest]
     fn new_host_spec_has_correct_defaults() {
         let spec = HostSpec::new(
             "inst-1".to_string(),
@@ -255,58 +266,84 @@ mod tests {
         assert!(spec.is_port_specified());
     }
 
-    #[test]
-    fn host_spec_no_port() {
-        let spec = HostSpec::new("id".into(), "host.com".into(), NO_PORT, HostRole::Reader, 0);
-        assert!(!spec.is_port_specified());
-        assert_eq!(spec.host_and_port(), "host.com");
+    #[rstest]
+    #[case::no_port(NO_PORT, false, "host.com")]
+    #[case::with_port(5432, true, "host.com:5432")]
+    fn host_spec_port_behavior(
+        #[case] port: u16,
+        #[case] specified: bool,
+        #[case] expected_host_and_port: &str,
+    ) {
+        let spec = HostSpec::new("id".into(), "host.com".into(), port, HostRole::Reader, 0);
+        assert_eq!(spec.is_port_specified(), specified);
+        assert_eq!(spec.host_and_port(), expected_host_and_port);
     }
 
-    #[test]
-    fn host_spec_with_port() {
+    #[rstest]
+    fn host_spec_url_includes_trailing_slash() {
         let spec = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Reader, 0);
-        assert!(spec.is_port_specified());
-        assert_eq!(spec.host_and_port(), "host.com:5432");
         assert_eq!(spec.url(), "host.com:5432/");
     }
 
-    #[test]
-    fn set_availability_visible_to_clones() {
-        let spec = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0);
-        let clone = spec.clone();
+    #[rstest]
+    fn set_availability_visible_to_clones(writer_spec: HostSpec) {
+        let clone = writer_spec.clone();
 
-        assert_eq!(spec.availability(), HostAvailability::Available);
+        assert_eq!(writer_spec.availability(), HostAvailability::Available);
         assert_eq!(clone.availability(), HostAvailability::Available);
 
-        spec.set_availability(HostAvailability::NotAvailable);
-        assert_eq!(spec.raw_availability(), HostAvailability::NotAvailable);
+        writer_spec.set_availability(HostAvailability::NotAvailable);
+        assert_eq!(
+            writer_spec.raw_availability(),
+            HostAvailability::NotAvailable
+        );
         assert_eq!(clone.raw_availability(), HostAvailability::NotAvailable);
     }
 
-    #[test]
-    fn set_availability_from_clone_visible_to_original() {
-        let spec = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0);
-        let clone = spec.clone();
+    #[rstest]
+    fn set_availability_from_clone_visible_to_original(writer_spec: HostSpec) {
+        let clone = writer_spec.clone();
 
         clone.set_availability(HostAvailability::NotAvailable);
-        assert_eq!(spec.raw_availability(), HostAvailability::NotAvailable);
+        assert_eq!(
+            writer_spec.raw_availability(),
+            HostAvailability::NotAvailable
+        );
     }
 
-    #[test]
+    #[rstest]
     fn equality_uses_host_port_role() {
-        let a = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Writer, 100);
+        let a = HostSpec::new(
+            "id-a".into(),
+            "host.com".into(),
+            5432,
+            HostRole::Writer,
+            100,
+        );
         let b = HostSpec::new("id-b".into(), "host.com".into(), 5432, HostRole::Writer, 50);
         assert_eq!(a, b);
 
-        let c = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Reader, 100);
+        let c = HostSpec::new(
+            "id-a".into(),
+            "host.com".into(),
+            5432,
+            HostRole::Reader,
+            100,
+        );
         assert_ne!(a, c);
     }
 
-    #[test]
+    #[rstest]
     fn hash_uses_host_port_role() {
         use std::collections::hash_map::DefaultHasher;
 
-        let a = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Writer, 100);
+        let a = HostSpec::new(
+            "id-a".into(),
+            "host.com".into(),
+            5432,
+            HostRole::Writer,
+            100,
+        );
         let b = HostSpec::new("id-b".into(), "host.com".into(), 5432, HostRole::Writer, 50);
 
         let hash_a = {
@@ -322,36 +359,37 @@ mod tests {
         assert_eq!(hash_a, hash_b);
     }
 
-    #[test]
-    fn host_role_display() {
-        assert_eq!(format!("{}", HostRole::Writer), "writer");
-        assert_eq!(format!("{}", HostRole::Reader), "reader");
-        assert_eq!(format!("{}", HostRole::Unknown), "unknown");
+    #[rstest]
+    #[case::writer(HostRole::Writer, "writer")]
+    #[case::reader(HostRole::Reader, "reader")]
+    #[case::unknown(HostRole::Unknown, "unknown")]
+    fn host_role_display(#[case] role: HostRole, #[case] expected: &str) {
+        assert_eq!(format!("{}", role), expected);
     }
 
-    #[test]
-    fn host_role_from_str() {
-        assert_eq!(HostRole::from_str_opt("writer"), Some(HostRole::Writer));
-        assert_eq!(HostRole::from_str_opt("READER"), Some(HostRole::Reader));
-        assert_eq!(HostRole::from_str_opt("Writer"), Some(HostRole::Writer));
-        assert_eq!(HostRole::from_str_opt("unknown"), None);
-        assert_eq!(HostRole::from_str_opt("invalid"), None);
+    #[rstest]
+    #[case::lowercase_writer("writer", Some(HostRole::Writer))]
+    #[case::uppercase_reader("READER", Some(HostRole::Reader))]
+    #[case::mixed_case_writer("Writer", Some(HostRole::Writer))]
+    #[case::unknown_returns_none("unknown", None)]
+    #[case::invalid_returns_none("invalid", None)]
+    fn host_role_from_str(#[case] input: &str, #[case] expected: Option<HostRole>) {
+        assert_eq!(HostRole::from_str_opt(input), expected);
     }
 
-    #[test]
+    #[rstest]
     fn send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<HostSpec>();
     }
 
-    #[test]
-    fn set_availability_strategy() {
-        let spec = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0);
+    #[rstest]
+    fn set_availability_strategy(writer_spec: HostSpec) {
         let strategy = HostAvailabilityStrategy::exponential_backoff(5, 30).unwrap();
-        spec.set_availability_strategy(strategy);
+        writer_spec.set_availability_strategy(strategy);
 
-        spec.set_availability(HostAvailability::NotAvailable);
+        writer_spec.set_availability(HostAvailability::NotAvailable);
         // Backoff hasn't elapsed, so still NotAvailable
-        assert_eq!(spec.availability(), HostAvailability::NotAvailable);
+        assert_eq!(writer_spec.availability(), HostAvailability::NotAvailable);
     }
 }

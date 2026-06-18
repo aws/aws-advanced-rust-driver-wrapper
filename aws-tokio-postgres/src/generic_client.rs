@@ -80,10 +80,7 @@ pub trait AwsGenericClient: Send {
     async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError>;
 
     /// Like [`tokio_postgres::Client::simple_query`].
-    async fn simple_query(
-        &mut self,
-        query: &str,
-    ) -> Result<Vec<SimpleQueryMessage>, WrapError>;
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, WrapError>;
 }
 
 #[cfg(test)]
@@ -107,8 +104,9 @@ mod consistency_check {
         let _: Result<Option<tokio_postgres::Row>, _> = c.query_opt("", &[]).await;
         let _: Result<tokio_postgres::RowStream, _> = c.query_raw("", &[] as &[i32]).await;
         let _: Result<Vec<tokio_postgres::Row>, _> = c.query_typed("", &[]).await;
-        let _: Result<tokio_postgres::RowStream, _> =
-            c.query_typed_raw("", Vec::<(i32, tokio_postgres::types::Type)>::new()).await;
+        let _: Result<tokio_postgres::RowStream, _> = c
+            .query_typed_raw("", Vec::<(i32, tokio_postgres::types::Type)>::new())
+            .await;
         let _: Result<tokio_postgres::Statement, _> = c.prepare("").await;
         let _: Result<tokio_postgres::Statement, _> = c.prepare_typed("", &[]).await;
         let _: Result<tokio_postgres::Transaction<'_>, _> = c.transaction().await;
@@ -129,7 +127,8 @@ mod consistency_check {
         let _: Result<tokio_postgres::Statement, WrapError> = c.prepare("").await;
         let _: Result<tokio_postgres::Statement, WrapError> = c.prepare_typed("", &[]).await;
         let _: Result<(), WrapError> = c.batch_execute("").await;
-        let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, WrapError> = c.simple_query("").await;
+        let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, WrapError> =
+            c.simple_query("").await;
     }
 
     // Methods on GenericClient intentionally NOT mirrored in AwsGenericClient:

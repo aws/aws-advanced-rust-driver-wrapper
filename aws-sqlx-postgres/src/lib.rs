@@ -26,16 +26,15 @@ pub mod dialect;
 pub mod error;
 pub mod query_executor;
 
+pub use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, ConnectionStringParser, FullServiceContainer, HostAvailability,
+    HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder, PluginChain, Properties,
+    build_plugin_chain, create_standard_service_container, database_dialect::DatabaseDialect,
+    driver_dialect::DriverDialect, run_execute, run_open,
+};
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;
 pub use dialect::SqlxDriverDialect;
 pub use error::WrapError;
 pub use query_executor::SqlxPgQueryExecutor;
-pub use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionPluginManager, ConnectionStringParser, FullServiceContainer,
-    HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
-    Properties, create_standard_service_container,
-    database_dialect::DatabaseDialect,
-    driver_dialect::DriverDialect,
-};

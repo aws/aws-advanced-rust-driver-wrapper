@@ -12,85 +12,104 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Service utility — factory functions to instantiate a FullServiceContainer
+//! Service utility - factory functions to instantiate a FullServiceContainer
 //! with the standard plugin chain.
 
+use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::{HostRole, HostSpec};
+use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::HostListProviderService;
-use crate::plugin_manager::ConnectionPluginManager;
+use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
-use crate::plugins::connection_plugin::PluginError;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::property_definition;
+use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
-use std::sync::Arc;
 
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
-pub async fn create_standard_service_container<D>(
-    driver_dialect: Arc<D>,
-    parser: impl ConnectionStringParser + 'static,
+///
+/// Connections are created via the `driver_dialect` — it *is* the connection
+/// provider. There is no separate `ConnectionProvider` abstraction.
+pub async fn create_standard_service_container<D, P>(
+    driver_dialect: D,
+    parser: P,
     conn_str: &str,
-) -> Result<FullServiceContainer<D>, PluginError>
+    configuration_profile: Option<ConfigurationProfile>,
+) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser + 'static,
 {
     log::debug!("[ServiceUtility] create_standard_service_container() called");
+    let core_services = get_core_services();
+
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
-    let mut plugin_manager = ConnectionPluginManager::new();
-    let plugin_service = PluginService::new(props.clone(), conn_str.to_string());
+    let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string());
 
-    log::debug!("[ServiceUtility] initializing plugin chain");
-    plugin_manager.init_plugins(driver_dialect.clone(), parser, &plugin_service)?;
+    log::debug!("[ServiceUtility] building plugin chain");
+    let plugins = build_plugin_chain::<D, P>(&props)?;
+
+    // Build the topology connection factory for host list refresh calls.
+    let topology_query = PluginServiceTrait::dialect(&plugin_service)
+        .topology_query()
+        .unwrap_or_default()
+        .to_string();
 
     log::debug!("[ServiceUtility] initializing host list provider");
-    plugin_service.init_host_list_provider(driver_dialect);
-
-    // TODO: run initHostProvider pipeline through plugins
+    plugin_service.init_host_list_provider(&topology_query, &props);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     plugin_service
-        .refresh_host_list()
-        .await
-        .map_err(|e| -> PluginError { e })?;
+        .refresh_host_list(&driver_dialect, &props)
+        .await?;
 
     // Resolve the initial host to connect to: prefer writer from topology,
     // fall back to HOST/PORT from the original connection string.
     let initial_host = plugin_service
         .writer()
         .or_else(|| plugin_service.hosts().into_iter().next())
-        .unwrap_or_else(|| {
-            let host = property_definition::HOST
-                .get_string(&props)
-                .unwrap_or("localhost")
-                .to_string();
-            let port = property_definition::PORT
-                .get_i64(&props)
-                .map(|p| p as u16)
-                .unwrap_or(5432);
-            HostSpec::new(host.clone(), host, port, HostRole::Writer, 0)
-        });
-    log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
+        .unwrap_or_else(|| HostSpecBuilder::from_properties(&props).build().unwrap());
+    log::debug!(
+        "[ServiceUtility] resolved initial host: {}:{} role={:?}",
+        initial_host.host,
+        initial_host.port,
+        initial_host.role
+    );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
+    // Build the pipeline context for the open call.
+    let ctx = PipelineContext::new(
+        props.clone(),
+        &driver_dialect,
+        &parser,
+        &plugin_service,
+        core_services,
+    );
+
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = plugin_manager.open(&plugin_service).await?;
+    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx).await?;
 
     // Post-connect: set both the connection and current host together.
     log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");
     plugin_service.set_client_wrapper(wrapper);
     plugin_service.set_current_host(initial_host);
-    // TODO: notifyConnectionChanged(INITIAL_CONNECTION) through plugin chain
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
     plugin_service
-        .refresh_host_list()
-        .await
-        .map_err(|e| -> PluginError { e })?;
+        .refresh_host_list(&driver_dialect, &props)
+        .await?;
 
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
-    Ok(FullServiceContainer::new(plugin_manager, plugin_service))
+    Ok(FullServiceContainer::new(
+        plugins,
+        plugin_service,
+        driver_dialect,
+        parser,
+        core_services,
+        configuration_profile,
+    ))
 }

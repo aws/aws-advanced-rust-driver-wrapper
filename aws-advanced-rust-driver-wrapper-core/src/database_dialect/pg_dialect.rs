@@ -14,11 +14,11 @@
 
 //! Base PostgreSQL dialect (non-Aurora, non-RDS).
 
+use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
-use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
 use crate::plugins::PluginError;
@@ -51,7 +51,10 @@ impl Dialect for PgDialect {
     }
 
     fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
-        &[DatabaseDialect::AuroraPg(AuroraPgDialect), DatabaseDialect::RdsPg(RdsPgDialect)]
+        &[
+            DatabaseDialect::AuroraPg(AuroraPgDialect),
+            DatabaseDialect::RdsPg(RdsPgDialect),
+        ]
     }
 
     fn host_alias_query(&self) -> &'static str {

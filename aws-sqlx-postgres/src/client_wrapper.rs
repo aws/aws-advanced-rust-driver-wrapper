@@ -18,8 +18,8 @@
 
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
 use futures_core::future::BoxFuture;
-use sqlx::postgres::PgConnection;
 use sqlx::Connection;
+use sqlx::postgres::PgConnection;
 
 /// sqlx PostgreSQL connection wrapper. Holds the inner PgConnection.
 #[derive(Debug)]

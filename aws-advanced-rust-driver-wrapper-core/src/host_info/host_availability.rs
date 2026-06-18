@@ -67,9 +67,10 @@ const EXPONENTIAL_BACKOFF_STRATEGY_NAME: &str = "exponentialBackoff";
 /// - [`Simple`](HostAvailabilityStrategy::Simple) — pass-through, returns raw availability unchanged.
 /// - [`ExponentialBackoff`](HostAvailabilityStrategy::ExponentialBackoff) — tracks consecutive
 ///   failures and applies exponential backoff before allowing retry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum HostAvailabilityStrategy {
     /// Pass-through: effective availability equals raw availability.
+    #[default]
     Simple,
 
     /// Exponential backoff: after marking a host `NotAvailable`, waits
@@ -174,9 +175,8 @@ impl HostAvailabilityStrategy {
                     return HostAvailability::NotAvailable;
                 }
 
-                let retry_delay_ms = 2u64.pow(*not_available_count)
-                    * (*initial_backoff_time_seconds as u64)
-                    * 1000;
+                let retry_delay_ms =
+                    2u64.pow(*not_available_count) * (*initial_backoff_time_seconds as u64) * 1000;
                 let elapsed_ms = last_changed.elapsed().as_millis() as u64;
 
                 if elapsed_ms >= retry_delay_ms {
@@ -189,56 +189,53 @@ impl HostAvailabilityStrategy {
     }
 }
 
-impl Default for HostAvailabilityStrategy {
-    fn default() -> Self {
-        Self::Simple
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::*;
 
-    // -- Simple --
+    // -- Simple strategy --
 
-    #[test]
-    fn simple_passes_through_available() {
+    #[rstest]
+    #[case::available(HostAvailability::Available, HostAvailability::Available)]
+    #[case::not_available(HostAvailability::NotAvailable, HostAvailability::NotAvailable)]
+    fn simple_passes_through(#[case] input: HostAvailability, #[case] expected: HostAvailability) {
         let strategy = HostAvailabilityStrategy::simple();
-        assert_eq!(
-            strategy.get_host_availability(HostAvailability::Available),
-            HostAvailability::Available
-        );
-    }
-
-    #[test]
-    fn simple_passes_through_not_available() {
-        let strategy = HostAvailabilityStrategy::simple();
-        assert_eq!(
-            strategy.get_host_availability(HostAvailability::NotAvailable),
-            HostAvailability::NotAvailable
-        );
+        assert_eq!(strategy.get_host_availability(input), expected);
     }
 
     // -- ExponentialBackoff --
 
-    #[test]
-    fn backoff_resets_count_on_available() {
-        let mut strategy = HostAvailabilityStrategy::exponential_backoff(5, 1).unwrap();
-        strategy.set_host_availability(HostAvailability::NotAvailable);
-        strategy.set_host_availability(HostAvailability::NotAvailable);
+    #[fixture]
+    fn backoff_strategy() -> HostAvailabilityStrategy {
+        HostAvailabilityStrategy::exponential_backoff(5, 1).unwrap()
+    }
 
-        if let HostAvailabilityStrategy::ExponentialBackoff { not_available_count, .. } = &strategy {
+    #[rstest]
+    fn backoff_resets_count_on_available(mut backoff_strategy: HostAvailabilityStrategy) {
+        backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
+        backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
+
+        if let HostAvailabilityStrategy::ExponentialBackoff {
+            not_available_count,
+            ..
+        } = &backoff_strategy
+        {
             assert_eq!(*not_available_count, 2);
         }
 
-        strategy.set_host_availability(HostAvailability::Available);
+        backoff_strategy.set_host_availability(HostAvailability::Available);
 
-        if let HostAvailabilityStrategy::ExponentialBackoff { not_available_count, .. } = &strategy {
+        if let HostAvailabilityStrategy::ExponentialBackoff {
+            not_available_count,
+            ..
+        } = &backoff_strategy
+        {
             assert_eq!(*not_available_count, 0);
         }
     }
 
-    #[test]
+    #[rstest]
     fn backoff_returns_not_available_after_max_retries() {
         let mut strategy = HostAvailabilityStrategy::exponential_backoff(3, 30).unwrap();
         for _ in 0..3 {
@@ -250,48 +247,55 @@ mod tests {
         );
     }
 
-    #[test]
-    fn backoff_available_raw_always_returns_available() {
-        let mut strategy = HostAvailabilityStrategy::exponential_backoff(5, 1).unwrap();
-        strategy.set_host_availability(HostAvailability::NotAvailable);
+    #[rstest]
+    fn backoff_available_raw_always_returns_available(
+        mut backoff_strategy: HostAvailabilityStrategy,
+    ) {
+        backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
         assert_eq!(
-            strategy.get_host_availability(HostAvailability::Available),
+            backoff_strategy.get_host_availability(HostAvailability::Available),
             HostAvailability::Available
         );
     }
 
-    #[test]
-    fn backoff_not_available_within_window() {
-        let mut strategy = HostAvailabilityStrategy::exponential_backoff(5, 1).unwrap();
-        strategy.set_host_availability(HostAvailability::NotAvailable);
+    #[rstest]
+    fn backoff_not_available_within_window(mut backoff_strategy: HostAvailabilityStrategy) {
+        backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
 
         // Immediately: delay = 2^1 * 1s = 2s — not elapsed
         assert_eq!(
-            strategy.get_host_availability(HostAvailability::NotAvailable),
+            backoff_strategy.get_host_availability(HostAvailability::NotAvailable),
             HostAvailability::NotAvailable
         );
     }
 
-    #[test]
-    fn backoff_invalid_max_retries() {
-        assert!(HostAvailabilityStrategy::exponential_backoff(0, 30).is_err());
-    }
-
-    #[test]
-    fn backoff_invalid_initial_backoff() {
-        assert!(HostAvailabilityStrategy::exponential_backoff(5, 0).is_err());
+    #[rstest]
+    #[case::zero_max_retries(0, 30)]
+    #[case::zero_initial_backoff(5, 0)]
+    fn backoff_rejects_invalid_params(#[case] max_retries: u32, #[case] initial_backoff: u32) {
+        assert!(
+            HostAvailabilityStrategy::exponential_backoff(max_retries, initial_backoff).is_err()
+        );
     }
 
     // -- from_properties --
 
-    #[test]
-    fn from_properties_returns_simple_by_default() {
-        let props = Properties::new();
+    #[rstest]
+    #[case::empty_props_returns_simple(None, true)]
+    #[case::unknown_strategy_returns_simple(Some("unknownStrategy"), true)]
+    fn from_properties_simple_variants(
+        #[case] strategy_name: Option<&str>,
+        #[case] _is_simple: bool,
+    ) {
+        let mut props = Properties::new();
+        if let Some(name) = strategy_name {
+            props.set("defaultHostAvailabilityStrategy", name);
+        }
         let strategy = HostAvailabilityStrategy::from_properties(&props).unwrap();
         assert!(matches!(strategy, HostAvailabilityStrategy::Simple));
     }
 
-    #[test]
+    #[rstest]
     fn from_properties_creates_exponential_backoff() {
         let mut props = Properties::new();
         props.set("defaultHostAvailabilityStrategy", "exponentialBackoff");
@@ -310,14 +314,5 @@ mod tests {
         } else {
             panic!("Expected ExponentialBackoff variant");
         }
-    }
-
-    #[test]
-    fn from_properties_unknown_name_returns_simple() {
-        let mut props = Properties::new();
-        props.set("defaultHostAvailabilityStrategy", "unknownStrategy");
-
-        let strategy = HostAvailabilityStrategy::from_properties(&props).unwrap();
-        assert!(matches!(strategy, HostAvailabilityStrategy::Simple));
     }
 }
