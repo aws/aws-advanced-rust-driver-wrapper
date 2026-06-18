@@ -216,7 +216,7 @@ pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
         &mut self,
         initial_url: &str,
         props: &Properties,
-        host_list_provider_service: &dyn HostListProviderService,
+        host_list_provider_service: &dyn HostListProviderService<D>,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
     ) -> Result<(), PluginError> {
         init_host_provider_func()

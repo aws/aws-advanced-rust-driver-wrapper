@@ -29,7 +29,6 @@ use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::plugin_service::PluginService;
 use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 use crate::properties::Properties;
 use enumset::EnumSet;
 use std::collections::HashMap;
