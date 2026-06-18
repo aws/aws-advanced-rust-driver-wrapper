@@ -49,7 +49,8 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
             property_definition::USER.set(&mut props, user);
         }
         if let Some(password) = config.get_password() {
-            property_definition::PASSWORD.set(&mut props, String::from_utf8_lossy(password).into_owned());
+            property_definition::PASSWORD
+                .set(&mut props, String::from_utf8_lossy(password).into_owned());
         }
         if let Some(dbname) = config.get_dbname() {
             property_definition::DATABASE.set(&mut props, dbname);
@@ -68,7 +69,9 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
     }
 
     fn build_url(&self, props: &Properties, host: &str, port: u16) -> String {
-        let user = property_definition::USER.get_string(props).unwrap_or("postgres");
+        let user = property_definition::USER
+            .get_string(props)
+            .unwrap_or("postgres");
         let mut parts = vec![
             format!("host={}", host),
             format!("port={}", port),
@@ -80,7 +83,10 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
         if let Some(p) = property_definition::PASSWORD.get_string(props) {
             let need_quotes = p.contains(' ') || p.contains('\'') || p.contains('\\');
             if need_quotes {
-                parts.push(format!("password='{}'", p.replace('\\', "\\\\").replace('\'', "''")));
+                parts.push(format!(
+                    "password='{}'",
+                    p.replace('\\', "\\\\").replace('\'', "''")
+                ));
             } else {
                 parts.push(format!("password={}", p));
             }

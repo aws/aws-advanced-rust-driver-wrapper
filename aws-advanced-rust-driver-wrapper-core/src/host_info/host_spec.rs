@@ -19,8 +19,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+use super::NO_PORT;
 use super::host_availability::{HostAvailability, HostAvailabilityStrategy};
-use super::{NO_PORT};
 
 /// Role of a host in the cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -230,16 +230,21 @@ impl fmt::Display for HostSpec {
         write!(
             f,
             "HostSpec [hostId={}, host={}, port={}, {}, {}, weight={}, {}]",
-            self.host_id, self.host, self.port, self.role, avail, self.weight, self.last_update_time
+            self.host_id,
+            self.host,
+            self.port,
+            self.role,
+            avail,
+            self.weight,
+            self.last_update_time
         )
     }
 }
 
-
 #[cfg(test)]
 mod tests {
+    use super::super::{HostAvailability, HostAvailabilityStrategy, NO_PORT};
     use super::*;
-    use super::super::{NO_PORT, HostAvailability, HostAvailabilityStrategy};
     use rstest::*;
 
     #[fixture]
@@ -264,7 +269,11 @@ mod tests {
     #[rstest]
     #[case::no_port(NO_PORT, false, "host.com")]
     #[case::with_port(5432, true, "host.com:5432")]
-    fn host_spec_port_behavior(#[case] port: u16, #[case] specified: bool, #[case] expected_host_and_port: &str) {
+    fn host_spec_port_behavior(
+        #[case] port: u16,
+        #[case] specified: bool,
+        #[case] expected_host_and_port: &str,
+    ) {
         let spec = HostSpec::new("id".into(), "host.com".into(), port, HostRole::Reader, 0);
         assert_eq!(spec.is_port_specified(), specified);
         assert_eq!(spec.host_and_port(), expected_host_and_port);
@@ -284,7 +293,10 @@ mod tests {
         assert_eq!(clone.availability(), HostAvailability::Available);
 
         writer_spec.set_availability(HostAvailability::NotAvailable);
-        assert_eq!(writer_spec.raw_availability(), HostAvailability::NotAvailable);
+        assert_eq!(
+            writer_spec.raw_availability(),
+            HostAvailability::NotAvailable
+        );
         assert_eq!(clone.raw_availability(), HostAvailability::NotAvailable);
     }
 
@@ -293,16 +305,31 @@ mod tests {
         let clone = writer_spec.clone();
 
         clone.set_availability(HostAvailability::NotAvailable);
-        assert_eq!(writer_spec.raw_availability(), HostAvailability::NotAvailable);
+        assert_eq!(
+            writer_spec.raw_availability(),
+            HostAvailability::NotAvailable
+        );
     }
 
     #[rstest]
     fn equality_uses_host_port_role() {
-        let a = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Writer, 100);
+        let a = HostSpec::new(
+            "id-a".into(),
+            "host.com".into(),
+            5432,
+            HostRole::Writer,
+            100,
+        );
         let b = HostSpec::new("id-b".into(), "host.com".into(), 5432, HostRole::Writer, 50);
         assert_eq!(a, b);
 
-        let c = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Reader, 100);
+        let c = HostSpec::new(
+            "id-a".into(),
+            "host.com".into(),
+            5432,
+            HostRole::Reader,
+            100,
+        );
         assert_ne!(a, c);
     }
 
@@ -310,7 +337,13 @@ mod tests {
     fn hash_uses_host_port_role() {
         use std::collections::hash_map::DefaultHasher;
 
-        let a = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Writer, 100);
+        let a = HostSpec::new(
+            "id-a".into(),
+            "host.com".into(),
+            5432,
+            HostRole::Writer,
+            100,
+        );
         let b = HostSpec::new("id-b".into(), "host.com".into(), 5432, HostRole::Writer, 50);
 
         let hash_a = {

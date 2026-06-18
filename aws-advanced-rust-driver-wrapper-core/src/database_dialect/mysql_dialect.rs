@@ -14,11 +14,11 @@
 
 //! Base MySQL dialect (non-Aurora, non-RDS).
 
+use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
-use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
 use crate::plugins::PluginError;
@@ -54,7 +54,10 @@ impl Dialect for MysqlDialect {
     }
 
     fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
-        &[DatabaseDialect::AuroraMysql(AuroraMysqlDialect), DatabaseDialect::RdsMysql(RdsMysqlDialect)]
+        &[
+            DatabaseDialect::AuroraMysql(AuroraMysqlDialect),
+            DatabaseDialect::RdsMysql(RdsMysqlDialect),
+        ]
     }
 
     fn host_alias_query(&self) -> &'static str {

@@ -35,7 +35,9 @@ pub struct ConnectionPluginChainBuilder<D, P> {
     weight_map: PluginWeightMap,
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPluginChainBuilder<D, P> {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    ConnectionPluginChainBuilder<D, P>
+{
     /// Default plugin codes used when `wrapperPlugins` is not specified.
     pub const DEFAULT_PLUGINS: &'static str = "initialConnection,failover";
 
@@ -78,8 +80,8 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
                 format!("Unknown plugin code \"{}\". Valid codes: {}", code, valid)
             })?;
 
-            let plugin = factory()
-                .map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
+            let plugin =
+                factory().map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
 
             plugins.push(plugin);
         }
@@ -113,9 +115,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
             }
             Some(s) => {
                 // Explicit plugin list
-                s.split(',')
-                    .map(|s| s.trim().to_string())
-                    .collect()
+                s.split(',').map(|s| s.trim().to_string()).collect()
             }
         }
     }
@@ -144,7 +144,9 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default for ConnectionPluginChainBuilder<D, P> {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default
+    for ConnectionPluginChainBuilder<D, P>
+{
     fn default() -> Self {
         Self::new()
     }
@@ -166,7 +168,8 @@ mod tests {
     #[test]
     fn test_get_plugin_codes_uses_default_when_absent() {
         let props = Properties::new();
-        let codes = ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes =
+            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
         assert_eq!(codes, vec!["initialConnection", "failover"]);
     }
 
@@ -174,12 +177,14 @@ mod tests {
     fn test_get_plugin_codes_returns_empty_when_explicitly_empty() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "");
-        let codes = ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes =
+            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Empty string should mean no plugins");
 
         // Also test whitespace-only
         props.set("wrapperPlugins", "   ");
-        let codes = ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes =
+            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Whitespace-only should mean no plugins");
     }
 
@@ -187,7 +192,8 @@ mod tests {
     fn test_get_plugin_codes_splits_and_trims() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", " failover , initialConnection ");
-        let codes = ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes =
+            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
         assert_eq!(codes, vec!["failover", "initialConnection"]);
     }
 
@@ -234,7 +240,11 @@ mod tests {
 
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Unknown plugin code"), "Error message was: {}", err_msg);
+        assert!(
+            err_msg.contains("Unknown plugin code"),
+            "Error message was: {}",
+            err_msg
+        );
     }
 
     #[test]
@@ -249,8 +259,16 @@ mod tests {
         // With auto-sort disabled, order should be: failover, initialConnection, default
         assert_eq!(plugins.len(), 3);
         let debug_str = format!("{:?}", plugins[0]);
-        assert!(debug_str.contains("FailoverPlugin"), "First plugin should be FailoverPlugin, got: {}", debug_str);
+        assert!(
+            debug_str.contains("FailoverPlugin"),
+            "First plugin should be FailoverPlugin, got: {}",
+            debug_str
+        );
         let debug_str = format!("{:?}", plugins[1]);
-        assert!(debug_str.contains("InitialConnectionPlugin"), "Second plugin should be InitialConnectionPlugin, got: {}", debug_str);
+        assert!(
+            debug_str.contains("InitialConnectionPlugin"),
+            "Second plugin should be InitialConnectionPlugin, got: {}",
+            debug_str
+        );
     }
 }

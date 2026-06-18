@@ -61,7 +61,7 @@ pub trait ClientWrapper: Send + fmt::Debug {
     fn with_inner_async<'s, F, Fut, R>(&'s mut self, f: F) -> Fut
     where
         F: FnOnce(&'s mut Self::Inner) -> Fut,
-        Fut: std::future::Future<Output=R> + 's,
+        Fut: std::future::Future<Output = R> + 's,
     {
         f(self.inner_mut())
     }

@@ -18,9 +18,9 @@
 //! and parsing native `Row` types into the generic return types.
 
 use async_trait::async_trait;
+use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
-use aws_advanced_rust_driver_wrapper_core::PluginError;
 
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
 ///
@@ -40,20 +40,34 @@ impl<'a> TokioPgQueryExecutor<'a> {
 #[async_trait]
 impl QueryExecutor for TokioPgQueryExecutor<'_> {
     async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError> {
-        let rows = self.client.query(sql, &[]).await.map_err(PluginError::driver)?;
+        let rows = self
+            .client
+            .query(sql, &[])
+            .await
+            .map_err(PluginError::driver)?;
         Ok(!rows.is_empty())
     }
 
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError> {
-        let rows = self.client.query(sql, &[]).await.map_err(PluginError::driver)?;
+        let rows = self
+            .client
+            .query(sql, &[])
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(Some(row.try_get::<_, bool>(0).map_err(PluginError::driver)?)),
+            Some(row) => Ok(Some(
+                row.try_get::<_, bool>(0).map_err(PluginError::driver)?,
+            )),
             None => Ok(None),
         }
     }
 
     async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError> {
-        let rows = self.client.query(sql, &[]).await.map_err(PluginError::driver)?;
+        let rows = self
+            .client
+            .query(sql, &[])
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
             Some(row) => Ok(Some(row.try_get::<_, i64>(0).map_err(PluginError::driver)?)),
             None => Ok(None),
@@ -61,9 +75,15 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
     }
 
     async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError> {
-        let rows = self.client.query(sql, &[]).await.map_err(PluginError::driver)?;
+        let rows = self
+            .client
+            .query(sql, &[])
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(row.try_get::<_, Option<String>>(0).map_err(PluginError::driver)?),
+            Some(row) => Ok(row
+                .try_get::<_, Option<String>>(0)
+                .map_err(PluginError::driver)?),
             None => Ok(None),
         }
     }
@@ -72,7 +92,11 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         &mut self,
         sql: &str,
     ) -> Result<Option<(String, String)>, PluginError> {
-        let rows = self.client.query(sql, &[]).await.map_err(PluginError::driver)?;
+        let rows = self
+            .client
+            .query(sql, &[])
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
             Some(row) => {
                 let col0: String = row.try_get(0).map_err(PluginError::driver)?;
@@ -89,7 +113,11 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         instance_host_pattern: &str,
         default_port: u16,
     ) -> Result<Vec<HostSpec>, PluginError> {
-        let rows = self.client.query(sql, &[]).await.map_err(PluginError::driver)?;
+        let rows = self
+            .client
+            .query(sql, &[])
+            .await
+            .map_err(PluginError::driver)?;
         let mut hosts = Vec::with_capacity(rows.len());
         for row in rows {
             let server_id: String = row.try_get(0).map_err(PluginError::driver)?;

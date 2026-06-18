@@ -33,11 +33,7 @@ pub trait DynamicHostListProvider<D: DriverDialect>: HostListProvider<D> {}
 pub trait HostListProvider<D: DriverDialect>: Send + Sync {
     /// Refresh the host list. Returns cached topology if still valid,
     /// or queries the database for fresh topology.
-    async fn refresh(
-        &self,
-        dialect: &D,
-        props: &Properties,
-    ) -> Result<Vec<HostSpec>, PluginError>;
+    async fn refresh(&self, dialect: &D, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh, ignoring any cached data.
     async fn force_refresh(

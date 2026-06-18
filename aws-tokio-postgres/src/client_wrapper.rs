@@ -32,10 +32,7 @@ pub struct TokioPgClientWrapper {
 impl TokioPgClientWrapper {
     /// Open a connection to the given connection string with the provided TLS.
     /// This is the only way to create a connected wrapper; the connection is opened here.
-    pub async fn connect<T>(
-        conn_str: &str,
-        tls: T,
-    ) -> Result<Self, tokio_postgres::Error>
+    pub async fn connect<T>(conn_str: &str, tls: T) -> Result<Self, tokio_postgres::Error>
     where
         T: tokio_postgres::tls::MakeTlsConnect<Socket>,
         T::Stream: Send + 'static,
@@ -50,7 +47,6 @@ impl TokioPgClientWrapper {
             tx_state: TransactionState::None,
         })
     }
-
 }
 
 impl ClientWrapper for TokioPgClientWrapper {

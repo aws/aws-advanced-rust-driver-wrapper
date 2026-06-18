@@ -66,7 +66,10 @@ where
         f.debug_struct("FullServiceContainer")
             .field("plugin_count", &self.plugins.len())
             .field("plugin_service", &self.plugin_service)
-            .field("has_configuration_profile", &self.configuration_profile.is_some())
+            .field(
+                "has_configuration_profile",
+                &self.configuration_profile.is_some(),
+            )
             .finish()
     }
 }

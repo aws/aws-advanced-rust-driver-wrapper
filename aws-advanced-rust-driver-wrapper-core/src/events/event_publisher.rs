@@ -38,7 +38,12 @@ impl EventPublisher {
     }
 
     /// Register a subscriber to receive events of the given types.
-    pub fn subscribe(&self, _subscriber: impl EventSubscriber + 'static, _event_types: HashSet<String>) {}
+    pub fn subscribe(
+        &self,
+        _subscriber: impl EventSubscriber + 'static,
+        _event_types: HashSet<String>,
+    ) {
+    }
 
     /// Unsubscribe from the given event types by subscriber ID.
     pub fn unsubscribe(&self, _subscriber_id: u64, _event_types: HashSet<String>) {}

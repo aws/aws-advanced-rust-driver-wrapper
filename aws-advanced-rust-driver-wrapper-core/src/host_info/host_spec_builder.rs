@@ -163,11 +163,10 @@ impl Default for HostSpecBuilder {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
+    use super::super::{DEFAULT_WEIGHT, HostAvailability, HostAvailabilityStrategy, NO_PORT};
     use super::*;
-    use super::super::{NO_PORT, DEFAULT_WEIGHT, HostAvailability, HostAvailabilityStrategy};
 
     #[test]
     fn requires_host() {
@@ -213,10 +212,7 @@ mod tests {
         let original = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0);
         original.set_availability(HostAvailability::NotAvailable);
 
-        let copy = HostSpecBuilder::new()
-            .copy_from(&original)
-            .build()
-            .unwrap();
+        let copy = HostSpecBuilder::new().copy_from(&original).build().unwrap();
 
         assert_eq!(copy.raw_availability(), HostAvailability::NotAvailable);
 
@@ -227,7 +223,13 @@ mod tests {
 
     #[test]
     fn copy_from_allows_overrides() {
-        let original = HostSpec::new("orig-id".into(), "orig.com".into(), 5432, HostRole::Writer, 42);
+        let original = HostSpec::new(
+            "orig-id".into(),
+            "orig.com".into(),
+            5432,
+            HostRole::Writer,
+            42,
+        );
 
         let copy = HostSpecBuilder::new()
             .copy_from(&original)

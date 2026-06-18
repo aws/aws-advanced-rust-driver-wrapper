@@ -82,11 +82,7 @@ pub trait ConnectionProvider: Send + Sync {
     // TODO(TICKET-017): This will be async. Return type will be something like:
     // `Pin<Box<dyn Future<Output = Result<Box<dyn ClientWrapper>, PluginError>> + Send + '_>>`
     // For now, left as a sync signature placeholder.
-    fn connect(
-        &self,
-        host_spec: &HostSpec,
-        props: &Properties,
-    ) -> Result<(), PluginError>;
+    fn connect(&self, host_spec: &HostSpec, props: &Properties) -> Result<(), PluginError>;
 
     /// A human-readable name identifying this provider (used for logging/diagnostics).
     fn target_name(&self) -> &str;
