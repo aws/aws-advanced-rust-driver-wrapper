@@ -18,8 +18,8 @@
 //! opens the underlying connection during wrapper construction.
 
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, TransactionState,
-    service_utility,
+    ClientWrapper, FullServiceContainer,
+    TransactionState, service_utility, run_execute,
 };
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
@@ -29,7 +29,6 @@ use sqlx::postgres::{
     PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
 };
 use sqlx::{ConnectOptions, Describe, Either, Error, Executor, Postgres, TransactionManager};
-use std::sync::Arc;
 
 mod transaction;
 use transaction::AwsPgTransaction;
@@ -38,7 +37,7 @@ use transaction::AwsPgTransaction;
 /// Owns a FullServiceContainer that holds the plugin manager and plugin service.
 #[derive(Debug)]
 pub struct AwsPgConnection {
-    container: FullServiceContainer<SqlxDriverDialect>,
+    container: FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
 }
 
 impl AwsPgConnection {
@@ -48,9 +47,10 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
-                    Arc::new(SqlxDriverDialect),
+                    SqlxDriverDialect,
                     parser,
                     &url,
+                    None,
                 )
                 .await
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
@@ -69,7 +69,7 @@ impl AwsPgConnection {
         })
     }
 
-    pub fn container(&self) -> &FullServiceContainer<SqlxDriverDialect> {
+    pub fn container(&self) -> &FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser> {
         &self.container
     }
 
@@ -78,15 +78,19 @@ impl AwsPgConnection {
     ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] begin() called");
-            let res = self
-                .container
-                .execute("begin", |mut w| async move {
-                    let r = PgTransactionManager::begin(w.inner_mut(), None).await;
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::Active);
-                    }
-                    (w, r)
-                })
+            let ctx = self.container.pipeline_context();
+            let res = run_execute(
+                    self.container.plugins(),
+                    &ctx,
+                    "begin",
+                    |mut w| async move {
+                        let r = PgTransactionManager::begin(w.inner_mut(), None).await;
+                        if r.is_ok() {
+                            w.set_transaction_state(TransactionState::Active);
+                        }
+                        (w, r)
+                    },
+                )
                 .await
                 .map_err(|_| Error::PoolTimedOut)?;
 
@@ -113,14 +117,18 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         Box::pin(async_stream::stream! {
-            let collected = self
-                .container
-                .execute("fetch_many", |mut w| async move {
-                    use futures_util::TryStreamExt;
-                    let stream = w.inner_mut().fetch_many(query);
-                    let r = stream.try_collect::<Vec<_>>().await;
-                    (w, r)
-                })
+            let ctx = self.container.pipeline_context();
+            let collected = run_execute(
+                    self.container.plugins(),
+                    &ctx,
+                    "fetch_many",
+                    |mut w| async move {
+                        use futures_util::TryStreamExt;
+                        let stream = w.inner_mut().fetch_many(query);
+                        let r = stream.try_collect::<Vec<_>>().await;
+                        (w, r)
+                    },
+                )
                 .await;
 
             match collected {
@@ -145,13 +153,18 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         Box::pin(async move {
-            self.container
-                .execute("fetch_optional", |mut w| async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                "fetch_optional",
+                |mut w| async move {
                     let r = w.inner_mut().fetch_optional(query).await;
                     (w, r)
-                })
-                .await
-                .map_err(|_| Error::PoolTimedOut)?
+                },
+            )
+            .await
+            .map_err(|_| Error::PoolTimedOut)?
         })
     }
 

@@ -30,6 +30,7 @@
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
 use aws_tokio_postgres::{connect, AwsGenericClient, WrapError};
+use aws_advanced_rust_driver_wrapper_core::PluginError;
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;
@@ -75,7 +76,7 @@ async fn main() -> Result<(), WrapError> {
     );
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(|e| {
-        WrapError::Plugin(e)
+        WrapError::Plugin(PluginError::Driver(e))
     })?);
     let mut client = connect(&conn_str, tls).await?;
 

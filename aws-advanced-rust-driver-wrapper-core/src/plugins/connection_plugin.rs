@@ -19,29 +19,94 @@
 //! Plugins receive a "next" callable to delegate downstream, enabling
 //! pre/post hooks, short-circuiting, and error interception (like JDBC).
 //!
+//! All services are accessed through `PipelineContext` passed at call time,
+//! eliminating the need for plugins to store `Arc` references.
+//!
 //! The execute pipeline uses ownership passing: each plugin receives the owned
 //! wrapper and an owned next-function, passes them downstream, and gets the
 //! wrapper back as part of the return tuple. The wrapper is always returned,
 //! even on error, so the connection is never lost.
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
+use crate::failover_error::FailoverError;
 use crate::host_info::HostSpec;
-use crate::properties::Properties;
+use crate::pipeline_context::PipelineContext;
 use async_trait::async_trait;
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
+use thiserror::Error;
 
-/// Boxed error type used across the plugin chain.
-pub type PluginError = Box<dyn std::error::Error + Send + Sync + 'static>;
+/// Structured error type used across the plugin chain.
+#[derive(Debug, Error)]
+pub enum PluginError {
+    /// A failover event occurred during the operation.
+    #[error(transparent)]
+    Failover(#[from] FailoverError),
+
+    /// A driver-level error (query failure, connection refused, etc.).
+    #[error("driver error: {0}")]
+    Driver(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+
+    /// A configuration or infrastructure error.
+    #[error("{0}")]
+    Configuration(String),
+
+    /// A connection string parsing error.
+    #[error("connection string parse error: {0}")]
+    ParseError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+impl PluginError {
+    /// Create a driver error from any error type that implements Error + Send + Sync.
+    pub fn driver(err: impl std::error::Error + Send + Sync + 'static) -> Self {
+        PluginError::Driver(Box::new(err))
+    }
+
+    /// Create a configuration error from a string message.
+    pub fn configuration(msg: impl Into<String>) -> Self {
+        PluginError::Configuration(msg.into())
+    }
+
+    /// Create a parse error from any error type.
+    pub fn parse_error(err: impl std::error::Error + Send + Sync + 'static) -> Self {
+        PluginError::ParseError(Box::new(err))
+    }
+}
+
+impl From<String> for PluginError {
+    fn from(s: String) -> Self {
+        PluginError::Configuration(s)
+    }
+}
+
+impl From<&str> for PluginError {
+    fn from(s: &str) -> Self {
+        PluginError::Configuration(s.to_string())
+    }
+}
+
+impl From<Box<dyn std::error::Error + Send + Sync + 'static>> for PluginError {
+    fn from(err: Box<dyn std::error::Error + Send + Sync + 'static>) -> Self {
+        PluginError::ParseError(err)
+    }
+}
 
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;
 
+/// A factory function that creates [`ConnectionPlugin`] instances.
+///
+/// Used by the [`PluginRegistry`](super::plugin_registry::PluginRegistry) to
+/// construct plugins on demand.
+pub type PluginFactory<D, P> = fn() -> Result<Box<dyn ConnectionPlugin<D, P>>, PluginError>;
+
 /// Next-callable for the open pipeline.
-/// Receives the target host and connection properties; plugins call this to delegate downstream.
+/// Receives the target host; plugins call this to delegate downstream.
+/// The `PipelineContext` is captured in the closure's environment.
 pub type OpenFunc<'a, D> =
-    dyn Fn(&HostSpec, &Properties) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
+    dyn Fn(&HostSpec) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
         + Send
         + Sync
         + 'a;
@@ -60,9 +125,10 @@ pub type ExecuteFunc<'a, D> = Box<
 /// - `open`: creates a new `ClientWrapper` (connection establishment)
 /// - `execute`: runs an operation on an existing `ClientWrapper` (ownership-passing)
 ///
-/// Default implementations pass through to the next callable (like Java's `AbstractConnectionPlugin`).
+/// Default implementations pass through to the next callable.
+/// All services are available through `ctx: &PipelineContext`.
 #[async_trait]
-pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
+pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>: Send + Sync + std::fmt::Debug {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     fn subscribed_methods(&self) -> &[&str];
 
@@ -71,10 +137,10 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
     async fn open(
         &self,
         host_spec: &HostSpec,
-        props: &Properties,
+        _ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
-        open_func(host_spec, props).await
+        open_func(host_spec).await
     }
 
     /// Execute pipeline: run an operation on the existing connection.
@@ -85,6 +151,7 @@ pub trait ConnectionPlugin<D: DriverDialect>: Send + Sync + std::fmt::Debug {
         &'a self,
         wrapper: D::Wrapper,
         _method_name: &str,
+        _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
     where

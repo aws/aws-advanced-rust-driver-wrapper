@@ -13,11 +13,23 @@
 // limitations under the License.
 
 //! Shared mock types for plugin chain builder tests.
+//!
+//! # Design
+//!
+//! - `MockDialect` + `MockWrapper` + `MockExecutor`: Hand-written because `DriverDialect`
+//!   has associated types and a GAT (`Executor<'a>`) that `mockall` cannot handle.
+//! - `MockParser`: Hand-written because `ConnectionStringParser` requires `Debug` and
+//!   provides a deterministic `build_url` format used by tests.
+//! - For service stubs (`StorageService`, `MonitorService`, `EventPublisher`),
+//!   the concrete no-op implementations can be used directly in tests — no mocking needed.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
+use crate::host_info::HostSpec;
 use crate::properties::Properties;
+
+// ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
 
 #[derive(Debug)]
 pub struct MockWrapper {
@@ -43,28 +55,27 @@ impl ClientWrapper for MockWrapper {
 #[derive(Debug)]
 pub struct MockDialect;
 
-/// A no-op executor for the mock dialect.
 pub struct MockExecutor;
 
 #[async_trait::async_trait]
 impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        todo!("MockExecutor::check_exists")
     }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        todo!("MockExecutor::query_bool")
     }
     async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        todo!("MockExecutor::query_int")
     }
     async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        todo!("MockExecutor::query_string")
     }
     async fn query_string_pair(&mut self, _sql: &str) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+        todo!("MockExecutor::query_string_pair")
     }
-    async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<crate::host_info::HostSpec>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor")
+    async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<HostSpec>, crate::plugins::PluginError> {
+        todo!("MockExecutor::query_topology")
     }
 }
 
@@ -77,13 +88,12 @@ impl DriverDialect for MockDialect {
         Box::pin(async { Ok(MockWrapper::new()) })
     }
 
-    fn query_executor<'a>(
-        &self,
-        _wrapper: &'a mut Self::Wrapper,
-    ) -> Self::Executor<'a> {
+    fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         MockExecutor
     }
 }
+
+// ─── ConnectionStringParser mock (needs Debug + deterministic build_url) ─────
 
 #[derive(Debug)]
 pub struct MockParser;

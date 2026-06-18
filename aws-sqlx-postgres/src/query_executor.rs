@@ -44,16 +44,18 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
-            .await?;
+            .await
+            .map_err(PluginError::driver)?;
         Ok(!rows.is_empty())
     }
 
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
-            .await?;
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(Some(row.try_get::<bool, _>(0)?)),
+            Some(row) => Ok(Some(row.try_get::<bool, _>(0).map_err(PluginError::driver)?)),
             None => Ok(None),
         }
     }
@@ -61,9 +63,10 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
-            .await?;
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(Some(row.try_get::<i64, _>(0)?)),
+            Some(row) => Ok(Some(row.try_get::<i64, _>(0).map_err(PluginError::driver)?)),
             None => Ok(None),
         }
     }
@@ -71,9 +74,10 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
-            .await?;
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(row.try_get::<Option<String>, _>(0)?),
+            Some(row) => Ok(row.try_get::<Option<String>, _>(0).map_err(PluginError::driver)?),
             None => Ok(None),
         }
     }
@@ -84,11 +88,12 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     ) -> Result<Option<(String, String)>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
-            .await?;
+            .await
+            .map_err(PluginError::driver)?;
         match rows.first() {
             Some(row) => {
-                let col0: String = row.try_get(0)?;
-                let col1: String = row.try_get(1)?;
+                let col0: String = row.try_get(0).map_err(PluginError::driver)?;
+                let col1: String = row.try_get(1).map_err(PluginError::driver)?;
                 Ok(Some((col0, col1)))
             }
             None => Ok(None),
@@ -103,11 +108,12 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     ) -> Result<Vec<HostSpec>, PluginError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
-            .await?;
+            .await
+            .map_err(PluginError::driver)?;
         let mut hosts = Vec::with_capacity(rows.len());
         for row in rows {
-            let server_id: String = row.try_get(0)?;
-            let is_writer: bool = row.try_get(1)?;
+            let server_id: String = row.try_get(0).map_err(PluginError::driver)?;
+            let is_writer: bool = row.try_get(1).map_err(PluginError::driver)?;
             let host = instance_host_pattern.replace('?', &server_id);
             let role = if is_writer {
                 HostRole::Writer
