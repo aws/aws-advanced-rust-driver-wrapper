@@ -60,22 +60,22 @@ pub struct MockExecutor;
 #[async_trait::async_trait]
 impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor::check_exists")
+        todo!("MockExecutor::check_exists")
     }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor::query_bool")
+        todo!("MockExecutor::query_bool")
     }
     async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor::query_int")
+        todo!("MockExecutor::query_int")
     }
     async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor::query_string")
+        todo!("MockExecutor::query_string")
     }
     async fn query_string_pair(&mut self, _sql: &str) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor::query_string_pair")
+        todo!("MockExecutor::query_string_pair")
     }
     async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<HostSpec>, crate::plugins::PluginError> {
-        unimplemented!("MockExecutor::query_topology")
+        todo!("MockExecutor::query_topology")
     }
 }
 
