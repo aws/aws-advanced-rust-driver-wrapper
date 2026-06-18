@@ -48,10 +48,7 @@ use crate::rds_utils::{self, RdsUrlType};
 ///
 /// Named groups: `protocol`, `hosts`.
 static CONNECTION_STRING_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?P<protocol>[\w(\-)?+:%]+)\s*(?://(?P<hosts>[^/?#]*))?\s*(?:[/?#].*)?",
-    )
-    .unwrap()
+    Regex::new(r"(?P<protocol>[\w(\-)?+:%]+)\s*(?://(?P<hosts>[^/?#]*))?\s*(?:[/?#].*)?").unwrap()
 });
 
 /// Matches a host with optional region prefix and port.
@@ -176,10 +173,7 @@ pub fn parse_host_port_pair_with_region_prefix(
         return Err(ConnectionUrlParseError::InvalidUrl(url.to_string()));
     };
 
-    let host = caps
-        .name("domain")
-        .map(|m| m.as_str())
-        .unwrap_or("");
+    let host = caps.name("domain").map(|m| m.as_str()).unwrap_or("");
 
     if host.is_empty() {
         return Err(ConnectionUrlParseError::MissingHost(url.to_string()));
@@ -197,7 +191,9 @@ pub fn parse_host_port_pair_with_region_prefix(
     };
 
     let port_str = caps.name("port").map(|m| m.as_str());
-    let port = port_str.and_then(|p| p.parse::<u16>().ok()).unwrap_or(NO_PORT);
+    let port = port_str
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(NO_PORT);
 
     let url_type = rds_utils::identify_rds_type(host);
     let role = if url_type == RdsUrlType::RdsReaderCluster {
@@ -311,8 +307,7 @@ fn split_host_port(url: &str) -> (&str, Option<&str>) {
             if port_and_rest.is_empty() {
                 (host, None)
             } else {
-                Some((host, Some(port_and_rest)))
-                    .unwrap_or((trimmed, None))
+                Some((host, Some(port_and_rest))).unwrap_or((trimmed, None))
             }
         }
         None => (trimmed, None),
@@ -414,7 +409,8 @@ mod tests {
 
     #[test]
     fn reader_cluster_url_gets_reader_role() {
-        let url = "jdbc:postgresql://my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com:5432/db";
+        let url =
+            "jdbc:postgresql://my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com:5432/db";
         let hosts = get_hosts_from_connection_url(url, false);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].role, HostRole::Reader);
@@ -537,7 +533,11 @@ mod tests {
     #[rstest]
     #[case("proto://host/db?user=admin&port=5432", "user", Some("admin"))]
     #[case("proto://host/db?user=admin&port=5432", "port", Some("5432"))]
-    #[case("proto://host/db?password=hello%20world", "password", Some("hello world"))]
+    #[case(
+        "proto://host/db?password=hello%20world",
+        "password",
+        Some("hello world")
+    )]
     #[case("proto://host/db?key=", "key", Some(""))]
     #[case("proto://host/db?flagonly", "flagonly", Some(""))]
     #[case("proto://host/db?param=%22%20%22", "param", Some(""))]
@@ -593,9 +593,9 @@ mod tests {
     #[case("myhost:5432", "myhost", Some("5432"))]
     #[case("myhost:5432/db", "myhost", Some("5432/db"))]
     #[case("myhost", "myhost", None)]
-    #[case(":5432", "", Some("5432"))]                                     // colon at start, empty host
-    #[case("host:", "host", None)]                                         // colon at end, empty port
-    #[case(":", "", None)]                                                 // only a colon
+    #[case(":5432", "", Some("5432"))] // colon at start, empty host
+    #[case("host:", "host", None)] // colon at end, empty port
+    #[case(":", "", None)] // only a colon
     fn split_host_port_cases(
         #[case] input: &str,
         #[case] expected_host: &str,
