@@ -31,13 +31,13 @@ pub mod query_executor;
 mod transaction;
 
 pub use client::AwsClient;
-pub use generic_client::AwsGenericClient;
-pub use transaction::AwsTransaction;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::{TokioDriverDialect, TopologyQueryError};
 pub use error::WrapError;
+pub use generic_client::AwsGenericClient;
 pub use query_executor::TokioPgQueryExecutor;
+pub use transaction::AwsTransaction;
 
 pub use tokio_postgres::NoTls;
 
@@ -48,12 +48,10 @@ pub use tokio_postgres::NoTls;
 /// let client = aws_tokio_postgres::connect("host=localhost user=postgres", NoTls).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
-pub async fn connect<Tls>(
-    conn_str: &str,
-    tls: Tls,
-) -> Result<AwsClient<Tls>, WrapError>
+pub async fn connect<Tls>(conn_str: &str, tls: Tls) -> Result<AwsClient<Tls>, WrapError>
 where
-    Tls: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    Tls:
+        tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
     Tls::Stream: Send + 'static,
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,

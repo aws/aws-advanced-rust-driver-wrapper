@@ -20,10 +20,9 @@
 
 use async_trait::async_trait;
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_context::PluginContext;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 
 /// Stub failover plugin.
 ///
@@ -34,25 +33,10 @@ use crate::plugins::connection_plugin_factory::ConnectionPluginFactory;
 pub struct FailoverPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPlugin<D> for FailoverPlugin {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    ConnectionPlugin<D, P> for FailoverPlugin
+{
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
-    }
-}
-
-/// Factory for creating [`FailoverPlugin`] instances.
-///
-/// Stub implementation. Full enhanced failover is future work.
-#[derive(Debug)]
-pub struct FailoverPluginFactory;
-
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
-    for FailoverPluginFactory
-{
-    fn create_plugin(
-        &self,
-        _ctx: &PluginContext<D>,
-    ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
-        Ok(Box::new(FailoverPlugin))
     }
 }

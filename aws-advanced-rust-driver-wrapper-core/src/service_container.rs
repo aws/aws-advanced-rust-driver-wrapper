@@ -14,90 +14,110 @@
 
 //! Full service container — per-connection service locator.
 //!
-//! Owns both per-connection services (plugin chain, plugin service) and holds
-//! shared references to global services (storage, monitor, event publisher).
-//! Mirrors Java's `FullServicesContainerImpl`.
+//! Owns per-connection services (plugin chain, plugin service, driver dialect,
+//! parser) and holds a `&'static CoreServicesContainer` for global shared
+//! services (storage, monitor, event publisher).
+//!
+//! Pipeline execution (`run_open`, `run_execute`) lives in `plugin_manager` as
+//! free functions. Driver-level clients call those directly, building a
+//! `PipelineContext` from this container's fields.
 
 use crate::configuration_profile::ConfigurationProfile;
-use crate::connection_provider::ConnectionProvider;
+use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::events::EventPublisher;
-use crate::host_list_provider::HostListProviderService;
 use crate::monitoring::MonitorService;
-use crate::plugin_manager::{PluginChain, run_open, run_execute, host_spec_from_props};
+use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::connection_plugin::PluginError;
 use crate::storage::StorageService;
-use std::future::Future;
-use std::sync::Arc;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
-/// and references to all global and per-connection services.
+/// driver dialect, parser, and references to global services.
 ///
-/// The plugin chain is stored as `PluginChain<D>` (an `Arc<Vec<...>>`) which
-/// can be cheaply cloned and passed to background tasks that need to open
-/// connections (e.g. topology monitors).
+/// Global services (`StorageService`, `MonitorService`, `EventPublisher`) are
+/// accessed through the `core_services` field — a `&'static CoreServicesContainer`
+/// reference to the lazily-initialized global singleton.
 ///
-/// Pipeline execution uses free functions (`run_open`, `run_execute`) that
-/// accept the chain as a parameter — no back-references needed.
-pub struct FullServiceContainer<D: DriverDialect + std::fmt::Debug + 'static> {
+/// Use [`pipeline_context()`](Self::pipeline_context) to build a `PipelineContext`
+/// for pipeline invocations.
+pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
-    plugins: PluginChain<D>,
+    plugins: PluginChain<D, P>,
     plugin_service: PluginService<D>,
+    driver_dialect: D,
+    parser: P,
 
-    // -- Global (shared via Arc from CoreServicesContainer) --
-    storage_service: Arc<dyn StorageService>,
-    monitor_service: Arc<dyn MonitorService>,
-    event_publisher: Arc<dyn EventPublisher>,
+    // -- Global (shared via &'static reference) --
+    core_services: &'static CoreServicesContainer,
 
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<ConfigurationProfile>,
-    default_connection_provider: Arc<dyn ConnectionProvider>,
 }
 
-impl<D> std::fmt::Debug for FullServiceContainer<D>
+impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FullServiceContainer")
             .field("plugin_count", &self.plugins.len())
             .field("plugin_service", &self.plugin_service)
-            .field("has_configuration_profile", &self.configuration_profile.is_some())
+            .field(
+                "has_configuration_profile",
+                &self.configuration_profile.is_some(),
+            )
             .finish()
     }
 }
 
-impl<D> FullServiceContainer<D>
+impl<D, P> FullServiceContainer<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser,
 {
     /// Create a full service container with all services provided.
     pub fn new(
-        plugins: PluginChain<D>,
+        plugins: PluginChain<D, P>,
         plugin_service: PluginService<D>,
-        storage_service: Arc<dyn StorageService>,
-        monitor_service: Arc<dyn MonitorService>,
-        event_publisher: Arc<dyn EventPublisher>,
-        default_connection_provider: Arc<dyn ConnectionProvider>,
+        driver_dialect: D,
+        parser: P,
+        core_services: &'static CoreServicesContainer,
         configuration_profile: Option<ConfigurationProfile>,
     ) -> Self {
         Self {
             plugins,
             plugin_service,
-            storage_service,
-            monitor_service,
-            event_publisher,
+            driver_dialect,
+            parser,
+            core_services,
             configuration_profile,
-            default_connection_provider,
         }
+    }
+
+    // -- Pipeline context builder --
+
+    /// Build a `PipelineContext` from this container's services.
+    ///
+    /// Clones the current properties from `plugin_service` into the context.
+    /// This snapshot is used for the duration of the pipeline call.
+    pub fn pipeline_context(&self) -> PipelineContext<'_, D, P> {
+        PipelineContext::new(
+            self.plugin_service.props(),
+            &self.driver_dialect,
+            &self.parser,
+            &self.plugin_service,
+            self.core_services,
+        )
     }
 
     // -- Accessors: per-connection services --
 
-    /// Get the plugin chain. Clone the `Arc` to share with background tasks.
-    pub fn plugins(&self) -> &PluginChain<D> {
+    /// Get the plugin chain.
+    pub fn plugins(&self) -> &PluginChain<D, P> {
         &self.plugins
     }
 
@@ -105,18 +125,31 @@ where
         &self.plugin_service
     }
 
-    // -- Accessors: global services --
-
-    pub fn storage_service(&self) -> &Arc<dyn StorageService> {
-        &self.storage_service
+    pub fn driver_dialect(&self) -> &D {
+        &self.driver_dialect
     }
 
-    pub fn monitor_service(&self) -> &Arc<dyn MonitorService> {
-        &self.monitor_service
+    pub fn parser(&self) -> &P {
+        &self.parser
     }
 
-    pub fn event_publisher(&self) -> &Arc<dyn EventPublisher> {
-        &self.event_publisher
+    // -- Accessors: global services (via CoreServicesContainer) --
+
+    /// Get the core services container.
+    pub fn core_services(&self) -> &'static CoreServicesContainer {
+        self.core_services
+    }
+
+    pub fn storage_service(&self) -> &StorageService {
+        &self.core_services.storage_service
+    }
+
+    pub fn monitor_service(&self) -> &MonitorService {
+        &self.core_services.monitor_service
+    }
+
+    pub fn event_publisher(&self) -> &EventPublisher {
+        &self.core_services.event_publisher
     }
 
     // -- Accessors: per-connection optional services --
@@ -125,72 +158,9 @@ where
         self.configuration_profile.as_ref()
     }
 
-    pub fn default_connection_provider(&self) -> &Arc<dyn ConnectionProvider> {
-        &self.default_connection_provider
-    }
-
     // -- Setters for late initialization --
-
-    pub fn set_storage_service(&mut self, service: Arc<dyn StorageService>) {
-        self.storage_service = service;
-    }
-
-    pub fn set_monitor_service(&mut self, service: Arc<dyn MonitorService>) {
-        self.monitor_service = service;
-    }
-
-    pub fn set_event_publisher(&mut self, publisher: Arc<dyn EventPublisher>) {
-        self.event_publisher = publisher;
-    }
 
     pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile>) {
         self.configuration_profile = profile;
-    }
-
-    pub fn set_default_connection_provider(&mut self, provider: Arc<dyn ConnectionProvider>) {
-        self.default_connection_provider = provider;
-    }
-
-    // -- Pipelines --
-
-    /// Run the open pipeline and store the resulting connection + host.
-    pub async fn open(&self) -> Result<(), PluginError> {
-        log::debug!("[FullServiceContainer] open() - running open pipeline");
-        let props = self.plugin_service.props();
-        let host_spec = self.plugin_service.initial_connection_host_spec()
-            .unwrap_or_else(|| host_spec_from_props(&props));
-
-        let wrapper = run_open::<D>(&self.plugins, &host_spec, &props).await?;
-        let host = self.plugin_service.initial_connection_host_spec()
-            .or_else(|| self.plugin_service.current_host());
-        self.plugin_service.set_client_wrapper(wrapper);
-        if let Some(ref host) = host {
-            log::debug!("[FullServiceContainer] open() - setting current host: {}:{}", host.host, host.port);
-            self.plugin_service.set_current_host(host.clone());
-        }
-        log::debug!("[FullServiceContainer] open() completed");
-        Ok(())
-    }
-
-    /// Run the execute pipeline.
-    pub fn execute<'a, F, Fut, R>(
-        &'a self,
-        method_name: &'a str,
-        f: F,
-    ) -> impl Future<Output = Result<R, PluginError>> + 'a
-    where
-        F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-        Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
-        R: Send + 'static,
-    {
-        log::debug!("[FullServiceContainer] execute() called for method=\"{}\"", method_name);
-        async move {
-            let result = run_execute(&self.plugins, &self.plugin_service, method_name, f).await;
-            match &result {
-                Ok(_) => log::debug!("[FullServiceContainer] execute() method=\"{}\" completed OK", method_name),
-                Err(e) => log::debug!("[FullServiceContainer] execute() method=\"{}\" failed: {}", method_name, e),
-            }
-            result
-        }
     }
 }

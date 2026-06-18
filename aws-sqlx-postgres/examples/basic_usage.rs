@@ -52,9 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
 
-    let url = format!(
-        "postgres://{user}:{password}@{host}:{port}/{dbname}?sslmode=require"
-    );
+    let url = format!("postgres://{user}:{password}@{host}:{port}/{dbname}?sslmode=require");
 
     // Open pipeline: creates ClientWrapper holding PgConnection
     let mut conn = AwsPgConnection::connect(&url).await?;

@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Event publisher trait — pub/sub event bus for cross-component communication.
+//! Event publisher — pub/sub event bus for cross-component communication.
+//!
+//! Currently a no-op stub. Will be replaced with a real batching event publisher
+//! in TICKET-026.
 
 use std::collections::HashSet;
 
@@ -21,15 +24,31 @@ use super::event_subscriber::EventSubscriber;
 
 /// Pub/sub event bus for cross-component communication.
 ///
-/// Shared globally via `Arc<dyn EventPublisher>`.
-pub trait EventPublisher: Send + Sync {
+/// Shared globally via `CoreServicesContainer`. Manages subscriber registration
+/// and event dispatch.
+///
+/// Currently a no-op stub — all operations are silent no-ops.
+/// Will be replaced with a real batching publisher in TICKET-026.
+#[derive(Default)]
+pub struct EventPublisher;
+
+impl EventPublisher {
+    pub fn new() -> Self {
+        Self
+    }
+
     /// Register a subscriber to receive events of the given types.
-    fn subscribe(&self, subscriber: Box<dyn EventSubscriber>, event_types: HashSet<String>);
+    pub fn subscribe(
+        &self,
+        _subscriber: impl EventSubscriber + 'static,
+        _event_types: HashSet<String>,
+    ) {
+    }
 
     /// Unsubscribe from the given event types by subscriber ID.
-    fn unsubscribe(&self, subscriber_id: u64, event_types: HashSet<String>);
+    pub fn unsubscribe(&self, _subscriber_id: u64, _event_types: HashSet<String>) {}
 
     /// Publish an event to all subscribers registered for its type.
     /// Immediate-delivery events are delivered synchronously; others may be batched.
-    fn publish(&self, event: Box<dyn Event>);
+    pub fn publish(&self, _event: impl Event + 'static) {}
 }

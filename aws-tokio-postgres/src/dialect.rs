@@ -15,17 +15,14 @@
 //! tokio-postgres DriverDialect: creates TokioPgClientWrapper from connection props via the open pipeline.
 //! Holds TLS configuration used when opening connections.
 
-use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper,
-    driver_dialect::DriverDialect,
-    properties::Properties,
-    property_definition,
-    CreateWrapperFuture,
-};
-use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::query_executor::TokioPgQueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
+    property_definition,
+};
 use std::fmt;
 use tokio_postgres::Socket;
 
@@ -94,19 +91,20 @@ where
         &self,
         props: &Properties,
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
-        let host = property_definition::HOST.get_string(props).unwrap_or("localhost");
+        let host = property_definition::HOST
+            .get_string(props)
+            .unwrap_or("localhost");
         let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
         let conn_str = TokioPgConnectionStringParser.build_url(props, host, port);
         let tls = self.tls.clone();
         Box::pin(async move {
-            TokioPgClientWrapper::connect(&conn_str, tls).await.map_err(Into::into)
+            TokioPgClientWrapper::connect(&conn_str, tls)
+                .await
+                .map_err(Into::into)
         })
     }
 
-    fn query_executor<'a>(
-        &self,
-        wrapper: &'a mut Self::Wrapper,
-    ) -> Self::Executor<'a> {
+    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         TokioPgQueryExecutor::new(wrapper.inner_mut())
     }
 }
