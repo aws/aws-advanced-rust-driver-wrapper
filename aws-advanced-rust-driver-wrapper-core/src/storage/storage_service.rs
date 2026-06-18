@@ -82,7 +82,7 @@ impl StorageService {
     pub fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
 
     /// Store an item. Starts or resets the item's expiration timer.
-    
+
     pub fn set(&self, _item_class: &str, _key: &str, _item: StorageValue) {}
 
     /// Retrieve an item. Returns `None` if missing or disposed.

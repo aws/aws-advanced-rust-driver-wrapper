@@ -54,7 +54,8 @@ where
     let plugins = build_plugin_chain::<D, P>(&props)?;
 
     // Build the topology connection factory for host list refresh calls.
-    let topology_query = PluginServiceTrait::dialect(&plugin_service).topology_query()
+    let topology_query = PluginServiceTrait::dialect(&plugin_service)
+        .topology_query()
         .unwrap_or_default()
         .to_string();
 
@@ -72,7 +73,12 @@ where
         .writer()
         .or_else(|| plugin_service.hosts().into_iter().next())
         .unwrap_or_else(|| HostSpecBuilder::from_properties(&props).build().unwrap());
-    log::debug!("[ServiceUtility] resolved initial host: {}:{} role={:?}", initial_host.host, initial_host.port, initial_host.role);
+    log::debug!(
+        "[ServiceUtility] resolved initial host: {}:{} role={:?}",
+        initial_host.host,
+        initial_host.port,
+        initial_host.role
+    );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     // Build the pipeline context for the open call.

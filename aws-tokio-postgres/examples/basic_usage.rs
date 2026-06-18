@@ -29,22 +29,25 @@
 //!   DB_NAME     – defaults to "postgres"
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_tokio_postgres::{connect, AwsGenericClient, WrapError};
 use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_tokio_postgres::{AwsGenericClient, WrapError, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Default path to RDS CA bundle in the examples folder.
-const DEFAULT_RDS_CA_BUNDLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem");
+const DEFAULT_RDS_CA_BUNDLE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem");
 
 fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
     let mut root_store = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
 
-    let bundle_path = std::env::var("RDS_CA_BUNDLE").ok().unwrap_or_else(|| DEFAULT_RDS_CA_BUNDLE.to_string());
+    let bundle_path = std::env::var("RDS_CA_BUNDLE")
+        .ok()
+        .unwrap_or_else(|| DEFAULT_RDS_CA_BUNDLE.to_string());
     if std::path::Path::new(&bundle_path).exists() {
         let pem = std::fs::read(&bundle_path)?;
         let mut reader = BufReader::new(pem.as_slice());
@@ -75,9 +78,9 @@ async fn main() -> Result<(), WrapError> {
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
     );
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(|e| {
-        WrapError::Plugin(PluginError::Driver(e))
-    })?);
+    let tls = MakeRustlsConnect::new(
+        rustls_config().map_err(|e| WrapError::Plugin(PluginError::Driver(e)))?,
+    );
     let mut client = connect(&conn_str, tls).await?;
 
     // Aurora topology: server_id for replicas/writer (last update within 300s or master)
@@ -101,7 +104,10 @@ async fn main() -> Result<(), WrapError> {
 
     // Same pattern as tokio-postgres: tx.query_one(...), row.get(0), then commit
     let row = tx
-        .query_one("SELECT COUNT(*) FROM pg_catalog.aurora_replica_status()", &[])
+        .query_one(
+            "SELECT COUNT(*) FROM pg_catalog.aurora_replica_status()",
+            &[],
+        )
         .await?;
     let count: i64 = row.get(0);
     println!("count in tx = {}", count);

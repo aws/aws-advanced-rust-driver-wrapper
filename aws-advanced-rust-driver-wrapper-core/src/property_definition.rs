@@ -37,53 +37,24 @@ pub const PROFILE_NAME: WrapperProperty = WrapperProperty::new(
     "Driver configuration profile name",
 );
 
-pub const USER: WrapperProperty = WrapperProperty::new(
-    "user",
-    None,
-    "Database user name",
-);
+pub const USER: WrapperProperty = WrapperProperty::new("user", None, "Database user name");
 
-pub const PASSWORD: WrapperProperty = WrapperProperty::new(
-    "password",
-    None,
-    "Database password",
-);
+pub const PASSWORD: WrapperProperty = WrapperProperty::new("password", None, "Database password");
 
-pub const DATABASE: WrapperProperty = WrapperProperty::new(
-    "database",
-    None,
-    "Database name",
-);
+pub const DATABASE: WrapperProperty = WrapperProperty::new("database", None, "Database name");
 
-pub const HOST: WrapperProperty = WrapperProperty::new(
-    "host",
-    None,
-    "Database host",
-);
+pub const HOST: WrapperProperty = WrapperProperty::new("host", None, "Database host");
 
-pub const PORT: WrapperProperty = WrapperProperty::new(
-    "port",
-    None,
-    "Database port",
-);
+pub const PORT: WrapperProperty = WrapperProperty::new("port", None, "Database port");
 
-pub const LOGIN_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "loginTimeout",
-    None,
-    "Login timeout in msec",
-);
+pub const LOGIN_TIMEOUT: WrapperProperty =
+    WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
 
-pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "connectTimeout",
-    None,
-    "Socket connect timeout in msec",
-);
+pub const CONNECT_TIMEOUT: WrapperProperty =
+    WrapperProperty::new("connectTimeout", None, "Socket connect timeout in msec");
 
-pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "socketTimeout",
-    None,
-    "Socket timeout in msec",
-);
+pub const SOCKET_TIMEOUT: WrapperProperty =
+    WrapperProperty::new("socketTimeout", None, "Socket timeout in msec");
 
 pub const TCP_KEEP_ALIVE: WrapperProperty = WrapperProperty::with_choices(
     "tcpKeepAlive",

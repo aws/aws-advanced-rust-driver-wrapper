@@ -62,19 +62,33 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, crate::plugins::PluginError> {
         todo!("MockExecutor::check_exists")
     }
-    async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, crate::plugins::PluginError> {
+    async fn query_bool(
+        &mut self,
+        _sql: &str,
+    ) -> Result<Option<bool>, crate::plugins::PluginError> {
         todo!("MockExecutor::query_bool")
     }
     async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, crate::plugins::PluginError> {
         todo!("MockExecutor::query_int")
     }
-    async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, crate::plugins::PluginError> {
+    async fn query_string(
+        &mut self,
+        _sql: &str,
+    ) -> Result<Option<String>, crate::plugins::PluginError> {
         todo!("MockExecutor::query_string")
     }
-    async fn query_string_pair(&mut self, _sql: &str) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
+    async fn query_string_pair(
+        &mut self,
+        _sql: &str,
+    ) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
         todo!("MockExecutor::query_string_pair")
     }
-    async fn query_topology(&mut self, _sql: &str, _pattern: &str, _port: u16) -> Result<Vec<HostSpec>, crate::plugins::PluginError> {
+    async fn query_topology(
+        &mut self,
+        _sql: &str,
+        _pattern: &str,
+        _port: u16,
+    ) -> Result<Vec<HostSpec>, crate::plugins::PluginError> {
         todo!("MockExecutor::query_topology")
     }
 }
@@ -84,7 +98,10 @@ impl DriverDialect for MockDialect {
     type Executor<'a> = MockExecutor;
     type Error = std::io::Error;
 
-    fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
+    fn create_client_wrapper(
+        &self,
+        _props: &Properties,
+    ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
         Box::pin(async { Ok(MockWrapper::new()) })
     }
 

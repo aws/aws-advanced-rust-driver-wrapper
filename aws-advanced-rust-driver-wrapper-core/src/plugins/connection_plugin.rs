@@ -105,17 +105,30 @@ pub type PluginFactory<D, P> = fn() -> Result<Box<dyn ConnectionPlugin<D, P>>, P
 /// Next-callable for the open pipeline.
 /// Receives the target host; plugins call this to delegate downstream.
 /// The `PipelineContext` is captured in the closure's environment.
-pub type OpenFunc<'a, D> =
-    dyn Fn(&HostSpec) -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>>
-        + Send
-        + Sync
-        + 'a;
+pub type OpenFunc<'a, D> = dyn Fn(
+        &HostSpec,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>,
+    > + Send
+    + Sync
+    + 'a;
 
 /// Owned next-callable for the execute pipeline. Takes owned Wrapper, returns
 /// (Wrapper, Result) — the wrapper is always returned so the connection is never lost.
 pub type ExecuteFunc<'a, D> = Box<
-    dyn FnOnce(<D as DriverDialect>::Wrapper) -> Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>
-        + Send
+    dyn FnOnce(
+            <D as DriverDialect>::Wrapper,
+        ) -> Pin<
+            Box<
+                dyn Future<
+                        Output = (
+                            <D as DriverDialect>::Wrapper,
+                            Result<AnyResult, PluginError>,
+                        ),
+                    > + Send
+                    + 'a,
+            >,
+        > + Send
         + 'a,
 >;
 
@@ -128,7 +141,9 @@ pub type ExecuteFunc<'a, D> = Box<
 /// Default implementations pass through to the next callable.
 /// All services are available through `ctx: &PipelineContext`.
 #[async_trait]
-pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>: Send + Sync + std::fmt::Debug {
+pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
+    Send + Sync + std::fmt::Debug
+{
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     fn subscribed_methods(&self) -> &[&str];
 

@@ -32,17 +32,27 @@
 //! PluginService, moved through the plugin chain, and put back after.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
-use crate::driver_dialect::DriverDialect;
 use std::future::Future;
 use std::pin::Pin;
 
 /// Boxed future for execute chain results.
-type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, PluginError>)> + Send + 'a>>;
+type ChainFuture<'a, D> = Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    <D as DriverDialect>::Wrapper,
+                    Result<AnyResult, PluginError>,
+                ),
+            > + Send
+            + 'a,
+    >,
+>;
 
 /// The plugin chain — an owned list of plugins built once per connection (or
 /// per monitor). Monitors create their own independent chain via
@@ -54,9 +64,7 @@ pub type PluginChain<D, P> = Vec<Box<dyn ConnectionPlugin<D, P>>>;
 /// Creates a `ConnectionPluginChainBuilder`, reads plugin codes from properties,
 /// resolves them against the registry, sorts by weight, and appends
 /// `DefaultConnectionPlugin` as the terminal plugin.
-pub fn build_plugin_chain<D, P>(
-    props: &Properties,
-) -> Result<PluginChain<D, P>, PluginError>
+pub fn build_plugin_chain<D, P>(props: &Properties) -> Result<PluginChain<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser + 'static,
@@ -64,9 +72,16 @@ where
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::<D, P>::new();
     let plugins = builder.get_plugins(props)?;
-    log::debug!("[plugin_manager] plugin chain built with {} plugin(s)", plugins.len());
+    log::debug!(
+        "[plugin_manager] plugin chain built with {} plugin(s)",
+        plugins.len()
+    );
     for (i, p) in plugins.iter().enumerate() {
-        log::debug!("[plugin_manager] plugin[{}] subscribed_methods={:?}", i, p.subscribed_methods());
+        log::debug!(
+            "[plugin_manager] plugin[{}] subscribed_methods={:?}",
+            i,
+            p.subscribed_methods()
+        );
     }
     Ok(plugins)
 }
@@ -88,8 +103,11 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
-    log::debug!("[pipeline] run_open() for {}:{} role={:?}",
-        host_spec.host, host_spec.port, host_spec.role
+    log::debug!(
+        "[pipeline] run_open() for {}:{} role={:?}",
+        host_spec.host,
+        host_spec.port,
+        host_spec.role
     );
     let result = run_open_chain::<D, P>(plugins, host_spec, ctx).await;
     match &result {
@@ -116,25 +134,37 @@ where
     Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
     R: Send + 'static,
 {
-    log::debug!("[pipeline] run_execute() called for method=\"{}\"", method_name);
+    log::debug!(
+        "[pipeline] run_execute() called for method=\"{}\"",
+        method_name
+    );
     log::debug!("[pipeline] run_execute() - taking client wrapper from PluginService");
-    let wrapper = ctx.plugin_service
+    let wrapper = ctx
+        .plugin_service
         .take_client_wrapper()
         .ok_or_else(|| PluginError::configuration("connection not established; call open first"))?;
 
-    log::debug!("[pipeline] run_execute() - running execute chain through {} plugin(s)", plugins.len());
-    let (wrapper, result) = execute_inner::<D, P, F, Fut, R>(
-        plugins, method_name, ctx, f, wrapper,
-    )
-    .await;
+    log::debug!(
+        "[pipeline] run_execute() - running execute chain through {} plugin(s)",
+        plugins.len()
+    );
+    let (wrapper, result) =
+        execute_inner::<D, P, F, Fut, R>(plugins, method_name, ctx, f, wrapper).await;
 
     // Always restore the wrapper, regardless of success or failure.
     log::debug!("[pipeline] run_execute() - restoring client wrapper to PluginService");
     ctx.plugin_service.set_client_wrapper(wrapper);
 
     match &result {
-        Ok(_) => log::debug!("[pipeline] run_execute() method=\"{}\" completed OK", method_name),
-        Err(e) => log::debug!("[pipeline] run_execute() method=\"{}\" failed: {}", method_name, e),
+        Ok(_) => log::debug!(
+            "[pipeline] run_execute() method=\"{}\" completed OK",
+            method_name
+        ),
+        Err(e) => log::debug!(
+            "[pipeline] run_execute() method=\"{}\" failed: {}",
+            method_name,
+            e
+        ),
     }
     result
 }
@@ -163,33 +193,30 @@ where
         .map(|(i, _)| i)
         .collect();
 
-    log::debug!("[pipeline] execute_inner: {} plugin(s) subscribed to \"{}\"", subscribed.len(), method_name);
+    log::debug!(
+        "[pipeline] execute_inner: {} plugin(s) subscribed to \"{}\"",
+        subscribed.len(),
+        method_name
+    );
 
     if subscribed.is_empty() {
-        log::debug!("[pipeline] execute_inner: no subscribed plugins, calling user closure directly");
+        log::debug!(
+            "[pipeline] execute_inner: no subscribed plugins, calling user closure directly"
+        );
         let (wrapper, result) = f(wrapper).await;
         return (wrapper, Ok(result));
     }
 
     // Wrap the user closure as the terminal function.
-    let terminal: ExecuteFunc<'_, D> = Box::new(
-        move |w: D::Wrapper| -> ChainFuture<'_, D> {
+    let terminal: ExecuteFunc<'_, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'_, D> {
         Box::pin(async move {
             let (w, result) = f(w).await;
             (w, Ok(Box::new(result) as AnyResult))
         })
     });
 
-    let (wrapper, chain_result) = call_execute_at::<D, P>(
-        plugins,
-        &subscribed,
-        0,
-        wrapper,
-        method_name,
-        ctx,
-        terminal,
-    )
-    .await;
+    let (wrapper, chain_result) =
+        call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method_name, ctx, terminal).await;
 
     let any_result = match chain_result {
         Ok(any) => any,
@@ -198,7 +225,12 @@ where
 
     match any_result.downcast::<R>() {
         Ok(b) => (wrapper, Ok(*b)),
-        Err(_) => (wrapper, Err(PluginError::configuration("execute chain: failed to downcast result to expected type"))),
+        Err(_) => (
+            wrapper,
+            Err(PluginError::configuration(
+                "execute chain: failed to downcast result to expected type",
+            )),
+        ),
     }
 }
 
@@ -226,15 +258,15 @@ where
 
         log::debug!(
             "[PluginManager] execute chain step {}: plugin[{}] handling method=\"{}\"",
-            pos, plugin_idx, method_name
+            pos,
+            plugin_idx,
+            method_name
         );
 
         let next_pos = pos + 1;
-        let next_func: ExecuteFunc<'a, D> = Box::new(
-            move |w: D::Wrapper| -> ChainFuture<'a, D> {
-                call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method_name, ctx, terminal)
-            },
-        );
+        let next_func: ExecuteFunc<'a, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'a, D> {
+            call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method_name, ctx, terminal)
+        });
 
         plugin.execute(wrapper, method_name, ctx, next_func).await
     })
@@ -286,10 +318,15 @@ where
 
         log::debug!(
             "[PluginManager] open chain step {}: plugin[{}] handling open for {}:{}",
-            pos, plugin_idx, host_spec.host, host_spec.port
+            pos,
+            plugin_idx,
+            host_spec.host,
+            host_spec.port
         );
 
-        let next_func = |h: &HostSpec| -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>> {
+        let next_func = |h: &HostSpec| -> Pin<
+            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+        > {
             let h_clone = h.clone();
             Box::pin(async move {
                 call_open_at::<D, P>(plugins, subscribed, pos + 1, &h_clone, ctx).await

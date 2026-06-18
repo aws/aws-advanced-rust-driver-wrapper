@@ -19,9 +19,7 @@
 
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::traits::{
-    HostListProvider, StaticHostListProvider,
-};
+use crate::host_list_provider::traits::{HostListProvider, StaticHostListProvider};
 use crate::plugins::PluginError;
 use crate::properties::Properties;
 use async_trait::async_trait;
@@ -42,13 +40,7 @@ impl ConnectionStringHostListProvider {
 
     /// Create a provider from a single host/port (common case for simple connection strings).
     pub fn from_host_port(host: String, port: u16) -> Self {
-        let host_spec = HostSpec::new(
-            String::new(),
-            host,
-            port,
-            HostRole::Writer,
-            0,
-        );
+        let host_spec = HostSpec::new(String::new(), host, port, HostRole::Writer, 0);
         Self::new(vec![host_spec])
     }
 }
@@ -57,11 +49,19 @@ impl<D: DriverDialect + 'static> StaticHostListProvider<D> for ConnectionStringH
 
 #[async_trait]
 impl<D: DriverDialect + 'static> HostListProvider<D> for ConnectionStringHostListProvider {
-    async fn refresh(&self, _dialect: &D, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn refresh(
+        &self,
+        _dialect: &D,
+        _props: &Properties,
+    ) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 
-    async fn force_refresh(&self, _dialect: &D, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(
+        &self,
+        _dialect: &D,
+        _props: &Properties,
+    ) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
     }
 

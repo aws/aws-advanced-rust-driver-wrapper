@@ -9,8 +9,8 @@
 //! especially after failover events. This replaces JDBC's exception-based
 //! control flow with Rust's explicit Result + match pattern.
 
-use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use thiserror::Error;
 
 /// Wrapper error returned to the user from all AWS wrapper operations.

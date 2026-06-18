@@ -57,8 +57,12 @@ where
             host_spec.port
         );
 
-        let url = ctx.parser.build_url(&ctx.props, &host_spec.host, host_spec.port);
-        log::debug!("[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect");
+        let url = ctx
+            .parser
+            .build_url(&ctx.props, &host_spec.host, host_spec.port);
+        log::debug!(
+            "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
+        );
         let connect_props = ctx.parser.parse(&url).map_err(|e| {
             PluginError::configuration(format!("failed to parse connection URL: {e}"))
         })?;
@@ -88,10 +92,16 @@ where
     where
         D::Wrapper: 'a,
     {
-        log::debug!("[DefaultConnectionPlugin] execute() called for method=\"{}\"", method_name);
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
+            method_name
+        );
         log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
         let result = execute_func(wrapper).await;
-        log::debug!("[DefaultConnectionPlugin] execute() method=\"{}\" done", method_name);
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() method=\"{}\" done",
+            method_name
+        );
         result
     }
 }

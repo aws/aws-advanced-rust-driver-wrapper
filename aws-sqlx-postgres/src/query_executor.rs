@@ -18,11 +18,11 @@
 //! and parsing native `PgRow` types into the generic return types.
 
 use async_trait::async_trait;
+use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
-use aws_advanced_rust_driver_wrapper_core::PluginError;
-use sqlx::postgres::PgConnection;
 use sqlx::Row;
+use sqlx::postgres::PgConnection;
 
 /// Zero-cost QueryExecutor wrapping a `sqlx::postgres::PgConnection` reference.
 ///
@@ -55,7 +55,9 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
             .await
             .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(Some(row.try_get::<bool, _>(0).map_err(PluginError::driver)?)),
+            Some(row) => Ok(Some(
+                row.try_get::<bool, _>(0).map_err(PluginError::driver)?,
+            )),
             None => Ok(None),
         }
     }
@@ -77,7 +79,9 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
             .await
             .map_err(PluginError::driver)?;
         match rows.first() {
-            Some(row) => Ok(row.try_get::<Option<String>, _>(0).map_err(PluginError::driver)?),
+            Some(row) => Ok(row
+                .try_get::<Option<String>, _>(0)
+                .map_err(PluginError::driver)?),
             None => Ok(None),
         }
     }

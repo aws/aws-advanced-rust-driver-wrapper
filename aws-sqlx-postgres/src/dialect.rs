@@ -14,17 +14,14 @@
 
 //! sqlx DriverDialect: creates SqlxPgConnectionWrapper from connection props via open pipeline.
 
-use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper,
-    driver_dialect::DriverDialect,
-    properties::Properties,
-    property_definition,
-    CreateWrapperFuture,
-};
-use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use crate::client_wrapper::SqlxPgConnectionWrapper;
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::query_executor::SqlxPgQueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
+    property_definition,
+};
 
 /// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
 /// opens the connection inside SqlxPgConnectionWrapper::connect.
@@ -42,16 +39,15 @@ impl DriverDialect for SqlxDriverDialect {
         props: &Properties,
     ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
         let parser = SqlxPgConnectionStringParser;
-        let host = property_definition::HOST.get_string(props).unwrap_or("localhost");
+        let host = property_definition::HOST
+            .get_string(props)
+            .unwrap_or("localhost");
         let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
         let url = parser.build_url(props, host, port);
         Box::pin(async move { SqlxPgConnectionWrapper::connect(&url).await })
     }
 
-    fn query_executor<'a>(
-        &self,
-        wrapper: &'a mut Self::Wrapper,
-    ) -> Self::Executor<'a> {
+    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         SqlxPgQueryExecutor::new(wrapper.inner_mut())
     }
 }

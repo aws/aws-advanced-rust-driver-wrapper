@@ -40,9 +40,8 @@ pub struct MonitorTypeConfig {
 }
 
 /// Factory function that creates a new monitor instance.
-pub type MonitorInitializer = Box<
-    dyn FnOnce(&MonitorInitContext) -> Result<Box<dyn Monitor>, MonitorServiceError> + Send,
->;
+pub type MonitorInitializer =
+    Box<dyn FnOnce(&MonitorInitContext) -> Result<Box<dyn Monitor>, MonitorServiceError> + Send>;
 
 /// Context provided to a `MonitorInitializer` when creating a new monitor.
 pub struct MonitorInitContext {
@@ -81,7 +80,8 @@ impl MonitorService {
 
     /// Register a new monitor type. Must be called before `run_if_absent` for that type.
     /// No-op if already registered.
-    pub fn register_monitor_type_if_absent(&self, _monitor_type: &str, _config: MonitorTypeConfig) {}
+    pub fn register_monitor_type_if_absent(&self, _monitor_type: &str, _config: MonitorTypeConfig) {
+    }
 
     /// Get or create a monitor. If one exists at (type, key), renew its expiration
     /// and return it. Otherwise call `initializer` to create, start, and store it.

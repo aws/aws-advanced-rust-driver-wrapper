@@ -39,9 +39,8 @@ static IP_V4: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Matches full IPv6 addresses (8 colon-separated hex groups).
-static IP_V6: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){7}$").unwrap()
-});
+static IP_V6: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){7}$").unwrap());
 
 /// Matches compressed IPv6 addresses (with `::` notation).
 static IP_V6_COMPRESSED: LazyLock<Regex> = LazyLock::new(|| {
@@ -118,8 +117,9 @@ static AURORA_GLOBAL_WRITER_DNS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// Named groups: `instance`, `region`.
 static ELB_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?P<instance>.+)\.elb\.((?P<region>[a-zA-Z0-9\-]+)\.amazonaws\.(com|au|eu|uk)\.?)$"
-    ).unwrap()
+        r"(?i)^(?P<instance>.+)\.elb\.((?P<region>[a-zA-Z0-9\-]+)\.amazonaws\.(com|au|eu|uk)\.?)$",
+    )
+    .unwrap()
 });
 
 /// Type alias for the host preparation function.
@@ -130,8 +130,7 @@ static PREPARE_HOST_FUNC: LazyLock<RwLock<Option<Box<PrepareHostFn>>>> =
     LazyLock::new(|| RwLock::new(None));
 
 /// Cache mapping host -> dns_group string for repeated lookups.
-static DNS_PATTERN_CACHE: LazyLock<DashMap<String, Option<String>>> =
-    LazyLock::new(DashMap::new);
+static DNS_PATTERN_CACHE: LazyLock<DashMap<String, Option<String>>> = LazyLock::new(DashMap::new);
 
 /// Classification of an RDS endpoint hostname.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -601,7 +600,6 @@ pub fn reset_prepare_host_func() {
     *lock = None;
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,7 +610,10 @@ mod tests {
     #[case::empty("", "")]
     #[case::no_port("host", "host")]
     #[case::with_port("host:5432", "host")]
-    #[case::rds_with_port("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:3306", "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com")]
+    #[case::rds_with_port(
+        "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:3306",
+        "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com"
+    )]
     fn test_remove_port(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(remove_port(input), expected);
     }
@@ -631,34 +632,100 @@ mod tests {
     #[case::ipv6_loopback("::1", RdsUrlType::IpAddress)]
     #[case::ipv6_bracketed("[::1]", RdsUrlType::IpAddress)]
     // Writer cluster
-    #[case::writer_standard("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_china("my-cluster.cluster-abc123.rds.cn-north-1.amazonaws.com.cn", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_old_china("my-cluster.cluster-abc123.cn-north-1.rds.amazonaws.com.cn", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_govcloud("my-cluster.cluster-abc123.rds.us-gov-west-1.amazonaws.com", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_with_port("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:5432", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_fips("my-cluster.cluster-abc123.us-east-1.rds-fips.amazonaws.com", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_real("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsWriterCluster)]
-    #[case::writer_china_real("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", RdsUrlType::RdsWriterCluster)]
+    #[case::writer_standard(
+        "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_china(
+        "my-cluster.cluster-abc123.rds.cn-north-1.amazonaws.com.cn",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_old_china(
+        "my-cluster.cluster-abc123.cn-north-1.rds.amazonaws.com.cn",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_govcloud(
+        "my-cluster.cluster-abc123.rds.us-gov-west-1.amazonaws.com",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_with_port(
+        "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com:5432",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_fips(
+        "my-cluster.cluster-abc123.us-east-1.rds-fips.amazonaws.com",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_real(
+        "test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsWriterCluster
+    )]
+    #[case::writer_china_real(
+        "test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        RdsUrlType::RdsWriterCluster
+    )]
     // Reader cluster
-    #[case::reader_standard("my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsReaderCluster)]
-    #[case::reader_china("my-cluster.cluster-ro-abc123.rds.cn-north-1.amazonaws.com.cn", RdsUrlType::RdsReaderCluster)]
-    #[case::reader_real("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsReaderCluster)]
-    #[case::reader_china_real("test-postgres.cluster-ro-123456789012.rds.cn-northwest-1.amazonaws.com.cn", RdsUrlType::RdsReaderCluster)]
+    #[case::reader_standard(
+        "my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsReaderCluster
+    )]
+    #[case::reader_china(
+        "my-cluster.cluster-ro-abc123.rds.cn-north-1.amazonaws.com.cn",
+        RdsUrlType::RdsReaderCluster
+    )]
+    #[case::reader_real(
+        "test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsReaderCluster
+    )]
+    #[case::reader_china_real(
+        "test-postgres.cluster-ro-123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        RdsUrlType::RdsReaderCluster
+    )]
     // Custom cluster
-    #[case::custom("my-alias.cluster-custom-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsCustomCluster)]
-    #[case::custom_real("test-postgres-alias.cluster-custom-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsCustomCluster)]
+    #[case::custom(
+        "my-alias.cluster-custom-abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsCustomCluster
+    )]
+    #[case::custom_real(
+        "test-postgres-alias.cluster-custom-123456789012.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsCustomCluster
+    )]
     // Proxy
-    #[case::proxy("my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsProxy)]
-    #[case::proxy_real("test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsProxy)]
+    #[case::proxy(
+        "my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsProxy
+    )]
+    #[case::proxy_real(
+        "test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsProxy
+    )]
     // Proxy endpoint
-    #[case::proxy_ep("my-endpoint.endpoint.proxy-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsProxyEndpoint)]
-    #[case::proxy_ep_real("test-custom-endpoint-name.endpoint.proxy-123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsProxyEndpoint)]
+    #[case::proxy_ep(
+        "my-endpoint.endpoint.proxy-abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsProxyEndpoint
+    )]
+    #[case::proxy_ep_real(
+        "test-custom-endpoint-name.endpoint.proxy-123456789012.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsProxyEndpoint
+    )]
     // Instance
-    #[case::instance("my-instance.abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsInstance)]
-    #[case::instance_real("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", RdsUrlType::RdsInstance)]
-    #[case::instance_china_real("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", RdsUrlType::RdsInstance)]
+    #[case::instance(
+        "my-instance.abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsInstance
+    )]
+    #[case::instance_real(
+        "test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsInstance
+    )]
+    #[case::instance_china_real(
+        "test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        RdsUrlType::RdsInstance
+    )]
     // Limitless shard group
-    #[case::shard_group("my-cluster.shardgrp-abc123.us-east-1.rds.amazonaws.com", RdsUrlType::RdsAuroraLimitlessDbShardGroup)]
+    #[case::shard_group(
+        "my-cluster.shardgrp-abc123.us-east-1.rds.amazonaws.com",
+        RdsUrlType::RdsAuroraLimitlessDbShardGroup
+    )]
     // Other
     #[case::other_plain("example.com", RdsUrlType::Other)]
     #[case::other_elb("my-lb.elb.us-east-1.amazonaws.com", RdsUrlType::Other)]
@@ -667,42 +734,99 @@ mod tests {
     }
 
     #[rstest]
-    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
-    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
-    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
-    #[case::proxy("test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com", Some("us-east-2"))]
-    #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("cn-northwest-1"))]
-    #[case::china_instance("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("cn-northwest-1"))]
+    #[case::writer(
+        "test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com",
+        Some("us-east-2")
+    )]
+    #[case::reader(
+        "test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com",
+        Some("us-east-2")
+    )]
+    #[case::instance(
+        "test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com",
+        Some("us-east-2")
+    )]
+    #[case::proxy(
+        "test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com",
+        Some("us-east-2")
+    )]
+    #[case::china(
+        "test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        Some("cn-northwest-1")
+    )]
+    #[case::china_instance(
+        "test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        Some("cn-northwest-1")
+    )]
     #[case::non_rds("example.com", None)]
     fn test_get_rds_region(#[case] host: &str, #[case] expected: Option<&str>) {
         assert_eq!(get_rds_region(host), expected.map(|s| s.to_string()));
     }
 
     #[rstest]
-    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres"))]
-    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres"))]
-    #[case::custom("test-postgres-alias.cluster-custom-123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres-alias"))]
-    #[case::proxy("test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com", Some("test-rds-proxy-name"))]
-    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", None)]
-    #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("test-postgres"))]
+    #[case::writer(
+        "test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com",
+        Some("test-postgres")
+    )]
+    #[case::reader(
+        "test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com",
+        Some("test-postgres")
+    )]
+    #[case::custom(
+        "test-postgres-alias.cluster-custom-123456789012.us-east-2.rds.amazonaws.com",
+        Some("test-postgres-alias")
+    )]
+    #[case::proxy(
+        "test-rds-proxy-name.proxy-123456789012.us-east-2.rds.amazonaws.com",
+        Some("test-rds-proxy-name")
+    )]
+    #[case::instance(
+        "test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com",
+        None
+    )]
+    #[case::china(
+        "test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        Some("test-postgres")
+    )]
     fn test_get_rds_cluster_id(#[case] host: &str, #[case] expected: Option<&str>) {
         assert_eq!(get_rds_cluster_id(host), expected.map(|s| s.to_string()));
     }
 
     #[rstest]
-    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", Some("test-postgres-instance-1"))]
-    #[case::china_instance("test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn", Some("test-postgres-instance-1"))]
+    #[case::instance(
+        "test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com",
+        Some("test-postgres-instance-1")
+    )]
+    #[case::china_instance(
+        "test-postgres-instance-1.123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        Some("test-postgres-instance-1")
+    )]
     #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", None)]
-    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", None)]
+    #[case::reader(
+        "test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com",
+        None
+    )]
     fn test_get_rds_instance_id(#[case] host: &str, #[case] expected: Option<&str>) {
         assert_eq!(get_rds_instance_id(host), expected.map(|s| s.to_string()));
     }
 
     #[rstest]
-    #[case::writer("test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com", "?.123456789012.us-east-2.rds.amazonaws.com")]
-    #[case::reader("test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com", "?.123456789012.us-east-2.rds.amazonaws.com")]
-    #[case::instance("test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com", "?.123456789012.us-east-2.rds.amazonaws.com")]
-    #[case::china("test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn", "?.123456789012.rds.cn-northwest-1.amazonaws.com.cn")]
+    #[case::writer(
+        "test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com",
+        "?.123456789012.us-east-2.rds.amazonaws.com"
+    )]
+    #[case::reader(
+        "test-postgres.cluster-ro-123456789012.us-east-2.rds.amazonaws.com",
+        "?.123456789012.us-east-2.rds.amazonaws.com"
+    )]
+    #[case::instance(
+        "test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com",
+        "?.123456789012.us-east-2.rds.amazonaws.com"
+    )]
+    #[case::china(
+        "test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn",
+        "?.123456789012.rds.cn-northwest-1.amazonaws.com.cn"
+    )]
     #[case::non_rds("example.com", "?")]
     fn test_get_rds_instance_host_pattern(#[case] host: &str, #[case] expected: &str) {
         assert_eq!(get_rds_instance_host_pattern(host), expected);

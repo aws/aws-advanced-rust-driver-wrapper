@@ -30,23 +30,23 @@ pub struct PluginRegistry<D, P> {
     factories: HashMap<String, PluginFactory<D, P>>,
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> PluginRegistry<D, P> {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    PluginRegistry<D, P>
+{
     /// Create a new registry with the default built-in plugins.
     pub fn new() -> Self {
         let mut registry = Self {
             factories: HashMap::new(),
         };
-        registry.register("initialConnection", || Ok(Box::new(InitialConnectionPlugin)));
+        registry.register("initialConnection", || {
+            Ok(Box::new(InitialConnectionPlugin))
+        });
         registry.register("failover", || Ok(Box::new(FailoverPlugin)));
         registry
     }
 
     /// Register a plugin factory function under the given code.
-    pub fn register(
-        &mut self,
-        code: impl Into<String>,
-        factory: PluginFactory<D, P>,
-    ) {
+    pub fn register(&mut self, code: impl Into<String>, factory: PluginFactory<D, P>) {
         self.factories.insert(code.into(), factory);
     }
 
@@ -61,7 +61,9 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default for PluginRegistry<D, P> {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default
+    for PluginRegistry<D, P>
+{
     fn default() -> Self {
         Self::new()
     }
@@ -91,7 +93,10 @@ mod tests {
     fn test_register_and_get() {
         use crate::plugins::connection_plugin::ConnectionPlugin;
 
-        fn make_test_plugin() -> Result<Box<dyn ConnectionPlugin<MockDialect, MockParser>>, crate::plugins::connection_plugin::PluginError> {
+        fn make_test_plugin() -> Result<
+            Box<dyn ConnectionPlugin<MockDialect, MockParser>>,
+            crate::plugins::connection_plugin::PluginError,
+        > {
             #[derive(Debug)]
             struct TestPlugin;
             #[async_trait::async_trait]

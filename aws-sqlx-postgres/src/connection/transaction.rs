@@ -1,4 +1,4 @@
-﻿// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License").
 // You may not use this file except in compliance with the License.
@@ -16,14 +16,14 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, FullServiceContainer, TransactionState, run_execute};
-use crate::dialect::SqlxDriverDialect;
 use crate::connection_props::SqlxPgConnectionStringParser;
+use crate::dialect::SqlxDriverDialect;
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, FullServiceContainer, TransactionState, run_execute,
+};
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
-use sqlx::postgres::{
-    PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
-};
+use sqlx::postgres::{PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo};
 use sqlx::{Describe, Either, Error, Executor, Postgres, TransactionManager};
 
 fn tx_unknown_error() -> Error {
@@ -48,10 +48,16 @@ impl<'a> AwsPgTransaction<'a> {
                 &ctx,
                 "commit",
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
-                    if w.transaction_state() != TransactionState::Active { return (w, Ok(())); }
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Ok(()));
+                    }
                     let r = PgTransactionManager::commit(w.inner_mut()).await;
-                    if r.is_ok() { w.set_transaction_state(TransactionState::None); }
+                    if r.is_ok() {
+                        w.set_transaction_state(TransactionState::None);
+                    }
                     (w, r)
                 },
             )
@@ -68,10 +74,16 @@ impl<'a> AwsPgTransaction<'a> {
                 &ctx,
                 "rollback",
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
-                    if w.transaction_state() != TransactionState::Active { return (w, Ok(())); }
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Ok(()));
+                    }
                     let r = PgTransactionManager::rollback(w.inner_mut()).await;
-                    if r.is_ok() { w.set_transaction_state(TransactionState::None); }
+                    if r.is_ok() {
+                        w.set_transaction_state(TransactionState::None);
+                    }
                     (w, r)
                 },
             )
@@ -83,12 +95,14 @@ impl<'a> AwsPgTransaction<'a> {
 
 impl<'a> Drop for AwsPgTransaction<'a> {
     fn drop(&mut self) {
-        self.container.plugin_service().with_client_wrapper_mut(|w| {
-            if w.transaction_state() == TransactionState::Active {
-                PgTransactionManager::start_rollback(w.inner_mut());
-                w.set_transaction_state(TransactionState::None);
-            }
-        });
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| {
+                if w.transaction_state() == TransactionState::Active {
+                    PgTransactionManager::start_rollback(w.inner_mut());
+                    w.set_transaction_state(TransactionState::None);
+                }
+            });
     }
 }
 
@@ -103,7 +117,8 @@ where
         query: E,
     ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
     where
-        'q: 'e, 'c: 'e,
+        'q: 'e,
+        'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         let this = self;
@@ -132,12 +147,10 @@ where
         })
     }
 
-    fn fetch_optional<'e, 'q, E>(
-        self,
-        query: E,
-    ) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
+    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
     where
-        'q: 'e, 'c: 'e,
+        'q: 'e,
+        'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         let this = self;
@@ -148,8 +161,12 @@ where
                 &ctx,
                 "fetch_optional",
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
-                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
                     let r = w.inner_mut().fetch_optional(query).await;
                     (w, r)
                 },
@@ -165,14 +182,20 @@ where
         parameters: &'e [PgTypeInfo],
     ) -> BoxFuture<'e, Result<PgStatement<'q>, Error>>
     where
-        'q: 'e, 'c: 'e,
+        'q: 'e,
+        'c: 'e,
     {
         let this = self;
         Box::pin(async move {
-            this.container.plugin_service()
+            this.container
+                .plugin_service()
                 .with_client_wrapper_async(|mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
-                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
                     let r = w.inner_mut().prepare_with(sql, parameters).await;
                     (w, r)
                 })
@@ -181,19 +204,22 @@ where
         })
     }
 
-    fn describe<'e, 'q>(
-        self,
-        sql: &'q str,
-    ) -> BoxFuture<'e, Result<Describe<Postgres>, Error>>
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, Error>>
     where
-        'q: 'e, 'c: 'e,
+        'q: 'e,
+        'c: 'e,
     {
         let this = self;
         Box::pin(async move {
-            this.container.plugin_service()
+            this.container
+                .plugin_service()
                 .with_client_wrapper_async(|mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
-                    if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
                     let r = w.inner_mut().describe(sql).await;
                     (w, r)
                 })

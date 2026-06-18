@@ -3,8 +3,8 @@
 //! Same pattern as aws-tokio-postgres: wraps driver errors (sqlx::Error),
 //! failover outcomes (FailoverError from core), and plugin errors.
 
-use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use thiserror::Error;
 
 /// Wrapper error returned to the user from all AWS sqlx-postgres operations.

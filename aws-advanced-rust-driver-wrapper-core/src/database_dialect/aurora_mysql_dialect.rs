@@ -14,9 +14,9 @@
 
 //! Aurora MySQL dialect.
 
+use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::{Dialect, TopologyInfo};
-use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
 use crate::plugins::PluginError;
@@ -26,7 +26,9 @@ pub struct AuroraMysqlDialect;
 
 impl Dialect for AuroraMysqlDialect {
     async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
-        executor.check_exists(AURORA_MYSQL_VERSION_EXISTS_QUERY).await
+        executor
+            .check_exists(AURORA_MYSQL_VERSION_EXISTS_QUERY)
+            .await
     }
 
     async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {

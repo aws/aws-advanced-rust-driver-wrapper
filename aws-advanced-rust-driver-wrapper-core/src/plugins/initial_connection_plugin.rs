@@ -33,7 +33,9 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 pub struct InitialConnectionPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPlugin<D, P> for InitialConnectionPlugin {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    ConnectionPlugin<D, P> for InitialConnectionPlugin
+{
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
     }

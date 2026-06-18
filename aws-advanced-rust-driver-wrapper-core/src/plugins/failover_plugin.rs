@@ -33,7 +33,9 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 pub struct FailoverPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> ConnectionPlugin<D, P> for FailoverPlugin {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    ConnectionPlugin<D, P> for FailoverPlugin
+{
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
     }

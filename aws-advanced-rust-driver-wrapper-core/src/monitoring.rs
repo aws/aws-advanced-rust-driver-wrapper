@@ -23,6 +23,5 @@ pub mod monitor_service;
 
 pub use monitor::{Monitor, MonitorErrorResponse, MonitorState};
 pub use monitor_service::{
-    MonitorInitContext, MonitorInitializer, MonitorServiceError, MonitorService,
-    MonitorTypeConfig,
+    MonitorInitContext, MonitorInitializer, MonitorService, MonitorServiceError, MonitorTypeConfig,
 };

@@ -175,9 +175,8 @@ impl HostAvailabilityStrategy {
                     return HostAvailability::NotAvailable;
                 }
 
-                let retry_delay_ms = 2u64.pow(*not_available_count)
-                    * (*initial_backoff_time_seconds as u64)
-                    * 1000;
+                let retry_delay_ms =
+                    2u64.pow(*not_available_count) * (*initial_backoff_time_seconds as u64) * 1000;
                 let elapsed_ms = last_changed.elapsed().as_millis() as u64;
 
                 if elapsed_ms >= retry_delay_ms {
@@ -189,8 +188,6 @@ impl HostAvailabilityStrategy {
         }
     }
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -219,13 +216,21 @@ mod tests {
         backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
         backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
 
-        if let HostAvailabilityStrategy::ExponentialBackoff { not_available_count, .. } = &backoff_strategy {
+        if let HostAvailabilityStrategy::ExponentialBackoff {
+            not_available_count,
+            ..
+        } = &backoff_strategy
+        {
             assert_eq!(*not_available_count, 2);
         }
 
         backoff_strategy.set_host_availability(HostAvailability::Available);
 
-        if let HostAvailabilityStrategy::ExponentialBackoff { not_available_count, .. } = &backoff_strategy {
+        if let HostAvailabilityStrategy::ExponentialBackoff {
+            not_available_count,
+            ..
+        } = &backoff_strategy
+        {
             assert_eq!(*not_available_count, 0);
         }
     }
@@ -243,7 +248,9 @@ mod tests {
     }
 
     #[rstest]
-    fn backoff_available_raw_always_returns_available(mut backoff_strategy: HostAvailabilityStrategy) {
+    fn backoff_available_raw_always_returns_available(
+        mut backoff_strategy: HostAvailabilityStrategy,
+    ) {
         backoff_strategy.set_host_availability(HostAvailability::NotAvailable);
         assert_eq!(
             backoff_strategy.get_host_availability(HostAvailability::Available),
@@ -266,7 +273,9 @@ mod tests {
     #[case::zero_max_retries(0, 30)]
     #[case::zero_initial_backoff(5, 0)]
     fn backoff_rejects_invalid_params(#[case] max_retries: u32, #[case] initial_backoff: u32) {
-        assert!(HostAvailabilityStrategy::exponential_backoff(max_retries, initial_backoff).is_err());
+        assert!(
+            HostAvailabilityStrategy::exponential_backoff(max_retries, initial_backoff).is_err()
+        );
     }
 
     // -- from_properties --
@@ -274,7 +283,10 @@ mod tests {
     #[rstest]
     #[case::empty_props_returns_simple(None, true)]
     #[case::unknown_strategy_returns_simple(Some("unknownStrategy"), true)]
-    fn from_properties_simple_variants(#[case] strategy_name: Option<&str>, #[case] _is_simple: bool) {
+    fn from_properties_simple_variants(
+        #[case] strategy_name: Option<&str>,
+        #[case] _is_simple: bool,
+    ) {
         let mut props = Properties::new();
         if let Some(name) = strategy_name {
             props.set("defaultHostAvailabilityStrategy", name);
