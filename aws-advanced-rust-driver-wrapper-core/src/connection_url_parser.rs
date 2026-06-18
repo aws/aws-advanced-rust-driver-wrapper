@@ -71,30 +71,21 @@ const HOST_PORT_SEPARATOR: char = ':';
 // ---------------------------------------------------------------------------
 
 /// Errors that can occur when parsing connection URLs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectionUrlParseError {
     /// The URL string could not be parsed.
+    #[error("cannot parse URL: {0}")]
     InvalidUrl(String),
     /// A host could not be extracted from the URL segment.
+    #[error("cannot extract host from: {0}")]
     MissingHost(String),
     /// An AWS region could not be determined from the URL segment.
+    #[error("cannot determine AWS region from: {0}")]
     MissingRegion(String),
     /// No protocol prefix (e.g., `jdbc:postgresql://`) was found.
+    #[error("protocol not found in URL: {0}")]
     MissingProtocol(String),
 }
-
-impl std::fmt::Display for ConnectionUrlParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidUrl(url) => write!(f, "cannot parse URL: {}", url),
-            Self::MissingHost(url) => write!(f, "cannot extract host from: {}", url),
-            Self::MissingRegion(url) => write!(f, "cannot determine AWS region from: {}", url),
-            Self::MissingProtocol(url) => write!(f, "protocol not found in URL: {}", url),
-        }
-    }
-}
-
-impl std::error::Error for ConnectionUrlParseError {}
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -238,14 +229,10 @@ pub fn parse_database_from_url(url: &str) -> Option<String> {
     // Remove query string
     let path_part = after_protocol.split('?').next()?;
     // Split on "/" — first part is hosts, second is database
-    let segments: Vec<&str> = path_part.split('/').collect();
-    if segments.len() <= 1 {
-        return None;
-    }
-    let db = segments[1];
-    if db.is_empty() {
-        return None;
-    }
+    let mut segments = path_part.splitn(3, '/');
+    // Skip the hosts segment
+    segments.next();
+    let db = segments.next().filter(|s| !s.is_empty())?;
     Some(db.to_string())
 }
 
@@ -279,7 +266,7 @@ pub fn parse_properties_from_url(url: &str, props: &mut Properties) {
         let value = url_decode(raw_value);
 
         // Handle empty quoted strings: "  " → ""
-        let value = if value.starts_with('"') && value.ends_with('"') {
+        let value = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
             let inner = &value[1..value.len() - 1];
             if inner.trim().is_empty() {
                 String::new()
@@ -536,6 +523,11 @@ mod tests {
     #[case("jdbc:postgresql://host:5432/mydb?param=val", Some("mydb".to_string()))]
     #[case("jdbc:postgresql://host:5432?param=val", None)]
     #[case("jdbc:postgresql://host:5432/", None)]
+    #[case("proto://host", None)]
+    #[case("proto://host/", None)]
+    #[case("proto:///db", Some("db".to_string()))]
+    #[case("proto://", None)]
+    #[case("proto://host:5432/db/extra", Some("db".to_string()))]
     fn parse_database_cases(#[case] url: &str, #[case] expected: Option<String>) {
         assert_eq!(parse_database_from_url(url), expected);
     }
@@ -549,6 +541,9 @@ mod tests {
     #[case("proto://host/db?key=", "key", Some(""))]
     #[case("proto://host/db?flagonly", "flagonly", Some(""))]
     #[case("proto://host/db?param=%22%20%22", "param", Some(""))]
+    #[case("proto://host/db?a=b=c", "a", Some("b=c"))]
+    #[case("proto://host/db?key=%22", "key", Some("\""))]
+    #[case("proto://host/db?key=%22%22", "key", Some(""))]
     fn parse_properties_cases(
         #[case] url: &str,
         #[case] key: &str,
@@ -566,14 +561,21 @@ mod tests {
         assert!(props.is_empty());
     }
 
+    #[test]
+    fn parse_properties_empty_query_string() {
+        // '?' at end of URL with nothing after it
+        let mut props = Properties::new();
+        parse_properties_from_url("proto://host/db?", &mut props);
+        assert!(props.is_empty());
+    }
+
     // -- get_protocol --
 
-    #[test]
-    fn get_protocol_valid() {
-        assert_eq!(
-            get_protocol("jdbc:postgresql://host:5432/db").unwrap(),
-            "jdbc:postgresql://"
-        );
+    #[rstest]
+    #[case("jdbc:postgresql://host:5432/db", "jdbc:postgresql://")]
+    #[case("jdbc://", "jdbc://")]
+    fn get_protocol_valid(#[case] url: &str, #[case] expected: &str) {
+        assert_eq!(get_protocol(url).unwrap(), expected);
     }
 
     #[test]
@@ -591,6 +593,9 @@ mod tests {
     #[case("myhost:5432", "myhost", Some("5432"))]
     #[case("myhost:5432/db", "myhost", Some("5432/db"))]
     #[case("myhost", "myhost", None)]
+    #[case(":5432", "", Some("5432"))]                                     // colon at start, empty host
+    #[case("host:", "host", None)]                                         // colon at end, empty port
+    #[case(":", "", None)]                                                 // only a colon
     fn split_host_port_cases(
         #[case] input: &str,
         #[case] expected_host: &str,
