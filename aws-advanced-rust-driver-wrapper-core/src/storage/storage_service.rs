@@ -16,15 +16,31 @@
 //!
 //! Currently a no-op stub. Will be replaced with a real TTL-based cache in TICKET-018.
 
-use std::any::Any;
 use std::time::Duration;
+
+/// Value types that can be stored in the [`StorageService`].
+///
+/// This is a closed, non-exhaustive enum rather than `Box<dyn Any>` so that consumers
+/// can pattern-match without downcasting (see rust-best-practices rules #1, #3).
+/// Variants will be uncommented as the corresponding types are implemented.
+#[non_exhaustive]
+pub enum StorageValue {
+    // TODO: Uncomment as types are implemented.
+    // Topology(Topology),
+    // AllowedAndBlockedHosts(AllowedAndBlockedHosts),
+    // BlueGreenStatus(BlueGreenStatus),
+    // Secret(Secret),
+    // TokenInfo(TokenInfo),
+    // LimitlessRouters(LimitlessRouters),
+    // ResponseTimeHolder(ResponseTimeHolder),
+}
 
 /// Determines whether an expired item should be cleaned up.
 /// Returns `true` if the item should be disposed.
-pub type ShouldDisposeFunc = Box<dyn Fn(&dyn Any) -> bool + Send + Sync>;
+pub type ShouldDisposeFunc = Box<dyn Fn(&StorageValue) -> bool + Send + Sync>;
 
 /// Performs cleanup when an item is removed from the cache.
-pub type ItemDisposalFunc = Box<dyn Fn(Box<dyn Any + Send + Sync>) + Send + Sync>;
+pub type ItemDisposalFunc = Box<dyn Fn(StorageValue) + Send + Sync>;
 
 /// Configuration for a registered item class.
 pub struct ItemClassConfig {
@@ -44,7 +60,7 @@ pub struct ItemClassConfig {
 }
 
 /// A diagnostic snapshot of service state.
-pub type StateSnapshot = Vec<(String, Box<dyn Any + Send + Sync>)>;
+pub type StateSnapshot = Vec<(String, StorageValue)>;
 
 /// Typed key-value cache with TTL, shared across connections.
 ///
@@ -66,7 +82,8 @@ impl StorageService {
     pub fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
 
     /// Store an item. Starts or resets the item's expiration timer.
-    pub fn set(&self, _item_class: &str, _key: &str, _item: Box<dyn Any + Send + Sync>) {}
+    
+    pub fn set(&self, _item_class: &str, _key: &str, _item: StorageValue) {}
 
     /// Retrieve an item. Returns `None` if missing or disposed.
     /// If `register_data_access` is true and the class has renewable expiration,
@@ -76,7 +93,7 @@ impl StorageService {
         _item_class: &str,
         _key: &str,
         _register_data_access: bool,
-    ) -> Option<Box<dyn Any + Send + Sync>> {
+    ) -> Option<&StorageValue> {
         None
     }
 

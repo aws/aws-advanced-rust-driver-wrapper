@@ -21,4 +21,5 @@ pub mod storage_service;
 
 pub use storage_service::{
     ItemClassConfig, ItemDisposalFunc, ShouldDisposeFunc, StateSnapshot, StorageService,
+    StorageValue,
 };
