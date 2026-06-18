@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Run clippy
       run: cargo clippy --workspace
     - name: Run aws-advanced-rust-driver-wrapper-core tests
