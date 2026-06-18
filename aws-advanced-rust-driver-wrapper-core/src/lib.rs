@@ -22,15 +22,20 @@
 //! and user-facing API.
 
 pub mod client_wrapper;
+pub mod configuration_profile;
 pub mod connection_props;
 pub mod connection_provider;
+pub mod core_services_container;
 pub mod database_dialect;
 pub mod driver_dialect;
+pub mod events;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
+pub mod monitoring;
 pub mod node_change_options;
 pub mod old_connection_suggested_action;
+pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugin_service;
 pub mod plugin_service_trait;
@@ -40,22 +45,28 @@ pub mod property_definition;
 pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
+pub mod storage;
 
 #[cfg(test)]
 mod tests;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
+pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
+pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
+pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
 pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
 };
+pub use monitoring::{MonitorService, MonitorServiceError};
+pub use pipeline_context::PipelineContext;
 pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
-    AnyResult, ConnectionPlugin, ConnectionPluginManager, DefaultConnectionPlugin, ExecuteError,
-    PluginError, PluginService,
+    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginError, PluginService,
+    build_plugin_chain, run_execute, run_open,
 };
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{
@@ -64,3 +75,4 @@ pub use rds_utils::{
 };
 pub use service_container::FullServiceContainer;
 pub use service_utility::create_standard_service_container;
+pub use storage::StorageService;

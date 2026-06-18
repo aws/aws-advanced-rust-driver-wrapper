@@ -1,0 +1,52 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Monitor trait — interface for all background monitors.
+
+/// The state of a monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorState {
+    Running,
+    Stopped,
+    Error,
+}
+
+/// Action to take if a monitor enters an error state or is detected as stuck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MonitorErrorResponse {
+    NoAction,
+    Recreate,
+}
+
+/// Trait that all monitors must implement.
+pub trait Monitor: Send + Sync {
+    /// Start this monitor's background task.
+    fn start(&self);
+
+    /// Stop this monitor and release resources.
+    fn stop(&self);
+
+    /// Close all resources used by this monitor.
+    fn close(&self);
+
+    /// Timestamp of the last activity, in nanoseconds.
+    /// Used to detect stuck monitors.
+    fn last_activity_timestamp_nanos(&self) -> u64;
+
+    /// Current state of this monitor.
+    fn state(&self) -> MonitorState;
+
+    /// Whether this monitor can be disposed by the service.
+    fn can_dispose(&self) -> bool;
+}

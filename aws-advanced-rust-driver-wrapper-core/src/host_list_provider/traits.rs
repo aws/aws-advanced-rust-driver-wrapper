@@ -14,34 +14,39 @@
 
 //! HostListProvider trait — topology discovery strategy.
 //!
-//! Mirrors Java's HostListProvider / C#'s IHostListProvider.
-//! Implementations provide cluster topology via refresh/forceRefresh.
+//! Generic over `D: DriverDialect` so providers can receive `&D` at call time
+//! for creating connections to query topology, without needing to own the dialect.
 
+use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::plugins::PluginError;
+use crate::properties::Properties;
 use async_trait::async_trait;
 
 /// Marker trait for static host list providers that don't dynamically discover hosts.
-pub trait StaticHostListProvider: HostListProvider {}
+pub trait StaticHostListProvider<D: DriverDialect>: HostListProvider<D> {}
 
 /// Marker trait for dynamic host list providers that discover hosts at runtime.
-pub trait DynamicHostListProvider: HostListProvider {}
+pub trait DynamicHostListProvider<D: DriverDialect>: HostListProvider<D> {}
 
 #[async_trait]
-pub trait HostListProvider: Send + Sync {
+pub trait HostListProvider<D: DriverDialect>: Send + Sync {
     /// Refresh the host list. Returns cached topology if still valid,
     /// or queries the database for fresh topology.
-    async fn refresh(&self) -> Result<Vec<HostSpec>, PluginError>;
+    async fn refresh(&self, dialect: &D, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh, ignoring any cached data.
-    async fn force_refresh(&self) -> Result<Vec<HostSpec>, PluginError>;
+    async fn force_refresh(
+        &self,
+        dialect: &D,
+        props: &Properties,
+    ) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh with verification and timeout options.
-    ///
-    /// - `verify_writer`: if true, extra steps are taken to verify the writer is correct.
-    /// - `timeout_ms`: max time to wait. 0 means initiate refresh but return cached data.
     async fn force_refresh_with_timeout(
         &self,
+        dialect: &D,
+        props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
     ) -> Result<Vec<HostSpec>, PluginError>;
@@ -50,5 +55,10 @@ pub trait HostListProvider: Send + Sync {
     fn cluster_id(&self) -> &str;
 
     /// Identify which host in the topology the given connection is connected to.
-    async fn identify_connection(&self, host: &HostSpec) -> Result<Option<HostSpec>, PluginError>;
+    async fn identify_connection(
+        &self,
+        dialect: &D,
+        props: &Properties,
+        host: &HostSpec,
+    ) -> Result<Option<HostSpec>, PluginError>;
 }

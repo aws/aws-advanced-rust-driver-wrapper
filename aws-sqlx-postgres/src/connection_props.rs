@@ -40,7 +40,10 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         if let Some(password) = parsed.password() {
             property_definition::PASSWORD.set(&mut props, password);
         }
-        if let Some(db) = parsed.path_segments().and_then(|mut s| s.find(|p| !p.is_empty())) {
+        if let Some(db) = parsed
+            .path_segments()
+            .and_then(|mut s| s.find(|p| !p.is_empty()))
+        {
             property_definition::DATABASE.set(&mut props, db);
         }
         for (k, v) in parsed.query_pairs() {
@@ -51,12 +54,16 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
     }
 
     fn build_url(&self, props: &Properties, host: &str, port: u16) -> String {
-        let user = property_definition::USER.get_string(props).unwrap_or("postgres");
+        let user = property_definition::USER
+            .get_string(props)
+            .unwrap_or("postgres");
         let pass = property_definition::PASSWORD
             .get_string(props)
             .map(|p| format!(":{}", p))
             .unwrap_or_default();
-        let db = property_definition::DATABASE.get_string(props).unwrap_or("postgres");
+        let db = property_definition::DATABASE
+            .get_string(props)
+            .unwrap_or("postgres");
         let extra: String = props
             .iter()
             .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))

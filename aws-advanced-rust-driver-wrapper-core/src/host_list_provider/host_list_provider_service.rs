@@ -19,15 +19,16 @@
 //! Implemented by PluginService.
 
 use crate::database_dialect::DatabaseDialect;
+use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::traits::HostListProvider;
 
-pub trait HostListProviderService: Send + Sync {
+pub trait HostListProviderService<D: DriverDialect>: Send + Sync {
     /// Check if the current host list provider is static (doesn't query the database).
     fn is_static_host_list_provider(&self) -> bool;
 
     /// Set the host list provider.
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>);
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider<D>>);
 
     /// Get the initial connection host spec (parsed from the connection string).
     fn initial_connection_host_spec(&self) -> Option<HostSpec>;
@@ -40,6 +41,4 @@ pub trait HostListProviderService: Send + Sync {
 
     /// Get the resolved database dialect.
     fn dialect(&self) -> DatabaseDialect;
-
-    // TODO: fn get_host_spec_builder(&self) -> HostSpecBuilder;
 }

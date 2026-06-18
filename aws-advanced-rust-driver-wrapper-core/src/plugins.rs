@@ -16,14 +16,15 @@
 
 pub mod connection_plugin;
 pub mod connection_plugin_chain_builder;
-pub mod connection_plugin_factory;
 pub mod default_connection_plugin;
 pub mod failover_plugin;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
 
-pub use crate::plugin_manager::{ConnectionPluginManager, ExecuteError};
+pub use crate::plugin_manager::{PluginChain, build_plugin_chain, run_execute, run_open};
 pub use crate::plugin_service::PluginService;
-pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
+pub use connection_plugin::{
+    AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError, PluginFactory,
+};
 pub use default_connection_plugin::DefaultConnectionPlugin;

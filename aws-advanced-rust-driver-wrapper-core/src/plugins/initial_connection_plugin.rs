@@ -18,10 +18,9 @@
 //! to all methods and relies on the trait's default pass-through implementations
 //! for `open` and `execute`.
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 
+use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
@@ -44,7 +43,9 @@ use std::collections::HashMap;
 pub struct InitialConnectionPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPlugin<D> for InitialConnectionPlugin {
+impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
+    ConnectionPlugin<D, P> for InitialConnectionPlugin
+{
     fn subscribed_methods(&self) -> &[&str] {
         &["*"]
     }
@@ -99,24 +100,5 @@ impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPlugin<D> for Initi
 
     fn notify_node_list_changed(&self, _changes: HashMap<String, EnumSet<NodeChangeOptions>>) {
         todo!()
-    }
-}
-
-/// Factory for creating [`InitialConnectionPlugin`] instances.
-///
-/// Stub implementation. Full Aurora initial connection strategy is future work.
-#[derive(Debug)]
-pub struct InitialConnectionPluginFactory;
-
-impl<D: DriverDialect + std::fmt::Debug + 'static> ConnectionPluginFactory<D>
-    for InitialConnectionPluginFactory
-{
-    fn create_plugin(
-        &self,
-        _plugin_service: &PluginService<D>,
-        _props: &Properties,
-        _driver_dialect: Arc<D>,
-    ) -> Result<Box<dyn ConnectionPlugin<D>>, PluginError> {
-        Ok(Box::new(InitialConnectionPlugin))
     }
 }

@@ -132,37 +132,22 @@ use crate::properties::Properties;
 use crate::property_definition;
 use crate::rds_utils;
 use async_trait::async_trait;
-use std::sync::Arc;
 
-pub struct RdsHostListProvider<D: DriverDialect> {
-    driver_dialect: Arc<D>,
+pub struct RdsHostListProvider {
     topology_query: String,
     props: Properties,
     cluster_id: String,
     initial_hosts: Vec<HostSpec>,
-    // TODO: add fields:
-    //   original_url: String,
-    //   initial_host_spec: Option<HostSpec>,
-    //   instance_template: Option<HostSpec>,
-    //   rds_url_type: RdsUrlType,
-    //   refresh_rate_ns: u64,
-    //   high_refresh_rate_ns: u64,
-    //   is_initialized: AtomicBool,
-    //   topology_utils: Arc<dyn TopologyUtils>,
-    //   services_container: Arc<FullServiceContainer<D>>,  (for StorageService + MonitorService)
-    //   plugin_service: Arc<dyn PluginServiceTrait>,        (for dialect confirmation + connection reuse)
 }
 
-impl<D: DriverDialect> RdsHostListProvider<D> {
+impl RdsHostListProvider {
     pub fn new(
-        driver_dialect: Arc<D>,
         topology_query: String,
         props: Properties,
         cluster_id: String,
         initial_hosts: Vec<HostSpec>,
     ) -> Self {
         Self {
-            driver_dialect,
             topology_query,
             props,
             cluster_id,
@@ -170,25 +155,11 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
         }
     }
 
-    // TODO: add `fn init(&self)` with double-checked locking that calls `init_settings()`
-    // TODO: add `fn init_settings(&self)` that:
-    //   1. parses initial_host_list from original_url via ConnectionUrlParser
-    //   2. sets initial_host_spec and notifies host_list_provider_service
-    //   3. reads CLUSTER_ID property
-    //   4. builds instance_template from CLUSTER_INSTANCE_HOST_PATTERN or derives it
-    //   5. validates host pattern
-    //   6. identifies rds_url_type
-
-    // TODO: add `fn get_or_create_monitor(&self) -> Result<Arc<ClusterTopologyMonitor>, ...>`
-    // TODO: add `fn force_refresh_monitor(&self, verify: bool, timeout_ms: u64) -> Result<Vec<HostSpec>, ...>`
-    // TODO: add `fn get_topology(&self) -> Result<FetchTopologyResult, ...>` with caching logic
-    // TODO: add `fn get_stored_topology(&self) -> Option<Vec<HostSpec>>` from StorageService cache
-    // TODO: add `fn clear(&self)` to remove cached topology
-    // TODO: add `fn validate_host_pattern_setting(&self, pattern: &str)` with RdsProxy/CustomCluster rejection
-    // TODO: add `pub fn rds_url_type(&self) -> RdsUrlType`
-    // TODO: add `pub fn stop_monitor(&self)`
-
-    async fn query_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
+    async fn query_topology<D: DriverDialect>(
+        &self,
+        dialect: &D,
+        props: &Properties,
+    ) -> Result<Vec<HostSpec>, PluginError> {
         let host = property_definition::HOST
             .get_string(&self.props)
             .map(|s| s.to_string());
@@ -204,14 +175,12 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
         };
         let default_port = port.unwrap_or(5432);
 
-        // TODO: reuse existing connection from pluginService instead of creating a new one each time
-        let mut wrapper = self
-            .driver_dialect
-            .create_client_wrapper(&self.props)
+        let mut wrapper = dialect
+            .create_client_wrapper(props)
             .await
-            .map_err(|e| Box::new(e) as PluginError)?;
+            .map_err(PluginError::driver)?;
 
-        let mut executor = self.driver_dialect.query_executor(&mut wrapper);
+        let mut executor = dialect.query_executor(&mut wrapper);
         let hosts = executor
             .query_topology(&self.topology_query, &pattern, default_port)
             .await?;
@@ -220,65 +189,46 @@ impl<D: DriverDialect> RdsHostListProvider<D> {
     }
 }
 
-impl<D: DriverDialect + 'static> DynamicHostListProvider for RdsHostListProvider<D> {}
+impl<D: DriverDialect + 'static> DynamicHostListProvider<D> for RdsHostListProvider {}
 
 #[async_trait]
-impl<D: DriverDialect + 'static> HostListProvider for RdsHostListProvider<D> {
-    async fn refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
-        // TODO: call init() first (lazy initialization)
-        // TODO: replace with get_topology() that:
-        //   1. checks StorageService cache — return cached if fresh (age < refresh_rate_ns)
-        //   2. if cache is stale/missing, check plugin_service.is_dialect_confirmed()
-        //      - if not confirmed, return initial_host_list (can't query with wrong SQL)
-        //   3. call force_refresh_monitor(false, DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS)
-        //   4. if monitor returns hosts, return them
-        //   5. otherwise fall back to initial_host_list
-        let hosts = self.query_topology().await?;
+impl<D: DriverDialect + 'static> HostListProvider<D> for RdsHostListProvider {
+    async fn refresh(&self, dialect: &D, props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+        let hosts = self.query_topology(dialect, props).await?;
         if !hosts.is_empty() {
             return Ok(hosts);
         }
         Ok(self.initial_hosts.clone())
     }
 
-    async fn force_refresh(&self) -> Result<Vec<HostSpec>, PluginError> {
-        // TODO: call init() first (lazy initialization)
-        // TODO: check plugin_service.is_dialect_confirmed() — return initial_host_list if not
-        // TODO: delegate to force_refresh_monitor(false, DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS)
-        //       instead of calling refresh()
-        self.refresh().await
+    async fn force_refresh(
+        &self,
+        dialect: &D,
+        props: &Properties,
+    ) -> Result<Vec<HostSpec>, PluginError> {
+        self.refresh(dialect, props).await
     }
 
     async fn force_refresh_with_timeout(
         &self,
+        dialect: &D,
+        props: &Properties,
         _verify_writer: bool,
         _timeout_ms: u64,
     ) -> Result<Vec<HostSpec>, PluginError> {
-        // TODO: call init() first (lazy initialization)
-        // TODO: check plugin_service.is_dialect_confirmed() — return initial_host_list if not
-        // TODO: delegate to force_refresh_monitor(verify_writer, timeout_ms)
-        // TODO: handle timeout — if TimeoutException, return None/empty or cached data
-        self.refresh().await
+        self.refresh(dialect, props).await
     }
 
     fn cluster_id(&self) -> &str {
-        // TODO: call init() first (lazy initialization) — JDBC's getClusterId() calls init()
         &self.cluster_id
     }
 
-    async fn identify_connection(&self, _host: &HostSpec) -> Result<Option<HostSpec>, PluginError> {
-        // TODO: query the database to identify which instance we're connected to:
-        //   1. use an Aurora-specific query (e.g. SELECT @@aurora_server_id or equivalent)
-        //   2. match the result against the current topology to find the corresponding HostSpec
-        //   3. return the matched HostSpec, or None if not found
+    async fn identify_connection(
+        &self,
+        _dialect: &D,
+        _props: &Properties,
+        _host: &HostSpec,
+    ) -> Result<Option<HostSpec>, PluginError> {
         Ok(None)
     }
-
-    // TODO: add stop_monitor() to the trait or as a separate trait method
-    // TODO: implement CanReleaseResources / Drop to clean up monitor and connections
 }
-
-// TODO: add FetchTopologyResult struct:
-//   pub struct FetchTopologyResult {
-//       pub is_cached_data: bool,
-//       pub hosts: Vec<HostSpec>,
-//   }
