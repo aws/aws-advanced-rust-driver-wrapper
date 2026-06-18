@@ -24,15 +24,9 @@
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::HostListProviderService;
-use crate::node_change_options::NodeChangeOptions;
-use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
+use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
-use crate::properties::Properties;
 use async_trait::async_trait;
-use enumset::EnumSet;
-use std::collections::HashMap;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
 /// from PipelineContext at call time.

@@ -184,39 +184,39 @@ pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
     async fn force_connect(
         &self,
         host_spec: &HostSpec,
-        props: &Properties,
-        is_initial_connection: bool,
+        _props: &Properties,
+        _is_initial_connection: bool,
         force_connect_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
         force_connect_func(host_spec).await
     }
 
-    fn accepts_strategy(&self, role: Option<&HostRole>, strategy: &str) -> bool {
+    fn accepts_strategy(&self, _role: Option<&HostRole>, _strategy: &str) -> bool {
         false
     }
 
     fn get_host_spec_by_strategy(
         &self,
-        role: Option<&HostRole>,
-        strategy: &str,
+        _role: Option<&HostRole>,
+        _strategy: &str,
     ) -> Result<HostSpec, PluginError> {
         panic!("get_host_spec_by_strategy is not supported by this plugin.")
     }
 
     fn get_host_spec_by_strategy_from_hosts(
         &self,
-        hosts: &[HostSpec],
-        role: Option<&HostRole>,
-        strategy: &str,
+        _hosts: &[HostSpec],
+        _role: Option<&HostRole>,
+        _strategy: &str,
     ) -> Result<HostSpec, PluginError> {
         panic!("get_host_spec_by_strategy_from_host is not supported by this plugin.")
     }
 
     fn init_host_provider(
         &mut self,
-        initial_url: &str,
-        props: &Properties,
-        host_list_provider_service: &dyn HostListProviderService<D>,
+        _initial_url: &str,
+        _props: &Properties,
+        _host_list_provider_service: &dyn HostListProviderService<D>,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
     ) -> Result<(), PluginError> {
         init_host_provider_func()
@@ -224,10 +224,10 @@ pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
 
     fn notify_connection_changed(
         &self,
-        changes: EnumSet<NodeChangeOptions>,
+        _changes: EnumSet<NodeChangeOptions>,
     ) -> OldConnectionSuggestedAction {
         OldConnectionSuggestedAction::NoOpinion
     }
 
-    fn notify_node_list_changed(&self, changes: HashMap<String, EnumSet<NodeChangeOptions>>) {}
+    fn notify_node_list_changed(&self, _changes: HashMap<String, EnumSet<NodeChangeOptions>>) {}
 }

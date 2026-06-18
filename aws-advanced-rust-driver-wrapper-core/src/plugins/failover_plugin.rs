@@ -22,16 +22,7 @@ use async_trait::async_trait;
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::HostListProviderService;
-use crate::node_change_options::NodeChangeOptions;
-use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
-use crate::plugin_service::PluginService;
-use crate::plugins::OpenFunc;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError};
-use crate::properties::Properties;
-use enumset::EnumSet;
-use std::collections::HashMap;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 
 /// Stub failover plugin.
 ///
