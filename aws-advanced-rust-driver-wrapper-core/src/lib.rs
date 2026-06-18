@@ -33,6 +33,8 @@ pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
 pub mod monitoring;
+pub mod node_change_options;
+pub mod old_connection_suggested_action;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugin_service;

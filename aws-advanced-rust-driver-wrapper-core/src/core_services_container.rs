@@ -57,9 +57,9 @@ static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
 /// across threads and async tasks.
 pub fn get_core_services() -> &'static CoreServicesContainer {
     INSTANCE.get_or_init(|| CoreServicesContainer {
-        storage_service: StorageService::default(),
-        monitor_service: MonitorService::default(),
-        event_publisher: EventPublisher::default(),
+        storage_service: StorageService,
+        monitor_service: MonitorService,
+        event_publisher: EventPublisher,
     })
 }
 
