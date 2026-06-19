@@ -99,6 +99,12 @@ impl From<Box<dyn std::error::Error + Send + Sync + 'static>> for PluginError {
     }
 }
 
+impl From<crate::connection_url_parser::ConnectionUrlParseError> for PluginError {
+    fn from(err: crate::connection_url_parser::ConnectionUrlParseError) -> Self {
+        PluginError::ParseError(Box::new(err))
+    }
+}
+
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;
 

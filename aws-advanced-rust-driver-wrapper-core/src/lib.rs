@@ -25,6 +25,7 @@ pub mod client_wrapper;
 pub mod configuration_profile;
 pub mod connection_props;
 pub mod connection_provider;
+pub mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
 pub mod driver_dialect;
