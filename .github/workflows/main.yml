@@ -33,3 +33,14 @@ jobs:
       run: cargo test -p aws-tokio-postgres
     - name: Check formatting of aws-tokio-postgres
       run: cargo fmt --check -p aws-tokio-postgres
+    - name: Install cargo-llvm-cov
+      uses: taiki-e/install-action@cargo-llvm-cov
+    - name: Generate code coverage
+      run: cargo llvm-cov --fail-under-lines 40 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
+    - name: Upload Rust coverage results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: Rust-Coverage-Results
+        path: |
+          ${{ github.workspace }}/.test/coverage/html
