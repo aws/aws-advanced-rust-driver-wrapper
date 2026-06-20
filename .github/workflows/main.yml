@@ -1,0 +1,35 @@
+name: Main CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - '*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Run clippy
+      run: cargo clippy --workspace
+    - name: Run aws-advanced-rust-driver-wrapper-core tests
+      run: cargo test -p aws-advanced-rust-driver-wrapper-core
+    - name: Check formatting of aws-advanced-rust-driver-wrapper-core
+      run: cargo fmt --check -p aws-advanced-rust-driver-wrapper-core
+    - name: Run aws-sqlx-postgres tests
+      run: cargo test -p aws-sqlx-postgres --verbose
+    - name: Check formatting of aws-sqlx-postgres
+      run: cargo fmt --check -p aws-sqlx-postgres
+    - name: Run aws-tokio-postgres tests
+      run: cargo test -p aws-tokio-postgres
+    - name: Check formatting of aws-tokio-postgres
+      run: cargo fmt --check -p aws-tokio-postgres

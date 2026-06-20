@@ -30,10 +30,16 @@
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::failover_error::FailoverError;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::HostListProviderService;
+use crate::node_change_options::NodeChangeOptions;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
+use crate::properties::Properties;
 use async_trait::async_trait;
+use enumset::EnumSet;
 use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use thiserror::Error;
@@ -90,6 +96,12 @@ impl From<&str> for PluginError {
 impl From<Box<dyn std::error::Error + Send + Sync + 'static>> for PluginError {
     fn from(err: Box<dyn std::error::Error + Send + Sync + 'static>) -> Self {
         PluginError::ParseError(err)
+    }
+}
+
+impl From<crate::connection_url_parser::ConnectionUrlParseError> for PluginError {
+    fn from(err: crate::connection_url_parser::ConnectionUrlParseError) -> Self {
+        PluginError::ParseError(Box::new(err))
     }
 }
 
@@ -174,4 +186,54 @@ pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
     {
         execute_func(wrapper).await
     }
+
+    async fn force_connect(
+        &self,
+        host_spec: &HostSpec,
+        _props: &Properties,
+        _is_initial_connection: bool,
+        force_connect_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError> {
+        force_connect_func(host_spec).await
+    }
+
+    fn accepts_strategy(&self, _role: Option<&HostRole>, _strategy: &str) -> bool {
+        false
+    }
+
+    fn get_host_spec_by_strategy(
+        &self,
+        _role: Option<&HostRole>,
+        _strategy: &str,
+    ) -> Result<HostSpec, PluginError> {
+        panic!("get_host_spec_by_strategy is not supported by this plugin.")
+    }
+
+    fn get_host_spec_by_strategy_from_hosts(
+        &self,
+        _hosts: &[HostSpec],
+        _role: Option<&HostRole>,
+        _strategy: &str,
+    ) -> Result<HostSpec, PluginError> {
+        panic!("get_host_spec_by_strategy_from_host is not supported by this plugin.")
+    }
+
+    fn init_host_provider(
+        &mut self,
+        _initial_url: &str,
+        _props: &Properties,
+        _host_list_provider_service: &dyn HostListProviderService<D>,
+        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
+    ) -> Result<(), PluginError> {
+        init_host_provider_func()
+    }
+
+    fn notify_connection_changed(
+        &self,
+        _changes: EnumSet<NodeChangeOptions>,
+    ) -> OldConnectionSuggestedAction {
+        OldConnectionSuggestedAction::NoOpinion
+    }
+
+    fn notify_node_list_changed(&self, _changes: HashMap<String, EnumSet<NodeChangeOptions>>) {}
 }
