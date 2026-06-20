@@ -19,9 +19,9 @@
 //! concrete event data. No downcasting or `Any` usage needed.
 
 use super::data_access_event::DataAccessEvent;
+use super::event_trait::Event;
 use super::monitor_reset_event::MonitorResetEvent;
 use super::monitor_stop_event::MonitorStopEvent;
-use super::event_trait::Event;
 
 /// Discriminant identifying an event variant without the payload.
 ///

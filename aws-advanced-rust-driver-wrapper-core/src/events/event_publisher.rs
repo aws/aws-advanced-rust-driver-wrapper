@@ -21,16 +21,16 @@
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dashmap::DashMap;
 use parking_lot::{Condvar, Mutex};
 
-use super::event_trait::Event;
 use super::event_envelope::{EventEnvelope, EventType};
 use super::event_subscriber::EventSubscriber;
+use super::event_trait::Event;
 
 /// Default message interval: 30 seconds.
 const DEFAULT_MESSAGE_INTERVAL: Duration = Duration::from_secs(30);
@@ -307,8 +307,8 @@ mod tests {
 
     use parking_lot::Mutex;
 
-    use super::*;
     use super::super::data_access_event::{DataAccessEvent, DataClass};
+    use super::*;
 
     /// Test subscriber that records all events it receives.
     struct TestSubscriber {
@@ -374,7 +374,11 @@ mod tests {
         publisher.release_resources();
 
         let events = received.lock();
-        assert_eq!(events.len(), 0, "Subscriber should receive 0 events when no events were published");
+        assert_eq!(
+            events.len(),
+            0,
+            "Subscriber should receive 0 events when no events were published"
+        );
     }
 
     #[test]
@@ -414,7 +418,9 @@ mod tests {
 
     #[test]
     fn concurrent_publish_from_multiple_threads() {
-        let publisher = Arc::new(EventPublisher::with_message_interval(Duration::from_secs(60)));
+        let publisher = Arc::new(EventPublisher::with_message_interval(Duration::from_secs(
+            60,
+        )));
 
         let (sub, received) = TestSubscriber::new(1);
         let event_types: HashSet<EventType> = [EventType::DataAccess].into_iter().collect();
@@ -460,7 +466,9 @@ mod tests {
 
     #[test]
     fn concurrent_subscribe_unsubscribe_publish() {
-        let publisher = Arc::new(EventPublisher::with_message_interval(Duration::from_millis(50)));
+        let publisher = Arc::new(EventPublisher::with_message_interval(
+            Duration::from_millis(50),
+        ));
 
         // This test verifies no panics or data races occur under concurrent
         // subscribe, unsubscribe, and publish operations.
@@ -559,10 +567,10 @@ mod proptests {
 
     use super::*;
     use crate::events::data_access_event::{DataAccessEvent, DataClass};
-    use crate::events::monitor_stop_event::{MonitorClass, MonitorStopEvent};
-    use crate::events::monitor_reset_event::MonitorResetEvent;
     use crate::events::event_envelope::EventType;
     use crate::events::event_trait::Event;
+    use crate::events::monitor_reset_event::MonitorResetEvent;
+    use crate::events::monitor_stop_event::{MonitorClass, MonitorStopEvent};
 
     /// Test subscriber that records all events it receives.
     struct TestSubscriber {
@@ -617,9 +625,7 @@ mod proptests {
 
     /// Generate an arbitrary MonitorClass variant.
     fn arb_monitor_class() -> impl Strategy<Value = MonitorClass> {
-        prop_oneof![
-            Just(MonitorClass::ClusterTopologyMonitor),
-        ]
+        prop_oneof![Just(MonitorClass::ClusterTopologyMonitor),]
     }
 
     /// Generate an arbitrary DataAccessEvent.

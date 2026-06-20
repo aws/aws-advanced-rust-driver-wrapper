@@ -65,7 +65,8 @@ mod tests {
 
     #[test]
     fn monitor_reset_event_fields_round_trip() {
-        let endpoints: HashSet<String> = ["ep1".to_string(), "ep2".to_string()].into_iter().collect();
+        let endpoints: HashSet<String> =
+            ["ep1".to_string(), "ep2".to_string()].into_iter().collect();
         let event = MonitorResetEvent::new("cluster_abc", endpoints.clone());
         assert_eq!(event.cluster_id(), "cluster_abc");
         assert_eq!(event.endpoints(), &endpoints);

@@ -17,18 +17,18 @@
 //! Shared across all connections. Used for data access events, monitor lifecycle
 //! events, topology change notifications, and other inter-component communication.
 
-pub mod event_trait;
-pub mod event_envelope;
 pub mod data_access_event;
-pub mod monitor_reset_event;
-pub mod monitor_stop_event;
+pub mod event_envelope;
 pub mod event_publisher;
 pub mod event_subscriber;
+pub mod event_trait;
+pub mod monitor_reset_event;
+pub mod monitor_stop_event;
 
 pub use data_access_event::{DataAccessEvent, DataClass};
-pub use event_trait::Event;
 pub use event_envelope::{EventEnvelope, EventType};
 pub use event_publisher::EventPublisher;
 pub use event_subscriber::EventSubscriber;
+pub use event_trait::Event;
 pub use monitor_reset_event::MonitorResetEvent;
 pub use monitor_stop_event::{MonitorClass, MonitorStopEvent};
