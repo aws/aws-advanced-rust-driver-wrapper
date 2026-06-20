@@ -307,7 +307,7 @@ fn split_host_port(url: &str) -> (&str, Option<&str>) {
             if port_and_rest.is_empty() {
                 (host, None)
             } else {
-                Some((host, Some(port_and_rest))).unwrap_or((trimmed, None))
+                (host, Some(port_and_rest))
             }
         }
         None => (trimmed, None),

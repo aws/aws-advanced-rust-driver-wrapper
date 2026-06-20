@@ -193,10 +193,10 @@ impl EventPublisher {
 
         // Join the background thread
         let handle = self.publishing_thread.lock().take();
-        if let Some(handle) = handle {
-            if let Err(e) = handle.join() {
-                log::warn!("Background publishing thread panicked: {:?}", e);
-            }
+        if let Some(handle) = handle
+            && let Err(e) = handle.join()
+        {
+            log::warn!("Background publishing thread panicked: {:?}", e);
         }
     }
 
