@@ -17,9 +17,12 @@
 //! Shared across all connections to the same cluster. Used for topology caching,
 //! host availability status, allowed/blocked hosts, custom endpoint info, etc.
 
+pub(crate) mod cache_item;
+pub mod cache_map;
+pub mod sliding_expiration_cache;
 pub mod storage_service;
 
-pub use storage_service::{
-    ItemClassConfig, ItemDisposalFunc, ShouldDisposeFunc, StateSnapshot, StorageService,
-    StorageValue,
-};
+pub use cache_map::CacheMap;
+pub use sliding_expiration_cache::SlidingExpirationCache;
+pub use storage_service::StateSnapshot;
+pub use storage_service::StorageService;
