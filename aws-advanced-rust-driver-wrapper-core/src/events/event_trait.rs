@@ -14,20 +14,13 @@
 
 //! Event trait — interface for all events flowing through the publisher.
 
-use std::any::Any;
+use super::event_envelope::EventEnvelope;
 
 /// Trait for events that flow through the publisher.
 ///
-/// Events must be Send + Sync for cross-thread publishing. They carry a type
-/// identifier for routing and a flag for immediate vs. batched delivery.
-pub trait Event: Send + Sync + Any {
-    /// The event type identifier used for routing to subscribers.
-    fn event_type(&self) -> &str;
-
-    /// Whether this event requires immediate (synchronous) delivery,
-    /// bypassing any batching.
+/// Implementors must also implement `Into<EventEnvelope>` so the publisher
+/// can wrap them for storage and delivery.
+pub trait Event: Send + Sync + Into<EventEnvelope> {
+    /// Whether this event requires immediate (synchronous) delivery.
     fn is_immediate_delivery(&self) -> bool;
-
-    /// Downcast support.
-    fn as_any(&self) -> &dyn Any;
 }

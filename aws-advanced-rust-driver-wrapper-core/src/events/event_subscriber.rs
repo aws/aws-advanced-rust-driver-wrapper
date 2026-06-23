@@ -14,16 +14,16 @@
 
 //! Event subscriber trait — interface for components that receive events.
 
-use super::event::Event;
+use super::event_envelope::EventEnvelope;
 
 /// Trait for event subscribers.
 ///
-/// Subscribers register for specific event types and receive callbacks
-/// when those events are published.
+/// Subscribers register for specific event types and receive `&EventEnvelope`
+/// which they pattern-match on to extract the concrete event data.
 pub trait EventSubscriber: Send + Sync {
     /// Unique identifier for this subscriber instance.
     fn subscriber_id(&self) -> u64;
 
-    /// Process a received event.
-    fn process_event(&self, event: &dyn Event);
+    /// Process a received event. Match on the envelope variant to extract data.
+    fn process_event(&self, event: &EventEnvelope);
 }
