@@ -19,7 +19,6 @@
 //! background flush thread.
 
 use std::collections::HashSet;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
@@ -261,7 +260,6 @@ impl EventPublisher {
     }
 
     /// Deliver an event to all subscribers registered for its event type.
-    /// Wraps each subscriber call in `catch_unwind` to isolate panics.
     fn deliver_event(
         subscriber_map: &DashMap<EventType, Vec<SubscriberEntry>>,
         envelope: &EventEnvelope,
@@ -270,18 +268,7 @@ impl EventPublisher {
 
         if let Some(subscribers) = subscriber_map.get(&event_type) {
             for entry in subscribers.value().iter() {
-                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    entry.subscriber.process_event(envelope);
-                }));
-
-                if let Err(e) = result {
-                    log::warn!(
-                        "Subscriber {} panicked while processing event '{:?}': {:?}",
-                        entry.id,
-                        event_type,
-                        e
-                    );
-                }
+                entry.subscriber.process_event(envelope);
             }
         }
     }
