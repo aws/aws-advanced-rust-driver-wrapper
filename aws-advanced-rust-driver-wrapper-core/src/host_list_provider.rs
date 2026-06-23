@@ -14,12 +14,16 @@
 
 //! Host list provider infrastructure — topology discovery strategies.
 
+pub mod aurora_topology_utils;
 pub mod connection_string_host_list_provider;
 pub mod host_list_provider_service;
 pub mod rds_host_list_provider;
+pub mod topology_utils;
 pub mod traits;
 
+pub use aurora_topology_utils::AuroraTopologyUtils;
 pub use connection_string_host_list_provider::ConnectionStringHostListProvider;
 pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
+pub use topology_utils::TopologyUtils;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};

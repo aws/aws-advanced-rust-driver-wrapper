@@ -20,7 +20,8 @@
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
-use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
+use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
+use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
@@ -118,13 +119,33 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         for row in rows {
             let server_id: String = row.try_get(0).map_err(PluginError::driver)?;
             let is_writer: bool = row.try_get(1).map_err(PluginError::driver)?;
+            let cpu_utilization: f64 = row.try_get(2).map_err(PluginError::driver)?;
+            let replica_lag: f64 = row.try_get(3).map_err(PluginError::driver)?;
+            let last_update_time: Timestamp = row
+                .try_get::<time::OffsetDateTime, _>(4)
+                .ok()
+                .and_then(|odt| Timestamp::new(odt.unix_timestamp(), odt.nanosecond() as i32).ok())
+                .unwrap_or_else(Timestamp::now);
+
             let host = instance_host_pattern.replace('?', &server_id);
             let role = if is_writer {
                 HostRole::Writer
             } else {
                 HostRole::Reader
             };
-            hosts.push(HostSpec::new(server_id, host, default_port, role, 0));
+            let weight = (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+
+            let host_spec = HostSpecBuilder::new()
+                .host(host)
+                .host_id(server_id)
+                .port(default_port)
+                .role(role)
+                .weight(weight)
+                .last_update_time(last_update_time)
+                .build()
+                .expect("host is always set");
+
+            hosts.push(host_spec);
         }
         Ok(hosts)
     }
