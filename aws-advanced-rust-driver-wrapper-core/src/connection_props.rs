@@ -18,7 +18,6 @@
 //! its connection string format and the driver-agnostic `Properties` bag.
 
 use crate::properties::Properties;
-use std::sync::Arc;
 
 /// Driver-specific connection string parsing and URL building.
 ///
@@ -32,14 +31,4 @@ pub trait ConnectionStringParser: Send + Sync + std::fmt::Debug {
     /// Build a driver-specific connection string for a given host/port,
     /// preserving all other properties from the bag.
     fn build_url(&self, props: &Properties, host: &str, port: u16) -> String;
-}
-
-impl ConnectionStringParser for Arc<dyn ConnectionStringParser> {
-    fn parse(&self, url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
-        (**self).parse(url)
-    }
-
-    fn build_url(&self, props: &Properties, host: &str, port: u16) -> String {
-        (**self).build_url(props, host, port)
-    }
 }
