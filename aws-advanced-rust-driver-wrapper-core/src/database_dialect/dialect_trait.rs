@@ -32,6 +32,19 @@ pub struct TopologyInfo {
     pub writer_id_query: &'static str,
 }
 
+/// Identifies which host list provider a dialect uses.
+///
+/// Returned by `Dialect::host_list_provider_type()`. The `DatabaseDialect` enum
+/// uses this to construct the appropriate provider without needing generics on the trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostListProviderType {
+    /// Static host list parsed from the connection URL. Used by non-Aurora dialects.
+    ConnectionString,
+    /// Dynamic topology discovery via Aurora system tables.
+    Rds,
+    // GlobalAurora — future variant for multi-region topology
+}
+
 /// Internal trait for dialect implementations.
 /// Each dialect struct implements this; the `DatabaseDialect` enum delegates to them.
 pub(crate) trait Dialect {
@@ -68,6 +81,12 @@ pub(crate) trait Dialect {
     /// Returns `None` for non-topology dialects.
     fn topology_info(&self) -> Option<TopologyInfo> {
         None
+    }
+
+    /// Which host list provider this dialect uses.
+    /// Defaults to `ConnectionString` (static). Aurora dialects override to `Rds`.
+    fn host_list_provider_type(&self) -> HostListProviderType {
+        HostListProviderType::ConnectionString
     }
 
     /// Mutate connection properties with dialect-specific settings before connecting.

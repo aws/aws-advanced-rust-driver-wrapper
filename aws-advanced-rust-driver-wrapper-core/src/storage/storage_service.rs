@@ -19,10 +19,6 @@
 use std::time::Duration;
 
 /// Value types that can be stored in the [`StorageService`].
-///
-/// This is a closed, non-exhaustive enum rather than `Box<dyn Any>` so that consumers
-/// can pattern-match without downcasting (see rust-best-practices rules #1, #3).
-/// Variants will be uncommented as the corresponding types are implemented.
 #[non_exhaustive]
 pub enum StorageValue {
     // TODO: Uncomment as types are implemented.
@@ -82,6 +78,7 @@ impl StorageService {
     pub fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
 
     /// Store an item. Starts or resets the item's expiration timer.
+
     pub fn set(&self, _item_class: &str, _key: &str, _item: StorageValue) {}
 
     /// Retrieve an item. Returns `None` if missing or disposed.
