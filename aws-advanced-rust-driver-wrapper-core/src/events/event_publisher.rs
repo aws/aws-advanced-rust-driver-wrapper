@@ -557,7 +557,8 @@ mod proptests {
     use crate::events::event_envelope::EventType;
     use crate::events::event_trait::Event;
     use crate::events::monitor_reset_event::MonitorResetEvent;
-    use crate::events::monitor_stop_event::{MonitorClass, MonitorStopEvent};
+    use crate::events::monitor_stop_event::MonitorStopEvent;
+    use crate::monitoring::MonitorClass;
 
     /// Test subscriber that records all events it receives.
     struct TestSubscriber {

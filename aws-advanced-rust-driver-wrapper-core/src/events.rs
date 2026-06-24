@@ -31,4 +31,4 @@ pub use event_publisher::EventPublisher;
 pub use event_subscriber::EventSubscriber;
 pub use event_trait::Event;
 pub use monitor_reset_event::MonitorResetEvent;
-pub use monitor_stop_event::{MonitorClass, MonitorStopEvent};
+pub use monitor_stop_event::MonitorStopEvent;

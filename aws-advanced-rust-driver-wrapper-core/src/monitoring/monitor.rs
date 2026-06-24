@@ -14,6 +14,10 @@
 
 //! Monitor trait — interface for all background monitors.
 
+use std::time::Instant;
+
+use crate::events::EventEnvelope;
+
 /// The state of a monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonitorState {
@@ -40,13 +44,18 @@ pub trait Monitor: Send + Sync {
     /// Close all resources used by this monitor.
     fn close(&self);
 
-    /// Timestamp of the last activity, in nanoseconds.
-    /// Used to detect stuck monitors.
-    fn last_activity_timestamp_nanos(&self) -> u64;
+    /// When this monitor last performed an action.
+    /// Used to detect stuck monitors via elapsed time comparison.
+    fn last_activity(&self) -> Instant;
 
     /// Current state of this monitor.
     fn state(&self) -> MonitorState;
 
     /// Whether this monitor can be disposed by the service.
     fn can_dispose(&self) -> bool;
+
+    /// Process an event propagated from the MonitorService.
+    /// Default implementation does nothing. Override in monitors
+    /// that need to react to events (e.g., MonitorResetEvent).
+    fn process_event(&self, _event: &EventEnvelope) {}
 }
