@@ -50,17 +50,23 @@ pub struct CoreServicesContainer {
 
 static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
 
+impl Default for CoreServicesContainer {
+    fn default() -> Self {
+        Self {
+            storage_service: StorageService::default(),
+            monitor_service: MonitorService,
+            event_publisher: EventPublisher::new(),
+        }
+    }
+}
+
 /// Get the lazily-initialized global `CoreServicesContainer` instance.
 ///
 /// The container is created on first access and lives for the duration of
 /// the program. Returns a `&'static` reference that can be freely shared
 /// across threads and async tasks.
 pub fn get_core_services() -> &'static CoreServicesContainer {
-    INSTANCE.get_or_init(|| CoreServicesContainer {
-        storage_service: StorageService,
-        monitor_service: MonitorService,
-        event_publisher: EventPublisher,
-    })
+    INSTANCE.get_or_init(CoreServicesContainer::default)
 }
 
 #[cfg(test)]
@@ -71,10 +77,6 @@ impl CoreServicesContainer {
     /// [`get_core_services()`] which returns the lazily-initialized global
     /// singleton.
     pub fn new() -> Self {
-        Self {
-            storage_service: StorageService::default(),
-            monitor_service: MonitorService::default(),
-            event_publisher: EventPublisher::default(),
-        }
+        Self::default()
     }
 }

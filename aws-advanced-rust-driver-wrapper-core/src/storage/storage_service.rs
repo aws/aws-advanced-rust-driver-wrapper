@@ -12,108 +12,169 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Storage service — typed key-value cache with TTL and lifecycle hooks.
-//!
-//! Currently a no-op stub. Will be replaced with a real TTL-based cache in TICKET-018.
+use crate::events::{DataClass, Event, EventPublisher};
 
+// These imports are used by the `define_cache_ops!` macro invocations
+// that are currently commented out. They will be needed as item types
+// are implemented.
+use crate::events::DataAccessEvent;
+use crate::storage::CacheMap;
+use crate::storage::SlidingExpirationCache;
+use paste::paste;
 use std::time::Duration;
 
-/// Value types that can be stored in the [`StorageService`].
-#[non_exhaustive]
-pub enum StorageValue {
-    // TODO: Uncomment as types are implemented.
-    // Topology(Topology),
-    // AllowedAndBlockedHosts(AllowedAndBlockedHosts),
-    // BlueGreenStatus(BlueGreenStatus),
-    // Secret(Secret),
-    // TokenInfo(TokenInfo),
-    // LimitlessRouters(LimitlessRouters),
-    // ResponseTimeHolder(ResponseTimeHolder),
+// ─── Diagnostic snapshot ────────────────────────────────────────────────────
+
+/// A diagnostic snapshot: list of (item_class, key, debug_string) entries.
+/// Values are rendered to their `Debug` representation at snapshot time.
+pub type StateSnapshot = Vec<(DataClass, String, String)>;
+
+// ─── Accessor macros ────────────────────────────────────────────────────────
+
+/// Generates typed accessor methods for a `CacheMap`-backed field.
+///
+/// Produces: `get_<name>`, `set_<name>`, `remove_<name>`, `clear_<name>`, `size_<name>`.
+macro_rules! define_cache_ops {
+    (map: $name:ident, $type:ty, $class:expr) => {
+        paste! {
+            pub fn [<get_ $name>](&self, key: &str, register_data_access: bool) -> Option<$type> {
+                let value = self.$name.get(&key.to_owned())?;
+                if register_data_access {
+                    self.publisher.publish(DataAccessEvent::new($class, key));
+                }
+                Some(value)
+            }
+
+            pub fn [<set_ $name>](&self, key: String, value: $type, ttl: Duration) {
+                self.$name.put(key, value, ttl);
+            }
+
+            pub fn [<remove_ $name>](&self, key: &str) {
+                self.$name.remove(&key.to_owned());
+            }
+
+            pub fn [<clear_ $name>](&self) {
+                self.$name.clear();
+            }
+
+            pub fn [<size_ $name>](&self) -> usize {
+                self.$name.size()
+            }
+        }
+    };
+    (sliding: $name:ident, $type:ty, $class:expr) => {
+        paste! {
+            pub fn [<get_ $name>](&self, key: &str, sliding_ttl: Duration, register_data_access: bool) -> Option<$type> {
+                let value = self.$name.get(&key.to_owned(), sliding_ttl)?;
+                if register_data_access {
+                    self.publisher.publish(DataAccessEvent::new($class, key));
+                }
+                Some(value)
+            }
+
+            pub fn [<set_ $name>](&self, key: String, value: $type, ttl: Duration) {
+                self.$name.put(key, value, ttl);
+            }
+
+            pub fn [<remove_ $name>](&self, key: &str) {
+                self.$name.remove(&key.to_owned());
+            }
+
+            pub fn [<clear_ $name>](&self) {
+                self.$name.clear();
+            }
+
+            pub fn [<size_ $name>](&self) -> usize {
+                self.$name.size()
+            }
+        }
+    };
 }
 
-/// Determines whether an expired item should be cleaned up.
-/// Returns `true` if the item should be disposed.
-pub type ShouldDisposeFunc = Box<dyn Fn(&StorageValue) -> bool + Send + Sync>;
-
-/// Performs cleanup when an item is removed from the cache.
-pub type ItemDisposalFunc = Box<dyn Fn(StorageValue) + Send + Sync>;
-
-/// Configuration for a registered item class.
-pub struct ItemClassConfig {
-    /// Whether the item's TTL should be renewed on access.
-    pub is_renewable_expiration: bool,
-
-    /// How long an item lives before being considered expired.
-    pub time_to_live: Duration,
-
-    /// Optional predicate controlling whether an expired item is actually disposed.
-    /// If `None`, expired items are always disposed.
-    pub should_dispose_func: Option<ShouldDisposeFunc>,
-
-    /// Optional callback invoked when an item is removed/disposed.
-    /// If `None`, the item is simply dropped.
-    pub item_disposal_func: Option<ItemDisposalFunc>,
-}
-
-/// A diagnostic snapshot of service state.
-pub type StateSnapshot = Vec<(String, StorageValue)>;
+// ─── StorageService ─────────────────────────────────────────────────────────
 
 /// Typed key-value cache with TTL, shared across connections.
 ///
-/// Items are stored under a two-level key: `(item_class, key)` where `item_class`
-/// identifies the type of data and `key` is the specific instance identifier.
-///
-/// Currently a no-op stub — all operations are silent no-ops and `get` always
-/// returns `None`. Will be replaced with a `DashMap`-backed TTL cache in TICKET-018.
-#[derive(Default)]
-pub struct StorageService;
+/// Each item class has its own cache field. Access is through generated
+/// per-type methods (`get_topology`, `set_topology`, etc.) which handle
+/// event publishing for data access tracking.
+pub struct StorageService {
+    // cluster_topology: CacheMap<String, ClusterTopology>,
+    // allowed_and_blocked_hosts: CacheMap<String, AllowedAndBlockedHosts>,
+    // blue_green_status: CacheMap<String, BlueGreenStatus>,
+    // secrets: CacheMap<String, Secret>,
+    // token_info: CacheMap<String, TokenInfo>,
+    // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
+    // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
+    publisher: EventPublisher,
+}
 
 impl StorageService {
-    pub fn new() -> Self {
-        Self
+    pub fn new(publisher: EventPublisher) -> Self {
+        Self {
+            // cluster_topology: CacheMap::new(),
+            // allowed_and_blocked_hosts: CacheMap::new(),
+            // blue_green_status: CacheMap::new(),
+            // secrets: CacheMap::new(),
+            // token_info: CacheMap::new(),
+            // limitless_routers: SlidingExpirationCache::new(),
+            // response_times: SlidingExpirationCache::new(),
+            publisher,
+        }
     }
 
-    /// Register a new item class. Must be called before storing items of that class.
-    /// No-op if already registered.
-    pub fn register_item_class_if_absent(&self, _item_class: &str, _config: ItemClassConfig) {}
-
-    /// Store an item. Starts or resets the item's expiration timer.
-
-    pub fn set(&self, _item_class: &str, _key: &str, _item: StorageValue) {}
-
-    /// Retrieve an item. Returns `None` if missing or disposed.
-    /// If `register_data_access` is true and the class has renewable expiration,
-    /// the TTL is renewed on this access.
-    pub fn get(
-        &self,
-        _item_class: &str,
-        _key: &str,
-        _register_data_access: bool,
-    ) -> Option<&StorageValue> {
-        None
-    }
-
-    /// Check whether an item exists under the given class and key.
-    pub fn exists(&self, _item_class: &str, _key: &str) -> bool {
-        false
-    }
-
-    /// Remove an item. Calls the disposal function if configured.
-    pub fn remove(&self, _item_class: &str, _key: &str) {}
-
-    /// Remove all items of the given class.
-    pub fn clear(&self, _item_class: &str) {}
+    // define_cache_ops!(map: cluster_topology, ClusterTopology, DataClass::ClusterTopology);
+    // define_cache_ops!(map: allowed_and_blocked_hosts, AllowedAndBlockedHosts, DataClass::AllowedAndBlockedHosts);
+    // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
+    // define_cache_ops!(map: secrets, Secret, DataClass::Secret);
+    // define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
+    // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
+    // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
     /// Remove all items from all classes.
-    pub fn clear_all(&self) {}
-
-    /// Number of items stored under the given class.
-    pub fn size(&self, _item_class: &str) -> usize {
-        0
+    pub fn clear_all(&self) {
+        // self.cluster_topology.clear();
+        // self.allowed_and_blocked_hosts.clear();
+        // self.blue_green_status.clear();
+        // self.secrets.clear();
+        // self.token_info.clear();
+        // self.limitless_routers.clear();
+        // self.response_times.clear();
     }
 
-    /// Return a diagnostic snapshot of current state.
-    pub fn snapshot_state(&self) -> Option<StateSnapshot> {
-        None
+    /// Return a diagnostic snapshot of all cached entries across all classes.
+    /// Values are rendered to their `Debug` string representation.
+    pub fn snapshot_state(&self) -> StateSnapshot {
+        let state = Vec::new();
+
+        // for (key, value) in self.cluster_topology.get_entries() {
+        //     state.push((DataClass::ClusterTopology, key, format!("{:?}", value)));
+        // }
+        // for (key, value) in self.allowed_and_blocked_hosts.get_entries() {
+        //     state.push((DataClass::AllowedAndBlockedHosts, key, format!("{:?}", value)));
+        // }
+        // for (key, value) in self.blue_green_status.get_entries() {
+        //     state.push((DataClass::BlueGreenStatus, key, format!("{:?}", value)));
+        // }
+        // for (key, value) in self.secrets.get_entries() {
+        //     state.push((DataClass::Secret, key, format!("{:?}", value)));
+        // }
+        // for (key, value) in self.token_info.get_entries() {
+        //     state.push((DataClass::TokenInfo, key, format!("{:?}", value)));
+        // }
+        // for (key, value) in self.limitless_routers.get_entries() {
+        //     state.push((DataClass::LimitlessRouters, key, format!("{:?}", value)));
+        // }
+        // for (key, value) in self.response_times.get_entries() {
+        //     state.push((DataClass::ResponseTimeHolder, key, format!("{:?}", value)));
+        // }
+
+        state
+    }
+}
+
+impl Default for StorageService {
+    fn default() -> Self {
+        Self::new(EventPublisher::new())
     }
 }
