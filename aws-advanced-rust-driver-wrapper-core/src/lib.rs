@@ -72,8 +72,8 @@ pub use monitoring::{MonitorService, MonitorServiceError};
 pub use pipeline_context::PipelineContext;
 pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
-    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain,
-    PluginService, build_plugin_chain, run_execute, run_open,
+    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
+    build_plugin_chain, run_execute, run_open,
 };
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{

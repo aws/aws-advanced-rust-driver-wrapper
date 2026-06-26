@@ -33,9 +33,9 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
+use crate::exceptions::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
-use crate::exceptions::plugin_error::PluginError;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;

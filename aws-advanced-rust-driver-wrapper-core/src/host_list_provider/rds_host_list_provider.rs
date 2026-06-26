@@ -125,9 +125,9 @@
 
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::exceptions::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
-use crate::exceptions::plugin_error::PluginError;
 use crate::properties::Properties;
 use crate::property_definition;
 use crate::rds_utils;

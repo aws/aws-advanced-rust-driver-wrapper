@@ -19,8 +19,8 @@
 //! PluginService struct.
 
 use crate::database_dialect::DatabaseDialect;
-use crate::host_info::HostSpec;
 use crate::exceptions::plugin_error::PluginError;
+use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
 /// Interface for plugins to access shared connection state.

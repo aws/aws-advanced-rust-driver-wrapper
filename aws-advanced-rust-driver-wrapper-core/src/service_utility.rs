@@ -19,13 +19,13 @@ use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
+use crate::exceptions::plugin_error::PluginError;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::exceptions::plugin_error::PluginError;
 use crate::service_container::FullServiceContainer;
 
 /// Create a standard service container with the default plugin chain.

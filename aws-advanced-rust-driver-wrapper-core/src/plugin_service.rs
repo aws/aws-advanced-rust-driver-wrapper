@@ -22,12 +22,12 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
+use crate::exceptions::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::exceptions::plugin_error::PluginError;
 use crate::properties::Properties;
 use std::future::Future;
 use std::sync::Mutex;
@@ -400,7 +400,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
             .error_info()
             .sql_state
             .as_deref()
-            .map_or(false, |s| self.is_network_error(s))
+            .is_some_and(|s| self.is_network_error(s))
     }
 
     fn is_login_error_from_plugin_error(&self, error: &PluginError) -> bool {
@@ -408,6 +408,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
             .error_info()
             .sql_state
             .as_deref()
-            .map_or(false, |s| self.is_login_error(s))
+            .is_some_and(|s| self.is_login_error(s))
     }
 }

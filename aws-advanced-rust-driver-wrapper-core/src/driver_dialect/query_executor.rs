@@ -22,8 +22,8 @@
 
 use async_trait::async_trait;
 
-use crate::host_info::HostSpec;
 use crate::exceptions::plugin_error::DriverError;
+use crate::host_info::HostSpec;
 
 #[cfg(test)]
 use mockall::automock;
