@@ -21,7 +21,8 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError, PluginFactory};
+use crate::exceptions::plugin_error::PluginError;
+use crate::plugins::connection_plugin::{ConnectionPlugin, PluginFactory};
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
 use crate::plugins::plugin_weight_map::PluginWeightMap;

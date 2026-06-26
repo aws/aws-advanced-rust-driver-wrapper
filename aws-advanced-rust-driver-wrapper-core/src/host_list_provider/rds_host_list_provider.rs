@@ -127,7 +127,7 @@ use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
-use crate::plugins::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 use crate::properties::Properties;
 use crate::property_definition;
 use crate::rds_utils;
@@ -175,10 +175,7 @@ impl RdsHostListProvider {
         };
         let default_port = port.unwrap_or(5432);
 
-        let mut wrapper = dialect
-            .create_client_wrapper(props)
-            .await
-            .map_err(PluginError::driver)?;
+        let mut wrapper = dialect.create_client_wrapper(props).await?;
 
         let mut executor = dialect.query_executor(&mut wrapper);
         let hosts = executor

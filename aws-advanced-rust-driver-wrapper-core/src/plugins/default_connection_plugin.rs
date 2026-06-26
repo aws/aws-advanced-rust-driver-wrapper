@@ -21,9 +21,10 @@
 //!
 //! This plugin is stateless — all services come from `PipelineContext` at call time.
 
-use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
+use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
+use crate::exceptions::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use async_trait::async_trait;
@@ -70,8 +71,7 @@ where
         let wrapper = ctx
             .driver_dialect
             .create_client_wrapper(&connect_props)
-            .await
-            .map_err(PluginError::driver)?;
+            .await?;
 
         log::debug!(
             "[DefaultConnectionPlugin] open() - connected to {}:{}",

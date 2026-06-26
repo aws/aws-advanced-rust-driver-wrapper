@@ -25,7 +25,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::connection_plugin::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 use crate::service_container::FullServiceContainer;
 
 /// Create a standard service container with the default plugin chain.

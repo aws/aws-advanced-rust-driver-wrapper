@@ -20,6 +20,7 @@
 
 use crate::database_dialect::DatabaseDialect;
 use crate::host_info::HostSpec;
+use crate::exceptions::plugin_error::PluginError;
 use crate::properties::Properties;
 
 /// Interface for plugins to access shared connection state.
@@ -68,8 +69,20 @@ pub trait PluginServiceTrait: Send + Sync {
 
     // -- Error classification --
 
-    // TODO: fn is_network_error(error) -> bool
-    // TODO: fn is_login_error(error) -> bool
+    /// Classify whether a SQL state code represents a network error
+    /// using the current dialect's exception handler.
+    fn is_network_error(&self, sql_state: &str) -> bool;
+
+    /// Classify whether a SQL state code represents a login error
+    /// using the current dialect's exception handler.
+    fn is_login_error(&self, sql_state: &str) -> bool;
+
+    /// Convenience: classify a PluginError as a network error.
+    /// Extracts ErrorInfo from the Driver variant and classifies.
+    fn is_network_error_from_plugin_error(&self, error: &PluginError) -> bool;
+
+    /// Convenience: classify a PluginError as a login error.
+    fn is_login_error_from_plugin_error(&self, error: &PluginError) -> bool;
 
     // -- Session state --
 

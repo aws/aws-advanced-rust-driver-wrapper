@@ -30,6 +30,11 @@ pub mod core_services_container;
 pub mod database_dialect;
 pub mod driver_dialect;
 pub mod events;
+pub mod exceptions;
+
+// Re-export for backwards compatibility — these modules now live under `exceptions`.
+pub use exceptions::exception_handler;
+pub use exceptions::exception_manager;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
@@ -58,6 +63,7 @@ pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
 pub use events::{Event, EventPublisher, EventSubscriber};
+pub use exceptions::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use failover_error::FailoverError;
 pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
@@ -66,8 +72,8 @@ pub use monitoring::{MonitorService, MonitorServiceError};
 pub use pipeline_context::PipelineContext;
 pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
-    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginError, PluginService,
-    build_plugin_chain, run_execute, run_open,
+    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain,
+    PluginService, build_plugin_chain, run_execute, run_open,
 };
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{

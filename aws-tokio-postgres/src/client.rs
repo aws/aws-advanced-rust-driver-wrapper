@@ -7,7 +7,7 @@ use crate::error::WrapError;
 use crate::generic_client::AwsGenericClient;
 use crate::transaction::AwsTransaction;
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::plugins::connection_plugin::PluginError;
+use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute, service_utility,
 };

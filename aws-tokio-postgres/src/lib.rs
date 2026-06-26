@@ -33,7 +33,7 @@ mod transaction;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
-pub use dialect::{TokioDriverDialect, TopologyQueryError};
+pub use dialect::TokioDriverDialect;
 pub use error::WrapError;
 pub use generic_client::AwsGenericClient;
 pub use query_executor::TokioPgQueryExecutor;

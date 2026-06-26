@@ -17,7 +17,7 @@
 
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
-use crate::plugins::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 use crate::properties::Properties;
 
 use super::DatabaseDialect;

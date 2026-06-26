@@ -16,16 +16,30 @@
 //!
 //! Implements all 6 QueryExecutor methods by delegating to the tokio-postgres client
 //! and parsing native `Row` types into the generic return types.
+//! Converts `tokio_postgres::Error` to `DriverError` internally via `pg_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo};
+
+/// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
+pub(crate) fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
+    let info = err
+        .as_db_error()
+        .map(|db_err| ErrorInfo {
+            sql_state: Some(db_err.code().code().to_string()),
+            error_code: None,
+        })
+        .unwrap_or_default();
+    DriverError::new(err, info)
+}
 
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
 ///
 /// Creating this struct is free — it's just a reference wrapper with no heap allocation.
 /// Each method delegates to the underlying client and parses the native `Row` type.
+/// Converts native errors to `DriverError` internally.
 pub struct TokioPgQueryExecutor<'a> {
     client: &'a mut tokio_postgres::Client,
 }
@@ -39,51 +53,33 @@ impl<'a> TokioPgQueryExecutor<'a> {
 
 #[async_trait]
 impl QueryExecutor for TokioPgQueryExecutor<'_> {
-    async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError> {
-        let rows = self
-            .client
-            .query(sql, &[])
-            .await
-            .map_err(PluginError::driver)?;
+    async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
         Ok(!rows.is_empty())
     }
 
-    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError> {
-        let rows = self
-            .client
-            .query(sql, &[])
-            .await
-            .map_err(PluginError::driver)?;
+    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
         match rows.first() {
-            Some(row) => Ok(Some(
-                row.try_get::<_, bool>(0).map_err(PluginError::driver)?,
-            )),
+            Some(row) => Ok(Some(row.try_get::<_, bool>(0).map_err(pg_driver_error)?)),
             None => Ok(None),
         }
     }
 
-    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError> {
-        let rows = self
-            .client
-            .query(sql, &[])
-            .await
-            .map_err(PluginError::driver)?;
+    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
         match rows.first() {
-            Some(row) => Ok(Some(row.try_get::<_, i64>(0).map_err(PluginError::driver)?)),
+            Some(row) => Ok(Some(row.try_get::<_, i64>(0).map_err(pg_driver_error)?)),
             None => Ok(None),
         }
     }
 
-    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError> {
-        let rows = self
-            .client
-            .query(sql, &[])
-            .await
-            .map_err(PluginError::driver)?;
+    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
         match rows.first() {
             Some(row) => Ok(row
                 .try_get::<_, Option<String>>(0)
-                .map_err(PluginError::driver)?),
+                .map_err(pg_driver_error)?),
             None => Ok(None),
         }
     }
@@ -91,16 +87,12 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
     async fn query_string_pair(
         &mut self,
         sql: &str,
-    ) -> Result<Option<(String, String)>, PluginError> {
-        let rows = self
-            .client
-            .query(sql, &[])
-            .await
-            .map_err(PluginError::driver)?;
+    ) -> Result<Option<(String, String)>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
         match rows.first() {
             Some(row) => {
-                let col0: String = row.try_get(0).map_err(PluginError::driver)?;
-                let col1: String = row.try_get(1).map_err(PluginError::driver)?;
+                let col0: String = row.try_get(0).map_err(pg_driver_error)?;
+                let col1: String = row.try_get(1).map_err(pg_driver_error)?;
                 Ok(Some((col0, col1)))
             }
             None => Ok(None),
@@ -112,16 +104,12 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         sql: &str,
         instance_host_pattern: &str,
         default_port: u16,
-    ) -> Result<Vec<HostSpec>, PluginError> {
-        let rows = self
-            .client
-            .query(sql, &[])
-            .await
-            .map_err(PluginError::driver)?;
+    ) -> Result<Vec<HostSpec>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
-        for row in rows {
-            let server_id: String = row.try_get(0).map_err(PluginError::driver)?;
-            let is_writer: bool = row.try_get(1).map_err(PluginError::driver)?;
+        for row in &rows {
+            let server_id: String = row.try_get(0).map_err(pg_driver_error)?;
+            let is_writer: bool = row.try_get(1).map_err(pg_driver_error)?;
             let host = instance_host_pattern.replace('?', &server_id);
             let role = if is_writer {
                 HostRole::Writer

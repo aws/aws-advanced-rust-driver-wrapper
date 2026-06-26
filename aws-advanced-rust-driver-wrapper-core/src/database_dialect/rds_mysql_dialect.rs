@@ -4,7 +4,7 @@ use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
-use crate::plugins::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RdsMysqlDialect;
@@ -37,7 +37,7 @@ impl Dialect for RdsMysqlDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
-        executor.query_string_pair(RDS_MYSQL_HOST_ID_QUERY).await
+        Ok(executor.query_string_pair(RDS_MYSQL_HOST_ID_QUERY).await?)
     }
 
     fn default_port(&self) -> u16 {

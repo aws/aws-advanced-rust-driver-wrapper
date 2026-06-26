@@ -19,16 +19,16 @@ use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::{Dialect, TopologyInfo};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
-use crate::plugins::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AuroraMysqlDialect;
 
 impl Dialect for AuroraMysqlDialect {
     async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
-        executor
+        Ok(executor
             .check_exists(AURORA_MYSQL_VERSION_EXISTS_QUERY)
-            .await
+            .await?)
     }
 
     async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
@@ -43,7 +43,7 @@ impl Dialect for AuroraMysqlDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
-        executor.query_string_pair(AURORA_MYSQL_HOST_ID_QUERY).await
+        Ok(executor.query_string_pair(AURORA_MYSQL_HOST_ID_QUERY).await?)
     }
 
     fn default_port(&self) -> u16 {

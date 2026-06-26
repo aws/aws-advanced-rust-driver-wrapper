@@ -21,14 +21,14 @@ use crate::database_dialect::dialect_trait::Dialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
-use crate::plugins::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PgDialect;
 
 impl Dialect for PgDialect {
     async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
-        executor.check_exists(PG_PROC_EXISTS_QUERY).await
+        Ok(executor.check_exists(PG_PROC_EXISTS_QUERY).await?)
     }
 
     async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
@@ -43,7 +43,7 @@ impl Dialect for PgDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
-        executor.query_string_pair(PG_HOST_ID_QUERY).await
+        Ok(executor.query_string_pair(PG_HOST_ID_QUERY).await?)
     }
 
     fn default_port(&self) -> u16 {

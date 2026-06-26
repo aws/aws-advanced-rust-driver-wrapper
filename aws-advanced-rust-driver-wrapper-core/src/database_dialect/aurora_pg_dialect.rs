@@ -20,7 +20,7 @@ use crate::database_dialect::dialect_trait::{Dialect, TopologyInfo};
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostRole;
-use crate::plugins::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AuroraPgDialect;
@@ -37,7 +37,7 @@ impl Dialect for AuroraPgDialect {
             return Ok(false);
         }
         // Step 3: Check topology function exists
-        executor.check_exists(AURORA_TOPOLOGY_EXISTS_QUERY).await
+        Ok(executor.check_exists(AURORA_TOPOLOGY_EXISTS_QUERY).await?)
     }
 
     async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
@@ -52,7 +52,7 @@ impl Dialect for AuroraPgDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
-        executor.query_string_pair(AURORA_PG_HOST_ID_QUERY).await
+        Ok(executor.query_string_pair(AURORA_PG_HOST_ID_QUERY).await?)
     }
 
     fn default_port(&self) -> u16 {

@@ -26,7 +26,7 @@
 //! this trait will be integrated into `FullServiceContainer` and `PipelineContext`.
 
 use crate::host_info::{HostRole, HostSpec};
-use crate::plugins::connection_plugin::PluginError;
+use crate::exceptions::plugin_error::PluginError;
 use crate::properties::Properties;
 
 /// Abstracts physical connection creation and host selection.
