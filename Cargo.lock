@@ -144,6 +144,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sqlx-mysql"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "aws-advanced-rust-driver-wrapper-core",
+ "env_logger",
+ "futures-core",
+ "futures-util",
+ "log",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "aws-sqlx-postgres"
 version = "0.1.0"
 dependencies = [
