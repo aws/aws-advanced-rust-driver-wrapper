@@ -11,3 +11,45 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
+use futures_core::future::BoxFuture;
+use sqlx::Connection;
+use sqlx::mysql::MySqlConnection;
+
+/// sqlx MySQL connection wrapper. Holds the inner MySqlConnection.
+#[derive(Debug)]
+pub struct SqlxMySqlConnectionWrapper {
+    pub(crate) conn: MySqlConnection,
+    tx_state: TransactionState,
+}
+
+impl SqlxMySqlConnectionWrapper {
+    /// Open a connection to the given URL and construct the wrapper.
+    /// The connection is opened here (during construction).
+    pub fn connect(url: &str) -> BoxFuture<'_, Result<Self, sqlx::Error>> {
+        let url = url.to_string();
+        Box::pin(async move {
+            let conn = MySqlConnection::connect(&url).await?;
+            Ok(Self {
+                conn,
+                tx_state: TransactionState::None,
+            })
+        })
+    }
+}
+
+impl ClientWrapper for SqlxMySqlConnectionWrapper {
+    type Inner = MySqlConnection;
+    fn inner_mut(&mut self) -> &mut Self::Inner {
+        &mut self.conn
+    }
+
+    fn transaction_state(&self) -> TransactionState {
+        self.tx_state
+    }
+
+    fn set_transaction_state(&mut self, state: TransactionState) {
+        self.tx_state = state;
+    }
+}
