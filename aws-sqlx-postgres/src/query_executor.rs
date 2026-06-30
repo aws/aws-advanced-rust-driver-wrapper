@@ -21,12 +21,12 @@
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
 /// Convert a sqlx::Error into a DriverError with extracted ErrorInfo.
-pub(crate) fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
+pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
     let info = err
         .as_database_error()
         .and_then(|db_err| db_err.code())
@@ -36,6 +36,12 @@ pub(crate) fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
         })
         .unwrap_or_default();
     DriverError::new(err, info)
+}
+
+/// Convert a sqlx::Error directly into a PluginError with extracted ErrorInfo.
+/// Convenience helper combining `sqlx_driver_error` + `PluginError::from`.
+pub fn sqlx_plugin_error(err: sqlx::Error) -> PluginError {
+    PluginError::from(sqlx_driver_error(err))
 }
 
 /// Zero-cost QueryExecutor wrapping a `sqlx::postgres::PgConnection` reference.

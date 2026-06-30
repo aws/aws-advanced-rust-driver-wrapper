@@ -19,22 +19,21 @@
 //! Use `aws_tokio_postgres::connect(conn_str, tls)` to get an `AwsClient`.
 //! The connection is driven inside the wrapper (background task).
 //!
-//! Query methods on `AwsClient` return `Result<T, WrapError>` (wrapper + driver errors).
+//! Query methods on `AwsClient` return `Result<T, PluginError>`.
 
 mod client;
 mod client_wrapper;
 mod connection_props;
 mod dialect;
-mod error;
 mod generic_client;
 pub mod query_executor;
 mod transaction;
 
+pub use aws_advanced_rust_driver_wrapper_core::PluginError;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
-pub use error::WrapError;
 pub use generic_client::AwsGenericClient;
 pub use query_executor::TokioPgQueryExecutor;
 pub use transaction::AwsTransaction;
@@ -42,13 +41,12 @@ pub use transaction::AwsTransaction;
 pub use tokio_postgres::NoTls;
 
 /// Connect using a libpq-style connection string and TLS connector.
-/// Calls the open pipeline only; the dialect creates the wrapper, which opens the connection in its constructor.
 ///
 /// ```ignore
 /// let client = aws_tokio_postgres::connect("host=localhost user=postgres", NoTls).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
-pub async fn connect<Tls>(conn_str: &str, tls: Tls) -> Result<AwsClient<Tls>, WrapError>
+pub async fn connect<Tls>(conn_str: &str, tls: Tls) -> Result<AwsClient<Tls>, PluginError>
 where
     Tls:
         tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,

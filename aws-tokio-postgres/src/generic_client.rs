@@ -22,12 +22,12 @@ use async_trait::async_trait;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
 
-use crate::error::WrapError;
+use aws_advanced_rust_driver_wrapper_core::PluginError;
 
 /// Trait abstracting over `AwsClient` and `AwsTransaction`.
 ///
 /// Mirrors `tokio_postgres::GenericClient` but routes all operations through
-/// the plugin pipeline and returns `WrapError`.
+/// the plugin pipeline and returns `PluginError`.
 #[async_trait]
 pub trait AwsGenericClient: Send {
     /// Like [`tokio_postgres::Client::execute`].
@@ -35,7 +35,7 @@ pub trait AwsGenericClient: Send {
         &mut self,
         query: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, WrapError>
+    ) -> Result<u64, PluginError>
     where
         T: ?Sized + ToStatement + Sync + Send;
 
@@ -44,7 +44,7 @@ pub trait AwsGenericClient: Send {
         &mut self,
         query: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, WrapError>
+    ) -> Result<Vec<Row>, PluginError>
     where
         T: ?Sized + ToStatement + Sync + Send;
 
@@ -53,7 +53,7 @@ pub trait AwsGenericClient: Send {
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, WrapError>
+    ) -> Result<Row, PluginError>
     where
         T: ?Sized + ToStatement + Sync + Send;
 
@@ -62,25 +62,25 @@ pub trait AwsGenericClient: Send {
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, WrapError>
+    ) -> Result<Option<Row>, PluginError>
     where
         T: ?Sized + ToStatement + Sync + Send;
 
     /// Like [`tokio_postgres::Client::prepare`].
-    async fn prepare(&mut self, query: &str) -> Result<Statement, WrapError>;
+    async fn prepare(&mut self, query: &str) -> Result<Statement, PluginError>;
 
     /// Like [`tokio_postgres::Client::prepare_typed`].
     async fn prepare_typed(
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<Statement, WrapError>;
+    ) -> Result<Statement, PluginError>;
 
     /// Like [`tokio_postgres::Client::batch_execute`].
-    async fn batch_execute(&mut self, query: &str) -> Result<(), WrapError>;
+    async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError>;
 
     /// Like [`tokio_postgres::Client::simple_query`].
-    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, WrapError>;
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError>;
 }
 
 #[cfg(test)]
@@ -120,14 +120,14 @@ mod consistency_check {
     /// If AwsGenericClient is missing a method it should have, this fails to compile.
     #[allow(unused, unreachable_code, clippy::diverging_sub_expression)]
     async fn _assert_aws_generic_client_surface(c: &mut impl AwsGenericClient) {
-        let _: Result<u64, WrapError> = c.execute("", &[]).await;
-        let _: Result<Vec<tokio_postgres::Row>, WrapError> = c.query("", &[]).await;
-        let _: Result<tokio_postgres::Row, WrapError> = c.query_one("", &[]).await;
-        let _: Result<Option<tokio_postgres::Row>, WrapError> = c.query_opt("", &[]).await;
-        let _: Result<tokio_postgres::Statement, WrapError> = c.prepare("").await;
-        let _: Result<tokio_postgres::Statement, WrapError> = c.prepare_typed("", &[]).await;
-        let _: Result<(), WrapError> = c.batch_execute("").await;
-        let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, WrapError> =
+        let _: Result<u64, PluginError> = c.execute("", &[]).await;
+        let _: Result<Vec<tokio_postgres::Row>, PluginError> = c.query("", &[]).await;
+        let _: Result<tokio_postgres::Row, PluginError> = c.query_one("", &[]).await;
+        let _: Result<Option<tokio_postgres::Row>, PluginError> = c.query_opt("", &[]).await;
+        let _: Result<tokio_postgres::Statement, PluginError> = c.prepare("").await;
+        let _: Result<tokio_postgres::Statement, PluginError> = c.prepare_typed("", &[]).await;
+        let _: Result<(), PluginError> = c.batch_execute("").await;
+        let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, PluginError> =
             c.simple_query("").await;
     }
 

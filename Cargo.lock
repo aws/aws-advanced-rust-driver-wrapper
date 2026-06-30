@@ -148,6 +148,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "aws-advanced-rust-driver-wrapper-core",
+ "dotenvy",
  "env_logger",
  "futures-core",
  "futures-util",
@@ -164,6 +165,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "aws-advanced-rust-driver-wrapper-core",
+ "dotenvy",
  "env_logger",
  "log",
  "native-tls",

@@ -132,7 +132,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
     log::debug!(
@@ -184,7 +184,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
     let subscribed: Vec<usize> = plugins
@@ -205,14 +205,14 @@ where
             "[pipeline] execute_inner: no subscribed plugins, calling user closure directly"
         );
         let (wrapper, result) = f(wrapper).await;
-        return (wrapper, Ok(result));
+        return (wrapper, result);
     }
 
     // Wrap the user closure as the terminal function.
     let terminal: ExecuteFunc<'_, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'_, D> {
         Box::pin(async move {
             let (w, result) = f(w).await;
-            (w, Ok(Box::new(result) as AnyResult))
+            (w, result.map(|v| Box::new(v) as AnyResult))
         })
     });
 

@@ -21,10 +21,10 @@
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
 
 /// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
-pub(crate) fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
+pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
     let info = err
         .as_db_error()
         .map(|db_err| ErrorInfo {
@@ -33,6 +33,12 @@ pub(crate) fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
         })
         .unwrap_or_default();
     DriverError::new(err, info)
+}
+
+/// Convert a tokio_postgres::Error directly into a PluginError with extracted ErrorInfo.
+/// Convenience helper combining `pg_driver_error` + `PluginError::from`.
+pub fn pg_plugin_error(err: tokio_postgres::Error) -> PluginError {
+    PluginError::from(pg_driver_error(err))
 }
 
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
