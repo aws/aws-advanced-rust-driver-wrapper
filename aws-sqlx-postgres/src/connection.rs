@@ -18,7 +18,8 @@
 //! opens the underlying connection during wrapper construction.
 
 use crate::connection_props::SqlxPgConnectionStringParser;
-use crate::dialect::SqlxDriverDialect;
+<<<<<<< HEAD
+use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
@@ -57,7 +58,7 @@ fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
 /// Owns a FullServiceContainer that holds the plugin manager and plugin service.
 #[derive(Debug)]
 pub struct AwsPgConnection {
-    container: FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
+    container: FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser>,
 }
 
 impl AwsPgConnection {
@@ -67,7 +68,7 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
-                SqlxDriverDialect,
+                SqlxPgDriverDialect,
                 parser,
                 &url,
                 None,
@@ -89,7 +90,7 @@ impl AwsPgConnection {
 
     pub fn container(
         &self,
-    ) -> &FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser> {
+    ) -> &FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser> {
         &self.container
     }
 

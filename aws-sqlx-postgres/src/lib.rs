@@ -35,6 +35,6 @@ pub use aws_advanced_rust_driver_wrapper_core::{
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;
-pub use dialect::SqlxDriverDialect;
+pub use dialect::SqlxPgDriverDialect;
 pub use error::WrapError;
 pub use query_executor::SqlxPgQueryExecutor;

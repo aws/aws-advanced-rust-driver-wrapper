@@ -40,8 +40,8 @@
 //         OR SESSION_ID = 'MASTER_SESSION_ID'
 // "#;
 //
-// #[tokio::main]
-// async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //     env_logger::Builder::from_default_env()
 //         .filter_level(log::LevelFilter::Debug)
 //         .init();
@@ -77,5 +77,5 @@
 //         println!("  {}", server_id);
 //     }
 //
-//     Ok(())
-// }
+    Ok(())
+}

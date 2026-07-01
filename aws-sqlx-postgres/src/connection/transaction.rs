@@ -17,7 +17,7 @@
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
 use crate::connection_props::SqlxPgConnectionStringParser;
-use crate::dialect::SqlxDriverDialect;
+use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
@@ -62,7 +62,7 @@ fn tx_not_active_error() -> PluginError {
 
 #[derive(Debug)]
 pub struct AwsPgTransaction<'a> {
-    pub(crate) container: &'a FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
+    pub(crate) container: &'a FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser>,
 }
 
 impl<'a> AwsPgTransaction<'a> {
