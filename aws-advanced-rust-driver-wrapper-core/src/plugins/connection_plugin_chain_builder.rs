@@ -19,8 +19,6 @@
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
-use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::DriverDialect;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginError, PluginFactory};
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
@@ -30,14 +28,13 @@ use crate::property_definition;
 
 /// Owns the [`PluginRegistry`] and [`PluginWeightMap`], removing the need to pass
 /// the registry as a parameter through the call chain.
-pub struct ConnectionPluginChainBuilder<D, P> {
-    registry: PluginRegistry<D, P>,
+#[derive(Default)]
+pub struct ConnectionPluginChainBuilder {
+    registry: PluginRegistry,
     weight_map: PluginWeightMap,
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
-    ConnectionPluginChainBuilder<D, P>
-{
+impl ConnectionPluginChainBuilder {
     /// Default plugin codes used when `wrapperPlugins` is not specified.
     pub const DEFAULT_PLUGINS: &'static str = "initialConnection,failover";
 
@@ -50,7 +47,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 
     /// Allow external code to register additional plugin factories.
-    pub fn register_plugin(&mut self, code: impl Into<String>, factory: PluginFactory<D, P>) {
+    pub fn register_plugin(&mut self, code: impl Into<String>, factory: PluginFactory) {
         self.registry.register(code, factory);
     }
 
@@ -62,17 +59,14 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     ///
     /// Plugins are constructed without context — all services are available at
     /// call time through `PipelineContext`.
-    pub fn get_plugins(
-        &self,
-        props: &Properties,
-    ) -> Result<Vec<Box<dyn ConnectionPlugin<D, P>>>, PluginError> {
+    pub fn get_plugins(&self, props: &Properties) -> Result<Vec<ConnectionPlugin>, PluginError> {
         let mut codes = Self::get_plugin_codes(props);
 
         if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             codes = self.sort_plugin_codes(codes);
         }
 
-        let mut plugins: Vec<Box<dyn ConnectionPlugin<D, P>>> = Vec::with_capacity(codes.len() + 1);
+        let mut plugins: Vec<ConnectionPlugin> = Vec::with_capacity(codes.len() + 1);
 
         for code in &codes {
             let factory = self.registry.get(code).ok_or_else(|| {
@@ -86,7 +80,9 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
             plugins.push(plugin);
         }
 
-        plugins.push(Box::new(DefaultConnectionPlugin));
+        plugins.push(ConnectionPlugin::DefaultConnectionPlugin(
+            DefaultConnectionPlugin,
+        ));
 
         Ok(plugins)
     }
@@ -141,14 +137,6 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
 
         weighted.sort_by_key(|(_, w)| *w);
         weighted.into_iter().map(|(code, _)| code).collect()
-    }
-}
-
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default
-    for ConnectionPluginChainBuilder<D, P>
-{
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -45,7 +45,7 @@ use crate::storage::StorageService;
 /// for pipeline invocations.
 pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
-    plugins: PluginChain<D, P>,
+    plugins: PluginChain,
     plugin_service: PluginService<D>,
     driver_dialect: D,
     parser: P,
@@ -81,7 +81,7 @@ where
 {
     /// Create a full service container with all services provided.
     pub fn new(
-        plugins: PluginChain<D, P>,
+        plugins: PluginChain,
         plugin_service: PluginService<D>,
         driver_dialect: D,
         parser: P,
@@ -117,7 +117,7 @@ where
     // -- Accessors: per-connection services --
 
     /// Get the plugin chain.
-    pub fn plugins(&self) -> &PluginChain<D, P> {
+    pub fn plugins(&self) -> &PluginChain {
         &self.plugins
     }
 

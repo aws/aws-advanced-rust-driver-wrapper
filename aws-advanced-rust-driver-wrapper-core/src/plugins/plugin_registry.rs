@@ -19,53 +19,47 @@
 
 use std::collections::HashMap;
 
-use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::DriverDialect;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::connection_plugin::PluginFactory;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
 /// Maps plugin codes to their factory functions.
-pub struct PluginRegistry<D, P> {
-    factories: HashMap<String, PluginFactory<D, P>>,
+#[derive(Default)]
+pub struct PluginRegistry {
+    factories: HashMap<String, PluginFactory>,
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
-    PluginRegistry<D, P>
-{
+impl PluginRegistry {
     /// Create a new registry with the default built-in plugins.
     pub fn new() -> Self {
         let mut registry = Self {
             factories: HashMap::new(),
         };
         registry.register("initialConnection", || {
-            Ok(Box::new(InitialConnectionPlugin))
+            Ok(ConnectionPlugin::InitialConnectionPlugin(
+                InitialConnectionPlugin,
+            ))
         });
-        registry.register("failover", || Ok(Box::new(FailoverPlugin)));
+        registry.register("failover", || {
+            Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin))
+        });
         registry
     }
 
     /// Register a plugin factory function under the given code.
-    pub fn register(&mut self, code: impl Into<String>, factory: PluginFactory<D, P>) {
+    pub fn register(&mut self, code: impl Into<String>, factory: PluginFactory) {
         self.factories.insert(code.into(), factory);
     }
 
     /// Look up a factory by plugin code.
-    pub fn get(&self, code: &str) -> Option<PluginFactory<D, P>> {
+    pub fn get(&self, code: &str) -> Option<PluginFactory> {
         self.factories.get(code).copied()
     }
 
     /// Return all registered plugin codes.
     pub fn codes(&self) -> Vec<&str> {
         self.factories.keys().map(|s| s.as_str()).collect()
-    }
-}
-
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default
-    for PluginRegistry<D, P>
-{
-    fn default() -> Self {
-        Self::new()
     }
 }
 

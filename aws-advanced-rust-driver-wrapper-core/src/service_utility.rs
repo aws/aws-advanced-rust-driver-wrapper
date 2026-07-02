@@ -51,7 +51,7 @@ where
     let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string());
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain::<D, P>(&props)?;
+    let plugins = build_plugin_chain(&props)?;
 
     // Build the topology connection factory for host list refresh calls.
     let topology_query = PluginServiceTrait::dialect(&plugin_service)

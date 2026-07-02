@@ -21,36 +21,44 @@
 //!
 //! This plugin is stateless — all services come from `PipelineContext` at call time.
 
+use std::collections::HashSet;
+
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
+use crate::Properties;
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::{DBMethod, MethodName};
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostAvailability, HostSpec};
+use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_service_trait::PluginServiceTrait;
+use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
 /// from PipelineContext at call time.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DefaultConnectionPlugin;
 
 #[async_trait]
-impl<D, P> ConnectionPlugin<D, P> for DefaultConnectionPlugin
-where
-    D: DriverDialect + std::fmt::Debug + 'static,
-    P: ConnectionStringParser + 'static,
-{
-    fn subscribed_methods(&self) -> &[&str] {
-        &["*"]
+impl ConnectionPluginTrait for DefaultConnectionPlugin {
+    fn subscribed_methods(&self) -> HashSet<DBMethod> {
+        HashSet::from([DBMethod::new(MethodName::All)])
     }
 
     /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
     /// Builds a connection URL from the HostSpec and Properties, then connects.
-    async fn open(
+    async fn open<D, P>(
         &self,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
         log::debug!(
             "[DefaultConnectionPlugin] open() called for host={}, port={}",
             host_spec.host,
@@ -78,11 +86,15 @@ where
             host_spec.host,
             host_spec.port
         );
+
+        ctx.plugin_service
+            .set_availability(plugins, host_spec, HostAvailability::Available);
+
         Ok(wrapper)
     }
 
     /// Terminal execute: calls execute_func directly on the wrapper.
-    async fn execute<'a>(
+    async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
         method_name: &str,
@@ -90,6 +102,8 @@ where
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
     where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
         log::debug!(
@@ -103,5 +117,35 @@ where
             method_name
         );
         result
+    }
+
+    async fn force_connect<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        force_connect_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.open(plugins, host_spec, ctx, force_connect_func).await
+    }
+
+    fn init_host_provider<D>(
+        &mut self,
+        _initial_url: &str,
+        _props: &Properties,
+        _host_list_provider_service: &dyn HostListProviderService<D>,
+        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
+    ) -> Result<(), PluginError>
+    where
+        D: DriverDialect + 'static,
+    {
+        // do nothing
+        // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
+        // can be omitted.
+        Ok(())
     }
 }

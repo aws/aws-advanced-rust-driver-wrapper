@@ -18,25 +18,26 @@
 //! to all methods and relies on the trait's default pass-through implementations
 //! for `open` and `execute`.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 
-use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::DriverDialect;
-use crate::plugins::connection_plugin::ConnectionPlugin;
+use crate::{
+    db_method::{DBMethod, MethodName},
+    plugins::connection_plugin_trait::ConnectionPlugin,
+};
 
 /// Stub initial connection plugin.
 ///
 /// Subscribes to all methods but performs no custom logic — delegates entirely
 /// to the next plugin in the chain via the trait's default implementations.
 /// Full Aurora initial connection strategy is future work.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InitialConnectionPlugin;
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
-    ConnectionPlugin<D, P> for InitialConnectionPlugin
-{
-    fn subscribed_methods(&self) -> &[&str] {
-        &["*"]
+impl ConnectionPlugin for InitialConnectionPlugin {
+    fn subscribed_methods(&self) -> HashSet<DBMethod> {
+        HashSet::from([DBMethod::new(MethodName::All)])
     }
 }

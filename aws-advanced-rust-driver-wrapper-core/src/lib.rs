@@ -28,6 +28,7 @@ pub mod connection_provider;
 pub mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
+pub mod db_method;
 pub mod driver_dialect;
 pub mod events;
 pub mod failover_error;
