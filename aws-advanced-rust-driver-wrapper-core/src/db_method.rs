@@ -28,16 +28,20 @@ pub enum MethodName {
 
 impl std::fmt::Display for MethodName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        write!(f, "{}", match self {
-            MethodName::Connect => "connect",
-            MethodName::ForceConnect => "forceConnect",
-            MethodName::AcceptsStrategy => "acceptsStrategy",
-            MethodName::GetHostSpecByStrategy => "getHostSpecByStrategy",
-            MethodName::InitHostProvider => "initHostProvider",
-            MethodName::NotifyConnectionChanged => "notifyConnectionChanged",
-            MethodName::NotifyNodeListChanged => "notifyNodeListChanged",
-            MethodName::All => "*",
-        })
+        write!(
+            f,
+            "{}",
+            match self {
+                MethodName::Connect => "connect",
+                MethodName::ForceConnect => "forceConnect",
+                MethodName::AcceptsStrategy => "acceptsStrategy",
+                MethodName::GetHostSpecByStrategy => "getHostSpecByStrategy",
+                MethodName::InitHostProvider => "initHostProvider",
+                MethodName::NotifyConnectionChanged => "notifyConnectionChanged",
+                MethodName::NotifyNodeListChanged => "notifyNodeListChanged",
+                MethodName::All => "*",
+            }
+        )
     }
 }
 
