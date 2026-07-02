@@ -66,18 +66,17 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::mock::{MockDialect, MockParser};
 
     #[test]
     fn test_new_registers_default_plugins() {
-        let registry = PluginRegistry::<MockDialect, MockParser>::new();
+        let registry = PluginRegistry::new();
         assert!(registry.get("initialConnection").is_some());
         assert!(registry.get("failover").is_some());
     }
 
     #[test]
     fn test_get_unknown_code_returns_none() {
-        let registry = PluginRegistry::<MockDialect, MockParser>::new();
+        let registry = PluginRegistry::new();
         assert!(registry.get("nonexistent").is_none());
         assert!(registry.get("").is_none());
         assert!(registry.get("iam").is_none());
@@ -85,31 +84,21 @@ mod tests {
 
     #[test]
     fn test_register_and_get() {
-        use crate::plugins::connection_plugin::ConnectionPlugin;
-
-        fn make_test_plugin() -> Result<
-            Box<dyn ConnectionPlugin<MockDialect, MockParser>>,
-            crate::plugins::connection_plugin::PluginError,
-        > {
-            #[derive(Debug)]
-            struct TestPlugin;
-            #[async_trait::async_trait]
-            impl ConnectionPlugin<MockDialect, MockParser> for TestPlugin {
-                fn subscribed_methods(&self) -> &[&str] {
-                    &["*"]
-                }
-            }
-            Ok(Box::new(TestPlugin))
-        }
-
-        let mut registry = PluginRegistry::<MockDialect, MockParser>::new();
-        registry.register("customPlugin", make_test_plugin);
-        assert!(registry.get("customPlugin").is_some());
+        use crate::plugins::{
+            connection_plugin::ConnectionPlugin, default_connection_plugin::DefaultConnectionPlugin,
+        };
+        let mut registry = PluginRegistry::new();
+        registry.register("default", || {
+            Ok(ConnectionPlugin::DefaultConnectionPlugin(
+                DefaultConnectionPlugin,
+            ))
+        });
+        assert!(registry.get("default").is_some());
     }
 
     #[test]
     fn test_codes_returns_all_registered() {
-        let registry = PluginRegistry::<MockDialect, MockParser>::new();
+        let registry = PluginRegistry::new();
         let mut codes = registry.codes();
         codes.sort();
         assert_eq!(codes, vec!["failover", "initialConnection"]);

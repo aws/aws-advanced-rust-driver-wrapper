@@ -143,12 +143,11 @@ impl ConnectionPluginChainBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::mock::{MockDialect, MockParser};
 
     #[test]
     fn test_default_plugins_constant() {
         assert_eq!(
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::DEFAULT_PLUGINS,
+            ConnectionPluginChainBuilder::DEFAULT_PLUGINS,
             "initialConnection,failover"
         );
     }
@@ -156,8 +155,7 @@ mod tests {
     #[test]
     fn test_get_plugin_codes_uses_default_when_absent() {
         let props = Properties::new();
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert_eq!(codes, vec!["initialConnection", "failover"]);
     }
 
@@ -165,14 +163,12 @@ mod tests {
     fn test_get_plugin_codes_returns_empty_when_explicitly_empty() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "");
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Empty string should mean no plugins");
 
         // Also test whitespace-only
         props.set("wrapperPlugins", "   ");
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Whitespace-only should mean no plugins");
     }
 
@@ -180,15 +176,14 @@ mod tests {
     fn test_get_plugin_codes_splits_and_trims() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", " failover , initialConnection ");
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert_eq!(codes, vec!["failover", "initialConnection"]);
     }
 
     #[test]
     fn test_sort_plugin_codes_ascending() {
         let codes = vec!["failover".to_string(), "initialConnection".to_string()];
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
         let sorted = builder.sort_plugin_codes(codes);
         // initialConnection=500, failover=900 → initialConnection first
         assert_eq!(sorted, vec!["initialConnection", "failover"]);
@@ -201,7 +196,7 @@ mod tests {
             "unknownA".to_string(),
             "unknownB".to_string(),
         ];
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
         let sorted = builder.sort_plugin_codes(codes);
         // failover=900, unknownA=901, unknownB=902
         assert_eq!(sorted, vec!["failover", "unknownA", "unknownB"]);
@@ -210,7 +205,7 @@ mod tests {
     #[test]
     fn test_get_plugins_returns_correct_chain_length() {
         let props = Properties::new();
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props).unwrap();
 
@@ -222,7 +217,7 @@ mod tests {
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
 
         let result = builder.get_plugins(&props);
 
@@ -240,7 +235,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props).unwrap();
 
