@@ -399,12 +399,14 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         host_spec: &HostSpec,
         availability: HostAvailability,
     ) {
-        let hosts_to_change: HashSet<HostSpec> = self
+        let hosts_to_change: Vec<HostSpec> = self
             .hosts()
             .into_iter()
             .filter(|host| {
                 host_spec.host_id == host.host_id || host_spec.host.eq_ignore_ascii_case(&host.host)
             })
+            .collect::<HashSet<HostSpec>>()
+            .into_iter()
             .collect();
 
         if hosts_to_change.is_empty() {
