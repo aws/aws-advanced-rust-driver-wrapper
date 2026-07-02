@@ -34,3 +34,15 @@ Thumbs.db
 
 # Build artifacts
 *.rlib
+
+Temp/
+
+# Java host runner (Gradle) build artifacts
+test/integration/host/.gradle/
+test/integration/host/build/
+test/integration/host/bin/
+
+# Integration test container crate build artifacts
+# (its own workspace, so target/ is created here too).
+# Cargo.lock IS committed (binary crate -> reproducible builds), matching the main workspace.
+test/integration/container/target/
