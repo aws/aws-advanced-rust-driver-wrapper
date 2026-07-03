@@ -134,6 +134,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "proptest",
+ "rand 0.9.4",
  "regex",
  "rstest",
  "thiserror",
