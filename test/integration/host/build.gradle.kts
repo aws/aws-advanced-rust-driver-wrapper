@@ -208,6 +208,21 @@ tasks.register<Test>("test-all-pg-aurora") {
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
+
+        // Skeleton scope: run a single PG/Aurora cell (single-instance) with only what the
+        // SELECT-1 smoke test needs. Excluding the multi-instance counts (2, 5) leaves exactly
+        // one cell, which also avoids the pre-created next-cell cluster that can be orphaned on
+        // failure. The disabled features (Toxiproxy network outages, IAM, Secrets Manager,
+        // failover, telemetry) are unused by the smoke test and only add provisioning time/cost.
+        // AWS_CREDENTIALS_ENABLED stays on for Aurora regardless, so creds still reach the container.
+        systemProperty("test-no-instances-2", "true")
+        systemProperty("test-no-instances-5", "true")
+        systemProperty("test-no-network-outages", "true")
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 

@@ -153,6 +153,7 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
                           instances == DatabaseInstances.SINGLE_INSTANCE ? 1 : numOfInstances,
                           deployment,
                           deployment == DatabaseEngineDeployment.AURORA_LIMITLESS
+                              || config.noNetworkOutages
                               ? null
                               : TestEnvironmentFeatures.NETWORK_OUTAGES_ENABLED,
                           deployment == DatabaseEngineDeployment.DOCKER

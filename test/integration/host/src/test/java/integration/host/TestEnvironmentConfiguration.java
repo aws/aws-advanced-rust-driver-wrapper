@@ -44,6 +44,8 @@ public class TestEnvironmentConfiguration {
       Boolean.parseBoolean(System.getProperty("test-no-mariadb-driver", "false"));
   public boolean noFailover =
       Boolean.parseBoolean(System.getProperty("test-no-failover", "false"));
+  public boolean noNetworkOutages =
+      Boolean.parseBoolean(System.getProperty("test-no-network-outages", "false"));
   public boolean noIam =
       Boolean.parseBoolean(System.getProperty("test-no-iam", "false"));
   public boolean noSecretsManager =
