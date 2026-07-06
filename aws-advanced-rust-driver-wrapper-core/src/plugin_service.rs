@@ -32,10 +32,14 @@ use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
+use dashmap::DashMap;
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
+
+static HOST_AVAILABILITY_EXPIRING_CACHE: LazyLock<DashMap<String, HostAvailability>> =
+    LazyLock::new(DashMap::new);
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -417,8 +421,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         for host in hosts_to_change {
             let current_availability: HostAvailability = host.availability();
             host.set_availability(availability);
-            //hostAvailabilityExpiringCache.put(host.getUrl(), availability,
-            //  DEFAULT_HOST_AVAILABILITY_CACHE_EXPIRE_NANO);
+            HOST_AVAILABILITY_EXPIRING_CACHE.insert(host.url(), availability);
             if current_availability != availability {
                 let host_changes: EnumSet<NodeChangeOptions> = match availability {
                     HostAvailability::Available => {
