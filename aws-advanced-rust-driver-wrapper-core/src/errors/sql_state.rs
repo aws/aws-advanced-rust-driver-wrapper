@@ -15,7 +15,7 @@
 //! Well-known SQL state codes as `&'static str` constants.
 //!
 //! These constants enable zero-cost comparisons and prefix matching
-//! for error classification. Used by exception handlers and failover logic.
+//! for error classification. Used by error handlers and failover logic.
 
 /// Connection exception class (generic).
 pub const CONNECTION_EXCEPTION: &str = "08000";

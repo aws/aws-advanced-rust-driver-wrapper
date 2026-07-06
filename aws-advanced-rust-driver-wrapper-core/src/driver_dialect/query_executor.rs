@@ -22,7 +22,7 @@
 
 use async_trait::async_trait;
 
-use crate::exceptions::plugin_error::DriverError;
+use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 
 #[cfg(test)]

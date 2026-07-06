@@ -19,7 +19,7 @@
 //! PluginService struct.
 
 use crate::database_dialect::DatabaseDialect;
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
@@ -70,11 +70,11 @@ pub trait PluginServiceTrait: Send + Sync {
     // -- Error classification --
 
     /// Classify whether a SQL state code represents a network error
-    /// using the current dialect's exception handler.
+    /// using the current dialect's error handler.
     fn is_network_error(&self, sql_state: &str) -> bool;
 
     /// Classify whether a SQL state code represents a login error
-    /// using the current dialect's exception handler.
+    /// using the current dialect's error handler.
     fn is_login_error(&self, sql_state: &str) -> bool;
 
     /// Convenience: classify a PluginError as a network error.

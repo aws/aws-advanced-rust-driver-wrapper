@@ -3,7 +3,7 @@ use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

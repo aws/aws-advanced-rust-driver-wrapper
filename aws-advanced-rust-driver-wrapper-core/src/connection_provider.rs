@@ -25,7 +25,7 @@
 //! directly for connection creation. When pooling or custom routing is needed,
 //! this trait will be integrated into `FullServiceContainer` and `PipelineContext`.
 
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 

@@ -12,11 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Exception handlers and SQL state constants for error classification.
+//! Deprecated — use the `errors` module instead.
+//!
+//! This module is retained only for backwards compatibility with in-flight branches.
 
-pub mod exception_handler;
-pub mod exception_manager;
-pub mod mysql_exception_handler;
-pub mod pg_exception_handler;
-pub mod plugin_error;
-pub mod sql_state;
+pub mod exception_handler {
+    pub use crate::errors::error_handler::*;
+}
+
+pub mod exception_manager {
+    pub use crate::errors::error_manager::*;
+}
+
+pub mod mysql_exception_handler {
+    pub use crate::errors::mysql_error_handler::*;
+}
+
+pub mod pg_exception_handler {
+    pub use crate::errors::pg_error_handler::*;
+}
+
+pub mod plugin_error {
+    pub use crate::errors::plugin_error::*;
+}
+
+pub mod sql_state {
+    pub use crate::errors::sql_state::*;
+}

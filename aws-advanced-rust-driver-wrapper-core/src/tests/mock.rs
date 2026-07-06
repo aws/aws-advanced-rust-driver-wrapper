@@ -26,7 +26,7 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
-use crate::exceptions::plugin_error::DriverError;
+use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 

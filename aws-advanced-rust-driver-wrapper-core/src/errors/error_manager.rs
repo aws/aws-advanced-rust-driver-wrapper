@@ -12,31 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! ExceptionManager — delegates error classification to the appropriate dialect handler.
+//! Error manager — delegates error classification to the appropriate dialect handler.
 //!
 //! Implemented as free functions following the project convention for stateless utilities.
 //! Uses `DatabaseDialect` enum dispatch — no heap allocation, no vtable.
 //! Adding a new dialect handler requires only a new match arm.
 
 use crate::database_dialect::DatabaseDialect;
-use crate::exceptions::exception_handler::ExceptionHandler;
-use crate::exceptions::mysql_exception_handler::MySQLExceptionHandler;
-use crate::exceptions::pg_exception_handler::PgExceptionHandler;
+use crate::errors::error_handler::ErrorHandler;
+use crate::errors::mysql_error_handler::MySqlErrorHandler;
+use crate::errors::pg_error_handler::PgErrorHandler;
 
 /// Classify whether a SQL state code represents a network error
-/// using the dialect-appropriate exception handler.
+/// using the dialect-appropriate error handler.
 pub fn is_network_error(dialect: DatabaseDialect, sql_state: &str) -> bool {
     handler_for(dialect).is_network_error(sql_state)
 }
 
 /// Classify whether a SQL state code represents a login error
-/// using the dialect-appropriate exception handler.
+/// using the dialect-appropriate error handler.
 pub fn is_login_error(dialect: DatabaseDialect, sql_state: &str) -> bool {
     handler_for(dialect).is_login_error(sql_state)
 }
 
 /// Classify whether a SQL state code (+ optional error code) represents a
-/// read-only connection error using the dialect-appropriate exception handler.
+/// read-only connection error using the dialect-appropriate error handler.
 ///
 /// For MySQL, the `error_code` is required for accurate classification.
 /// For PostgreSQL, only the SQL state is needed (error_code is ignored).
@@ -49,21 +49,21 @@ pub fn is_read_only_connection_error(
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
         | DatabaseDialect::RdsMysql(_) => {
-            MySQLExceptionHandler.is_read_only_connection_error_with_code(sql_state, error_code)
+            MySqlErrorHandler.is_read_only_connection_error_with_code(sql_state, error_code)
         }
         _ => handler_for(dialect).is_read_only_connection_error(sql_state),
     }
 }
 
-/// Route a dialect to its corresponding exception handler.
-fn handler_for(dialect: DatabaseDialect) -> &'static dyn ExceptionHandler {
+/// Route a dialect to its corresponding error handler.
+fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
     match dialect {
         DatabaseDialect::Pg(_) | DatabaseDialect::AuroraPg(_) | DatabaseDialect::RdsPg(_) => {
-            &PgExceptionHandler
+            &PgErrorHandler
         }
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
-        | DatabaseDialect::RdsMysql(_) => &MySQLExceptionHandler,
+        | DatabaseDialect::RdsMysql(_) => &MySqlErrorHandler,
     }
 }
 
@@ -76,10 +76,10 @@ mod tests {
     use crate::database_dialect::pg_dialect::PgDialect;
     use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
     use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
-    use crate::exceptions::exception_manager;
+    use crate::errors::error_manager;
     use rstest::rstest;
 
-    // ─── Pg variants route to PgExceptionHandler behavior ────────────────────────
+    // ─── Pg variants route to PgErrorHandler behavior ────────────────────────────
 
     #[rstest]
     #[case::pg(DatabaseDialect::Pg(PgDialect))]
@@ -87,11 +87,11 @@ mod tests {
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
     fn pg_dialects_classify_network_errors(#[case] dialect: DatabaseDialect) {
         // "08001" is a Pg network error
-        assert!(exception_manager::is_network_error(dialect, "08001"));
+        assert!(error_manager::is_network_error(dialect, "08001"));
         // "57P01" is a Pg network error (admin shutdown)
-        assert!(exception_manager::is_network_error(dialect, "57P01"));
+        assert!(error_manager::is_network_error(dialect, "57P01"));
         // "08004" is login, not network for Pg
-        assert!(!exception_manager::is_network_error(dialect, "08004"));
+        assert!(!error_manager::is_network_error(dialect, "08004"));
     }
 
     #[rstest]
@@ -99,9 +99,9 @@ mod tests {
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
     fn pg_dialects_classify_login_errors(#[case] dialect: DatabaseDialect) {
-        assert!(exception_manager::is_login_error(dialect, "28P01"));
-        assert!(exception_manager::is_login_error(dialect, "28000"));
-        assert!(exception_manager::is_login_error(dialect, "08004"));
+        assert!(error_manager::is_login_error(dialect, "28P01"));
+        assert!(error_manager::is_login_error(dialect, "28000"));
+        assert!(error_manager::is_login_error(dialect, "08004"));
     }
 
     #[rstest]
@@ -109,27 +109,27 @@ mod tests {
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
     fn pg_dialects_classify_read_only(#[case] dialect: DatabaseDialect) {
-        assert!(exception_manager::is_read_only_connection_error(
+        assert!(error_manager::is_read_only_connection_error(
             dialect, "25006", None
         ));
-        assert!(!exception_manager::is_read_only_connection_error(
+        assert!(!error_manager::is_read_only_connection_error(
             dialect, "08001", None
         ));
     }
 
-    // ─── MySQL variants route to MySQLExceptionHandler behavior ──────────────────
+    // ─── MySQL variants route to MySqlErrorHandler behavior ──────────────────────
 
     #[rstest]
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
     fn mysql_dialects_classify_network_errors(#[case] dialect: DatabaseDialect) {
-        assert!(exception_manager::is_network_error(dialect, "08001"));
-        assert!(exception_manager::is_network_error(dialect, "08S01"));
+        assert!(error_manager::is_network_error(dialect, "08001"));
+        assert!(error_manager::is_network_error(dialect, "08S01"));
         // "08004" is excluded for MySQL
-        assert!(!exception_manager::is_network_error(dialect, "08004"));
+        assert!(!error_manager::is_network_error(dialect, "08004"));
         // "57P01" is Pg-only, not MySQL
-        assert!(!exception_manager::is_network_error(dialect, "57P01"));
+        assert!(!error_manager::is_network_error(dialect, "57P01"));
     }
 
     #[rstest]
@@ -137,12 +137,12 @@ mod tests {
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
     fn mysql_dialects_classify_login_errors(#[case] dialect: DatabaseDialect) {
-        assert!(exception_manager::is_login_error(dialect, "28000"));
+        assert!(error_manager::is_login_error(dialect, "28000"));
         // "28P01" is Pg-only
-        assert!(!exception_manager::is_login_error(dialect, "28P01"));
+        assert!(!error_manager::is_login_error(dialect, "28P01"));
     }
 
-    // ─── MySQL read-only with error_code via ExceptionManager ────────────────────
+    // ─── MySQL read-only with error_code via error_manager ───────────────────────
 
     #[rstest]
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
@@ -150,29 +150,29 @@ mod tests {
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
     fn mysql_dialects_read_only_with_error_code(#[case] dialect: DatabaseDialect) {
         // HY000 + 1290 → read-only
-        assert!(exception_manager::is_read_only_connection_error(
+        assert!(error_manager::is_read_only_connection_error(
             dialect,
             "HY000",
             Some(1290)
         ));
         // HY000 + 1836 → read-only
-        assert!(exception_manager::is_read_only_connection_error(
+        assert!(error_manager::is_read_only_connection_error(
             dialect,
             "HY000",
             Some(1836)
         ));
         // HY000 + other code → not read-only
-        assert!(!exception_manager::is_read_only_connection_error(
+        assert!(!error_manager::is_read_only_connection_error(
             dialect,
             "HY000",
             Some(999)
         ));
         // HY000 + no code → not read-only
-        assert!(!exception_manager::is_read_only_connection_error(
+        assert!(!error_manager::is_read_only_connection_error(
             dialect, "HY000", None
         ));
         // Wrong state with valid code → not read-only
-        assert!(!exception_manager::is_read_only_connection_error(
+        assert!(!error_manager::is_read_only_connection_error(
             dialect,
             "08001",
             Some(1290)

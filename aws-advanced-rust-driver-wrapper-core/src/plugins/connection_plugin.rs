@@ -42,7 +42,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;

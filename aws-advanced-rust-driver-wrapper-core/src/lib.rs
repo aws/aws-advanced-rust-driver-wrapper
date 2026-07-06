@@ -29,12 +29,16 @@ pub mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
 pub mod driver_dialect;
+pub mod errors;
 pub mod events;
+
+// Deprecated: kept for backwards compatibility with in-flight branches.
+// Use the `errors` module instead.
 pub mod exceptions;
 
-// Re-export for backwards compatibility — these modules now live under `exceptions`.
-pub use exceptions::exception_handler;
-pub use exceptions::exception_manager;
+// Re-export for backwards compatibility — these modules now live under `errors`.
+pub use errors::error_handler;
+pub use errors::error_manager;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
@@ -62,8 +66,8 @@ pub use connection_props::ConnectionStringParser;
 pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
+pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
-pub use exceptions::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use failover_error::FailoverError;
 pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,

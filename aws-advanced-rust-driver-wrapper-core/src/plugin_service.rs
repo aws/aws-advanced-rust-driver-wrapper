@@ -22,7 +22,7 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
@@ -84,7 +84,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // TODO: detect is_postgres from the driver protocol/connection string
         let (dialect, _can_upgrade) = DatabaseDialect::guess_from_host(host, true);
 
-        // TODO: initialize ExceptionHandler from configuration profile if present
+        // TODO: initialize ErrorHandler from configuration profile if present
         // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
         //       for transfer-on-switch and reset-on-close)
 
@@ -388,11 +388,11 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
     }
 
     fn is_network_error(&self, sql_state: &str) -> bool {
-        crate::exception_manager::is_network_error(self.dialect, sql_state)
+        crate::error_manager::is_network_error(self.dialect, sql_state)
     }
 
     fn is_login_error(&self, sql_state: &str) -> bool {
-        crate::exception_manager::is_login_error(self.dialect, sql_state)
+        crate::error_manager::is_login_error(self.dialect, sql_state)
     }
 
     fn is_network_error_from_plugin_error(&self, error: &PluginError) -> bool {

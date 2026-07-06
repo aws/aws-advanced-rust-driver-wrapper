@@ -19,7 +19,7 @@ use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;

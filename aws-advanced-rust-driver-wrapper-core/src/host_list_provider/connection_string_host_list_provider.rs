@@ -18,7 +18,7 @@
 //! Parses hosts from the initial connection string and returns them unchanged on every refresh.
 
 use crate::driver_dialect::DriverDialect;
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::traits::{HostListProvider, StaticHostListProvider};
 use crate::properties::Properties;

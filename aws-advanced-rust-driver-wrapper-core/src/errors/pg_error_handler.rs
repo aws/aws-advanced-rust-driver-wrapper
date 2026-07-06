@@ -17,7 +17,7 @@
 //! Uses prefix matching for network errors and exact matching for login/read-only errors.
 //! Login errors take priority over network errors when codes overlap (e.g., "08004").
 
-use super::exception_handler::ExceptionHandler;
+use super::error_handler::ErrorHandler;
 use super::sql_state;
 
 /// PostgreSQL network error prefixes.
@@ -42,9 +42,9 @@ const LOGIN_CODES: &[&str] = &[
 
 /// PostgreSQL-specific error classification.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PgExceptionHandler;
+pub struct PgErrorHandler;
 
-impl ExceptionHandler for PgExceptionHandler {
+impl ErrorHandler for PgErrorHandler {
     fn is_network_error(&self, sql_state: &str) -> bool {
         if sql_state.is_empty() {
             return false;
@@ -73,10 +73,10 @@ impl ExceptionHandler for PgExceptionHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exceptions::exception_handler::ExceptionHandler;
+    use crate::errors::error_handler::ErrorHandler;
     use rstest::rstest;
 
-    // ─── PgExceptionHandler: Network errors ──────────────────────────────────────
+    // ─── PgErrorHandler: Network errors ──────────────────────────────────────────
 
     #[rstest]
     #[case::connection_exception("08000")]
@@ -92,32 +92,32 @@ mod tests {
     #[case::unexpected_error("99001")]
     #[case::config_file_error("F0001")]
     fn pg_network_errors_return_true(#[case] sql_state: &str) {
-        let handler = PgExceptionHandler;
+        let handler = PgErrorHandler;
         assert!(
             handler.is_network_error(sql_state),
             "Expected is_network_error=true for '{sql_state}'"
         );
     }
 
-    // ─── PgExceptionHandler: Login errors ────────────────────────────────────────
+    // ─── PgErrorHandler: Login errors ────────────────────────────────────────────
 
     #[rstest]
     #[case::connection_rejected("08004")]
     #[case::invalid_password("28P01")]
     #[case::invalid_authorization("28000")]
     fn pg_login_errors_return_true(#[case] sql_state: &str) {
-        let handler = PgExceptionHandler;
+        let handler = PgErrorHandler;
         assert!(
             handler.is_login_error(sql_state),
             "Expected is_login_error=true for '{sql_state}'"
         );
     }
 
-    // ─── PgExceptionHandler: "08004" priority — login NOT network ────────────────
+    // ─── PgErrorHandler: "08004" priority — login NOT network ────────────────────
 
     #[test]
     fn pg_08004_is_login_not_network() {
-        let handler = PgExceptionHandler;
+        let handler = PgErrorHandler;
         assert!(handler.is_login_error("08004"));
         assert!(
             !handler.is_network_error("08004"),
@@ -125,11 +125,11 @@ mod tests {
         );
     }
 
-    // ─── PgExceptionHandler: Read-only ──────────────────────────────────────────
+    // ─── PgErrorHandler: Read-only ──────────────────────────────────────────────
 
     #[test]
     fn pg_read_only_25006() {
-        let handler = PgExceptionHandler;
+        let handler = PgErrorHandler;
         assert!(handler.is_read_only_connection_error("25006"));
     }
 
@@ -140,7 +140,7 @@ mod tests {
     #[case::unknown_5_char("12345")]
     #[case::unknown_alpha("XXXXX")]
     fn pg_edge_cases_all_false(#[case] sql_state: &str) {
-        let handler = PgExceptionHandler;
+        let handler = PgErrorHandler;
         assert!(!handler.is_network_error(sql_state));
         assert!(!handler.is_login_error(sql_state));
         assert!(!handler.is_read_only_connection_error(sql_state));

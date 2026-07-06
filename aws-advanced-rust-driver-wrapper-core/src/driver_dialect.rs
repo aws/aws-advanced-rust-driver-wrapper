@@ -24,7 +24,7 @@ pub mod query_executor;
 pub use self::query_executor::QueryExecutor;
 
 use crate::client_wrapper::ClientWrapper;
-use crate::exceptions::plugin_error::DriverError;
+use crate::errors::plugin_error::DriverError;
 use crate::properties::Properties;
 use std::future::Future;
 use std::pin::Pin;

@@ -16,7 +16,7 @@
 //! Not exposed publicly; only used via `DatabaseDialect` enum dispatch.
 
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::exceptions::plugin_error::PluginError;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 

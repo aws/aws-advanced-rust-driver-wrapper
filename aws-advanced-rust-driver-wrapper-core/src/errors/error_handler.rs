@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! ExceptionHandler trait — classifies SQL state codes into error categories.
+//! ErrorHandler trait — classifies SQL state codes into error categories.
 //!
 //! Each database dialect provides its own implementation to classify errors
 //! as network, login, or read-only connection errors.
@@ -21,7 +21,7 @@
 ///
 /// Object-safe to allow future dynamic dispatch if needed.
 /// Current implementation uses enum dispatch via `DatabaseDialect`.
-pub trait ExceptionHandler: Send + Sync {
+pub trait ErrorHandler: Send + Sync {
     /// Returns true if the SQL state code indicates a network/connectivity failure.
     ///
     /// Examples: connection refused, timeout, server shutdown, crash.
@@ -36,6 +36,6 @@ pub trait ExceptionHandler: Send + Sync {
     ///
     /// Note: For MySQL, this may always return false since read-only detection
     /// requires both SQL state AND error code. Use the extended method on
-    /// `MySQLExceptionHandler` when error code is available.
+    /// `MySqlErrorHandler` when error code is available.
     fn is_read_only_connection_error(&self, sql_state: &str) -> bool;
 }

@@ -18,7 +18,7 @@
 //! Login errors: "28000" exact match.
 //! Read-only errors: "HY000" + error codes 1290/1836 (requires extended method).
 
-use super::exception_handler::ExceptionHandler;
+use super::error_handler::ErrorHandler;
 use super::sql_state;
 
 /// MySQL error code: server running with --read-only option.
@@ -32,9 +32,9 @@ const MYSQL_GENERIC_STATE: &str = "HY000";
 
 /// MySQL-specific error classification.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct MySQLExceptionHandler;
+pub struct MySqlErrorHandler;
 
-impl ExceptionHandler for MySQLExceptionHandler {
+impl ErrorHandler for MySqlErrorHandler {
     fn is_network_error(&self, sql_state: &str) -> bool {
         if sql_state.is_empty() {
             return false;
@@ -57,7 +57,7 @@ impl ExceptionHandler for MySQLExceptionHandler {
     }
 }
 
-impl MySQLExceptionHandler {
+impl MySqlErrorHandler {
     /// MySQL read-only classification requires an error code in addition to SQL state.
     ///
     /// MySQL uses the generic "HY000" state for many errors — the specific error code
@@ -80,10 +80,10 @@ impl MySQLExceptionHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exceptions::exception_handler::ExceptionHandler;
+    use crate::errors::error_handler::ErrorHandler;
     use rstest::rstest;
 
-    // ─── MySQLExceptionHandler: Network errors ───────────────────────────────────
+    // ─── MySqlErrorHandler: Network errors ───────────────────────────────────────
 
     #[rstest]
     #[case::connection_exception("08000")]
@@ -92,7 +92,7 @@ mod tests {
     #[case::connection_failure("08006")]
     #[case::communication_error("08S01")]
     fn mysql_network_errors_return_true(#[case] sql_state: &str) {
-        let handler = MySQLExceptionHandler;
+        let handler = MySqlErrorHandler;
         assert!(
             handler.is_network_error(sql_state),
             "Expected is_network_error=true for '{sql_state}'"
@@ -101,22 +101,22 @@ mod tests {
 
     #[test]
     fn mysql_08004_is_not_network() {
-        let handler = MySQLExceptionHandler;
+        let handler = MySqlErrorHandler;
         assert!(
             !handler.is_network_error("08004"),
             "08004 must NOT be classified as network error for MySQL"
         );
     }
 
-    // ─── MySQLExceptionHandler: Login errors ─────────────────────────────────────
+    // ─── MySqlErrorHandler: Login errors ─────────────────────────────────────────
 
     #[test]
     fn mysql_login_28000() {
-        let handler = MySQLExceptionHandler;
+        let handler = MySqlErrorHandler;
         assert!(handler.is_login_error("28000"));
     }
 
-    // ─── MySQLExceptionHandler: Read-only with error code ────────────────────────
+    // ─── MySqlErrorHandler: Read-only with error code ────────────────────────────
 
     #[rstest]
     #[case::read_only_flag("HY000", Some(1290), true)]
@@ -129,7 +129,7 @@ mod tests {
         #[case] error_code: Option<u32>,
         #[case] expected: bool,
     ) {
-        let handler = MySQLExceptionHandler;
+        let handler = MySqlErrorHandler;
         assert_eq!(
             handler.is_read_only_connection_error_with_code(sql_state, error_code),
             expected,
@@ -144,7 +144,7 @@ mod tests {
     #[case::unknown_5_char("12345")]
     #[case::unknown_alpha("XXXXX")]
     fn mysql_edge_cases_all_false(#[case] sql_state: &str) {
-        let handler = MySQLExceptionHandler;
+        let handler = MySqlErrorHandler;
         assert!(!handler.is_network_error(sql_state));
         assert!(!handler.is_login_error(sql_state));
         assert!(!handler.is_read_only_connection_error(sql_state));

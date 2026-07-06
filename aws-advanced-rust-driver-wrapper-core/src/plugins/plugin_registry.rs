@@ -95,7 +95,7 @@ mod tests {
 
         fn make_test_plugin() -> Result<
             Box<dyn ConnectionPlugin<MockDialect, MockParser>>,
-            crate::exceptions::plugin_error::PluginError,
+            crate::errors::plugin_error::PluginError,
         > {
             #[derive(Debug)]
             struct TestPlugin;
