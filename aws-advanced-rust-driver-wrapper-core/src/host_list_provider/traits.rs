@@ -18,8 +18,10 @@
 //! for creating connections to query topology, without needing to own the dialect.
 
 use crate::driver_dialect::DriverDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
+use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::properties::Properties;
 use async_trait::async_trait;
 
@@ -54,11 +56,16 @@ pub trait HostListProvider<D: DriverDialect>: Send + Sync {
     /// Get the cluster identifier for this provider.
     fn cluster_id(&self) -> &str;
 
-    /// Identify which host in the topology the given connection is connected to.
-    async fn identify_connection(
+    /// Query topology using an existing connection's executor.
+    ///
+    /// Used by failover handlers to refresh topology without opening a new connection.
+    /// Static providers return their fixed host list; dynamic providers query the database.
+    async fn get_current_topology(
         &self,
-        dialect: &D,
-        props: &Properties,
-        host: &HostSpec,
-    ) -> Result<Option<HostSpec>, PluginError>;
+        executor: &mut dyn QueryExecutor,
+        topology_utils: &dyn TopologyUtils,
+    ) -> Result<Vec<HostSpec>, PluginError>;
+
+    /// Stop the topology monitor. No-op for static providers.
+    fn stop_monitor(&self) {}
 }

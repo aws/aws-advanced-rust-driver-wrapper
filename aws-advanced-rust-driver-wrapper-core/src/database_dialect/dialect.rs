@@ -121,7 +121,7 @@ impl DatabaseDialect {
     /// Returns `(instance_id, instance_name)` or `None` if not available.
     pub async fn host_id(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
         if matches!(self, Self::Unknown) {
             return Err(PluginError::Configuration(

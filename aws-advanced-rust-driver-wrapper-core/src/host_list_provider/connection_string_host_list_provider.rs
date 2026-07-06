@@ -18,8 +18,10 @@
 //! Parses hosts from the initial connection string and returns them unchanged on every refresh.
 
 use crate::driver_dialect::DriverDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::host_list_provider::traits::{HostListProvider, StaticHostListProvider};
 use crate::properties::Properties;
 use async_trait::async_trait;
@@ -79,12 +81,11 @@ impl<D: DriverDialect + 'static> HostListProvider<D> for ConnectionStringHostLis
         &self.cluster_id
     }
 
-    async fn identify_connection(
+    async fn get_current_topology(
         &self,
-        _dialect: &D,
-        _props: &Properties,
-        _host: &HostSpec,
-    ) -> Result<Option<HostSpec>, PluginError> {
-        Ok(None)
+        _executor: &mut dyn QueryExecutor,
+        _topology_utils: &dyn TopologyUtils,
+    ) -> Result<Vec<HostSpec>, PluginError> {
+        Ok(self.hosts.clone())
     }
 }

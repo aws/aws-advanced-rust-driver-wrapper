@@ -15,6 +15,8 @@
 //! Host list provider infrastructure — topology discovery strategies.
 
 pub mod aurora_topology_utils;
+pub mod cluster_topology_monitor;
+pub mod cluster_topology_monitor_impl;
 pub mod connection_string_host_list_provider;
 pub mod host_list_provider_service;
 pub mod rds_host_list_provider;
@@ -22,6 +24,7 @@ pub mod topology_utils;
 pub mod traits;
 
 pub use aurora_topology_utils::AuroraTopologyUtils;
+pub use cluster_topology_monitor::ClusterTopologyMonitor;
 pub use connection_string_host_list_provider::ConnectionStringHostListProvider;
 pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
@@ -31,12 +34,15 @@ pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvid
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
 use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// Create the host list provider based on the dialect's declared type.
 pub fn create_host_list_provider<D: DriverDialect + 'static>(
     dialect: DatabaseDialect,
     props: &Properties,
-    _original_url: &str,
+    original_url: &str,
+    dialect_confirmed: Arc<AtomicBool>,
 ) -> Box<dyn HostListProvider<D>> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
@@ -44,17 +50,15 @@ pub fn create_host_list_provider<D: DriverDialect + 'static>(
                 .topology_query()
                 .expect("Rds provider type requires topology_query");
 
-            let cluster_id = props
-                .get("clusterInstanceHostPattern")
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "1".to_string());
-
-            Box::new(RdsHostListProvider::new(
-                topology_query.to_string(),
-                props.clone(),
-                cluster_id,
-                Vec::new(),
-            ))
+            Box::new(
+                RdsHostListProvider::new(
+                    topology_query.to_string(),
+                    props.clone(),
+                    original_url,
+                    dialect_confirmed,
+                )
+                .expect("Failed to create RdsHostListProvider"),
+            )
         }
         HostListProviderType::ConnectionString => {
             let host = props.get("host").unwrap_or("localhost").to_string();

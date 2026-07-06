@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::events::{DataClass, EventPublisher};
+use crate::host_list_provider::cluster_topology_monitor::ClusterTopology;
 
 // These imports will be needed as item types are implemented and the
 // `define_cache_ops!` macro invocations are uncommented.
@@ -104,7 +105,7 @@ macro_rules! define_cache_ops {
 /// per-type methods (`get_topology`, `set_topology`, etc.) which handle
 /// event publishing for data access tracking.
 pub struct StorageService {
-    // cluster_topology: CacheMap<String, ClusterTopology>,
+    cluster_topology: CacheMap<String, ClusterTopology>,
     // allowed_and_blocked_hosts: CacheMap<String, AllowedAndBlockedHosts>,
     // blue_green_status: CacheMap<String, BlueGreenStatus>,
     // secrets: CacheMap<String, Secret>,
@@ -118,7 +119,7 @@ pub struct StorageService {
 impl StorageService {
     pub fn new(publisher: EventPublisher) -> Self {
         Self {
-            // cluster_topology: CacheMap::new(),
+            cluster_topology: CacheMap::new(),
             // allowed_and_blocked_hosts: CacheMap::new(),
             // blue_green_status: CacheMap::new(),
             // secrets: CacheMap::new(),
@@ -129,7 +130,7 @@ impl StorageService {
         }
     }
 
-    // define_cache_ops!(map: cluster_topology, ClusterTopology, DataClass::ClusterTopology);
+    define_cache_ops!(map: cluster_topology, ClusterTopology, DataClass::ClusterTopology);
     // define_cache_ops!(map: allowed_and_blocked_hosts, AllowedAndBlockedHosts, DataClass::AllowedAndBlockedHosts);
     // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
     // define_cache_ops!(map: secrets, Secret, DataClass::Secret);
@@ -139,7 +140,7 @@ impl StorageService {
 
     /// Remove all items from all classes.
     pub fn clear_all(&self) {
-        // self.cluster_topology.clear();
+        self.cluster_topology.clear();
         // self.allowed_and_blocked_hosts.clear();
         // self.blue_green_status.clear();
         // self.secrets.clear();
@@ -156,7 +157,13 @@ impl StorageService {
         //     state.push((DataClass::ClusterTopology, key, format!("{:?}", value)));
         // }
         // ...
-        Vec::new()
+        let mut state = Vec::new();
+
+        for (key, value) in self.cluster_topology.get_entries() {
+            state.push((DataClass::ClusterTopology, key, format!("{:?}", value)));
+        }
+
+        state
     }
 }
 

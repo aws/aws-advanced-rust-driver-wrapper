@@ -50,7 +50,7 @@ impl Dialect for AuroraPgDialect {
 
     async fn host_id(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
         Ok(executor.query_string_pair(AURORA_PG_HOST_ID_QUERY).await?)
     }

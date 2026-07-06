@@ -35,7 +35,7 @@ impl Dialect for RdsMysqlDialect {
 
     async fn host_id(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
         Ok(executor.query_string_pair(RDS_MYSQL_HOST_ID_QUERY).await?)
     }

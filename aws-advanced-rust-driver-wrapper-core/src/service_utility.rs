@@ -59,8 +59,12 @@ where
 
     // Set up the host list provider (mirrors Java's dialect.getHostListProviderSupplier() pattern).
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
-    let provider =
-        host_list_provider::create_host_list_provider::<D>(dialect_enum, &props, conn_str);
+    let provider = host_list_provider::create_host_list_provider::<D>(
+        dialect_enum,
+        &props,
+        conn_str,
+        plugin_service.dialect_confirmed_flag(),
+    );
     plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");

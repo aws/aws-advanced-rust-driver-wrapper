@@ -41,7 +41,7 @@ impl Dialect for PgDialect {
 
     async fn host_id(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
         Ok(executor.query_string_pair(PG_HOST_ID_QUERY).await?)
     }
