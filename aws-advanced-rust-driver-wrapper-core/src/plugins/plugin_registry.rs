@@ -90,7 +90,7 @@ mod tests {
         let mut registry = PluginRegistry::new();
         registry.register("default", || {
             Ok(ConnectionPlugin::DefaultConnectionPlugin(
-                DefaultConnectionPlugin,
+                DefaultConnectionPlugin::new(),
             ))
         });
         assert!(registry.get("default").is_some());
