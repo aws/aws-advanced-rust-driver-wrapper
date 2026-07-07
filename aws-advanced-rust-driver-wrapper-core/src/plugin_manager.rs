@@ -364,8 +364,7 @@ fn notify_subscribed_plugins(
             continue;
         }
         let plugin_subscribed_methods: &HashSet<&'static str> = plugin.subscribed_methods();
-        let is_subscribed = plugin_subscribed_methods.contains(&db_method::ALL)
-            || plugin_subscribed_methods.contains(&method_name);
+        let is_subscribed = is_subscribed(plugin_subscribed_methods, method_name);
 
         if is_subscribed {
             plugin_pipeline(plugin)
