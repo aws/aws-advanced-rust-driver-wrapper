@@ -22,22 +22,36 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 
-use crate::{
-    db_method::{DBMethod, MethodName},
-    plugins::connection_plugin_trait::ConnectionPlugin,
-};
+use crate::{db_method, plugins::connection_plugin_trait::ConnectionPlugin};
 
 /// Stub failover plugin.
 ///
 /// Subscribes to all methods but performs no custom logic — delegates entirely
 /// to the next plugin in the chain via the trait's default implementations.
 /// Full enhanced failover is future work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FailoverPlugin;
+#[derive(Debug, PartialEq, Eq)]
+pub struct FailoverPlugin {
+    subscribed_methods: HashSet<&'static str>,
+}
 
 #[async_trait]
 impl ConnectionPlugin for FailoverPlugin {
-    fn subscribed_methods(&self) -> HashSet<DBMethod> {
-        HashSet::from([DBMethod::new(MethodName::All)])
+    fn subscribed_methods(&self) -> &HashSet<&'static str> {
+        &self.subscribed_methods
+    }
+}
+
+impl Default for FailoverPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FailoverPlugin {
+    pub fn new() -> Self {
+        Self {
+            // TODO: Update to the correct list of methods when Failover Plugin is implemented
+            subscribed_methods: HashSet::from([db_method::ALL]),
+        }
     }
 }

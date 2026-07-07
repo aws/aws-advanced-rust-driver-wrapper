@@ -81,7 +81,7 @@ impl ConnectionPluginChainBuilder {
         }
 
         plugins.push(ConnectionPlugin::DefaultConnectionPlugin(
-            DefaultConnectionPlugin,
+            DefaultConnectionPlugin::new(),
         ));
 
         Ok(plugins)

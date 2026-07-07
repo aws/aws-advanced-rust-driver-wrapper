@@ -12,42 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub enum MethodName {
-    // Only "id", "methodName" and "alwaysUsePipeline" are applicable for the following call desciptions.
-    // Other fields are ignored in the code.
-    Connect,
-    ForceConnect,
-    AcceptsStrategy,
-    GetHostSpecByStrategy,
-    InitHostProvider,
-    NotifyConnectionChanged,
-    NotifyNodeListChanged,
-    All,
-}
-
-impl std::fmt::Display for MethodName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        write!(
-            f,
-            "{}",
-            match self {
-                MethodName::Connect => "connect",
-                MethodName::ForceConnect => "forceConnect",
-                MethodName::AcceptsStrategy => "acceptsStrategy",
-                MethodName::GetHostSpecByStrategy => "getHostSpecByStrategy",
-                MethodName::InitHostProvider => "initHostProvider",
-                MethodName::NotifyConnectionChanged => "notifyConnectionChanged",
-                MethodName::NotifyNodeListChanged => "notifyNodeListChanged",
-                MethodName::All => "*",
-            }
-        )
-    }
-}
+// We define these method names as constants instead of an enum because
+// each wrapper defines its own methods, so we don't know all the method names
+// up front.
+pub const OPEN: &str = "open";
+pub const FORCE_OPEN: &str = "force_open";
+pub const ACCEPTS_STRATEGY: &str = "accepts_strategy";
+pub const GET_HOST_SPEC_BY_STRATEGY: &str = "get_host_spec_by_strategy";
+pub const INIT_HOST_PROVIDER: &str = "init_host_provider";
+pub const NOTIFY_CONNECTION_CHANGED: &str = "notify_connection_changed";
+pub const NOTIFY_NODE_LIST_CHANGED: &str = "notify_node_list_changed";
+pub const ALL: &str = "*";
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct DBMethod {
-    method_name: MethodName,
+    method_name: String,
     always_use_pipeline: bool,
     wrap_results: bool,
     should_lock_connection: bool,
@@ -57,68 +36,5 @@ pub struct DBMethod {
 impl std::fmt::Display for DBMethod {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
         write!(f, "{}", self.method_name)
-    }
-}
-
-impl DBMethod {
-    pub fn new(method_name: MethodName) -> Self {
-        match method_name {
-            MethodName::Connect => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: false,
-                check_bounded_connection: false,
-            },
-            MethodName::ForceConnect => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: false,
-                check_bounded_connection: false,
-            },
-            MethodName::AcceptsStrategy => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: true,
-                check_bounded_connection: false,
-            },
-            MethodName::GetHostSpecByStrategy => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: true,
-                check_bounded_connection: false,
-            },
-            MethodName::InitHostProvider => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: true,
-                check_bounded_connection: false,
-            },
-            MethodName::NotifyConnectionChanged => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: true,
-                check_bounded_connection: false,
-            },
-            MethodName::NotifyNodeListChanged => Self {
-                method_name,
-                always_use_pipeline: true,
-                wrap_results: false,
-                should_lock_connection: true,
-                check_bounded_connection: false,
-            },
-            MethodName::All => Self {
-                method_name,
-                always_use_pipeline: false,
-                wrap_results: false,
-                should_lock_connection: true,
-                check_bounded_connection: false,
-            },
-        }
     }
 }

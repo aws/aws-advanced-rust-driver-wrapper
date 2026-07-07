@@ -29,7 +29,6 @@
 
 use crate::DefaultConnectionPlugin;
 use crate::connection_props::ConnectionStringParser;
-use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::failover_error::FailoverError;
 use crate::host_info::{HostRole, HostSpec};
@@ -175,7 +174,7 @@ macro_rules! delegate_async {
 
 // ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ConnectionPlugin {
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
@@ -184,7 +183,7 @@ pub enum ConnectionPlugin {
 
 impl ConnectionPlugin {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
-    pub(crate) fn subscribed_methods(&self) -> HashSet<DBMethod> {
+    pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
         delegate!(self, subscribed_methods)
     }
 
@@ -224,25 +223,18 @@ impl ConnectionPlugin {
     }
 
     #[allow(dead_code)]
-    pub(crate) async fn force_connect<D, P>(
+    pub(crate) async fn force_open<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        force_connect_func: &OpenFunc<'_, D>,
+        force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(
-            self,
-            force_connect,
-            plugins,
-            host_spec,
-            ctx,
-            force_connect_func
-        )
+        delegate_async!(self, force_open, plugins, host_spec, ctx, force_open_func)
     }
 
     #[allow(dead_code)]

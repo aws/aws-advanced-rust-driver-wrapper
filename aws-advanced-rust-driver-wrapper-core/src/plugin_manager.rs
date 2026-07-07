@@ -32,7 +32,7 @@
 //! PluginService, moved through the plugin chain, and put back after.
 
 use crate::connection_props::ConnectionStringParser;
-use crate::db_method::{DBMethod, MethodName};
+use crate::db_method;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
@@ -175,7 +175,7 @@ pub fn notify_node_list_changed(
 ) {
     notify_subscribed_plugins(
         plugins,
-        DBMethod::new(MethodName::NotifyNodeListChanged),
+        db_method::NOTIFY_NODE_LIST_CHANGED,
         |plugin| plugin.notify_node_list_changed(&changes),
         None,
     )
@@ -201,7 +201,7 @@ where
     let subscribed: Vec<usize> = plugins
         .iter()
         .enumerate()
-        .filter(|(_, p)| is_subscribed(&p.subscribed_methods(), method_name))
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), method_name))
         .map(|(i, _)| i)
         .collect();
 
@@ -296,7 +296,7 @@ where
     let subscribed: Vec<usize> = plugins
         .iter()
         .enumerate()
-        .filter(|(_, p)| is_subscribed(&p.subscribed_methods(), "open"))
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::OPEN))
         .map(|(i, _)| i)
         .collect();
 
@@ -349,15 +349,13 @@ where
     })
 }
 
-fn is_subscribed(subscribed: &HashSet<DBMethod>, method_name: &str) -> bool {
-    subscribed
-        .iter()
-        .any(|m| m.to_string() == "*" || m.to_string() == method_name)
+fn is_subscribed(subscribed: &HashSet<&'static str>, method: &str) -> bool {
+    subscribed.contains(&db_method::ALL) || subscribed.contains(method)
 }
 
 fn notify_subscribed_plugins(
     plugins: &[ConnectionPlugin],
-    db_method: DBMethod,
+    method_name: &str,
     plugin_pipeline: impl Fn(&ConnectionPlugin),
     skip_notification_for_this_plugin: Option<ConnectionPlugin>,
 ) {
@@ -365,9 +363,9 @@ fn notify_subscribed_plugins(
         if Some(plugin) == skip_notification_for_this_plugin.as_ref() {
             continue;
         }
-        let plugin_subscribed_methods: HashSet<DBMethod> = plugin.subscribed_methods();
-        let is_subscribed = plugin_subscribed_methods.contains(&DBMethod::new(MethodName::All))
-            || plugin_subscribed_methods.contains(&db_method);
+        let plugin_subscribed_methods: &HashSet<&'static str> = plugin.subscribed_methods();
+        let is_subscribed = plugin_subscribed_methods.contains(&db_method::ALL)
+            || plugin_subscribed_methods.contains(&method_name);
 
         if is_subscribed {
             plugin_pipeline(plugin)

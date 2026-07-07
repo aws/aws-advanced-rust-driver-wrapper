@@ -24,31 +24,117 @@
 use std::collections::HashSet;
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
-use crate::Properties;
 use crate::connection_props::ConnectionStringParser;
-use crate::db_method::{DBMethod, MethodName};
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostAvailability, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
+use crate::{Properties, db_method};
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
 /// from PipelineContext at call time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DefaultConnectionPlugin;
+#[derive(Debug, PartialEq, Eq)]
+pub struct DefaultConnectionPlugin {
+    subscribed_methods: HashSet<&'static str>,
+}
 
 #[async_trait]
 impl ConnectionPluginTrait for DefaultConnectionPlugin {
-    fn subscribed_methods(&self) -> HashSet<DBMethod> {
-        HashSet::from([DBMethod::new(MethodName::All)])
+    fn subscribed_methods(&self) -> &HashSet<&'static str> {
+        &self.subscribed_methods
     }
 
     /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
     /// Builds a connection URL from the HostSpec and Properties, then connects.
     async fn open<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.open_internal(plugins, host_spec, ctx, open_func).await
+    }
+
+    /// Terminal execute: calls execute_func directly on the wrapper.
+    async fn execute<'a, D, P>(
+        &'a self,
+        wrapper: D::Wrapper,
+        method_name: &str,
+        _ctx: &PipelineContext<'_, D, P>,
+        execute_func: ExecuteFunc<'a, D>,
+    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+        D::Wrapper: 'a,
+    {
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
+            method_name
+        );
+        log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
+        let result = execute_func(wrapper).await;
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() method=\"{}\" done",
+            method_name
+        );
+        result
+    }
+
+    async fn force_open<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        force_open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.open_internal(plugins, host_spec, ctx, force_open_func)
+            .await
+    }
+
+    fn init_host_provider<D>(
+        &mut self,
+        _initial_url: &str,
+        _props: &Properties,
+        _host_list_provider_service: &dyn HostListProviderService<D>,
+        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
+    ) -> Result<(), PluginError>
+    where
+        D: DriverDialect + 'static,
+    {
+        // do nothing
+        // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
+        // can be omitted.
+        Ok(())
+    }
+}
+
+impl Default for DefaultConnectionPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DefaultConnectionPlugin {
+    pub fn new() -> Self {
+        Self {
+            subscribed_methods: HashSet::from([db_method::ALL]),
+        }
+    }
+
+    async fn open_internal<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
@@ -91,61 +177,5 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             .set_availability(plugins, host_spec, HostAvailability::Available);
 
         Ok(wrapper)
-    }
-
-    /// Terminal execute: calls execute_func directly on the wrapper.
-    async fn execute<'a, D, P>(
-        &'a self,
-        wrapper: D::Wrapper,
-        method_name: &str,
-        _ctx: &PipelineContext<'_, D, P>,
-        execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-        D::Wrapper: 'a,
-    {
-        log::debug!(
-            "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
-            method_name
-        );
-        log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
-        let result = execute_func(wrapper).await;
-        log::debug!(
-            "[DefaultConnectionPlugin] execute() method=\"{}\" done",
-            method_name
-        );
-        result
-    }
-
-    async fn force_connect<D, P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        force_connect_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        self.open(plugins, host_spec, ctx, force_connect_func).await
-    }
-
-    fn init_host_provider<D>(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService<D>,
-        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-    {
-        // do nothing
-        // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
-        // can be omitted.
-        Ok(())
     }
 }

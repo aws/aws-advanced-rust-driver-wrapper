@@ -35,7 +35,6 @@ use enumset::EnumSet;
 use crate::{
     AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
     PluginError, Properties,
-    db_method::DBMethod,
     host_list_provider::HostListProviderService,
     node_change_options::NodeChangeOptions,
     old_connection_suggested_action::OldConnectionSuggestedAction,
@@ -53,7 +52,7 @@ use crate::{
 #[async_trait]
 pub trait ConnectionPlugin: Send + Sync {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
-    fn subscribed_methods(&self) -> HashSet<DBMethod>;
+    fn subscribed_methods(&self) -> &HashSet<&'static str>;
 
     /// Open pipeline: create a new connection (ClientWrapper) to the given host.
     /// Default: delegate to the next plugin via `open_func`.
@@ -90,18 +89,18 @@ pub trait ConnectionPlugin: Send + Sync {
         execute_func(wrapper).await
     }
 
-    async fn force_connect<D, P>(
+    async fn force_open<D, P>(
         &self,
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
-        force_connect_func: &OpenFunc<'_, D>,
+        force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        force_connect_func(host_spec).await
+        force_open_func(host_spec).await
     }
 
     fn accepts_strategy(&self, _role: Option<&HostRole>, _strategy: &str) -> bool {

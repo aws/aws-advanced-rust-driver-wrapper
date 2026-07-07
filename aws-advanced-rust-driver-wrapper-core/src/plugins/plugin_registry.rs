@@ -38,11 +38,11 @@ impl PluginRegistry {
         };
         registry.register("initialConnection", || {
             Ok(ConnectionPlugin::InitialConnectionPlugin(
-                InitialConnectionPlugin,
+                InitialConnectionPlugin::new(),
             ))
         });
         registry.register("failover", || {
-            Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin))
+            Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))
         });
         registry
     }

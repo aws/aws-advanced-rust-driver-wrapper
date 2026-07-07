@@ -22,22 +22,35 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 
-use crate::{
-    db_method::{DBMethod, MethodName},
-    plugins::connection_plugin_trait::ConnectionPlugin,
-};
+use crate::{db_method, plugins::connection_plugin_trait::ConnectionPlugin};
 
 /// Stub initial connection plugin.
 ///
 /// Subscribes to all methods but performs no custom logic — delegates entirely
 /// to the next plugin in the chain via the trait's default implementations.
 /// Full Aurora initial connection strategy is future work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InitialConnectionPlugin;
+#[derive(Debug, PartialEq, Eq)]
+pub struct InitialConnectionPlugin {
+    subscribed_methods: HashSet<&'static str>,
+}
 
 #[async_trait]
 impl ConnectionPlugin for InitialConnectionPlugin {
-    fn subscribed_methods(&self) -> HashSet<DBMethod> {
-        HashSet::from([DBMethod::new(MethodName::All)])
+    fn subscribed_methods(&self) -> &HashSet<&'static str> {
+        &self.subscribed_methods
+    }
+}
+
+impl Default for InitialConnectionPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InitialConnectionPlugin {
+    pub fn new() -> Self {
+        Self {
+            subscribed_methods: HashSet::from([db_method::INIT_HOST_PROVIDER, db_method::OPEN]),
+        }
     }
 }
