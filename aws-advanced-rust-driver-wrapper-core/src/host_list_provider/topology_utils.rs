@@ -25,7 +25,7 @@ use async_trait::async_trait;
 
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
-use crate::plugins::PluginError;
+use crate::PluginError;
 
 /// Driver-agnostic trait for topology operations.
 ///

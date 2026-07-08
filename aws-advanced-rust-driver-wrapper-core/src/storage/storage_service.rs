@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::events::{DataClass, Event, EventPublisher};
+use crate::events::{DataClass, EventPublisher};
 
-// These imports are used by the `define_cache_ops!` macro invocations
-// that are currently commented out. They will be needed as item types
-// are implemented.
-use crate::events::DataAccessEvent;
+// These imports will be needed as item types are implemented and the
+// `define_cache_ops!` macro invocations are uncommented.
+#[allow(unused_imports)]
+use crate::events::{DataAccessEvent, Event};
+#[allow(unused_imports)]
 use crate::storage::CacheMap;
+#[allow(unused_imports)]
 use crate::storage::SlidingExpirationCache;
+#[allow(unused_imports)]
 use paste::paste;
+#[allow(unused_imports)]
 use std::time::Duration;
 
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
@@ -34,6 +38,7 @@ pub type StateSnapshot = Vec<(DataClass, String, String)>;
 /// Generates typed accessor methods for a `CacheMap`-backed field.
 ///
 /// Produces: `get_<name>`, `set_<name>`, `remove_<name>`, `clear_<name>`, `size_<name>`.
+#[allow(unused_macros)]
 macro_rules! define_cache_ops {
     (map: $name:ident, $type:ty, $class:expr) => {
         paste! {
@@ -106,6 +111,7 @@ pub struct StorageService {
     // token_info: CacheMap<String, TokenInfo>,
     // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
+    #[allow(dead_code)]
     publisher: EventPublisher,
 }
 
@@ -145,31 +151,12 @@ impl StorageService {
     /// Return a diagnostic snapshot of all cached entries across all classes.
     /// Values are rendered to their `Debug` string representation.
     pub fn snapshot_state(&self) -> StateSnapshot {
-        let state = Vec::new();
-
+        // Will be populated as item types are implemented:
         // for (key, value) in self.cluster_topology.get_entries() {
         //     state.push((DataClass::ClusterTopology, key, format!("{:?}", value)));
         // }
-        // for (key, value) in self.allowed_and_blocked_hosts.get_entries() {
-        //     state.push((DataClass::AllowedAndBlockedHosts, key, format!("{:?}", value)));
-        // }
-        // for (key, value) in self.blue_green_status.get_entries() {
-        //     state.push((DataClass::BlueGreenStatus, key, format!("{:?}", value)));
-        // }
-        // for (key, value) in self.secrets.get_entries() {
-        //     state.push((DataClass::Secret, key, format!("{:?}", value)));
-        // }
-        // for (key, value) in self.token_info.get_entries() {
-        //     state.push((DataClass::TokenInfo, key, format!("{:?}", value)));
-        // }
-        // for (key, value) in self.limitless_routers.get_entries() {
-        //     state.push((DataClass::LimitlessRouters, key, format!("{:?}", value)));
-        // }
-        // for (key, value) in self.response_times.get_entries() {
-        //     state.push((DataClass::ResponseTimeHolder, key, format!("{:?}", value)));
-        // }
-
-        state
+        // ...
+        Vec::new()
     }
 }
 
