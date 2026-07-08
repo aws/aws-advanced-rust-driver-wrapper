@@ -53,7 +53,7 @@ static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
 impl Default for CoreServicesContainer {
     fn default() -> Self {
         Self {
-            storage_service: StorageService,
+            storage_service: StorageService::default(),
             monitor_service: MonitorService,
             event_publisher: EventPublisher::new(),
         }

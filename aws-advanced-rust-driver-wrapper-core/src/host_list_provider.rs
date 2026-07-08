@@ -23,3 +23,43 @@ pub use connection_string_host_list_provider::ConnectionStringHostListProvider;
 pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
+
+use crate::database_dialect::{DatabaseDialect, HostListProviderType};
+use crate::driver_dialect::DriverDialect;
+use crate::properties::Properties;
+
+/// Create the host list provider based on the dialect's declared type.
+pub fn create_host_list_provider<D: DriverDialect + 'static>(
+    dialect: DatabaseDialect,
+    props: &Properties,
+    _original_url: &str,
+) -> Box<dyn HostListProvider<D>> {
+    match dialect.host_list_provider_type() {
+        HostListProviderType::Rds => {
+            let topology_query = dialect
+                .topology_query()
+                .expect("Rds provider type requires topology_query");
+
+            let cluster_id = props
+                .get("clusterInstanceHostPattern")
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "1".to_string());
+
+            Box::new(RdsHostListProvider::new(
+                topology_query.to_string(),
+                props.clone(),
+                cluster_id,
+                Vec::new(),
+            ))
+        }
+        HostListProviderType::ConnectionString => {
+            let host = props.get("host").unwrap_or("localhost").to_string();
+            let port = props
+                .get("port")
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or_else(|| dialect.default_port());
+
+            Box::new(ConnectionStringHostListProvider::from_host_port(host, port))
+        }
+    }
+}

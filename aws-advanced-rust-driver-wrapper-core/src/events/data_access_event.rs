@@ -29,6 +29,8 @@ pub enum DataClass {
     LimitlessRouters,
     BlueGreenStatus,
     ClusterTopology,
+    AllowedAndBlockedHosts,
+    ResponseTimeHolder,
 }
 
 /// Event indicating cached data was accessed.

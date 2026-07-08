@@ -198,32 +198,21 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     // -- Host topology --
 
-    /// Create and set the host list provider.
-    /// Does NOT refresh — call `refresh_host_list()` separately.
-    pub fn init_host_list_provider(&self, topology_query: &str, props: &Properties) {
-        let cluster_id = props
-            .get("clusterInstanceHostPattern")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "1".to_string());
+    /// Re-create the host list provider based on the current dialect and refresh.
+    /// Called after dialect upgrades to swap from static → dynamic provider.
+    pub async fn update_host_list_provider(&self, dialect: &D) -> Result<(), PluginError> {
+        let (db_dialect, props, original_url) = {
+            let state = self.state.lock().unwrap();
+            (self.dialect, state.props.clone(), self.original_url.clone())
+        };
 
-        let provider = crate::host_list_provider::RdsHostListProvider::new(
-            topology_query.to_string(),
-            props.clone(),
-            cluster_id,
-            Vec::new(),
+        let provider = crate::host_list_provider::create_host_list_provider::<D>(
+            db_dialect,
+            &props,
+            &original_url,
         );
-        self.state.lock().unwrap().host_list_provider = Some(Box::new(provider));
-    }
-
-    /// Create and set the host list provider, then do an initial refresh.
-    pub async fn update_host_list_provider(
-        &self,
-        topology_query: &str,
-        props: &Properties,
-        dialect: &D,
-    ) -> Result<(), PluginError> {
-        self.init_host_list_provider(topology_query, props);
-        self.refresh_host_list(dialect, props).await
+        self.state.lock().unwrap().host_list_provider = Some(provider);
+        self.refresh_host_list(dialect, &props).await
     }
 
     /// Refresh the host list from the current provider.

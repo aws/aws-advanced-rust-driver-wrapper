@@ -16,7 +16,7 @@
 
 use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::{Dialect, TopologyInfo};
+use crate::database_dialect::dialect_trait::{Dialect, HostListProviderType, TopologyInfo};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
@@ -73,5 +73,9 @@ impl Dialect for AuroraMysqlDialect {
             topology_query: AURORA_MYSQL_TOPOLOGY_QUERY,
             writer_id_query: AURORA_MYSQL_WRITER_ID_QUERY,
         })
+    }
+
+    fn host_list_provider_type(&self) -> HostListProviderType {
+        HostListProviderType::Rds
     }
 }
