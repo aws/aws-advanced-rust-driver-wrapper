@@ -48,15 +48,19 @@ where
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
-    let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string());
+    let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string())?;
 
     log::debug!("[ServiceUtility] building plugin chain");
     let plugins = build_plugin_chain::<D, P>(&props)?;
 
     // Set up the host list provider (mirrors Java's dialect.getHostListProviderSupplier() pattern).
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
-    let provider =
-        host_list_provider::create_host_list_provider::<D>(dialect_enum, &props, conn_str);
+    let provider = host_list_provider::create_host_list_provider::<D>(
+        dialect_enum,
+        &props,
+        conn_str,
+        plugin_service.dialect_confirmed_flag(),
+    );
     plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");

@@ -51,9 +51,8 @@ pub trait PluginServiceTrait: Send + Sync {
 
     fn dialect(&self) -> DatabaseDialect;
 
-    // TODO: fn is_dialect_confirmed() -> bool
-    // TODO: fn update_dialect(connection) — confirm/update dialect after connecting
-    // TODO: fn driver_dialect() -> ...
+    /// Whether the dialect has been confirmed against a live connection.
+    fn is_dialect_confirmed(&self) -> bool;
 
     // -- Properties --
 

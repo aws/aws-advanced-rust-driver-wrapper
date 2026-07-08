@@ -20,8 +20,9 @@
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
-use crate::database_dialect::DatabaseDialect;
+use crate::database_dialect::{DatabaseDialect, dialect_manager};
 use crate::driver_dialect::DriverDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
@@ -30,7 +31,8 @@ use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::PluginError;
 use crate::properties::Properties;
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -40,6 +42,9 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) hosts: Vec<HostSpec>,
     pub(crate) host_list_provider: Option<Box<dyn HostListProvider<D>>>,
     pub(crate) initial_connection_host: Option<HostSpec>,
+    pub(crate) dialect: DatabaseDialect,
+    pub(crate) is_dialect_confirmed: bool,
+    pub(crate) can_update_dialect: bool,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -57,8 +62,10 @@ impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
 /// before returning, never held across plugin calls or .await points.
 pub struct PluginService<D: DriverDialect> {
     state: Mutex<PipelineState<D>>,
-    dialect: DatabaseDialect,
     original_url: String,
+    host_url: String,
+    /// Shared flag for RdsHostListProvider to check without locking PipelineState.
+    dialect_confirmed_flag: Arc<AtomicBool>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -66,30 +73,42 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
         if let Ok(state) = self.state.try_lock() {
             f.debug_struct("PluginService")
                 .field("state", &*state)
-                .field("dialect", &self.dialect)
+                .field("dialect", &state.dialect)
+                .field("is_dialect_confirmed", &state.is_dialect_confirmed)
                 .finish()
         } else {
             f.debug_struct("PluginService")
                 .field("state", &"<locked>")
-                .field("dialect", &self.dialect)
                 .finish()
         }
     }
 }
 
 impl<D: DriverDialect + 'static> PluginService<D> {
-    pub fn new(props: Properties, original_url: String) -> Self {
-        // Guess the initial dialect from the connection URL.
+    pub fn new(props: Properties, original_url: String) -> Result<Self, PluginError> {
         let host = props.get("host").unwrap_or("localhost");
-        // TODO: detect is_postgres from the driver protocol/connection string
-        let (dialect, _can_upgrade) = DatabaseDialect::guess_from_host(host, true);
+        let host_url = host.to_string();
 
-        // TODO: initialize ExceptionManager (classifies errors via dialect: network, login, read-only)
-        // TODO: initialize ExceptionHandler from configuration profile if present
-        // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
-        //       for transfer-on-switch and reset-on-close)
+        // Three-tier dialect initialization priority:
+        // Priority 1: User-specified dialect override via `wrapper_dialect` property
+        // Priority 2: Endpoint cache lookup
+        // Priority 3: Guess from host URL
+        let (dialect, can_update, is_confirmed) =
+            if let Some(user_dialect) = props.get("wrapper_dialect") {
+                let d = dialect_manager::parse_user_dialect(user_dialect)?;
+                (d, false, true)
+            } else if let Some(cached) = dialect_manager::get_cached_dialect(&original_url) {
+                (cached, false, true)
+            } else {
+                // TODO: detect is_postgres from the driver protocol/connection string
+                let (d, can_update) = DatabaseDialect::guess_from_host(host, true);
+                let confirmed = !can_update;
+                (d, can_update, confirmed)
+            };
 
-        Self {
+        let dialect_confirmed_flag = Arc::new(AtomicBool::new(is_confirmed));
+
+        Ok(Self {
             state: Mutex::new(PipelineState {
                 client_wrapper: None,
                 props,
@@ -97,10 +116,20 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 hosts: Vec::new(),
                 host_list_provider: None,
                 initial_connection_host: None,
+                dialect,
+                is_dialect_confirmed: is_confirmed,
+                can_update_dialect: can_update,
             }),
-            dialect,
             original_url,
-        }
+            host_url,
+            dialect_confirmed_flag,
+        })
+    }
+
+    /// Get a clone of the shared dialect confirmation flag.
+    /// Used by `create_host_list_provider` to pass to `RdsHostListProvider`.
+    pub fn dialect_confirmed_flag(&self) -> Arc<AtomicBool> {
+        self.dialect_confirmed_flag.clone()
     }
 
     // -- Connection state (short locks only) --
@@ -204,16 +233,89 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn update_host_list_provider(&self, dialect: &D) -> Result<(), PluginError> {
         let (db_dialect, props, original_url) = {
             let state = self.state.lock().unwrap();
-            (self.dialect, state.props.clone(), self.original_url.clone())
+            (state.dialect, state.props.clone(), self.original_url.clone())
         };
 
         let provider = crate::host_list_provider::create_host_list_provider::<D>(
             db_dialect,
             &props,
             &original_url,
+            self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(dialect, &props).await
+    }
+
+    /// Re-create the host list provider for a specific confirmed dialect.
+    /// Called after `update_dialect()` detects a dialect change.
+    async fn update_host_list_provider_for_dialect(
+        &self,
+        confirmed: DatabaseDialect,
+    ) -> Result<(), PluginError> {
+        let (props, original_url) = {
+            let state = self.state.lock().unwrap();
+            (state.props.clone(), self.original_url.clone())
+        };
+
+        let provider = crate::host_list_provider::create_host_list_provider::<D>(
+            confirmed,
+            &props,
+            &original_url,
+            self.dialect_confirmed_flag.clone(),
+        );
+        self.state.lock().unwrap().host_list_provider = Some(provider);
+        // TODO: refresh host list once a DriverDialect reference is available
+        log::debug!(
+            "[PluginService] update_host_list_provider_for_dialect() — provider re-created for {:?}",
+            confirmed
+        );
+        Ok(())
+    }
+
+    /// Confirm or upgrade the dialect by probing the live connection.
+    ///
+    /// Called after the first successful connection. Delegates to
+    /// `dialect_manager::confirm_dialect()`, then atomically stores the result
+    /// and sets `is_dialect_confirmed = true`.
+    ///
+    /// If the dialect changed, re-creates the host list provider.
+    pub async fn update_dialect(
+        &self,
+        executor: &mut impl QueryExecutor,
+    ) -> Result<(), PluginError> {
+        // 1. Read current state (short lock)
+        let (current_dialect, can_update) = {
+            let state = self.state.lock().unwrap();
+            (state.dialect, state.can_update_dialect)
+        };
+
+        // 2. Probe (no lock held across await)
+        let confirmed =
+            dialect_manager::confirm_dialect(current_dialect, can_update, executor).await?;
+
+        // 3. Cache the confirmed dialect
+        dialect_manager::cache_dialect(&self.original_url, &self.host_url, confirmed);
+
+        // 4. Atomically update state (short lock)
+        let dialect_changed = {
+            let mut state = self.state.lock().unwrap();
+            let changed = state.dialect != confirmed;
+            state.dialect = confirmed;
+            state.is_dialect_confirmed = true;
+            state.can_update_dialect = false;
+            changed
+        };
+
+        // 5. Update shared atomic flag
+        self.dialect_confirmed_flag.store(true, Ordering::Release);
+
+        // 6. If dialect changed, re-create provider and refresh (async, no lock)
+        if dialect_changed {
+            self.update_host_list_provider_for_dialect(confirmed)
+                .await?;
+        }
+
+        Ok(())
     }
 
     /// Refresh the host list from the current provider.
@@ -319,7 +421,11 @@ impl<D: DriverDialect + 'static> HostListProviderService<D> for PluginService<D>
     }
 
     fn dialect(&self) -> DatabaseDialect {
-        self.dialect
+        self.state.lock().unwrap().dialect
+    }
+
+    fn is_dialect_confirmed(&self) -> bool {
+        self.dialect_confirmed_flag.load(Ordering::Acquire)
     }
 }
 
@@ -362,7 +468,11 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
     }
 
     fn dialect(&self) -> DatabaseDialect {
-        self.dialect
+        self.state.lock().unwrap().dialect
+    }
+
+    fn is_dialect_confirmed(&self) -> bool {
+        self.state.lock().unwrap().is_dialect_confirmed
     }
 
     fn props(&self) -> Properties {

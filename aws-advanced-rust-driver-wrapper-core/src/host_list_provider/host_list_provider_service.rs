@@ -41,4 +41,7 @@ pub trait HostListProviderService<D: DriverDialect>: Send + Sync {
 
     /// Get the resolved database dialect.
     fn dialect(&self) -> DatabaseDialect;
+
+    /// Whether the dialect has been confirmed (gates topology queries).
+    fn is_dialect_confirmed(&self) -> bool;
 }

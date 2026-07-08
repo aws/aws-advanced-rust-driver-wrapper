@@ -28,6 +28,7 @@ use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
+use crate::database_dialect::unknown_dialect::UnknownDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
 use crate::plugins::PluginError;
@@ -46,6 +47,7 @@ macro_rules! delegate {
             DatabaseDialect::Mysql(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::Unknown(d) => d.$method($($arg),*),
         }
     };
 }
@@ -60,6 +62,7 @@ macro_rules! delegate_async {
             DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::Unknown(d) => d.$method($($arg),*).await,
         }
     };
 }
@@ -78,6 +81,7 @@ pub enum DatabaseDialect {
     Mysql(MysqlDialect),
     AuroraMysql(AuroraMysqlDialect),
     RdsMysql(RdsMysqlDialect),
+    Unknown(UnknownDialect),
 }
 
 impl DatabaseDialect {
@@ -162,6 +166,47 @@ impl DatabaseDialect {
     }
 
     // ─── Dialect detection and upgrade ───
+
+    /// Parse a dialect code string into a `DatabaseDialect` variant.
+    /// Returns `None` for unrecognized codes.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "pg" => Some(Self::Pg(PgDialect)),
+            "aurora-pg" => Some(Self::AuroraPg(AuroraPgDialect)),
+            "rds-pg" => Some(Self::RdsPg(RdsPgDialect)),
+            "mysql" => Some(Self::Mysql(MysqlDialect)),
+            "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
+            "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
+            "unknown" => Some(Self::Unknown(UnknownDialect)),
+            _ => None,
+        }
+    }
+
+    /// All valid dialect code strings.
+    pub fn valid_codes() -> &'static [&'static str] {
+        &[
+            "pg",
+            "aurora-pg",
+            "rds-pg",
+            "mysql",
+            "aurora-mysql",
+            "rds-mysql",
+            "unknown",
+        ]
+    }
+
+    /// Return the dialect code string for this variant.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Pg(_) => "pg",
+            Self::AuroraPg(_) => "aurora-pg",
+            Self::RdsPg(_) => "rds-pg",
+            Self::Mysql(_) => "mysql",
+            Self::AuroraMysql(_) => "aurora-mysql",
+            Self::RdsMysql(_) => "rds-mysql",
+            Self::Unknown(_) => "unknown",
+        }
+    }
 
     /// Guess the initial dialect from the connection host without probing.
     pub fn guess_from_host(host: &str, is_postgres: bool) -> (Self, bool) {
