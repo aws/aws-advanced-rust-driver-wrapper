@@ -22,6 +22,7 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
@@ -376,27 +377,15 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
         self.transaction_state() == TransactionState::Active
     }
 
-    fn is_network_error(&self, sql_state: &str) -> bool {
-        crate::error_manager::is_network_error(self.dialect, sql_state)
+    fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
+        crate::error_manager::classify(self.dialect, sql_state, error_code)
     }
 
-    fn is_login_error(&self, sql_state: &str) -> bool {
-        crate::error_manager::is_login_error(self.dialect, sql_state)
-    }
-
-    fn is_network_error_from_plugin_error(&self, error: &PluginError) -> bool {
-        error
-            .error_info()
-            .sql_state
-            .as_deref()
-            .is_some_and(|s| self.is_network_error(s))
-    }
-
-    fn is_login_error_from_plugin_error(&self, error: &PluginError) -> bool {
-        error
-            .error_info()
-            .sql_state
-            .as_deref()
-            .is_some_and(|s| self.is_login_error(s))
+    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+        let info = error.error_info();
+        match info.sql_state.as_deref() {
+            Some(sql_state) => self.classify_error(sql_state, info.error_code),
+            None => ErrorCategory::None,
+        }
     }
 }

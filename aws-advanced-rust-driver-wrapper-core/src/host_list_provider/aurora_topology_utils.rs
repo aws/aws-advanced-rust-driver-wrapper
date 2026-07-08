@@ -26,10 +26,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 
+use crate::PluginError;
 use crate::database_dialect::TopologyInfo;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
-use crate::PluginError;
 
 use super::topology_utils::{TopologyUtils, verify_writer};
 

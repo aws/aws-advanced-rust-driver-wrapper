@@ -15,27 +15,39 @@
 //! ErrorHandler trait — classifies SQL state codes into error categories.
 //!
 //! Each database dialect provides its own implementation to classify errors
-//! as network, login, or read-only connection errors.
+//! into one of the defined [`ErrorCategory`] variants.
+
+/// The category of a classified database error.
+///
+/// Priority: Login > Network (e.g., "08004" is Login, not Network).
+/// If a SQL state doesn't match any known category, returns [`ErrorCategory::None`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorCategory {
+    /// The error indicates a network/connectivity failure
+    /// (connection refused, timeout, server shutdown, crash).
+    Network,
+
+    /// The error indicates an authentication/authorization failure
+    /// (invalid password, access denied, connection rejected for auth reasons).
+    Login,
+
+    /// The error indicates a write was attempted on a read-only connection.
+    ReadOnly,
+
+    /// The SQL state code does not match any known error category.
+    None,
+}
 
 /// Classifies SQL state codes into error categories.
 ///
+/// Each database dialect provides its own implementation.
 /// Object-safe to allow future dynamic dispatch if needed.
 /// Current implementation uses enum dispatch via `DatabaseDialect`.
 pub trait ErrorHandler: Send + Sync {
-    /// Returns true if the SQL state code indicates a network/connectivity failure.
+    /// Classify a SQL state code into an [`ErrorCategory`].
     ///
-    /// Examples: connection refused, timeout, server shutdown, crash.
-    fn is_network_error(&self, sql_state: &str) -> bool;
-
-    /// Returns true if the SQL state code indicates an authentication/authorization failure.
-    ///
-    /// Examples: invalid password, access denied, connection rejected for auth reasons.
-    fn is_login_error(&self, sql_state: &str) -> bool;
-
-    /// Returns true if the SQL state code indicates a write on a read-only connection.
-    ///
-    /// Note: For MySQL, this may always return false since read-only detection
-    /// requires both SQL state AND error code. Use the extended method on
-    /// `MySqlErrorHandler` when error code is available.
-    fn is_read_only_connection_error(&self, sql_state: &str) -> bool;
+    /// For MySQL read-only detection, `error_code` is required (MySQL uses
+    /// the generic "HY000" state with specific error codes for read-only violations).
+    /// For PostgreSQL, `error_code` is ignored.
+    fn classify(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory;
 }

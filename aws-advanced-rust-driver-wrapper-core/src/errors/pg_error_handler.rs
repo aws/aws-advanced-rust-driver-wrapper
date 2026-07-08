@@ -17,7 +17,7 @@
 //! Uses prefix matching for network errors and exact matching for login/read-only errors.
 //! Login errors take priority over network errors when codes overlap (e.g., "08004").
 
-use super::error_handler::ErrorHandler;
+use super::error_handler::{ErrorCategory, ErrorHandler};
 use super::sql_state;
 
 /// PostgreSQL network error prefixes.
@@ -45,35 +45,34 @@ const LOGIN_CODES: &[&str] = &[
 pub struct PgErrorHandler;
 
 impl ErrorHandler for PgErrorHandler {
-    fn is_network_error(&self, sql_state: &str) -> bool {
+    fn classify(&self, sql_state: &str, _error_code: Option<u32>) -> ErrorCategory {
         if sql_state.is_empty() {
-            return false;
+            return ErrorCategory::None;
         }
+
         // Login codes take priority — "08004" is login, not network.
         if LOGIN_CODES.contains(&sql_state) {
-            return false;
+            return ErrorCategory::Login;
         }
-        NETWORK_PREFIXES
+
+        if sql_state == sql_state::READ_ONLY_SQL_TRANSACTION {
+            return ErrorCategory::ReadOnly;
+        }
+
+        if NETWORK_PREFIXES
             .iter()
             .any(|prefix| sql_state.starts_with(prefix))
-    }
-
-    fn is_login_error(&self, sql_state: &str) -> bool {
-        if sql_state.is_empty() {
-            return false;
+        {
+            return ErrorCategory::Network;
         }
-        LOGIN_CODES.contains(&sql_state)
-    }
 
-    fn is_read_only_connection_error(&self, sql_state: &str) -> bool {
-        sql_state == sql_state::READ_ONLY_SQL_TRANSACTION
+        ErrorCategory::None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::errors::error_handler::ErrorHandler;
     use rstest::rstest;
 
     // ─── PgErrorHandler: Network errors ──────────────────────────────────────────
@@ -91,11 +90,12 @@ mod tests {
     #[case::system_error("58000")]
     #[case::unexpected_error("99001")]
     #[case::config_file_error("F0001")]
-    fn pg_network_errors_return_true(#[case] sql_state: &str) {
+    fn pg_network_errors(#[case] sql_state: &str) {
         let handler = PgErrorHandler;
-        assert!(
-            handler.is_network_error(sql_state),
-            "Expected is_network_error=true for '{sql_state}'"
+        assert_eq!(
+            handler.classify(sql_state, None),
+            ErrorCategory::Network,
+            "Expected Network for '{sql_state}'"
         );
     }
 
@@ -105,11 +105,12 @@ mod tests {
     #[case::connection_rejected("08004")]
     #[case::invalid_password("28P01")]
     #[case::invalid_authorization("28000")]
-    fn pg_login_errors_return_true(#[case] sql_state: &str) {
+    fn pg_login_errors(#[case] sql_state: &str) {
         let handler = PgErrorHandler;
-        assert!(
-            handler.is_login_error(sql_state),
-            "Expected is_login_error=true for '{sql_state}'"
+        assert_eq!(
+            handler.classify(sql_state, None),
+            ErrorCategory::Login,
+            "Expected Login for '{sql_state}'"
         );
     }
 
@@ -118,11 +119,7 @@ mod tests {
     #[test]
     fn pg_08004_is_login_not_network() {
         let handler = PgErrorHandler;
-        assert!(handler.is_login_error("08004"));
-        assert!(
-            !handler.is_network_error("08004"),
-            "08004 must NOT be classified as network error"
-        );
+        assert_eq!(handler.classify("08004", None), ErrorCategory::Login);
     }
 
     // ─── PgErrorHandler: Read-only ──────────────────────────────────────────────
@@ -130,7 +127,7 @@ mod tests {
     #[test]
     fn pg_read_only_25006() {
         let handler = PgErrorHandler;
-        assert!(handler.is_read_only_connection_error("25006"));
+        assert_eq!(handler.classify("25006", None), ErrorCategory::ReadOnly);
     }
 
     // ─── Edge cases ──────────────────────────────────────────────────────────────
@@ -139,10 +136,12 @@ mod tests {
     #[case::empty("")]
     #[case::unknown_5_char("12345")]
     #[case::unknown_alpha("XXXXX")]
-    fn pg_edge_cases_all_false(#[case] sql_state: &str) {
+    fn pg_edge_cases_all_none(#[case] sql_state: &str) {
         let handler = PgErrorHandler;
-        assert!(!handler.is_network_error(sql_state));
-        assert!(!handler.is_login_error(sql_state));
-        assert!(!handler.is_read_only_connection_error(sql_state));
+        assert_eq!(
+            handler.classify(sql_state, None),
+            ErrorCategory::None,
+            "Expected None for '{sql_state}'"
+        );
     }
 }

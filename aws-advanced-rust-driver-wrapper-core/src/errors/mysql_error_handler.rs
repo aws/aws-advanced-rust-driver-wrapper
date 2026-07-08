@@ -16,9 +16,9 @@
 //!
 //! Network errors: "08" prefix excluding "08004".
 //! Login errors: "28000" exact match.
-//! Read-only errors: "HY000" + error codes 1290/1836 (requires extended method).
+//! Read-only errors: "HY000" + error codes 1290/1836.
 
-use super::error_handler::ErrorHandler;
+use super::error_handler::{ErrorCategory, ErrorHandler};
 use super::sql_state;
 
 /// MySQL error code: server running with --read-only option.
@@ -35,52 +35,40 @@ const MYSQL_GENERIC_STATE: &str = "HY000";
 pub struct MySqlErrorHandler;
 
 impl ErrorHandler for MySqlErrorHandler {
-    fn is_network_error(&self, sql_state: &str) -> bool {
+    fn classify(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
         if sql_state.is_empty() {
-            return false;
+            return ErrorCategory::None;
         }
-        // "08004" is connection rejected (auth issue), not network.
-        sql_state.starts_with("08") && sql_state != sql_state::CONNECTION_REJECTED
-    }
 
-    fn is_login_error(&self, sql_state: &str) -> bool {
-        if sql_state.is_empty() {
-            return false;
+        // Login: "28000" (access denied) or "08004" (connection rejected for auth).
+        if sql_state == sql_state::INVALID_AUTHORIZATION
+            || sql_state == sql_state::CONNECTION_REJECTED
+        {
+            return ErrorCategory::Login;
         }
-        sql_state == sql_state::INVALID_AUTHORIZATION
-    }
 
-    fn is_read_only_connection_error(&self, _sql_state: &str) -> bool {
-        // MySQL read-only detection requires error code.
-        // Use `is_read_only_connection_error_with_code` instead.
-        false
-    }
-}
-
-impl MySqlErrorHandler {
-    /// MySQL read-only classification requires an error code in addition to SQL state.
-    ///
-    /// MySQL uses the generic "HY000" state for many errors — the specific error code
-    /// distinguishes read-only violations (1290: --read-only flag, 1836: read-only mode).
-    pub fn is_read_only_connection_error_with_code(
-        &self,
-        sql_state: &str,
-        error_code: Option<u32>,
-    ) -> bool {
-        if sql_state != MYSQL_GENERIC_STATE {
-            return false;
+        // Read-only: "HY000" with specific error codes.
+        if sql_state == MYSQL_GENERIC_STATE {
+            if matches!(
+                error_code,
+                Some(MYSQL_READ_ONLY_ERROR_CODE) | Some(MYSQL_READ_ONLY_MODE_ERROR_CODE)
+            ) {
+                return ErrorCategory::ReadOnly;
+            }
         }
-        matches!(
-            error_code,
-            Some(MYSQL_READ_ONLY_ERROR_CODE) | Some(MYSQL_READ_ONLY_MODE_ERROR_CODE)
-        )
+
+        // Network: "08" prefix (login codes already handled above).
+        if sql_state.starts_with("08") {
+            return ErrorCategory::Network;
+        }
+
+        ErrorCategory::None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::errors::error_handler::ErrorHandler;
     use rstest::rstest;
 
     // ─── MySqlErrorHandler: Network errors ───────────────────────────────────────
@@ -91,21 +79,19 @@ mod tests {
     #[case::connection_not_open("08003")]
     #[case::connection_failure("08006")]
     #[case::communication_error("08S01")]
-    fn mysql_network_errors_return_true(#[case] sql_state: &str) {
+    fn mysql_network_errors(#[case] sql_state: &str) {
         let handler = MySqlErrorHandler;
-        assert!(
-            handler.is_network_error(sql_state),
-            "Expected is_network_error=true for '{sql_state}'"
+        assert_eq!(
+            handler.classify(sql_state, None),
+            ErrorCategory::Network,
+            "Expected Network for '{sql_state}'"
         );
     }
 
     #[test]
-    fn mysql_08004_is_not_network() {
+    fn mysql_08004_is_login_not_network() {
         let handler = MySqlErrorHandler;
-        assert!(
-            !handler.is_network_error("08004"),
-            "08004 must NOT be classified as network error for MySQL"
-        );
+        assert_eq!(handler.classify("08004", None), ErrorCategory::Login);
     }
 
     // ─── MySqlErrorHandler: Login errors ─────────────────────────────────────────
@@ -113,27 +99,27 @@ mod tests {
     #[test]
     fn mysql_login_28000() {
         let handler = MySqlErrorHandler;
-        assert!(handler.is_login_error("28000"));
+        assert_eq!(handler.classify("28000", None), ErrorCategory::Login);
     }
 
     // ─── MySqlErrorHandler: Read-only with error code ────────────────────────────
 
     #[rstest]
-    #[case::read_only_flag("HY000", Some(1290), true)]
-    #[case::read_only_mode("HY000", Some(1836), true)]
-    #[case::other_hy000_code("HY000", Some(999), false)]
-    #[case::hy000_no_code("HY000", None, false)]
-    #[case::wrong_state_with_code("08001", Some(1290), false)]
+    #[case::read_only_flag("HY000", Some(1290), ErrorCategory::ReadOnly)]
+    #[case::read_only_mode("HY000", Some(1836), ErrorCategory::ReadOnly)]
+    #[case::other_hy000_code("HY000", Some(999), ErrorCategory::None)]
+    #[case::hy000_no_code("HY000", None, ErrorCategory::None)]
+    #[case::wrong_state_with_code("08001", Some(1290), ErrorCategory::Network)]
     fn mysql_read_only_with_code(
         #[case] sql_state: &str,
         #[case] error_code: Option<u32>,
-        #[case] expected: bool,
+        #[case] expected: ErrorCategory,
     ) {
         let handler = MySqlErrorHandler;
         assert_eq!(
-            handler.is_read_only_connection_error_with_code(sql_state, error_code),
+            handler.classify(sql_state, error_code),
             expected,
-            "sql_state={sql_state}, error_code={error_code:?} should be {expected}"
+            "sql_state={sql_state}, error_code={error_code:?} should be {expected:?}"
         );
     }
 
@@ -143,10 +129,12 @@ mod tests {
     #[case::empty("")]
     #[case::unknown_5_char("12345")]
     #[case::unknown_alpha("XXXXX")]
-    fn mysql_edge_cases_all_false(#[case] sql_state: &str) {
+    fn mysql_edge_cases_all_none(#[case] sql_state: &str) {
         let handler = MySqlErrorHandler;
-        assert!(!handler.is_network_error(sql_state));
-        assert!(!handler.is_login_error(sql_state));
-        assert!(!handler.is_read_only_connection_error(sql_state));
+        assert_eq!(
+            handler.classify(sql_state, None),
+            ErrorCategory::None,
+            "Expected None for '{sql_state}'"
+        );
     }
 }
