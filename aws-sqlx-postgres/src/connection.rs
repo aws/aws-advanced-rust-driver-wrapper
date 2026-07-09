@@ -20,6 +20,7 @@
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
     service_utility,
@@ -100,7 +101,7 @@ impl AwsPgConnection {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                "begin",
+                &DBMethod::new("begin", false, false, false, false),
                 |mut w| async move {
                     let r = PgTransactionManager::begin(w.inner_mut(), None)
                         .await
@@ -139,7 +140,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
-                    "fetch_many",
+                    &DBMethod::new("fetch_many", false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
                         let stream = w.inner_mut().fetch_many(query);
@@ -172,7 +173,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                "fetch_optional",
+                &DBMethod::new("fetch_optional", false, false, false, false),
                 |mut w| async move {
                     let r = w
                         .inner_mut()

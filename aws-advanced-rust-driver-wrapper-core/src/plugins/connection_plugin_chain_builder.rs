@@ -19,8 +19,6 @@
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
-use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginFactory};
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
@@ -31,14 +29,13 @@ use crate::property_definition;
 
 /// Owns the [`PluginRegistry`] and [`PluginWeightMap`], removing the need to pass
 /// the registry as a parameter through the call chain.
-pub struct ConnectionPluginChainBuilder<D, P> {
-    registry: PluginRegistry<D, P>,
+#[derive(Default)]
+pub struct ConnectionPluginChainBuilder {
+    registry: PluginRegistry,
     weight_map: PluginWeightMap,
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
-    ConnectionPluginChainBuilder<D, P>
-{
+impl ConnectionPluginChainBuilder {
     /// Default plugin codes used when `wrapperPlugins` is not specified.
     pub const DEFAULT_PLUGINS: &'static str = "initialConnection,failover";
 
@@ -51,7 +48,7 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 
     /// Allow external code to register additional plugin factories.
-    pub fn register_plugin(&mut self, code: impl Into<String>, factory: PluginFactory<D, P>) {
+    pub fn register_plugin(&mut self, code: impl Into<String>, factory: PluginFactory) {
         self.registry.register(code, factory);
     }
 
@@ -63,17 +60,14 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     ///
     /// Plugins are constructed without context — all services are available at
     /// call time through `PipelineContext`.
-    pub fn get_plugins(
-        &self,
-        props: &Properties,
-    ) -> Result<Vec<Box<dyn ConnectionPlugin<D, P>>>, PluginError> {
+    pub fn get_plugins(&self, props: &Properties) -> Result<Vec<ConnectionPlugin>, PluginError> {
         let mut codes = Self::get_plugin_codes(props);
 
         if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             codes = self.sort_plugin_codes(codes);
         }
 
-        let mut plugins: Vec<Box<dyn ConnectionPlugin<D, P>>> = Vec::with_capacity(codes.len() + 1);
+        let mut plugins: Vec<ConnectionPlugin> = Vec::with_capacity(codes.len() + 1);
 
         for code in &codes {
             let factory = self.registry.get(code).ok_or_else(|| {
@@ -87,7 +81,9 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
             plugins.push(plugin);
         }
 
-        plugins.push(Box::new(DefaultConnectionPlugin));
+        plugins.push(ConnectionPlugin::DefaultConnectionPlugin(
+            DefaultConnectionPlugin::new(),
+        ));
 
         Ok(plugins)
     }
@@ -145,23 +141,14 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default
-    for ConnectionPluginChainBuilder<D, P>
-{
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::mock::{MockDialect, MockParser};
 
     #[test]
     fn test_default_plugins_constant() {
         assert_eq!(
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::DEFAULT_PLUGINS,
+            ConnectionPluginChainBuilder::DEFAULT_PLUGINS,
             "initialConnection,failover"
         );
     }
@@ -169,8 +156,7 @@ mod tests {
     #[test]
     fn test_get_plugin_codes_uses_default_when_absent() {
         let props = Properties::new();
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert_eq!(codes, vec!["initialConnection", "failover"]);
     }
 
@@ -178,14 +164,12 @@ mod tests {
     fn test_get_plugin_codes_returns_empty_when_explicitly_empty() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "");
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Empty string should mean no plugins");
 
         // Also test whitespace-only
         props.set("wrapperPlugins", "   ");
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Whitespace-only should mean no plugins");
     }
 
@@ -193,15 +177,14 @@ mod tests {
     fn test_get_plugin_codes_splits_and_trims() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", " failover , initialConnection ");
-        let codes =
-            ConnectionPluginChainBuilder::<MockDialect, MockParser>::get_plugin_codes(&props);
+        let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert_eq!(codes, vec!["failover", "initialConnection"]);
     }
 
     #[test]
     fn test_sort_plugin_codes_ascending() {
         let codes = vec!["failover".to_string(), "initialConnection".to_string()];
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
         let sorted = builder.sort_plugin_codes(codes);
         // initialConnection=500, failover=900 → initialConnection first
         assert_eq!(sorted, vec!["initialConnection", "failover"]);
@@ -214,7 +197,7 @@ mod tests {
             "unknownA".to_string(),
             "unknownB".to_string(),
         ];
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
         let sorted = builder.sort_plugin_codes(codes);
         // failover=900, unknownA=901, unknownB=902
         assert_eq!(sorted, vec!["failover", "unknownA", "unknownB"]);
@@ -223,7 +206,7 @@ mod tests {
     #[test]
     fn test_get_plugins_returns_correct_chain_length() {
         let props = Properties::new();
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props).unwrap();
 
@@ -235,7 +218,7 @@ mod tests {
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
 
         let result = builder.get_plugins(&props);
 
@@ -253,7 +236,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
-        let builder = ConnectionPluginChainBuilder::<MockDialect, MockParser>::new();
+        let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props).unwrap();
 

@@ -32,13 +32,17 @@
 //! PluginService, moved through the plugin chain, and put back after.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
+use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
+use enumset::EnumSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -58,20 +62,16 @@ type ChainFuture<'a, D> = Pin<
 /// The plugin chain — an owned list of plugins built once per connection (or
 /// per monitor). Monitors create their own independent chain via
 /// `build_plugin_chain()`.
-pub type PluginChain<D, P> = Vec<Box<dyn ConnectionPlugin<D, P>>>;
+pub type PluginChain = Vec<ConnectionPlugin>;
 
 /// Build the plugin chain from configuration.
 ///
 /// Creates a `ConnectionPluginChainBuilder`, reads plugin codes from properties,
 /// resolves them against the registry, sorts by weight, and appends
 /// `DefaultConnectionPlugin` as the terminal plugin.
-pub fn build_plugin_chain<D, P>(props: &Properties) -> Result<PluginChain<D, P>, PluginError>
-where
-    D: DriverDialect + std::fmt::Debug + 'static,
-    P: ConnectionStringParser + 'static,
-{
+pub fn build_plugin_chain(props: &Properties) -> Result<PluginChain, PluginError> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
-    let builder = ConnectionPluginChainBuilder::<D, P>::new();
+    let builder = ConnectionPluginChainBuilder::new();
     let plugins = builder.get_plugins(props)?;
     log::debug!(
         "[plugin_manager] plugin chain built with {} plugin(s)",
@@ -96,7 +96,7 @@ where
 /// - `PluginService::connect()` / `force_connect()` when plugins need reconnection
 /// - Monitors that own their own plugin chain and services
 pub async fn run_open<D, P>(
-    plugins: &PluginChain<D, P>,
+    plugins: &PluginChain,
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
 ) -> Result<D::Wrapper, PluginError>
@@ -123,9 +123,9 @@ where
 /// Takes the wrapper out of PluginService, moves it through the chain, and
 /// puts it back after — regardless of success or failure.
 pub async fn run_execute<'a, D, P, F, Fut, R>(
-    plugins: &'a PluginChain<D, P>,
+    plugins: &'a PluginChain,
     ctx: &'a PipelineContext<'a, D, P>,
-    method_name: &'a str,
+    method: &'a DBMethod,
     f: F,
 ) -> Result<R, PluginError>
 where
@@ -135,10 +135,7 @@ where
     Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
-    log::debug!(
-        "[pipeline] run_execute() called for method=\"{}\"",
-        method_name
-    );
+    log::debug!("[pipeline] run_execute() called for method=\"{}\"", method);
     log::debug!("[pipeline] run_execute() - taking client wrapper from PluginService");
     let wrapper = ctx
         .plugin_service
@@ -150,7 +147,7 @@ where
         plugins.len()
     );
     let (wrapper, result) =
-        execute_inner::<D, P, F, Fut, R>(plugins, method_name, ctx, f, wrapper).await;
+        execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await;
 
     // Always restore the wrapper, regardless of success or failure.
     log::debug!("[pipeline] run_execute() - restoring client wrapper to PluginService");
@@ -159,23 +156,35 @@ where
     match &result {
         Ok(_) => log::debug!(
             "[pipeline] run_execute() method=\"{}\" completed OK",
-            method_name
+            method
         ),
         Err(e) => log::debug!(
             "[pipeline] run_execute() method=\"{}\" failed: {}",
-            method_name,
+            method,
             e
         ),
     }
     result
 }
 
+pub fn notify_node_list_changed(
+    plugins: &[ConnectionPlugin],
+    changes: HashMap<String, EnumSet<NodeChangeOptions>>,
+) {
+    notify_subscribed_plugins(
+        plugins,
+        db_method::NOTIFY_NODE_LIST_CHANGED,
+        |plugin| plugin.notify_node_list_changed(&changes),
+        None,
+    )
+}
+
 // ===== Internal pipeline helpers =====
 
 /// Inner execute logic using ownership passing.
 async fn execute_inner<'a, D, P, F, Fut, R>(
-    plugins: &'a [Box<dyn ConnectionPlugin<D, P>>],
-    method_name: &'a str,
+    plugins: &'a [ConnectionPlugin],
+    method: &'a DBMethod,
     ctx: &'a PipelineContext<'a, D, P>,
     f: F,
     wrapper: D::Wrapper,
@@ -190,14 +199,14 @@ where
     let subscribed: Vec<usize> = plugins
         .iter()
         .enumerate()
-        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), method_name))
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), method.name()))
         .map(|(i, _)| i)
         .collect();
 
     log::debug!(
         "[pipeline] execute_inner: {} plugin(s) subscribed to \"{}\"",
         subscribed.len(),
-        method_name
+        method.name()
     );
 
     if subscribed.is_empty() {
@@ -217,7 +226,7 @@ where
     });
 
     let (wrapper, chain_result) =
-        call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method_name, ctx, terminal).await;
+        call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method, ctx, terminal).await;
 
     let any_result = match chain_result {
         Ok(any) => any,
@@ -236,11 +245,11 @@ where
 }
 
 fn call_execute_at<'a, D, P>(
-    plugins: &'a [Box<dyn ConnectionPlugin<D, P>>],
+    plugins: &'a [ConnectionPlugin],
     subscribed: &'a [usize],
     pos: usize,
     wrapper: D::Wrapper,
-    method_name: &'a str,
+    method: &'a DBMethod,
     ctx: &'a PipelineContext<'a, D, P>,
     terminal: ExecuteFunc<'a, D>,
 ) -> ChainFuture<'a, D>
@@ -261,20 +270,20 @@ where
             "[PluginManager] execute chain step {}: plugin[{}] handling method=\"{}\"",
             pos,
             plugin_idx,
-            method_name
+            method
         );
 
         let next_pos = pos + 1;
         let next_func: ExecuteFunc<'a, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'a, D> {
-            call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method_name, ctx, terminal)
+            call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method, ctx, terminal)
         });
 
-        plugin.execute(wrapper, method_name, ctx, next_func).await
+        plugin.execute(wrapper, method, ctx, next_func).await
     })
 }
 
 fn run_open_chain<'a, D, P>(
-    plugins: &'a [Box<dyn ConnectionPlugin<D, P>>],
+    plugins: &'a [ConnectionPlugin],
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
@@ -285,7 +294,7 @@ where
     let subscribed: Vec<usize> = plugins
         .iter()
         .enumerate()
-        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), "open"))
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::OPEN))
         .map(|(i, _)| i)
         .collect();
 
@@ -298,7 +307,7 @@ where
 }
 
 fn call_open_at<'a, D, P>(
-    plugins: &'a [Box<dyn ConnectionPlugin<D, P>>],
+    plugins: &'a [ConnectionPlugin],
     subscribed: &'a [usize],
     pos: usize,
     host_spec: &'a HostSpec,
@@ -334,10 +343,29 @@ where
             })
         };
 
-        plugin.open(host_spec, ctx, &next_func).await
+        plugin.open(plugins, host_spec, ctx, &next_func).await
     })
 }
 
-fn is_subscribed(subscribed: &[&str], method_name: &str) -> bool {
-    subscribed.iter().any(|&m| m == "*" || m == method_name)
+fn is_subscribed(subscribed: &HashSet<&'static str>, method: &str) -> bool {
+    subscribed.contains(&db_method::ALL) || subscribed.contains(method)
+}
+
+fn notify_subscribed_plugins(
+    plugins: &[ConnectionPlugin],
+    method_name: &str,
+    plugin_pipeline: impl Fn(&ConnectionPlugin),
+    skip_notification_for_this_plugin: Option<ConnectionPlugin>,
+) {
+    for plugin in plugins {
+        if Some(plugin) == skip_notification_for_this_plugin.as_ref() {
+            continue;
+        }
+        let plugin_subscribed_methods: &HashSet<&'static str> = plugin.subscribed_methods();
+        let is_subscribed = is_subscribed(plugin_subscribed_methods, method_name);
+
+        if is_subscribed {
+            plugin_pipeline(plugin)
+        }
+    }
 }

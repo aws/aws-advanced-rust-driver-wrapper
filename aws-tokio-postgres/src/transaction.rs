@@ -22,6 +22,7 @@ use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute,
 };
@@ -78,7 +79,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "commit",
+            &DBMethod::new("commit", false, false, false, false),
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
@@ -111,7 +112,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "rollback",
+            &DBMethod::new("rollback", false, false, false, false),
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
@@ -161,7 +162,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "execute",
+            &DBMethod::new("execute", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -189,7 +190,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "query",
+            &DBMethod::new("query", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -217,7 +218,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "query_one",
+            &DBMethod::new("query_one", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -245,7 +246,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "query_opt",
+            &DBMethod::new("query_opt", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -266,7 +267,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "prepare",
+            &DBMethod::new("prepare", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -287,7 +288,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "prepare_typed",
+            &DBMethod::new("prepare_typed", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -308,7 +309,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "batch_execute",
+            &DBMethod::new("batch_execute", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -329,7 +330,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "simple_query",
+            &DBMethod::new("simple_query", false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));

@@ -8,6 +8,7 @@ use crate::query_executor::pg_plugin_error;
 use crate::transaction::AwsTransaction;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute, service_utility,
 };
@@ -49,7 +50,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "begin",
+            &DBMethod::new("begin", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -86,7 +87,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "execute_with",
+            &DBMethod::new("execute_with", false, false, false, false),
             |mut w| async move {
                 let r = f(w.inner_mut()).await;
                 (w, r)
@@ -117,7 +118,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "execute",
+            &DBMethod::new("execute", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -141,7 +142,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "query",
+            &DBMethod::new("query", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -165,7 +166,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "query_one",
+            &DBMethod::new("query_one", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -189,7 +190,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "query_opt",
+            &DBMethod::new("query_opt", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -206,7 +207,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "prepare",
+            &DBMethod::new("prepare", false, false, false, false),
             |mut w| async move {
                 let r = w.inner_mut().prepare(query).await.map_err(pg_plugin_error);
                 (w, r)
@@ -223,7 +224,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "prepare_typed",
+            &DBMethod::new("prepare_typed", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -240,7 +241,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "batch_execute",
+            &DBMethod::new("batch_execute", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()
@@ -257,7 +258,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            "simple_query",
+            &DBMethod::new("simple_query", false, false, false, false),
             |mut w| async move {
                 let r = w
                     .inner_mut()

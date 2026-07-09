@@ -18,6 +18,8 @@
 //! host topology, dialect, and properties through this trait rather than the concrete
 //! PluginService struct.
 
+use crate::ConnectionPlugin;
+use crate::HostAvailability;
 use crate::database_dialect::DatabaseDialect;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
@@ -28,7 +30,7 @@ use crate::properties::Properties;
 ///
 /// Mirrors Java's `PluginService`. Methods take `&self` — the implementor
 /// uses interior mutability (Mutex) for mutable state.
-pub trait PluginServiceTrait: Send + Sync {
+pub trait PluginServiceTrait<D>: Send + Sync {
     // -- Connection state --
 
     fn current_host(&self) -> Option<HostSpec>;
@@ -47,7 +49,12 @@ pub trait PluginServiceTrait: Send + Sync {
 
     // TODO: fn accepts_strategy(role, strategy) -> bool
     // TODO: fn get_host_spec_by_strategy(role, strategy) -> Result<HostSpec, ...>
-    // TODO: fn set_availability(host: &HostSpec, availability: HostAvailability)
+    fn set_availability(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host: &HostSpec,
+        availability: HostAvailability,
+    );
 
     // -- Dialect --
 
