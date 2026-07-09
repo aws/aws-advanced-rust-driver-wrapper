@@ -26,6 +26,7 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
+use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
@@ -59,28 +60,22 @@ pub struct MockExecutor;
 
 #[async_trait::async_trait]
 impl crate::driver_dialect::QueryExecutor for MockExecutor {
-    async fn check_exists(&mut self, _sql: &str) -> Result<bool, crate::plugins::PluginError> {
+    async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         todo!("MockExecutor::check_exists")
     }
-    async fn query_bool(
-        &mut self,
-        _sql: &str,
-    ) -> Result<Option<bool>, crate::plugins::PluginError> {
+    async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         todo!("MockExecutor::query_bool")
     }
-    async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, crate::plugins::PluginError> {
+    async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, DriverError> {
         todo!("MockExecutor::query_int")
     }
-    async fn query_string(
-        &mut self,
-        _sql: &str,
-    ) -> Result<Option<String>, crate::plugins::PluginError> {
+    async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, DriverError> {
         todo!("MockExecutor::query_string")
     }
     async fn query_string_pair(
         &mut self,
         _sql: &str,
-    ) -> Result<Option<(String, String)>, crate::plugins::PluginError> {
+    ) -> Result<Option<(String, String)>, DriverError> {
         todo!("MockExecutor::query_string_pair")
     }
     async fn query_topology(
@@ -88,7 +83,7 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
         _sql: &str,
         _pattern: &str,
         _port: u16,
-    ) -> Result<Vec<HostSpec>, crate::plugins::PluginError> {
+    ) -> Result<Vec<HostSpec>, DriverError> {
         todo!("MockExecutor::query_topology")
     }
 }
@@ -96,12 +91,8 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = MockExecutor;
-    type Error = std::io::Error;
 
-    fn create_client_wrapper(
-        &self,
-        _props: &Properties,
-    ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
+    fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         Box::pin(async { Ok(MockWrapper::new()) })
     }
 

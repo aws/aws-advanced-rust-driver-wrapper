@@ -18,8 +18,8 @@
 //! for creating connections to query topology, without needing to own the dialect.
 
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
-use crate::plugins::PluginError;
 use crate::properties::Properties;
 use async_trait::async_trait;
 

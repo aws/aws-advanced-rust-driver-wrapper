@@ -19,13 +19,13 @@ use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpecBuilder;
-use crate::host_list_provider::HostListProviderService;
+use crate::host_list_provider::{self, HostListProviderService};
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
 
 /// Create a standard service container with the default plugin chain.
@@ -53,14 +53,11 @@ where
     log::debug!("[ServiceUtility] building plugin chain");
     let plugins = build_plugin_chain(&props)?;
 
-    // Build the topology connection factory for host list refresh calls.
-    let topology_query = PluginServiceTrait::dialect(&plugin_service)
-        .topology_query()
-        .unwrap_or_default()
-        .to_string();
-
-    log::debug!("[ServiceUtility] initializing host list provider");
-    plugin_service.init_host_list_provider(&topology_query, &props);
+    // Set up the host list provider (mirrors Java's dialect.getHostListProviderSupplier() pattern).
+    let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
+    let provider =
+        host_list_provider::create_host_list_provider::<D>(dialect_enum, &props, conn_str);
+    plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     plugin_service

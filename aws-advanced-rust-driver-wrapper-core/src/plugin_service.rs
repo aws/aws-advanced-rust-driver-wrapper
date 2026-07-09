@@ -22,6 +22,8 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
@@ -29,7 +31,6 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
 use dashmap::DashMap;
@@ -93,8 +94,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // TODO: detect is_postgres from the driver protocol/connection string
         let (dialect, _can_upgrade) = DatabaseDialect::guess_from_host(host, true);
 
-        // TODO: initialize ExceptionManager (classifies errors via dialect: network, login, read-only)
-        // TODO: initialize ExceptionHandler from configuration profile if present
+        // TODO: initialize ErrorHandler from configuration profile if present
         // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
         //       for transfer-on-switch and reset-on-close)
 
@@ -208,32 +208,21 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     // -- Host topology --
 
-    /// Create and set the host list provider.
-    /// Does NOT refresh — call `refresh_host_list()` separately.
-    pub fn init_host_list_provider(&self, topology_query: &str, props: &Properties) {
-        let cluster_id = props
-            .get("clusterInstanceHostPattern")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "1".to_string());
+    /// Re-create the host list provider based on the current dialect and refresh.
+    /// Called after dialect upgrades to swap from static → dynamic provider.
+    pub async fn update_host_list_provider(&self, dialect: &D) -> Result<(), PluginError> {
+        let (db_dialect, props, original_url) = {
+            let state = self.state.lock().unwrap();
+            (self.dialect, state.props.clone(), self.original_url.clone())
+        };
 
-        let provider = crate::host_list_provider::RdsHostListProvider::new(
-            topology_query.to_string(),
-            props.clone(),
-            cluster_id,
-            Vec::new(),
+        let provider = crate::host_list_provider::create_host_list_provider::<D>(
+            db_dialect,
+            &props,
+            &original_url,
         );
-        self.state.lock().unwrap().host_list_provider = Some(Box::new(provider));
-    }
-
-    /// Create and set the host list provider, then do an initial refresh.
-    pub async fn update_host_list_provider(
-        &self,
-        topology_query: &str,
-        props: &Properties,
-        dialect: &D,
-    ) -> Result<(), PluginError> {
-        self.init_host_list_provider(topology_query, props);
-        self.refresh_host_list(dialect, props).await
+        self.state.lock().unwrap().host_list_provider = Some(provider);
+        self.refresh_host_list(dialect, &props).await
     }
 
     /// Refresh the host list from the current provider.
@@ -435,6 +424,18 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
         if !changes.is_empty() {
             plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+    }
+  
+    fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
+        crate::error_manager::classify(self.dialect, sql_state, error_code)
+    }
+
+    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+        let info = error.error_info();
+        match info.sql_state.as_deref() {
+            Some(sql_state) => self.classify_error(sql_state, info.error_code),
+            None => ErrorCategory::None,
         }
     }
 }

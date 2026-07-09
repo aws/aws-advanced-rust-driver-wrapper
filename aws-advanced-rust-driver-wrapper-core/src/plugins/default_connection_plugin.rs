@@ -23,12 +23,13 @@
 
 use std::collections::HashSet;
 
-use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
+use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostAvailability, HostSpec};
 use crate::host_list_provider::HostListProviderService;
+use crate::errors::plugin_error::PluginError;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
@@ -165,8 +166,7 @@ impl DefaultConnectionPlugin {
         let wrapper = ctx
             .driver_dialect
             .create_client_wrapper(&connect_props)
-            .await
-            .map_err(PluginError::driver)?;
+            .await?;
 
         log::debug!(
             "[DefaultConnectionPlugin] open() - connected to {}:{}",

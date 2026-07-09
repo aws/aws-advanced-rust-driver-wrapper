@@ -34,10 +34,11 @@
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginError};
+use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
 use enumset::EnumSet;
@@ -131,7 +132,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
     log::debug!("[pipeline] run_execute() called for method=\"{}\"", method);
@@ -192,7 +193,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
     let subscribed: Vec<usize> = plugins
@@ -213,14 +214,14 @@ where
             "[pipeline] execute_inner: no subscribed plugins, calling user closure directly"
         );
         let (wrapper, result) = f(wrapper).await;
-        return (wrapper, Ok(result));
+        return (wrapper, result);
     }
 
     // Wrap the user closure as the terminal function.
     let terminal: ExecuteFunc<'_, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'_, D> {
         Box::pin(async move {
             let (w, result) = f(w).await;
-            (w, Ok(Box::new(result) as AnyResult))
+            (w, result.map(|v| Box::new(v) as AnyResult))
         })
     });
 

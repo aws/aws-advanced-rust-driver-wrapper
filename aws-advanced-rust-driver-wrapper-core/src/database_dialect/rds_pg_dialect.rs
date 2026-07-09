@@ -19,8 +19,8 @@ use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
-use crate::plugins::PluginError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RdsPgDialect;
@@ -32,7 +32,7 @@ impl Dialect for RdsPgDialect {
             return Ok(false);
         }
         // Step 2: Check rds_tools extension exists but aurora_stat_utils does not
-        executor.check_exists(RDS_PG_EXTENSIONS_EXIST_QUERY).await
+        Ok(executor.check_exists(RDS_PG_EXTENSIONS_EXIST_QUERY).await?)
     }
 
     async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
@@ -47,7 +47,7 @@ impl Dialect for RdsPgDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
-        executor.query_string_pair(RDS_PG_HOST_ID_QUERY).await
+        Ok(executor.query_string_pair(RDS_PG_HOST_ID_QUERY).await?)
     }
 
     fn default_port(&self) -> u16 {

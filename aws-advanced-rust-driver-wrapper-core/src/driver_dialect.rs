@@ -15,23 +15,29 @@
 //! Driver dialect — driver-specific connection creation and query execution.
 //!
 //! Each Rust database driver (tokio-postgres, sqlx, etc.) implements DriverDialect
-//! to create ClientWrapper instances. Query execution is handled by QueryExecutor.
+//! to create ClientWrapper instances. Both `create_client_wrapper` and `QueryExecutor`
+//! return `DriverError` directly — each driver impl converts native errors internally.
+//! The core converts `DriverError → PluginError::Driver` at the plugin chain boundary.
 
 pub mod query_executor;
 
 pub use self::query_executor::QueryExecutor;
 
 use crate::client_wrapper::ClientWrapper;
+use crate::errors::plugin_error::DriverError;
 use crate::properties::Properties;
 use std::future::Future;
 use std::pin::Pin;
 
 /// Future returned by `create_client_wrapper`. Boxed to allow async trait method.
-pub type CreateWrapperFuture<'a, W, E> = Pin<Box<dyn Future<Output = Result<W, E>> + Send + 'a>>;
+pub type CreateWrapperFuture<'a, W> =
+    Pin<Box<dyn Future<Output = Result<W, DriverError>> + Send + 'a>>;
 
 /// Connection factory and QueryExecutor provider.
 /// Creates ClientWrapper instances from properties and provides QueryExecutor
 /// instances for executing queries against those connections.
+/// `create_client_wrapper` returns `Result<_, DriverError>` — the core auto-converts
+/// via `From<DriverError> for PluginError` at the plugin chain boundary.
 pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver.
     type Wrapper: ClientWrapper + Send;
@@ -41,14 +47,9 @@ pub trait DriverDialect: Send + Sync {
     where
         Self: 'a;
 
-    /// Error type (wrapper creation, etc.).
-    type Error: std::error::Error + Send + Sync + 'static;
-
     /// Create the ClientWrapper from connection properties.
-    fn create_client_wrapper(
-        &self,
-        props: &Properties,
-    ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error>;
+    /// Each driver converts native errors to `DriverError` internally.
+    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper>;
 
     /// Create a QueryExecutor wrapping the given ClientWrapper's inner connection.
     /// The returned executor borrows the wrapper for its lifetime.

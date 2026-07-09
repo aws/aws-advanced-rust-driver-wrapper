@@ -16,8 +16,8 @@
 //! Not exposed publicly; only used via `DatabaseDialect` enum dispatch.
 
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
-use crate::plugins::PluginError;
 use crate::properties::Properties;
 
 use super::DatabaseDialect;
@@ -30,6 +30,19 @@ pub struct TopologyInfo {
     pub topology_query: &'static str,
     /// SQL query for identifying the current writer instance ID.
     pub writer_id_query: &'static str,
+}
+
+/// Identifies which host list provider a dialect uses.
+///
+/// Returned by `Dialect::host_list_provider_type()`. The `DatabaseDialect` enum
+/// uses this to construct the appropriate provider without needing generics on the trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostListProviderType {
+    /// Static host list parsed from the connection URL. Used by non-Aurora dialects.
+    ConnectionString,
+    /// Dynamic topology discovery via Aurora system tables.
+    Rds,
+    // GlobalAurora — future variant for multi-region topology
 }
 
 /// Internal trait for dialect implementations.
@@ -68,6 +81,12 @@ pub(crate) trait Dialect {
     /// Returns `None` for non-topology dialects.
     fn topology_info(&self) -> Option<TopologyInfo> {
         None
+    }
+
+    /// Which host list provider this dialect uses.
+    /// Defaults to `ConnectionString` (static). Aurora dialects override to `Rds`.
+    fn host_list_provider_type(&self) -> HostListProviderType {
+        HostListProviderType::ConnectionString
     }
 
     /// Mutate connection properties with dialect-specific settings before connecting.
