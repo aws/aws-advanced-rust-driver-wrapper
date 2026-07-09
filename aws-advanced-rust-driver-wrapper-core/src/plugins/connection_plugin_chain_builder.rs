@@ -19,8 +19,8 @@
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginFactory};
 use crate::errors::plugin_error::PluginError;
+use crate::plugins::connection_plugin::{ConnectionPlugin, PluginFactory};
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
 use crate::plugins::plugin_weight_map::PluginWeightMap;

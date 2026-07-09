@@ -27,9 +27,9 @@ use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFun
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostSpec};
 use crate::host_list_provider::HostListProviderService;
-use crate::errors::plugin_error::PluginError;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;

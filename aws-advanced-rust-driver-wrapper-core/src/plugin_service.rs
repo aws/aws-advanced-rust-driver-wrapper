@@ -426,7 +426,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             plugin_manager::notify_node_list_changed(plugins, changes);
         }
     }
-  
+
     fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
         crate::error_manager::classify(self.dialect, sql_state, error_code)
     }

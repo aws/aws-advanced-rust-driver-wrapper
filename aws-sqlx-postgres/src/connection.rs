@@ -19,8 +19,8 @@
 
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
     service_utility,
