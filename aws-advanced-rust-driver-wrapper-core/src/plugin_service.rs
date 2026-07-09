@@ -233,7 +233,11 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn update_host_list_provider(&self, dialect: &D) -> Result<(), PluginError> {
         let (db_dialect, props, original_url) = {
             let state = self.state.lock().unwrap();
-            (state.dialect, state.props.clone(), self.original_url.clone())
+            (
+                state.dialect,
+                state.props.clone(),
+                self.original_url.clone(),
+            )
         };
 
         let provider = crate::host_list_provider::create_host_list_provider::<D>(

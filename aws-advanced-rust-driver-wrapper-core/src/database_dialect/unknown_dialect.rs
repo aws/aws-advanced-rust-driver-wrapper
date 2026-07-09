@@ -42,10 +42,7 @@ impl Dialect for UnknownDialect {
         Ok(false)
     }
 
-    async fn host_role(
-        &self,
-        _executor: &mut impl QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, _executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
         Err(PluginError::Configuration(
             "Cannot determine host role: dialect has not been confirmed".to_string(),
         ))
