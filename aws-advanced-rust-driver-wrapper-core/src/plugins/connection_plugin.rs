@@ -29,6 +29,7 @@
 
 use crate::DefaultConnectionPlugin;
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::failover_error::FailoverError;
 use crate::host_info::{HostRole, HostSpec};
@@ -210,7 +211,7 @@ impl ConnectionPlugin {
     pub(crate) async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
-        method_name: &str,
+        method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
@@ -219,7 +220,7 @@ impl ConnectionPlugin {
         D::Wrapper: 'a,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, execute, wrapper, method_name, ctx, execute_func)
+        delegate_async!(self, execute, wrapper, method, ctx, execute_func)
     }
 
     #[allow(dead_code)]

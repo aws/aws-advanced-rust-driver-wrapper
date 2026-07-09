@@ -25,6 +25,7 @@ use std::collections::HashSet;
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostAvailability, HostSpec};
 use crate::host_list_provider::HostListProviderService;
@@ -67,7 +68,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
-        method_name: &str,
+        method_name: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)

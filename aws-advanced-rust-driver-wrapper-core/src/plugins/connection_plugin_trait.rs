@@ -35,6 +35,7 @@ use enumset::EnumSet;
 use crate::{
     AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
     PluginError, Properties,
+    db_method::DBMethod,
     host_list_provider::HostListProviderService,
     node_change_options::NodeChangeOptions,
     old_connection_suggested_action::OldConnectionSuggestedAction,
@@ -77,7 +78,7 @@ pub trait ConnectionPlugin: Send + Sync {
     async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
-        _method_name: &str,
+        _method: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)

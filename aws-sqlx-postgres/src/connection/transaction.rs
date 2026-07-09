@@ -18,6 +18,7 @@
 
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute,
 };
@@ -46,7 +47,7 @@ impl<'a> AwsPgTransaction<'a> {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                "commit",
+                &DBMethod::new("commit", false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));
@@ -72,7 +73,7 @@ impl<'a> AwsPgTransaction<'a> {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                "rollback",
+                &DBMethod::new("rollback", false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));
@@ -127,7 +128,7 @@ where
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
-                    "fetch_many",
+                    &DBMethod::new("fetch_many", false, false, false, false),
                     |mut w| async move {
                         if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
                         if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
@@ -159,7 +160,7 @@ where
             run_execute(
                 this.container.plugins(),
                 &ctx,
-                "fetch_optional",
+                &DBMethod::new("fetch_optional", false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));

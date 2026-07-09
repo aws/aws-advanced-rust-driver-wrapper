@@ -32,7 +32,7 @@
 //! PluginService, moved through the plugin chain, and put back after.
 
 use crate::connection_props::ConnectionStringParser;
-use crate::db_method;
+use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
@@ -124,7 +124,7 @@ where
 pub async fn run_execute<'a, D, P, F, Fut, R>(
     plugins: &'a PluginChain,
     ctx: &'a PipelineContext<'a, D, P>,
-    method_name: &'a str,
+    method: &'a DBMethod,
     f: F,
 ) -> Result<R, PluginError>
 where
@@ -134,10 +134,7 @@ where
     Fut: Future<Output = (D::Wrapper, R)> + Send + 'a,
     R: Send + 'static,
 {
-    log::debug!(
-        "[pipeline] run_execute() called for method=\"{}\"",
-        method_name
-    );
+    log::debug!("[pipeline] run_execute() called for method=\"{}\"", method);
     log::debug!("[pipeline] run_execute() - taking client wrapper from PluginService");
     let wrapper = ctx
         .plugin_service
@@ -149,7 +146,7 @@ where
         plugins.len()
     );
     let (wrapper, result) =
-        execute_inner::<D, P, F, Fut, R>(plugins, method_name, ctx, f, wrapper).await;
+        execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await;
 
     // Always restore the wrapper, regardless of success or failure.
     log::debug!("[pipeline] run_execute() - restoring client wrapper to PluginService");
@@ -158,11 +155,11 @@ where
     match &result {
         Ok(_) => log::debug!(
             "[pipeline] run_execute() method=\"{}\" completed OK",
-            method_name
+            method
         ),
         Err(e) => log::debug!(
             "[pipeline] run_execute() method=\"{}\" failed: {}",
-            method_name,
+            method,
             e
         ),
     }
@@ -186,7 +183,7 @@ pub fn notify_node_list_changed(
 /// Inner execute logic using ownership passing.
 async fn execute_inner<'a, D, P, F, Fut, R>(
     plugins: &'a [ConnectionPlugin],
-    method_name: &'a str,
+    method: &'a DBMethod,
     ctx: &'a PipelineContext<'a, D, P>,
     f: F,
     wrapper: D::Wrapper,
@@ -201,14 +198,14 @@ where
     let subscribed: Vec<usize> = plugins
         .iter()
         .enumerate()
-        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), method_name))
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), method.name()))
         .map(|(i, _)| i)
         .collect();
 
     log::debug!(
         "[pipeline] execute_inner: {} plugin(s) subscribed to \"{}\"",
         subscribed.len(),
-        method_name
+        method.name()
     );
 
     if subscribed.is_empty() {
@@ -228,7 +225,7 @@ where
     });
 
     let (wrapper, chain_result) =
-        call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method_name, ctx, terminal).await;
+        call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method, ctx, terminal).await;
 
     let any_result = match chain_result {
         Ok(any) => any,
@@ -251,7 +248,7 @@ fn call_execute_at<'a, D, P>(
     subscribed: &'a [usize],
     pos: usize,
     wrapper: D::Wrapper,
-    method_name: &'a str,
+    method: &'a DBMethod,
     ctx: &'a PipelineContext<'a, D, P>,
     terminal: ExecuteFunc<'a, D>,
 ) -> ChainFuture<'a, D>
@@ -272,15 +269,15 @@ where
             "[PluginManager] execute chain step {}: plugin[{}] handling method=\"{}\"",
             pos,
             plugin_idx,
-            method_name
+            method
         );
 
         let next_pos = pos + 1;
         let next_func: ExecuteFunc<'a, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'a, D> {
-            call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method_name, ctx, terminal)
+            call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method, ctx, terminal)
         });
 
-        plugin.execute(wrapper, method_name, ctx, next_func).await
+        plugin.execute(wrapper, method, ctx, next_func).await
     })
 }
 

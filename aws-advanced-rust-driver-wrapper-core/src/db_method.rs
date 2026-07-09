@@ -26,15 +26,53 @@ pub const ALL: &str = "*";
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct DBMethod {
-    method_name: String,
+    name: String,
     always_use_pipeline: bool,
     wrap_results: bool,
     should_lock_connection: bool,
     check_bounded_connection: bool,
 }
 
+impl DBMethod {
+    pub fn new(
+        name: &str,
+        always_use_pipeline: bool,
+        wrap_results: bool,
+        should_lock_connection: bool,
+        check_bounded_connection: bool,
+    ) -> Self {
+        Self {
+            name: name.to_string(),
+            always_use_pipeline,
+            wrap_results,
+            should_lock_connection,
+            check_bounded_connection,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn always_use_pipeline(&self) -> bool {
+        self.always_use_pipeline
+    }
+
+    pub fn wrap_results(&self) -> bool {
+        self.wrap_results
+    }
+
+    pub fn should_lock_connection(&self) -> bool {
+        self.should_lock_connection
+    }
+
+    pub fn check_bounded_connection(&self) -> bool {
+        self.check_bounded_connection
+    }
+}
+
 impl std::fmt::Display for DBMethod {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        write!(f, "{}", self.method_name)
+        write!(f, "{}", self.name)
     }
 }
