@@ -30,7 +30,7 @@
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
 use aws_advanced_rust_driver_wrapper_core::PluginError;
-use aws_tokio_postgres::{AwsGenericClient, WrapError, connect};
+use aws_tokio_postgres::{AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;
@@ -63,7 +63,9 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), WrapError> {
+async fn main() -> Result<(), PluginError> {
+    dotenvy::dotenv().ok();
+
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Debug)
         .init();
@@ -78,9 +80,7 @@ async fn main() -> Result<(), WrapError> {
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
     );
 
-    let tls = MakeRustlsConnect::new(
-        rustls_config().map_err(|e| WrapError::Plugin(PluginError::Driver(e)))?,
-    );
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
     let mut client = connect(&conn_str, tls).await?;
 
     // Aurora topology: server_id for replicas/writer (last update within 300s or master)

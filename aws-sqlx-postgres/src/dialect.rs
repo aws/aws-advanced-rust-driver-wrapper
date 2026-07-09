@@ -16,7 +16,7 @@
 
 use crate::client_wrapper::SqlxPgConnectionWrapper;
 use crate::connection_props::SqlxPgConnectionStringParser;
-use crate::query_executor::SqlxPgQueryExecutor;
+use crate::query_executor::{SqlxPgQueryExecutor, sqlx_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
@@ -32,19 +32,19 @@ pub struct SqlxDriverDialect;
 impl DriverDialect for SqlxDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
     type Executor<'a> = SqlxPgQueryExecutor<'a>;
-    type Error = sqlx::Error;
 
-    fn create_client_wrapper(
-        &self,
-        props: &Properties,
-    ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
+    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         let parser = SqlxPgConnectionStringParser;
         let host = property_definition::HOST
             .get_string(props)
             .unwrap_or("localhost");
         let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
         let url = parser.build_url(props, host, port);
-        Box::pin(async move { SqlxPgConnectionWrapper::connect(&url).await })
+        Box::pin(async move {
+            SqlxPgConnectionWrapper::connect(&url)
+                .await
+                .map_err(sqlx_driver_error)
+        })
     }
 
     fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {

@@ -22,12 +22,13 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::PluginError;
 use crate::properties::Properties;
 use std::future::Future;
 use std::sync::Mutex;
@@ -84,8 +85,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // TODO: detect is_postgres from the driver protocol/connection string
         let (dialect, _can_upgrade) = DatabaseDialect::guess_from_host(host, true);
 
-        // TODO: initialize ExceptionManager (classifies errors via dialect: network, login, read-only)
-        // TODO: initialize ExceptionHandler from configuration profile if present
+        // TODO: initialize ErrorHandler from configuration profile if present
         // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
         //       for transfer-on-switch and reset-on-close)
 
@@ -375,5 +375,17 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
 
     fn is_in_transaction(&self) -> bool {
         self.transaction_state() == TransactionState::Active
+    }
+
+    fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
+        crate::error_manager::classify(self.dialect, sql_state, error_code)
+    }
+
+    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+        let info = error.error_info();
+        match info.sql_state.as_deref() {
+            Some(sql_state) => self.classify_error(sql_state, info.error_code),
+            None => ErrorCategory::None,
+        }
     }
 }

@@ -34,3 +34,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 webpki-roots = "1.0"
 url = "2"
+
+[dev-dependencies]
+dotenvy = "0.15"
