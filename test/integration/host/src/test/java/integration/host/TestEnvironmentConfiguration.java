@@ -26,8 +26,6 @@ public class TestEnvironmentConfiguration {
       Boolean.parseBoolean(System.getProperty("test-no-multi-az-cluster", "false"));
   public boolean noMultiAzInstance =
       Boolean.parseBoolean(System.getProperty("test-no-multi-az-instance", "false"));
-  public boolean noAuroraLimitless =
-      Boolean.parseBoolean(System.getProperty("test-no-aurora-limitless", "false"));
   public boolean noPerformance =
       Boolean.parseBoolean(System.getProperty("test-no-performance", "false"));
   public boolean noMysqlEngine =
@@ -38,10 +36,6 @@ public class TestEnvironmentConfiguration {
       Boolean.parseBoolean(System.getProperty("test-no-pg-engine", "false"));
   public boolean noPgDriver =
       Boolean.parseBoolean(System.getProperty("test-no-pg-driver", "false"));
-  public boolean noMariadbEngine =
-      Boolean.parseBoolean(System.getProperty("test-no-mariadb-engine", "false"));
-  public boolean noMariadbDriver =
-      Boolean.parseBoolean(System.getProperty("test-no-mariadb-driver", "false"));
   public boolean noFailover =
       Boolean.parseBoolean(System.getProperty("test-no-failover", "false"));
   public boolean noNetworkOutages =
@@ -52,8 +46,6 @@ public class TestEnvironmentConfiguration {
       Boolean.parseBoolean(System.getProperty("test-no-secrets-manager", "false"));
   public boolean testHibernateOnly =
       Boolean.parseBoolean(System.getProperty("test-hibernate-only", "false"));
-  public boolean testAutoscalingOnly =
-      Boolean.parseBoolean(System.getProperty("test-autoscaling-only", "false"));
 
   public boolean noInstances1 =
       Boolean.parseBoolean(System.getProperty("test-no-instances-1", "false"));

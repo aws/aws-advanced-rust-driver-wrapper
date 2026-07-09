@@ -39,13 +39,6 @@ public class TestRunner {
   }
 
   @TestTemplate
-  public void runPGAuroraLimitlessTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("pg", "aurora-limitless");
-    }
-  }
-
-  @TestTemplate
   public void runMySQLMultiAzClusterTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
     try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
       env.runTests("mysql", "multi-az-cluster");
@@ -118,61 +111,6 @@ public class TestRunner {
 
     try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
       env.runTests("pg-ef", "multi-az-instance");
-    }
-  }
-
-  @TestTemplate
-  public void runMySQLNHAuroraTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("mysql-nh", "aurora");
-    }
-  }
-
-  @TestTemplate
-  public void runMySQLNHMultiAzClusterTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("mysql-nh", "multi-az-cluster");
-    }
-  }
-
-  @TestTemplate
-  public void runMySQLNHMultiAzInstanceTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("mysql-nh", "multi-az-instance");
-    }
-  }
-
-  @TestTemplate
-  public void runPGNHAuroraTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("pg-nh", "aurora");
-    }
-  }
-
-  @TestTemplate
-  public void runPGNHMultiAzClusterTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("pg-nh", "multi-az-cluster");
-    }
-  }
-
-  @TestTemplate
-  public void runPGNHAuroraLimitlessTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("pg-nh", "aurora-limitless");
-    }
-  }
-
-  @TestTemplate
-  public void runPGNHMultiAzInstanceTests(TestEnvironmentRequest testEnvironmentRequest) throws Exception {
-
-    try (final TestEnvironmentConfig env = TestEnvironmentConfig.build(testEnvironmentRequest)) {
-      env.runTests("pg-nh", "multi-az-instance");
     }
   }
 

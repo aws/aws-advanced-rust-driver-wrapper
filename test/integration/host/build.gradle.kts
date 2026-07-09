@@ -57,7 +57,6 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers:2.0.3")
     testImplementation("org.testcontainers:testcontainers-mysql:2.0.3")
     testImplementation("org.testcontainers:testcontainers-postgresql:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-mariadb:2.0.3")
     testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.3")
     testImplementation("org.testcontainers:testcontainers-toxiproxy:2.0.3")
 }
@@ -90,10 +89,8 @@ tasks.register<Test>("test-all-mysql-aurora") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -106,26 +103,8 @@ tasks.register<Test>("test-all-mysql-aurora-ef") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-mysql-aurora-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runMySQLNHAuroraTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-pg-driver", "true")
-        systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -138,26 +117,8 @@ tasks.register<Test>("test-all-mysql-multi-az-cluster-ef") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-mysql-multi-az-cluster-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runMySQLNHMultiAzClusterTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-pg-driver", "true")
-        systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-aurora", "true")
-        systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -170,26 +131,8 @@ tasks.register<Test>("test-all-mysql-multi-az-instance-ef") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-mysql-multi-az-instance-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runMySQLNHMultiAzInstanceTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-pg-driver", "true")
-        systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-aurora", "true")
-        systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -202,11 +145,8 @@ tasks.register<Test>("test-all-pg-aurora") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
 
         // Skeleton scope: run a single PG/Aurora cell (single-instance) with only what the
@@ -234,47 +174,8 @@ tasks.register<Test>("test-all-pg-aurora-ef") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-pg-aurora-limitless") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runPGAuroraLimitlessTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-failover", "true")
-        systemProperty("test-no-mysql-driver", "true")
-        systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-aurora", "true")
-        systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-
-tasks.register<Test>("test-all-pg-aurora-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runPGNHAuroraTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-mysql-driver", "true")
-        systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -287,11 +188,8 @@ tasks.register<Test>("test-all-pg-multi-az-cluster") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -304,28 +202,8 @@ tasks.register<Test>("test-all-pg-multi-az-cluster-ef") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-pg-multi-az-cluster-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runPGNHMultiAzClusterTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-mysql-driver", "true")
-        systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-aurora", "true")
-        systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -338,10 +216,8 @@ tasks.register<Test>("test-all-mysql-multi-az-cluster") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -354,11 +230,8 @@ tasks.register<Test>("test-all-pg-multi-az-instance") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -371,46 +244,8 @@ tasks.register<Test>("test-all-pg-multi-az-instance-ef") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-pg-multi-az-instance-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runPGNHMultiAzInstanceTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-mysql-driver", "true")
-        systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-aurora", "true")
-        systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-aurora-limitless", "true")
-        systemProperty("test-no-bg", "true")
-    }
-}
-
-tasks.register<Test>("test-all-pg-aurora-limitless-nh") {
-    group = "verification"
-    filter.includeTestsMatching("integration.host.TestRunner.runPGNHAuroraLimitlessTests")
-    doFirst {
-        systemProperty("test-no-docker", "true")
-        systemProperty("test-no-performance", "true")
-        systemProperty("test-no-failover", "true")
-        systemProperty("test-no-mysql-driver", "true")
-        systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
-        systemProperty("test-no-aurora", "true")
-        systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -423,10 +258,8 @@ tasks.register<Test>("test-all-mysql-multi-az-instance") {
         systemProperty("test-no-performance", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-cluster", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-bg", "true")
     }
 }
@@ -438,13 +271,10 @@ tasks.register<Test>("test-aurora-mysql-rw-splitting-performance") {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-instances-3", "true")
@@ -459,13 +289,10 @@ tasks.register<Test>("test-aurora-pg-rw-splitting-performance") {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-instances-3", "true")
@@ -480,13 +307,10 @@ tasks.register<Test>("test-aurora-mysql-performance") {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-bg", "true")
@@ -500,13 +324,10 @@ tasks.register<Test>("test-aurora-pg-performance") {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-bg", "true")
@@ -520,13 +341,10 @@ tasks.register<Test>("test-aurora-mysql-advanced-performance") {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-pg-driver", "true")
         systemProperty("test-no-pg-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-bg", "true")
@@ -540,13 +358,10 @@ tasks.register<Test>("test-aurora-pg-advanced-performance") {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
-        systemProperty("test-no-aurora-limitless", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-bg", "true")
@@ -564,8 +379,6 @@ tasks.register<Test>("test-bgd-multi-az-instance-mysql") {
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-secrets-manager", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-instances-3", "true")
         systemProperty("test-no-instances-5", "true")
@@ -585,8 +398,6 @@ tasks.register<Test>("test-bgd-aurora-mysql") {
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-secrets-manager", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "false")
         systemProperty("test-no-instances-3", "true")
@@ -607,8 +418,6 @@ tasks.register<Test>("test-bgd-aurora-pg") {
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-secrets-manager", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-3", "true")
         systemProperty("test-no-instances-5", "true")
@@ -628,8 +437,6 @@ tasks.register<Test>("test-bgd-multi-az-instance-pg") {
         systemProperty("test-no-mysql-engine", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-secrets-manager", "true")
-        systemProperty("test-no-mariadb-driver", "true")
-        systemProperty("test-no-mariadb-engine", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-instances-3", "true")
         systemProperty("test-no-instances-5", "true")

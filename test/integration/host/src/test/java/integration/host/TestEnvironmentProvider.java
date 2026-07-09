@@ -64,22 +64,12 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
       if (deployment == DatabaseEngineDeployment.RDS_MULTI_AZ_INSTANCE && config.noMultiAzInstance) {
         continue;
       }
-      if (deployment == DatabaseEngineDeployment.AURORA_LIMITLESS && config.noAuroraLimitless) {
-        continue;
-      }
 
       for (DatabaseEngine engine : DatabaseEngine.values()) {
         if (engine == DatabaseEngine.PG && config.noPgEngine) {
           continue;
         }
         if (engine == DatabaseEngine.MYSQL && config.noMysqlEngine) {
-          continue;
-        }
-        if (engine == DatabaseEngine.MARIADB && config.noMariadbEngine) {
-          continue;
-        }
-        if (deployment == DatabaseEngineDeployment.AURORA_LIMITLESS && engine != DatabaseEngine.PG) {
-          // Limitless clusters only support PostgreSQL
           continue;
         }
 
@@ -122,11 +112,6 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
               // Let's save some time and skip tests for this configuration
               continue;
             }
-            if (deployment == DatabaseEngineDeployment.AURORA_LIMITLESS
-                && (instances == DatabaseInstances.MULTI_INSTANCE || numOfInstances > 1)) {
-              // Limitless clusters only support 1 instance
-              continue;
-            }
 
             for (boolean withBlueGreenFeature : Arrays.asList(true, false)) {
               if (!withBlueGreenFeature) {
@@ -152,8 +137,7 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
                           instances,
                           instances == DatabaseInstances.SINGLE_INSTANCE ? 1 : numOfInstances,
                           deployment,
-                          deployment == DatabaseEngineDeployment.AURORA_LIMITLESS
-                              || config.noNetworkOutages
+                          config.noNetworkOutages
                               ? null
                               : TestEnvironmentFeatures.NETWORK_OUTAGES_ENABLED,
                           deployment == DatabaseEngineDeployment.DOCKER
@@ -173,15 +157,10 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
                           config.noPerformance ? null : TestEnvironmentFeatures.PERFORMANCE,
                           config.noMysqlDriver ? TestEnvironmentFeatures.SKIP_MYSQL_DRIVER_TESTS : null,
                           config.noPgDriver ? TestEnvironmentFeatures.SKIP_PG_DRIVER_TESTS : null,
-                          config.noMariadbDriver ? TestEnvironmentFeatures.SKIP_MARIADB_DRIVER_TESTS : null,
                           config.testHibernateOnly ? TestEnvironmentFeatures.RUN_HIBERNATE_TESTS_ONLY : null,
-                          config.testAutoscalingOnly ? TestEnvironmentFeatures.RUN_AUTOSCALING_TESTS_ONLY : null,
                           config.noTracesTelemetry ? null : TestEnvironmentFeatures.TELEMETRY_TRACES_ENABLED,
                           config.noMetricsTelemetry ? null : TestEnvironmentFeatures.TELEMETRY_METRICS_ENABLED,
-                          withBlueGreenFeature ? TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT : null,
-                          deployment == DatabaseEngineDeployment.AURORA_LIMITLESS
-                              ? TestEnvironmentFeatures.LIMITLESS_DEPLOYMENT
-                              : null)));
+                          withBlueGreenFeature ? TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT : null)));
             }
           }
         }

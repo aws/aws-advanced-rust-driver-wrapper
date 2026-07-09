@@ -16,14 +16,10 @@
 
 package integration.host;
 
-import com.mysql.cj.conf.PropertyKey;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.Properties;
-import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
-import org.postgresql.PGProperty;
 import org.apache.commons.lang3.NotImplementedException;
 
 public class DriverHelper {
@@ -41,40 +37,6 @@ public class DriverHelper {
     }
   }
 
-  public static String getDriverProtocol(DatabaseEngine databaseEngine, TestDriver testDriver) {
-    switch (testDriver) {
-      case MYSQL:
-        return "jdbc:mysql://";
-      case PG:
-        return "jdbc:postgresql://";
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  public static String getWrapperDriverProtocol() {
-    return getWrapperDriverProtocol(
-        TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine(),
-        TestEnvironment.getCurrent().getCurrentDriver());
-  }
-
-  public static String getWrapperDriverProtocol(TestDriver testDriver) {
-    return getWrapperDriverProtocol(
-        TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine(), testDriver);
-  }
-
-  public static String getWrapperDriverProtocol(
-      DatabaseEngine databaseEngine, TestDriver testDriver) {
-    switch (testDriver) {
-      case MYSQL:
-        return "jdbc:aws-wrapper:mysql://";
-      case PG:
-        return "jdbc:aws-wrapper:postgresql://";
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
   public static String getDriverClassname(DatabaseEngine databaseEngine) {
     switch (databaseEngine) {
       case MYSQL:
@@ -86,198 +48,12 @@ public class DriverHelper {
     }
   }
 
-  public static String getDriverClassname() {
-    return getDriverClassname(TestEnvironment.getCurrent().getCurrentDriver());
-  }
-
   public static String getDriverClassname(TestDriver testDriver) {
     switch (testDriver) {
       case MYSQL:
         return "com.mysql.cj.jdbc.Driver";
       case PG:
         return "org.postgresql.Driver";
-      case MARIADB:
-        return "org.mariadb.jdbc.Driver";
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  public static String getDataSourceClassname() {
-    return getDataSourceClassname(TestEnvironment.getCurrent().getCurrentDriver());
-  }
-
-  public static String getDataSourceClassname(TestDriver testDriver) {
-    switch (testDriver) {
-      case MYSQL:
-        return "com.mysql.cj.jdbc.MysqlDataSource";
-      case PG:
-        return "org.postgresql.ds.PGSimpleDataSource";
-      case MARIADB:
-        return "org.mariadb.jdbc.MariaDbDataSource";
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  public static String getDriverRequiredParameters() {
-    return getDriverRequiredParameters(
-        TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine(),
-        TestEnvironment.getCurrent().getCurrentDriver());
-  }
-
-  public static String getDriverRequiredParameters(TestDriver testDriver) {
-    return getDriverRequiredParameters(
-        TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine(), testDriver);
-  }
-
-  public static String getDriverRequiredParameters(
-      DatabaseEngine databaseEngine, TestDriver testDriver) {
-    if (testDriver == TestDriver.MARIADB && databaseEngine == DatabaseEngine.MYSQL) {
-      return "?permitMysqlScheme";
-    }
-    return "";
-  }
-
-  public static String getHostnameSql() {
-    return getHostnameSql(TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine());
-  }
-
-  public static String getHostnameSql(DatabaseEngine databaseEngine) {
-    switch (databaseEngine) {
-      case MYSQL:
-        return "SELECT @@hostname";
-      case PG:
-        return "SELECT pg_catalog.inet_server_addr()";
-      default:
-        throw new NotImplementedException(databaseEngine.toString());
-    }
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setConnectTimeout(Properties props, long timeout, TimeUnit timeUnit) {
-    setConnectTimeout(TestEnvironment.getCurrent().getCurrentDriver(), props, timeout, timeUnit);
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setConnectTimeout(
-      TestDriver testDriver, Properties props, long timeout, TimeUnit timeUnit) {
-    switch (testDriver) {
-      case MYSQL:
-        props.setProperty(
-            PropertyKey.connectTimeout.getKeyName(), String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      case PG:
-        props.setProperty(
-            PGProperty.CONNECT_TIMEOUT.getName(), String.valueOf(timeUnit.toSeconds(timeout)));
-        break;
-      case MARIADB:
-        props.setProperty("connectTimeout", String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setSocketTimeout(Properties props, long timeout, TimeUnit timeUnit) {
-    setSocketTimeout(TestEnvironment.getCurrent().getCurrentDriver(), props, timeout, timeUnit);
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setSocketTimeout(
-      TestDriver testDriver, Properties props, long timeout, TimeUnit timeUnit) {
-    switch (testDriver) {
-      case MYSQL:
-        props.setProperty(
-            PropertyKey.socketTimeout.getKeyName(), String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      case PG:
-        props.setProperty(
-            PGProperty.SOCKET_TIMEOUT.getName(), String.valueOf(timeUnit.toSeconds(timeout)));
-        break;
-      case MARIADB:
-        props.setProperty("socketTimeout", String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setTcpKeepAlive(Properties props, boolean enabled) {
-    setTcpKeepAlive(TestEnvironment.getCurrent().getCurrentDriver(), props, enabled);
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setTcpKeepAlive(TestDriver testDriver, Properties props, boolean enabled) {
-    switch (testDriver) {
-      case MYSQL:
-        props.setProperty(PropertyKey.tcpKeepAlive.getKeyName(), String.valueOf(enabled));
-        break;
-      case PG:
-        props.setProperty(PGProperty.TCP_KEEP_ALIVE.getName(), String.valueOf(enabled));
-        break;
-      case MARIADB:
-        props.setProperty("tcpKeepAlive", String.valueOf(enabled));
-        break;
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setMonitoringConnectTimeout(
-      Properties props, long timeout, TimeUnit timeUnit) {
-    setMonitoringConnectTimeout(
-        TestEnvironment.getCurrent().getCurrentDriver(), props, timeout, timeUnit);
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setMonitoringConnectTimeout(
-      TestDriver testDriver, Properties props, long timeout, TimeUnit timeUnit) {
-    switch (testDriver) {
-      case MYSQL:
-        props.setProperty(
-            "monitoring-" + PropertyKey.connectTimeout.getKeyName(),
-            String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      case PG:
-        props.setProperty(
-            "monitoring-" + PGProperty.CONNECT_TIMEOUT.getName(),
-            String.valueOf(timeUnit.toSeconds(timeout)));
-        break;
-      case MARIADB:
-        props.setProperty("monitoring-connectTimeout", String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      default:
-        throw new NotImplementedException(testDriver.toString());
-    }
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setMonitoringSocketTimeout(Properties props, long timeout, TimeUnit timeUnit) {
-    setMonitoringSocketTimeout(
-        TestEnvironment.getCurrent().getCurrentDriver(), props, timeout, timeUnit);
-  }
-
-  // This method should be used on connections with a target driver ONLY!
-  public static void setMonitoringSocketTimeout(
-      TestDriver testDriver, Properties props, long timeout, TimeUnit timeUnit) {
-    switch (testDriver) {
-      case MYSQL:
-        props.setProperty(
-            "monitoring-" + PropertyKey.socketTimeout.getKeyName(),
-            String.valueOf(timeUnit.toMillis(timeout)));
-        break;
-      case PG:
-        props.setProperty(
-            "monitoring-" + PGProperty.SOCKET_TIMEOUT.getName(),
-            String.valueOf(timeUnit.toSeconds(timeout)));
-        break;
-      case MARIADB:
-        props.setProperty("monitoring-socketTimeout", String.valueOf(timeUnit.toMillis(timeout)));
-        break;
       default:
         throw new NotImplementedException(testDriver.toString());
     }

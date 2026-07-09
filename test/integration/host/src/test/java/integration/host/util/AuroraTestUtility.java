@@ -75,7 +75,6 @@ import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.RdsClientBuilder;
 import software.amazon.awssdk.services.rds.model.*;
 import software.amazon.awssdk.services.rds.waiters.RdsWaiter;
-import software.amazon.awssdk.core.waiters.WaiterOverrideConfiguration;
 
 /**
  * Provides useful functions for RDS integration testing. To use this functionality the following environment variables
@@ -91,17 +90,6 @@ public class AuroraTestUtility {
   private static final int DEFAULT_ALLOCATED_STORAGE = 400;
   private static final int MULTI_AZ_SIZE = 3;
   private static final Random rand = new Random();
-
-  // Instance variables for Limitless cluster creation
-  private String dbIdentifier;
-  private String dbEngine;
-  private String dbUsername;
-  private String dbPassword;
-  private String limitlessDbShardGroupIdentifier;
-  private static final String limitlessDbEngineVersion = "16.4-limitless";
-  private static final double minAcu = 2.0;
-  private static final double maxAcu = 128.0;
-  private final String monitoringRoleArn = System.getenv("AWS_RDS_MONITORING_ROLE_ARN");
 
   private final RdsClient rdsClient;
   private final Ec2Client ec2Client;
@@ -211,10 +199,6 @@ public class AuroraTestUtility {
         createAuroraCluster(
             username, password, dbName, identifier, region, engine, instanceClass,
             version, clusterParameterGroupName, numInstances);
-        break;
-      case AURORA_LIMITLESS:
-        createAuroraLimitlessCluster(
-            username, password, identifier, region, engine, version);
         break;
       case RDS_MULTI_AZ_CLUSTER:
         if (numInstances != MULTI_AZ_SIZE) {
@@ -376,77 +360,6 @@ public class AuroraTestUtility {
           "Unable to start AWS RDS Cluster & Instances after waiting for 30 minutes");
     }
   }
-
-  /**
-   * Creates an RDS Aurora Limitless cluster based on the passed in details. After the cluster is created, this method
-   * will wait until it is available and creates a shard group.
-   *
-   * @param username   the master username for access to the database
-   * @param password   the master password for access to the database
-   * @param identifier the cluster identifier
-   * @param region     the region that the cluster should be created in
-   * @param engine     the engine to use (aurora-postgresql)
-   * @param version    the database engine's version
-   * @throws InterruptedException when clusters have not started after 90 minutes
-   */
-  public void createAuroraLimitlessCluster(
-      String username,
-      String password,
-      String identifier,
-      String region,
-      String engine,
-      String version)
-      throws InterruptedException {
-    final String shardGroupIdentifier = identifier + "-shard-group";
-    final Tag testRunnerTag = Tag.builder().key("env").value("test-runner").build();
-    final CreateDbClusterRequest dbClusterRequest =
-        CreateDbClusterRequest.builder()
-            .clusterScalabilityType(ClusterScalabilityType.LIMITLESS)
-            .databaseName(null)
-            .dbClusterIdentifier(identifier)
-            .enableCloudwatchLogsExports("postgresql")
-            .enableIAMDatabaseAuthentication(true)
-            .enablePerformanceInsights(true)
-            .engine(engine)
-            .engineVersion(version)
-            .masterUsername(username)
-            .masterUserPassword(password)
-            .monitoringInterval(5)
-            .monitoringRoleArn(monitoringRoleArn)
-            .performanceInsightsRetentionPeriod(31)
-            .storageType("aurora-iopt1")
-            .tags(testRunnerTag)
-            .build();
-    rdsClient.createDBCluster(dbClusterRequest);
-
-    final CreateDbShardGroupRequest shardGroupRequest =
-        CreateDbShardGroupRequest.builder()
-            .dbClusterIdentifier(identifier)
-            .dbShardGroupIdentifier(shardGroupIdentifier)
-            .minACU(16.0)
-            .maxACU(128.0)
-            .publiclyAccessible(true)
-            .build();
-    rdsClient.createDBShardGroup(shardGroupRequest);
-
-    DescribeDbClustersRequest describeDbClustersRequest = DescribeDbClustersRequest.builder()
-        .dbClusterIdentifier(identifier)
-        .build();
-
-    WaiterOverrideConfiguration waiterConfig = WaiterOverrideConfiguration.builder()
-        .maxAttempts(90)
-        .waitTimeout(Duration.ofMinutes(90))
-        .build();
-    final RdsWaiter waiter = rdsClient.waiter();
-    WaiterResponse<DescribeDbClustersResponse> waiterResponse = waiter.waitUntilDBClusterAvailable(describeDbClustersRequest, waiterConfig);
-
-    if (waiterResponse.matched().exception().isPresent()) {
-      deleteCluster(identifier, DatabaseEngineDeployment.AURORA_LIMITLESS, false);
-      throw new InterruptedException(
-          "Unable to start AWS RDS Cluster & Instances after waiting for 90 minutes");
-    }
-  }
-
 
   /**
    * Creates an RDS multi-az cluster based on the passed in details. After the cluster is created, this method will wait
@@ -758,44 +671,12 @@ public class AuroraTestUtility {
       case AURORA:
         this.deleteAuroraCluster(identifier, waitForCompletion);
         break;
-      case AURORA_LIMITLESS:
-        this.deleteAuroraLimitlessCluster(identifier, waitForCompletion);
-        break;
       case RDS_MULTI_AZ_CLUSTER:
         this.deleteMultiAzCluster(identifier, waitForCompletion);
         break;
       default:
         throw new UnsupportedOperationException(deployment.toString());
     }
-  }
-
-  /**
-   * Deletes the specified Aurora Limitless cluster and removes the current IP address from the default security group.
-   * For Limitless clusters, the shard group must be deleted before the cluster.
-   *
-   * @param identifier the cluster identifier for the cluster to delete
-   * @param waitForCompletion if true, wait for cluster completely deleted
-   */
-  public void deleteAuroraLimitlessCluster(String identifier, boolean waitForCompletion) {
-    final String shardGroupIdentifier = identifier + "-shard-group";
-    int remainingAttempts = 5;
-
-    // Delete the shard group first
-    while (--remainingAttempts > 0) {
-      try {
-        DeleteDbShardGroupResponse response = rdsClient.deleteDBShardGroup(
-            (builder -> builder.dbShardGroupIdentifier(shardGroupIdentifier)));
-        if (response.sdkHttpResponse().isSuccessful()) {
-          break;
-        }
-        TimeUnit.SECONDS.sleep(30);
-      } catch (Exception ex) {
-        // ignore and continue - shard group might not exist or already deleted
-      }
-    }
-
-    // Then delete the cluster
-    deleteAuroraCluster(identifier, waitForCompletion);
   }
 
   /**
@@ -1078,7 +959,6 @@ public class AuroraTestUtility {
   public String getDbInstanceClass(TestEnvironmentRequest request) {
     switch (request.getDatabaseEngineDeployment()) {
       case AURORA:
-      case AURORA_LIMITLESS:
         return request.getFeatures().contains(TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT)
             ? "db.r7g.2xlarge"
             : "db.r5.large";
@@ -1134,10 +1014,6 @@ public class AuroraTestUtility {
   }
 
   public List<TestInstanceInfo> getTestInstancesInfo(final String clusterId, DatabaseEngineDeployment deployment) {
-    // Limitless clusters don't have traditional DB instances
-    if (deployment == DatabaseEngineDeployment.AURORA_LIMITLESS) {
-      return new ArrayList<>();
-    }
     return getTestInstancesInfo(clusterId);
   }
 
@@ -1530,7 +1406,6 @@ public class AuroraTestUtility {
   protected String getInstanceIdSql(DatabaseEngine databaseEngine, DatabaseEngineDeployment deployment) {
     switch (deployment) {
       case AURORA:
-      case AURORA_LIMITLESS:
         switch (databaseEngine) {
           case MYSQL:
             return "SELECT @@aurora_server_id as id";
@@ -1674,28 +1549,6 @@ public class AuroraTestUtility {
       return versions.dbEngineVersions().get(0).engineVersion();
     }
     throw new RuntimeException("Failed to find default version");
-  }
-
-  public String getLimitlessVersion(String engine) {
-    final List<String> versions = getEngineVersions(engine);
-    return versions.stream()
-        .filter(version -> version.contains("limitless"))
-        .max(Comparator.naturalOrder())
-        .orElseThrow(() -> new RuntimeException("Failed to find Limitless version for engine: " + engine));
-  }
-
-  public String getAuroraLimitlessClusterDomainSuffix(String clusterIdentifier) {
-    final DescribeDbShardGroupsResponse dbShardGroupsResponse = rdsClient.describeDBShardGroups(
-        (builder) ->
-            builder.filters(
-                Filter.builder().name("db-cluster-id").values(clusterIdentifier).build()));
-
-    if (dbShardGroupsResponse.dbShardGroups().isEmpty()) {
-      throw new RuntimeException("No shard groups found for cluster: " + clusterIdentifier);
-    }
-
-    final String endpoint = dbShardGroupsResponse.dbShardGroups().get(0).endpoint();
-    return endpoint.substring(endpoint.indexOf("shardgrp-") + 9);
   }
 
   public static <T> T executeWithTimeout(final Callable<T> callable, long timeoutMs) throws Throwable {
