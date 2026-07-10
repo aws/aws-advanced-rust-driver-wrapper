@@ -33,8 +33,8 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     driver_dialect::DriverDialect, run_execute, run_open,
 };
 pub use client_wrapper::SqlxMySqlConnectionWrapper;
-// pub use connection::AwsMySqlConnection;
+pub use connection::AwsMySqlConnection;
 pub use connection_props::SqlxMySqlConnectionStringParser;
-// pub use dialect::SqlxDriverDialect;
-// pub use error::WrapError;
-// pub use query_executor::SqlxMySqlQueryExecutor;
+pub use dialect::SqlxMySqlDriverDialect;
+pub use error::WrapError;
+pub use query_executor::SqlxMySqlQueryExecutor;

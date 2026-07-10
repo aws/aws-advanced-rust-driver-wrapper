@@ -12,3 +12,220 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
+
+//! SQLx-style transaction guard.
+//!
+//! Routes every query through FullServiceContainer with transaction-state checks.
+
+use crate::connection_props::SqlxMySqlConnectionStringParser;
+use crate::dialect::SqlxMySqlDriverDialect;
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, FullServiceContainer, TransactionState, run_execute,
+};
+use futures_core::future::BoxFuture;
+use futures_core::stream::BoxStream;
+use sqlx::mysql::{MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager, MySqlTypeInfo};
+use sqlx::{Describe, Either, Error, Executor, MySql, TransactionManager};
+
+fn tx_unknown_error() -> Error {
+    Error::Protocol("transaction state is unknown due to failover/disconnect".into())
+}
+
+fn tx_not_active_error() -> Error {
+    Error::Protocol("transaction is not active".into())
+}
+
+#[derive(Debug)]
+pub struct AwsMySqlTransaction<'a> {
+    pub(crate) container: &'a FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser>,
+}
+
+impl<'a> AwsMySqlTransaction<'a> {
+    pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                "commit",
+                |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Ok(()));
+                    }
+                    let r = MySqlTransactionManager::commit(w.inner_mut()).await;
+                    if r.is_ok() {
+                        w.set_transaction_state(TransactionState::None);
+                    }
+                    (w, r)
+                },
+            )
+                .await
+                .map_err(|_| Error::PoolTimedOut)?
+        })
+    }
+
+    pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                "rollback",
+                |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Ok(()));
+                    }
+                    let r = MySqlTransactionManager::rollback(w.inner_mut()).await;
+                    if r.is_ok() {
+                        w.set_transaction_state(TransactionState::None);
+                    }
+                    (w, r)
+                },
+            )
+                .await
+                .map_err(|_| Error::PoolTimedOut)?
+        })
+    }
+}
+
+impl<'a> Drop for AwsMySqlTransaction<'a> {
+    fn drop(&mut self) {
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| {
+                if w.transaction_state() == TransactionState::Active {
+                    MySqlTransactionManager::start_rollback(w.inner_mut());
+                    w.set_transaction_state(TransactionState::None);
+                }
+            });
+    }
+}
+
+impl<'c, 'a> Executor<'c> for &'c mut AwsMySqlTransaction<'a>
+where
+    'a: 'c,
+{
+    type Database = MySql;
+
+    fn fetch_many<'e, 'q, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+        E: 'q + sqlx::Execute<'q, MySql>,
+    {
+        let this = self;
+        Box::pin(async_stream::stream! {
+            let ctx = this.container.pipeline_context();
+            let collected = run_execute(
+                    this.container.plugins(),
+                    &ctx,
+                    "fetch_many",
+                    |mut w| async move {
+                        if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                        if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                        let r = {
+                            use futures_util::TryStreamExt;
+                            w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
+                        };
+                        (w, r)
+                    },
+                )
+                .await;
+            match collected {
+                Ok(Ok(vec)) => { for item in vec { yield Ok(item); } }
+                Ok(Err(e)) => yield Err(e),
+                Err(_) => yield Err(Error::PoolTimedOut),
+            }
+        })
+    }
+
+    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<MySqlRow>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+        E: 'q + sqlx::Execute<'q, MySql>,
+    {
+        let this = self;
+        Box::pin(async move {
+            let ctx = this.container.pipeline_context();
+            run_execute(
+                this.container.plugins(),
+                &ctx,
+                "fetch_optional",
+                |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
+                    let r = w.inner_mut().fetch_optional(query).await;
+                    (w, r)
+                },
+            )
+                .await
+                .map_err(|_| Error::PoolTimedOut)?
+        })
+    }
+
+    fn prepare_with<'e, 'q>(
+        self,
+        sql: &'q str,
+        parameters: &'e [MySqlTypeInfo],
+    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+    {
+        let this = self;
+        Box::pin(async move {
+            this.container
+                .plugin_service()
+                .with_client_wrapper_async(|mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
+                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    (w, r)
+                })
+                .await
+                .ok_or(Error::PoolTimedOut)?
+        })
+    }
+
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+    {
+        let this = self;
+        Box::pin(async move {
+            this.container
+                .plugin_service()
+                .with_client_wrapper_async(|mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
+                    let r = w.inner_mut().describe(sql).await;
+                    (w, r)
+                })
+                .await
+                .ok_or(Error::PoolTimedOut)?
+        })
+    }
+}
