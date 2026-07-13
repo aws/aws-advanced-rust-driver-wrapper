@@ -370,6 +370,50 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             .collect()
     }
 
+    fn accepts_strategy<P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        plugin_manager::accepts_strategy(plugins, role, strategy, ctx)
+    }
+
+    fn get_host_spec_by_strategy<P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        let hosts = self.hosts();
+        plugin_manager::get_host_spec_by_strategy_from_hosts(plugins, &hosts, role, strategy, ctx)
+    }
+
+    fn get_host_spec_by_strategy_from_hosts<P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        hosts: &[HostSpec],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        plugin_manager::get_host_spec_by_strategy_from_hosts(plugins, hosts, role, strategy, ctx)
+    }
+
     fn dialect(&self) -> DatabaseDialect {
         self.dialect
     }
