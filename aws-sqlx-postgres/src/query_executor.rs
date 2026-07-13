@@ -16,18 +16,40 @@
 //!
 //! Implements all 6 QueryExecutor methods by delegating to the sqlx connection
 //! and parsing native `PgRow` types into the generic return types.
+//! Converts `sqlx::Error` to `DriverError` internally via `sqlx_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
-use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
+use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
+use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
+
+/// Convert a sqlx::Error into a DriverError with extracted ErrorInfo.
+pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
+    let info = err
+        .as_database_error()
+        .and_then(|db_err| db_err.code())
+        .map(|code| ErrorInfo {
+            sql_state: Some(code.into_owned()),
+            error_code: None,
+        })
+        .unwrap_or_default();
+    DriverError::new(err, info)
+}
+
+/// Convert a sqlx::Error directly into a PluginError with extracted ErrorInfo.
+/// Convenience helper combining `sqlx_driver_error` + `PluginError::from`.
+pub fn sqlx_plugin_error(err: sqlx::Error) -> PluginError {
+    PluginError::from(sqlx_driver_error(err))
+}
 
 /// Zero-cost QueryExecutor wrapping a `sqlx::postgres::PgConnection` reference.
 ///
 /// Creating this struct is free — it's just a reference wrapper with no heap allocation.
 /// Each method delegates to the underlying connection and parses the native `PgRow` type.
+/// Converts native errors to `DriverError` internally.
 pub struct SqlxPgQueryExecutor<'a> {
     conn: &'a mut PgConnection,
 }
@@ -41,47 +63,45 @@ impl<'a> SqlxPgQueryExecutor<'a> {
 
 #[async_trait]
 impl QueryExecutor for SqlxPgQueryExecutor<'_> {
-    async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError> {
+    async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(PluginError::driver)?;
+            .map_err(sqlx_driver_error)?;
         Ok(!rows.is_empty())
     }
 
-    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError> {
+    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(PluginError::driver)?;
+            .map_err(sqlx_driver_error)?;
         match rows.first() {
-            Some(row) => Ok(Some(
-                row.try_get::<bool, _>(0).map_err(PluginError::driver)?,
-            )),
+            Some(row) => Ok(Some(row.try_get::<bool, _>(0).map_err(sqlx_driver_error)?)),
             None => Ok(None),
         }
     }
 
-    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError> {
+    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(PluginError::driver)?;
+            .map_err(sqlx_driver_error)?;
         match rows.first() {
-            Some(row) => Ok(Some(row.try_get::<i64, _>(0).map_err(PluginError::driver)?)),
+            Some(row) => Ok(Some(row.try_get::<i64, _>(0).map_err(sqlx_driver_error)?)),
             None => Ok(None),
         }
     }
 
-    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError> {
+    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(PluginError::driver)?;
+            .map_err(sqlx_driver_error)?;
         match rows.first() {
             Some(row) => Ok(row
                 .try_get::<Option<String>, _>(0)
-                .map_err(PluginError::driver)?),
+                .map_err(sqlx_driver_error)?),
             None => Ok(None),
         }
     }
@@ -89,15 +109,15 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn query_string_pair(
         &mut self,
         sql: &str,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(PluginError::driver)?;
+            .map_err(sqlx_driver_error)?;
         match rows.first() {
             Some(row) => {
-                let col0: String = row.try_get(0).map_err(PluginError::driver)?;
-                let col1: String = row.try_get(1).map_err(PluginError::driver)?;
+                let col0: String = row.try_get(0).map_err(sqlx_driver_error)?;
+                let col1: String = row.try_get(1).map_err(sqlx_driver_error)?;
                 Ok(Some((col0, col1)))
             }
             None => Ok(None),
@@ -109,22 +129,42 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         sql: &str,
         instance_host_pattern: &str,
         default_port: u16,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Vec<HostSpec>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(PluginError::driver)?;
+            .map_err(sqlx_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
-        for row in rows {
-            let server_id: String = row.try_get(0).map_err(PluginError::driver)?;
-            let is_writer: bool = row.try_get(1).map_err(PluginError::driver)?;
+        for row in &rows {
+            let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
+            let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
+            let cpu_utilization: f64 = row.try_get(2).map_err(sqlx_driver_error)?;
+            let replica_lag: f64 = row.try_get(3).map_err(sqlx_driver_error)?;
+            let last_update_time: Timestamp = row
+                .try_get::<time::OffsetDateTime, _>(4)
+                .ok()
+                .and_then(|odt| Timestamp::new(odt.unix_timestamp(), odt.nanosecond() as i32).ok())
+                .unwrap_or_else(Timestamp::now);
+
             let host = instance_host_pattern.replace('?', &server_id);
             let role = if is_writer {
                 HostRole::Writer
             } else {
                 HostRole::Reader
             };
-            hosts.push(HostSpec::new(server_id, host, default_port, role, 0));
+            let weight = (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+
+            let host_spec = HostSpecBuilder::new()
+                .host(host)
+                .host_id(server_id)
+                .port(default_port)
+                .role(role)
+                .weight(weight)
+                .last_update_time(last_update_time)
+                .build()
+                .expect("host is always set");
+
+            hosts.push(host_spec);
         }
         Ok(hosts)
     }

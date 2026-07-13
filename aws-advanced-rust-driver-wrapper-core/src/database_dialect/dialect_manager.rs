@@ -23,7 +23,7 @@ use jiff::Timestamp;
 
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::plugins::PluginError;
+use crate::errors::plugin_error::PluginError;
 
 /// Cache expiration: 24 hours.
 const ENDPOINT_CACHE_EXPIRATION: Duration = Duration::from_secs(24 * 60 * 60);

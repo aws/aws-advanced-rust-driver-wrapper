@@ -18,7 +18,11 @@
 //! host topology, dialect, and properties through this trait rather than the concrete
 //! PluginService struct.
 
+use crate::ConnectionPlugin;
+use crate::HostAvailability;
 use crate::database_dialect::DatabaseDialect;
+use crate::errors::error_handler::ErrorCategory;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
@@ -26,7 +30,7 @@ use crate::properties::Properties;
 ///
 /// Mirrors Java's `PluginService`. Methods take `&self` — the implementor
 /// uses interior mutability (Mutex) for mutable state.
-pub trait PluginServiceTrait: Send + Sync {
+pub trait PluginServiceTrait<D>: Send + Sync {
     // -- Connection state --
 
     fn current_host(&self) -> Option<HostSpec>;
@@ -45,7 +49,12 @@ pub trait PluginServiceTrait: Send + Sync {
 
     // TODO: fn accepts_strategy(role, strategy) -> bool
     // TODO: fn get_host_spec_by_strategy(role, strategy) -> Result<HostSpec, ...>
-    // TODO: fn set_availability(host: &HostSpec, availability: HostAvailability)
+    fn set_availability(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host: &HostSpec,
+        availability: HostAvailability,
+    );
 
     // -- Dialect --
 
@@ -67,8 +76,13 @@ pub trait PluginServiceTrait: Send + Sync {
 
     // -- Error classification --
 
-    // TODO: fn is_network_error(error) -> bool
-    // TODO: fn is_login_error(error) -> bool
+    /// Classify a SQL state code into an [`ErrorCategory`] using the current dialect's
+    /// error handler.
+    fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory;
+
+    /// Convenience: classify a PluginError into an [`ErrorCategory`].
+    /// Extracts ErrorInfo from the Driver variant and classifies.
+    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory;
 
     // -- Session state --
 

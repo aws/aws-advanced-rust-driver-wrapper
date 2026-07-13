@@ -19,39 +19,41 @@
 
 use std::collections::HashMap;
 
-use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::DriverDialect;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::connection_plugin::PluginFactory;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
 /// Maps plugin codes to their factory functions.
-pub struct PluginRegistry<D, P> {
-    factories: HashMap<String, PluginFactory<D, P>>,
+#[derive(Default)]
+pub struct PluginRegistry {
+    factories: HashMap<String, PluginFactory>,
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
-    PluginRegistry<D, P>
-{
+impl PluginRegistry {
     /// Create a new registry with the default built-in plugins.
     pub fn new() -> Self {
         let mut registry = Self {
             factories: HashMap::new(),
         };
         registry.register("initialConnection", || {
-            Ok(Box::new(InitialConnectionPlugin))
+            Ok(ConnectionPlugin::InitialConnectionPlugin(
+                InitialConnectionPlugin::new(),
+            ))
         });
-        registry.register("failover", || Ok(Box::new(FailoverPlugin)));
+        registry.register("failover", || {
+            Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))
+        });
         registry
     }
 
     /// Register a plugin factory function under the given code.
-    pub fn register(&mut self, code: impl Into<String>, factory: PluginFactory<D, P>) {
+    pub fn register(&mut self, code: impl Into<String>, factory: PluginFactory) {
         self.factories.insert(code.into(), factory);
     }
 
     /// Look up a factory by plugin code.
-    pub fn get(&self, code: &str) -> Option<PluginFactory<D, P>> {
+    pub fn get(&self, code: &str) -> Option<PluginFactory> {
         self.factories.get(code).copied()
     }
 
@@ -61,29 +63,20 @@ impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + '
     }
 }
 
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static> Default
-    for PluginRegistry<D, P>
-{
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::mock::{MockDialect, MockParser};
 
     #[test]
     fn test_new_registers_default_plugins() {
-        let registry = PluginRegistry::<MockDialect, MockParser>::new();
+        let registry = PluginRegistry::new();
         assert!(registry.get("initialConnection").is_some());
         assert!(registry.get("failover").is_some());
     }
 
     #[test]
     fn test_get_unknown_code_returns_none() {
-        let registry = PluginRegistry::<MockDialect, MockParser>::new();
+        let registry = PluginRegistry::new();
         assert!(registry.get("nonexistent").is_none());
         assert!(registry.get("").is_none());
         assert!(registry.get("iam").is_none());
@@ -91,31 +84,21 @@ mod tests {
 
     #[test]
     fn test_register_and_get() {
-        use crate::plugins::connection_plugin::ConnectionPlugin;
-
-        fn make_test_plugin() -> Result<
-            Box<dyn ConnectionPlugin<MockDialect, MockParser>>,
-            crate::plugins::connection_plugin::PluginError,
-        > {
-            #[derive(Debug)]
-            struct TestPlugin;
-            #[async_trait::async_trait]
-            impl ConnectionPlugin<MockDialect, MockParser> for TestPlugin {
-                fn subscribed_methods(&self) -> &[&str] {
-                    &["*"]
-                }
-            }
-            Ok(Box::new(TestPlugin))
-        }
-
-        let mut registry = PluginRegistry::<MockDialect, MockParser>::new();
-        registry.register("customPlugin", make_test_plugin);
-        assert!(registry.get("customPlugin").is_some());
+        use crate::plugins::{
+            connection_plugin::ConnectionPlugin, default_connection_plugin::DefaultConnectionPlugin,
+        };
+        let mut registry = PluginRegistry::new();
+        registry.register("default", || {
+            Ok(ConnectionPlugin::DefaultConnectionPlugin(
+                DefaultConnectionPlugin::new(),
+            ))
+        });
+        assert!(registry.get("default").is_some());
     }
 
     #[test]
     fn test_codes_returns_all_registered() {
-        let registry = PluginRegistry::<MockDialect, MockParser>::new();
+        let registry = PluginRegistry::new();
         let mut codes = registry.codes();
         codes.sort();
         assert_eq!(codes, vec!["failover", "initialConnection"]);

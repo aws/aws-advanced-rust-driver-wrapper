@@ -19,8 +19,11 @@
 
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
+use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, TransactionState, run_execute, service_utility,
+    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
+    service_utility,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -31,6 +34,25 @@ use sqlx::{ConnectOptions, Describe, Either, Error, Executor, Postgres, Transact
 
 mod transaction;
 use transaction::AwsPgTransaction;
+
+/// Convert a PluginError back to sqlx::Error at the Executor trait boundary.
+///
+/// The plugin chain operates on `PluginError` (driver-agnostic) so that plugins
+/// like failover can classify errors via `ErrorInfo` without driver-specific types.
+/// However, sqlx's `Executor` trait requires `Result<T, sqlx::Error>` at the public
+/// API boundary. This function recovers the original `sqlx::Error` from the boxed
+/// source inside `DriverError` via downcast — this is safe because we know the sqlx
+/// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
+/// For non-driver errors (failover, config), falls back to `Error::Protocol`.
+fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
+    match e {
+        PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
+            Ok(sqlx_err) => *sqlx_err,
+            Err(other) => Error::Protocol(other.to_string()),
+        },
+        other => Error::Protocol(other.to_string()),
+    }
+}
 
 /// A PostgreSQL connection wrapper (AwsWrapperConnection-style).
 /// Owns a FullServiceContainer that holds the plugin manager and plugin service.
@@ -76,12 +98,14 @@ impl AwsPgConnection {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] begin() called");
             let ctx = self.container.pipeline_context();
-            let res = run_execute(
+            run_execute(
                 self.container.plugins(),
                 &ctx,
-                "begin",
+                &DBMethod::new("begin", false, false, false, false),
                 |mut w| async move {
-                    let r = PgTransactionManager::begin(w.inner_mut(), None).await;
+                    let r = PgTransactionManager::begin(w.inner_mut(), None)
+                        .await
+                        .map_err(sqlx_plugin_error);
                     if r.is_ok() {
                         w.set_transaction_state(TransactionState::Active);
                     }
@@ -89,9 +113,7 @@ impl AwsPgConnection {
                 },
             )
             .await
-            .map_err(|_| Error::PoolTimedOut)?;
-
-            res?;
+            .map_err(plugin_error_to_sqlx)?;
 
             log::debug!("[AwsPgConnection] begin() completed");
             Ok(AwsPgTransaction {
@@ -118,24 +140,24 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
-                    "fetch_many",
+                    &DBMethod::new("fetch_many", false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
                         let stream = w.inner_mut().fetch_many(query);
-                        let r = stream.try_collect::<Vec<_>>().await;
+                        let r = stream.try_collect::<Vec<_>>().await
+                            .map_err(sqlx_plugin_error);
                         (w, r)
                     },
                 )
                 .await;
 
             match collected {
-                Ok(Ok(vec)) => {
+                Ok(vec) => {
                     for item in vec {
                         yield Ok(item);
                     }
                 }
-                Ok(Err(e)) => yield Err(e),
-                Err(_) => yield Err(Error::PoolTimedOut),
+                Err(e) => yield Err(plugin_error_to_sqlx(e)),
             }
         })
     }
@@ -151,14 +173,18 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                "fetch_optional",
+                &DBMethod::new("fetch_optional", false, false, false, false),
                 |mut w| async move {
-                    let r = w.inner_mut().fetch_optional(query).await;
+                    let r = w
+                        .inner_mut()
+                        .fetch_optional(query)
+                        .await
+                        .map_err(sqlx_plugin_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(|_| Error::PoolTimedOut)?
+            .map_err(plugin_error_to_sqlx)
         })
     }
 
@@ -179,7 +205,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                     (w, r)
                 })
                 .await
-                .ok_or(Error::PoolTimedOut)?
+                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
         })
     }
 
@@ -196,7 +222,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                     (w, r)
                 })
                 .await
-                .ok_or(Error::PoolTimedOut)?
+                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
         })
     }
 }

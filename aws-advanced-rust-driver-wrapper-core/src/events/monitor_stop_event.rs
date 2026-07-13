@@ -15,16 +15,7 @@
 //! Monitor stop event — requests a specific monitor to stop.
 
 use super::event_trait::Event;
-
-/// Identifies the class of monitor being targeted by a stop event.
-///
-/// Used as a type-safe discriminator in [`MonitorStopEvent`] so subscribers
-/// can filter events to only the monitor types they manage.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MonitorClass {
-    ClusterTopologyMonitor,
-}
+use crate::monitoring::monitor_service::MonitorClass;
 
 /// Event requesting a specific monitor to stop.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

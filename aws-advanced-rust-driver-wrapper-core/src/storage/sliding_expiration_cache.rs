@@ -93,9 +93,24 @@ where
         Some(item.item.clone())
     }
 
+    /// Extend the expiration of the entry at `key` without returning the value.
+    /// No-op if the key does not exist.
+    pub fn extend_expiration(&self, key: &K, ttl: Duration) {
+        if let Some(mut item) = self.cache.get_mut(key) {
+            item.extend_expiration(ttl);
+        }
+    }
+
     pub fn remove(&self, key: &K) {
         self.cache.remove(key);
         self.cleanup()
+    }
+
+    /// Atomically remove the entry at `key` and return the value, or `None` if absent.
+    pub fn remove_and_get(&self, key: &K) -> Option<V> {
+        let removed = self.cache.remove(key);
+        self.cleanup();
+        removed.map(|(_, cache_item)| cache_item.item)
     }
 
     pub fn clear(&self) {
@@ -123,6 +138,66 @@ where
             );
             self.cache.retain(|_, item| !item.should_cleanup());
         }
+    }
+
+    /// Like [`compute_if_absent`](Self::compute_if_absent), but the mapping function is fallible.
+    /// If the key exists, extends its TTL and returns the existing value.
+    /// If absent, calls `mapping_func`; on `Ok`, inserts and returns the value;
+    /// on `Err`, returns the error without modifying the cache.
+    pub fn try_compute_if_absent<E>(
+        &self,
+        key: &K,
+        mapping_func: impl FnOnce() -> Result<V, E>,
+        time_to_live: Duration,
+    ) -> Result<V, E> {
+        match self.cache.entry(key.clone()) {
+            Entry::Occupied(mut occ) => {
+                occ.get_mut().extend_expiration(time_to_live);
+                Ok(occ.get().item.clone())
+            }
+            Entry::Vacant(vac) => {
+                let item = mapping_func()?;
+                let expiration_time = Instant::now() + time_to_live;
+                vac.insert(CacheItem::with_dispose_func(
+                    item.clone(),
+                    expiration_time,
+                    self.should_dispose_func,
+                ));
+                Ok(item)
+            }
+        }
+    }
+
+    /// Atomically remove the entry at `key` only if `predicate` returns true
+    /// for the current value. Returns the removed value, or `None` if the key
+    /// was absent or the predicate returned false.
+    pub fn remove_if(&self, key: &K, predicate: impl FnOnce(&V) -> bool) -> Option<V> {
+        if let Entry::Occupied(entry) = self.cache.entry(key.clone()) {
+            if predicate(&entry.get().item) {
+                let (_, cache_item) = entry.remove_entry();
+                return Some(cache_item.item);
+            }
+        }
+        None
+    }
+
+    /// Atomically remove the entry at `key` only if it is expired AND `predicate`
+    /// returns true for the current value. Returns the removed value, or `None`.
+    pub fn remove_expired_if(&self, key: &K, predicate: impl FnOnce(&V) -> bool) -> Option<V> {
+        if let Entry::Occupied(entry) = self.cache.entry(key.clone()) {
+            if entry.get().is_expired() && predicate(&entry.get().item) {
+                let (_, cache_item) = entry.remove_entry();
+                return Some(cache_item.item);
+            }
+        }
+        None
+    }
+
+    /// Force eviction of all expired items whose `should_dispose_func` returns true.
+    /// Call this periodically from external cleanup threads to ensure expired items
+    /// are removed even when no `put`/`remove` operations trigger automatic cleanup.
+    pub fn force_cleanup(&self) {
+        self.cache.retain(|_, item| !item.should_cleanup());
     }
 
     pub fn set_cleanup_interval_ns(&self, ns: u64) {

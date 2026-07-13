@@ -19,13 +19,13 @@ use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::connection_plugin::PluginError;
 use crate::service_container::FullServiceContainer;
 
 /// Create a standard service container with the default plugin chain.
@@ -51,7 +51,7 @@ where
     let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string())?;
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain::<D, P>(&props)?;
+    let plugins = build_plugin_chain(&props)?;
 
     // Set up the host list provider (mirrors Java's dialect.getHostListProviderSupplier() pattern).
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);

@@ -30,8 +30,8 @@ use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::database_dialect::unknown_dialect::UnknownDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
-use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::rds_utils::{self, RdsUrlType};
 

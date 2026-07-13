@@ -23,16 +23,26 @@ use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::error_handler::ErrorCategory;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
+use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager;
 use crate::plugin_service_trait::PluginServiceTrait;
-use crate::plugins::PluginError;
 use crate::properties::Properties;
+use crate::{ConnectionPlugin, HostAvailability};
+use dashmap::DashMap;
+use enumset::EnumSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+
+static HOST_AVAILABILITY_EXPIRING_CACHE: LazyLock<DashMap<String, HostAvailability>> =
+    LazyLock::new(DashMap::new);
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -88,6 +98,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub fn new(props: Properties, original_url: String) -> Result<Self, PluginError> {
         let host = props.get("host").unwrap_or("localhost");
         let host_url = host.to_string();
+
+        // TODO: initialize ErrorHandler from configuration profile if present
+        // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
+        //       for transfer-on-switch and reset-on-close)
 
         // Three-tier dialect initialization priority:
         // Priority 1: User-specified dialect override via `wrapper_dialect` property
@@ -197,7 +211,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Establish a new connection to the given host through the plugin chain.
     pub async fn connect<P: ConnectionStringParser + 'static>(
         &self,
-        plugins: &crate::plugin_manager::PluginChain<D, P>,
+        plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<D::Wrapper, PluginError> {
@@ -206,13 +220,13 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        crate::plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
     }
 
     /// Establish a new connection bypassing custom connection providers.
     pub async fn force_connect<P: ConnectionStringParser + 'static>(
         &self,
-        plugins: &crate::plugin_manager::PluginChain<D, P>,
+        plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<D::Wrapper, PluginError> {
@@ -222,7 +236,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             host_spec.port
         );
         // TODO: use the force_open pipeline instead of run_open
-        crate::plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
     }
 
     // -- Host topology --
@@ -430,7 +444,7 @@ impl<D: DriverDialect + 'static> HostListProviderService<D> for PluginService<D>
     }
 }
 
-impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
+impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     fn current_host(&self) -> Option<HostSpec> {
         self.state.lock().unwrap().current_host.clone()
     }
@@ -486,5 +500,58 @@ impl<D: DriverDialect + 'static> PluginServiceTrait for PluginService<D> {
 
     fn is_in_transaction(&self) -> bool {
         self.transaction_state() == TransactionState::Active
+    }
+
+    fn set_availability(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        availability: HostAvailability,
+    ) {
+        let hosts_to_change: Vec<HostSpec> = self
+            .hosts()
+            .into_iter()
+            .filter(|host| {
+                host_spec.host_id == host.host_id || host_spec.host.eq_ignore_ascii_case(&host.host)
+            })
+            .collect::<HashSet<HostSpec>>()
+            .into_iter()
+            .collect();
+
+        if hosts_to_change.is_empty() {
+            return;
+        }
+
+        let mut changes: HashMap<String, EnumSet<NodeChangeOptions>> = HashMap::new();
+        for host in hosts_to_change {
+            let current_availability: HostAvailability = host.availability();
+            host.set_availability(availability);
+            HOST_AVAILABILITY_EXPIRING_CACHE.insert(host.url(), availability);
+            if current_availability != availability {
+                let host_changes: EnumSet<NodeChangeOptions> = match availability {
+                    HostAvailability::Available => {
+                        NodeChangeOptions::WentUp | NodeChangeOptions::NodeChanged
+                    }
+                    _ => NodeChangeOptions::WentDown | NodeChangeOptions::NodeChanged,
+                };
+                changes.insert(host.url(), host_changes);
+            }
+        }
+
+        if !changes.is_empty() {
+            plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+    }
+
+    fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
+        crate::error_manager::classify(PluginServiceTrait::dialect(self), sql_state, error_code)
+    }
+
+    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+        let info = error.error_info();
+        match info.sql_state.as_deref() {
+            Some(sql_state) => self.classify_error(sql_state, info.error_code),
+            None => ErrorCategory::None,
+        }
     }
 }

@@ -18,25 +18,40 @@
 //! and relies on the trait's default pass-through implementations for `open`
 //! and `execute`.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 
-use crate::connection_props::ConnectionStringParser;
-use crate::driver_dialect::DriverDialect;
-use crate::plugins::connection_plugin::ConnectionPlugin;
+use crate::{db_method, plugins::connection_plugin_trait::ConnectionPlugin};
 
 /// Stub failover plugin.
 ///
 /// Subscribes to all methods but performs no custom logic — delegates entirely
 /// to the next plugin in the chain via the trait's default implementations.
 /// Full enhanced failover is future work.
-#[derive(Debug)]
-pub struct FailoverPlugin;
+#[derive(Debug, PartialEq, Eq)]
+pub struct FailoverPlugin {
+    subscribed_methods: HashSet<&'static str>,
+}
 
 #[async_trait]
-impl<D: DriverDialect + std::fmt::Debug + 'static, P: ConnectionStringParser + 'static>
-    ConnectionPlugin<D, P> for FailoverPlugin
-{
-    fn subscribed_methods(&self) -> &[&str] {
-        &["*"]
+impl ConnectionPlugin for FailoverPlugin {
+    fn subscribed_methods(&self) -> &HashSet<&'static str> {
+        &self.subscribed_methods
+    }
+}
+
+impl Default for FailoverPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FailoverPlugin {
+    pub fn new() -> Self {
+        Self {
+            // TODO: Update to the correct list of methods when Failover Plugin is implemented
+            subscribed_methods: HashSet::from([db_method::ALL]),
+        }
     }
 }
