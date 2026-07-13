@@ -23,7 +23,7 @@ pub mod weighted_random;
 use std::collections::HashMap;
 
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
-use crate::plugins::PluginError;
+use crate::PluginError;
 use crate::properties::{Properties, WrapperProperty};
 
 pub use highest_weight::HighestWeightSelector;

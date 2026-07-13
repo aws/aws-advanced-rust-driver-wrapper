@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::host_info::HostSpec;
-use crate::plugins::PluginError;
+use crate::PluginError;
 use crate::properties::Properties;
 
 use super::traits::Strategy;

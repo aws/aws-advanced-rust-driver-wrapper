@@ -27,92 +27,27 @@
 //! wrapper back as part of the return tuple. The wrapper is always returned,
 //! even on error, so the connection is never lost.
 
+use crate::DefaultConnectionPlugin;
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::failover_error::FailoverError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
+use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 use crate::properties::Properties;
-use async_trait::async_trait;
 use enumset::EnumSet;
 use std::any::Any;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use thiserror::Error;
 
-/// Structured error type used across the plugin chain.
-#[derive(Debug, Error)]
-pub enum PluginError {
-    /// A failover event occurred during the operation.
-    #[error(transparent)]
-    Failover(#[from] FailoverError),
-
-    /// A driver-level error (query failure, connection refused, etc.).
-    #[error("driver error: {0}")]
-    Driver(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-
-    /// A configuration or infrastructure error.
-    #[error("{0}")]
-    Configuration(String),
-
-    /// A connection string parsing error.
-    #[error("connection string parse error: {0}")]
-    ParseError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-
-    /// A host selection error (no eligible hosts, invalid configuration).
-    #[error("host selection error: {0}")]
-    HostSelection(String),
-}
-
-impl PluginError {
-    /// Create a driver error from any error type that implements Error + Send + Sync.
-    pub fn driver(err: impl std::error::Error + Send + Sync + 'static) -> Self {
-        PluginError::Driver(Box::new(err))
-    }
-
-    /// Create a configuration error from a string message.
-    pub fn configuration(msg: impl Into<String>) -> Self {
-        PluginError::Configuration(msg.into())
-    }
-
-    /// Create a parse error from any error type.
-    pub fn parse_error(err: impl std::error::Error + Send + Sync + 'static) -> Self {
-        PluginError::ParseError(Box::new(err))
-    }
-
-    /// Create a host selection error from a string message.
-    pub fn host_selection(msg: impl Into<String>) -> Self {
-        PluginError::HostSelection(msg.into())
-    }
-}
-
-impl From<String> for PluginError {
-    fn from(s: String) -> Self {
-        PluginError::Configuration(s)
-    }
-}
-
-impl From<&str> for PluginError {
-    fn from(s: &str) -> Self {
-        PluginError::Configuration(s.to_string())
-    }
-}
-
-impl From<Box<dyn std::error::Error + Send + Sync + 'static>> for PluginError {
-    fn from(err: Box<dyn std::error::Error + Send + Sync + 'static>) -> Self {
-        PluginError::ParseError(err)
-    }
-}
-
-impl From<crate::connection_url_parser::ConnectionUrlParseError> for PluginError {
-    fn from(err: crate::connection_url_parser::ConnectionUrlParseError) -> Self {
-        PluginError::ParseError(Box::new(err))
-    }
-}
+use crate::errors::plugin_error::PluginError;
 
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;
@@ -121,7 +56,7 @@ pub type AnyResult = Box<dyn Any + Send>;
 ///
 /// Used by the [`PluginRegistry`](super::plugin_registry::PluginRegistry) to
 /// construct plugins on demand.
-pub type PluginFactory<D, P> = fn() -> Result<Box<dyn ConnectionPlugin<D, P>>, PluginError>;
+pub type PluginFactory = fn() -> Result<ConnectionPlugin, PluginError>;
 
 /// Next-callable for the open pipeline.
 /// Receives the target host; plugins call this to delegate downstream.
@@ -153,96 +88,158 @@ pub type ExecuteFunc<'a, D> = Box<
         + 'a,
 >;
 
-/// Plugin interface for the connection plugin chain.
-///
-/// Mirrors Java's `ConnectionPlugin` with two pipelines:
-/// - `open`: creates a new `ClientWrapper` (connection establishment)
-/// - `execute`: runs an operation on an existing `ClientWrapper` (ownership-passing)
-///
-/// Default implementations pass through to the next callable.
-/// All services are available through `ctx: &PipelineContext`.
-#[async_trait]
-pub trait ConnectionPlugin<D: DriverDialect, P: ConnectionStringParser>:
-    Send + Sync + std::fmt::Debug
-{
+// ─── Delegation macro ────────────────────────────────────────────────────────
+
+/// Delegates a method call to the inner dialect struct for all variants.
+macro_rules! delegate {
+    ($self:expr, $method:ident $(, $arg:expr)*) => {
+        match $self {
+            ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
+        }
+    };
+}
+
+/// Same as `delegate!` but for async methods — appends `.await`.
+macro_rules! delegate_async {
+    ($self:expr, $method:ident $(, $arg:expr)*) => {
+        match $self {
+            ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
+        }
+    };
+}
+
+// ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConnectionPlugin {
+    DefaultConnectionPlugin(DefaultConnectionPlugin),
+    FailoverPlugin(FailoverPlugin),
+    InitialConnectionPlugin(InitialConnectionPlugin),
+}
+
+impl ConnectionPlugin {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
-    fn subscribed_methods(&self) -> &[&str];
+    pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
+        delegate!(self, subscribed_methods)
+    }
 
     /// Open pipeline: create a new connection (ClientWrapper) to the given host.
     /// Default: delegate to the next plugin via `open_func`.
-    async fn open(
+    pub(crate) async fn open<D, P>(
         &self,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
-        _ctx: &PipelineContext<'_, D, P>,
+        ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError> {
-        open_func(host_spec).await
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        delegate_async!(self, open, plugins, host_spec, ctx, open_func)
     }
 
     /// Execute pipeline: run an operation on the existing connection.
     /// Takes owned wrapper and owned next-function. Always returns the wrapper
     /// alongside the result so the connection is never lost, even on error.
     /// Default: delegate to the next plugin via `execute_func`.
-    async fn execute<'a>(
+    pub(crate) async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
-        _method_name: &str,
-        _ctx: &PipelineContext<'_, D, P>,
+        method: &DBMethod,
+        ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
     where
+        D: DriverDialect + 'static,
         D::Wrapper: 'a,
+        P: ConnectionStringParser + 'static,
     {
-        execute_func(wrapper).await
+        delegate_async!(self, execute, wrapper, method, ctx, execute_func)
     }
 
-    async fn force_connect(
+    #[allow(dead_code)]
+    pub(crate) async fn force_open<D, P>(
         &self,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
-        _props: &Properties,
-        _is_initial_connection: bool,
-        force_connect_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError> {
-        force_connect_func(host_spec).await
+        ctx: &PipelineContext<'_, D, P>,
+        force_open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        delegate_async!(self, force_open, plugins, host_spec, ctx, force_open_func)
     }
 
-    fn accepts_strategy(&self, _role: Option<&HostRole>, _strategy: &str) -> bool {
-        false
+    #[allow(dead_code)]
+    pub(crate) fn accepts_strategy(&self, role: Option<&HostRole>, strategy: &str) -> bool {
+        delegate!(self, accepts_strategy, role, strategy)
     }
 
-    fn get_host_spec_by_strategy(
+    #[allow(dead_code)]
+    pub(crate) fn get_host_spec_by_strategy(
         &self,
-        _role: Option<&HostRole>,
-        _strategy: &str,
+        role: Option<&HostRole>,
+        strategy: &str,
     ) -> Result<HostSpec, PluginError> {
-        panic!("get_host_spec_by_strategy is not supported by this plugin.")
+        delegate!(self, get_host_spec_by_strategy, role, strategy)
     }
 
-    fn get_host_spec_by_strategy_from_hosts(
+    #[allow(dead_code)]
+    pub(crate) fn get_host_spec_by_strategy_from_hosts(
         &self,
-        _hosts: &[HostSpec],
-        _role: Option<&HostRole>,
-        _strategy: &str,
+        hosts: &[HostSpec],
+        role: Option<&HostRole>,
+        strategy: &str,
     ) -> Result<HostSpec, PluginError> {
-        panic!("get_host_spec_by_strategy_from_host is not supported by this plugin.")
+        delegate!(
+            self,
+            get_host_spec_by_strategy_from_hosts,
+            hosts,
+            role,
+            strategy
+        )
     }
 
-    fn init_host_provider(
+    #[allow(dead_code)]
+    pub(crate) fn init_host_provider<D>(
         &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService<D>,
+        initial_url: &str,
+        props: &Properties,
+        host_list_provider_service: &dyn HostListProviderService<D>,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        init_host_provider_func()
+    ) -> Result<(), PluginError>
+    where
+        D: DriverDialect + 'static,
+    {
+        delegate!(
+            self,
+            init_host_provider,
+            initial_url,
+            props,
+            host_list_provider_service,
+            init_host_provider_func
+        )
     }
 
-    fn notify_connection_changed(
+    #[allow(dead_code)]
+    pub(crate) fn notify_connection_changed(
         &self,
-        _changes: EnumSet<NodeChangeOptions>,
+        changes: EnumSet<NodeChangeOptions>,
     ) -> OldConnectionSuggestedAction {
-        OldConnectionSuggestedAction::NoOpinion
+        delegate!(self, notify_connection_changed, changes)
     }
 
-    fn notify_node_list_changed(&self, _changes: HashMap<String, EnumSet<NodeChangeOptions>>) {}
+    pub(crate) fn notify_node_list_changed(
+        &self,
+        changes: &HashMap<String, EnumSet<NodeChangeOptions>>,
+    ) {
+        delegate!(self, notify_node_list_changed, changes)
+    }
 }

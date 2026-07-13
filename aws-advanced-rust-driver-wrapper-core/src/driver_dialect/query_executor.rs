@@ -17,11 +17,13 @@
 //! This is the single interface for executing SQL queries against a database connection.
 //! Each driver crate implements this as a zero-cost struct wrapping `&mut Client`.
 //! The Dialect trait uses `&mut dyn QueryExecutor` for methods that need to run SQL.
+//! All methods return `Result<T, DriverError>` — the core auto-converts at the
+//! plugin chain boundary via `From<DriverError> for PluginError`.
 
 use async_trait::async_trait;
 
+use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
-use crate::plugins::PluginError;
 
 #[cfg(test)]
 use mockall::automock;
@@ -52,26 +54,26 @@ use mockall::automock;
 #[async_trait]
 pub trait QueryExecutor: Send {
     /// Execute a query and return true if it returns at least one row.
-    async fn check_exists(&mut self, sql: &str) -> Result<bool, PluginError>;
+    async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError>;
 
     /// Execute a query and return the first column of the first row as a boolean.
     /// Returns `Ok(None)` if the query returns no rows.
-    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, PluginError>;
+    async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError>;
 
     /// Execute a query and return the first column of the first row as an i64.
     /// Returns `Ok(None)` if the query returns no rows.
-    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, PluginError>;
+    async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, DriverError>;
 
     /// Execute a query and return a string column value from the first row.
     /// Returns `Ok(None)` if the query returns no rows or the value is NULL.
-    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, PluginError>;
+    async fn query_string(&mut self, sql: &str) -> Result<Option<String>, DriverError>;
 
     /// Execute a query and return the first two string columns from the first row.
     /// Returns `Ok(None)` if the query returns no rows.
     async fn query_string_pair(
         &mut self,
         sql: &str,
-    ) -> Result<Option<(String, String)>, PluginError>;
+    ) -> Result<Option<(String, String)>, DriverError>;
 
     /// Execute a topology query and parse results into HostSpec entries.
     ///
@@ -84,5 +86,5 @@ pub trait QueryExecutor: Send {
         sql: &str,
         instance_host_pattern: &str,
         default_port: u16,
-    ) -> Result<Vec<HostSpec>, PluginError>;
+    ) -> Result<Vec<HostSpec>, DriverError>;
 }

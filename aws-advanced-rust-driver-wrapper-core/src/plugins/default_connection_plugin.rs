@@ -21,36 +21,132 @@
 //!
 //! This plugin is stateless — all services come from `PipelineContext` at call time.
 
-use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginError};
+use std::collections::HashSet;
+
+use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::host_info::HostSpec;
+use crate::errors::plugin_error::PluginError;
+use crate::host_info::{HostAvailability, HostSpec};
+use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_service_trait::PluginServiceTrait;
+use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
+use crate::{Properties, db_method};
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
 /// from PipelineContext at call time.
-#[derive(Debug, Default)]
-pub struct DefaultConnectionPlugin;
+#[derive(Debug, PartialEq, Eq)]
+pub struct DefaultConnectionPlugin {
+    subscribed_methods: HashSet<&'static str>,
+}
 
 #[async_trait]
-impl<D, P> ConnectionPlugin<D, P> for DefaultConnectionPlugin
-where
-    D: DriverDialect + std::fmt::Debug + 'static,
-    P: ConnectionStringParser + 'static,
-{
-    fn subscribed_methods(&self) -> &[&str] {
-        &["*"]
+impl ConnectionPluginTrait for DefaultConnectionPlugin {
+    fn subscribed_methods(&self) -> &HashSet<&'static str> {
+        &self.subscribed_methods
     }
 
     /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
     /// Builds a connection URL from the HostSpec and Properties, then connects.
-    async fn open(
+    async fn open<D, P>(
         &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.open_internal(plugins, host_spec, ctx, open_func).await
+    }
+
+    /// Terminal execute: calls execute_func directly on the wrapper.
+    async fn execute<'a, D, P>(
+        &'a self,
+        wrapper: D::Wrapper,
+        method_name: &DBMethod,
+        _ctx: &PipelineContext<'_, D, P>,
+        execute_func: ExecuteFunc<'a, D>,
+    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+        D::Wrapper: 'a,
+    {
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
+            method_name
+        );
+        log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
+        let result = execute_func(wrapper).await;
+        log::debug!(
+            "[DefaultConnectionPlugin] execute() method=\"{}\" done",
+            method_name
+        );
+        result
+    }
+
+    async fn force_open<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        force_open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.open_internal(plugins, host_spec, ctx, force_open_func)
+            .await
+    }
+
+    fn init_host_provider<D>(
+        &mut self,
+        _initial_url: &str,
+        _props: &Properties,
+        _host_list_provider_service: &dyn HostListProviderService<D>,
+        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
+    ) -> Result<(), PluginError>
+    where
+        D: DriverDialect + 'static,
+    {
+        // do nothing
+        // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
+        // can be omitted.
+        Ok(())
+    }
+}
+
+impl Default for DefaultConnectionPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DefaultConnectionPlugin {
+    pub fn new() -> Self {
+        Self {
+            subscribed_methods: HashSet::from([db_method::ALL]),
+        }
+    }
+
+    async fn open_internal<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
         log::debug!(
             "[DefaultConnectionPlugin] open() called for host={}, port={}",
             host_spec.host,
@@ -70,38 +166,17 @@ where
         let wrapper = ctx
             .driver_dialect
             .create_client_wrapper(&connect_props)
-            .await
-            .map_err(PluginError::driver)?;
+            .await?;
 
         log::debug!(
             "[DefaultConnectionPlugin] open() - connected to {}:{}",
             host_spec.host,
             host_spec.port
         );
-        Ok(wrapper)
-    }
 
-    /// Terminal execute: calls execute_func directly on the wrapper.
-    async fn execute<'a>(
-        &'a self,
-        wrapper: D::Wrapper,
-        method_name: &str,
-        _ctx: &PipelineContext<'_, D, P>,
-        execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
-    where
-        D::Wrapper: 'a,
-    {
-        log::debug!(
-            "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
-            method_name
-        );
-        log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
-        let result = execute_func(wrapper).await;
-        log::debug!(
-            "[DefaultConnectionPlugin] execute() method=\"{}\" done",
-            method_name
-        );
-        result
+        ctx.plugin_service
+            .set_availability(plugins, host_spec, HostAvailability::Available);
+
+        Ok(wrapper)
     }
 }

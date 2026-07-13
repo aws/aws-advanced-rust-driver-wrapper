@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::host_info::HostSpec;
-use crate::plugins::PluginError;
+use crate::PluginError;
 use crate::properties::Properties;
 
 /// Internal trait for host selection strategy implementations.

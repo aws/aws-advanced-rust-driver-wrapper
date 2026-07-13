@@ -23,14 +23,14 @@
 
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
-use crate::database_dialect::dialect_trait::{Dialect, TopologyInfo};
+use crate::database_dialect::dialect_trait::{Dialect, HostListProviderType, TopologyInfo};
 use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
-use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::rds_utils::{self, RdsUrlType};
 
@@ -149,6 +149,11 @@ impl DatabaseDialect {
     /// Returns `Some(TopologyInfo)` for Aurora dialects.
     pub fn topology_info(&self) -> Option<TopologyInfo> {
         delegate!(self, topology_info)
+    }
+
+    /// Which host list provider type this dialect uses.
+    pub fn host_list_provider_type(&self) -> HostListProviderType {
+        delegate!(self, host_list_provider_type)
     }
 
     /// Mutate connection properties with dialect-specific settings before connecting.

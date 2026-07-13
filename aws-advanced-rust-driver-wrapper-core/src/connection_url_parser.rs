@@ -563,7 +563,6 @@ mod tests {
 
     #[test]
     fn parse_properties_empty_query_string() {
-        // '?' at end of URL with nothing after it
         let mut props = Properties::new();
         parse_properties_from_url("proto://host/db?", &mut props);
         assert!(props.is_empty());

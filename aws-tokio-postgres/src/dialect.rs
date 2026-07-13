@@ -14,48 +14,19 @@
 
 //! tokio-postgres DriverDialect: creates TokioPgClientWrapper from connection props via the open pipeline.
 //! Holds TLS configuration used when opening connections.
+//!
+//! Converts `tokio_postgres::Error` to `DriverError` internally via `pg_driver_error`
+//! in both `create_client_wrapper` and the query executor.
 
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
-use crate::query_executor::TokioPgQueryExecutor;
+use crate::query_executor::{TokioPgQueryExecutor, pg_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
     property_definition,
 };
-use std::fmt;
 use tokio_postgres::Socket;
-
-/// Error from running or parsing the topology query (driver or parse failure).
-#[derive(Debug)]
-pub enum TopologyQueryError {
-    Driver(tokio_postgres::Error),
-    Parse(String),
-}
-
-impl fmt::Display for TopologyQueryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TopologyQueryError::Driver(e) => write!(f, "topology query failed: {}", e),
-            TopologyQueryError::Parse(e) => write!(f, "topology parse failed: {}", e),
-        }
-    }
-}
-
-impl std::error::Error for TopologyQueryError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            TopologyQueryError::Driver(e) => Some(e),
-            TopologyQueryError::Parse(_) => None,
-        }
-    }
-}
-
-impl From<tokio_postgres::Error> for TopologyQueryError {
-    fn from(e: tokio_postgres::Error) -> Self {
-        TopologyQueryError::Driver(e)
-    }
-}
 
 /// tokio-postgres Aurora PostgreSQL driver dialect. Holds TLS configuration;
 /// `create_client_wrapper` opens the connection via TokioPgClientWrapper::connect.
@@ -85,12 +56,8 @@ where
 {
     type Wrapper = TokioPgClientWrapper;
     type Executor<'a> = TokioPgQueryExecutor<'a>;
-    type Error = TopologyQueryError;
 
-    fn create_client_wrapper(
-        &self,
-        props: &Properties,
-    ) -> CreateWrapperFuture<'_, Self::Wrapper, Self::Error> {
+    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         let host = property_definition::HOST
             .get_string(props)
             .unwrap_or("localhost");
@@ -100,7 +67,7 @@ where
         Box::pin(async move {
             TokioPgClientWrapper::connect(&conn_str, tls)
                 .await
-                .map_err(Into::into)
+                .map_err(pg_driver_error)
         })
     }
 

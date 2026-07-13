@@ -26,7 +26,12 @@ url = "2"
 futures-core = "0.3"
 futures-util = "0.3"
 env_logger = "0.11"
+jiff = "0.2"
 log = "0.4"
-sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "tls-rustls"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "tls-rustls", "time"] }
+time = "0.3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+dotenvy = "0.15"

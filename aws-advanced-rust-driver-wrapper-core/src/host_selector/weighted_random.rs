@@ -18,7 +18,7 @@ use std::sync::{LazyLock, Mutex};
 use rand::Rng;
 
 use crate::host_info::HostSpec;
-use crate::plugins::PluginError;
+use crate::PluginError;
 use crate::properties::Properties;
 
 use super::traits::Strategy;
