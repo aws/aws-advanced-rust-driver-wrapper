@@ -108,7 +108,7 @@ fn filter_eligible_hosts(
     let eligible: Vec<HostSpec> = hosts
         .iter()
         .filter(|h| {
-            role.map_or(true, |r| h.role == r) && h.availability() == HostAvailability::Available
+            role.is_none_or(|r| h.role == r) && h.availability() == HostAvailability::Available
         })
         .cloned()
         .collect();

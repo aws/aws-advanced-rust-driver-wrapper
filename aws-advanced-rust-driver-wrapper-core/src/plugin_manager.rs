@@ -220,7 +220,7 @@ where
             }
         }
     }
-    Err(PluginError::configuration(&format!(
+    Err(PluginError::configuration(format!(
         "No plugin supports the requested host selection strategy: {}",
         strategy
     )))
