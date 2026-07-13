@@ -22,8 +22,8 @@ pub mod weighted_random;
 
 use std::collections::HashMap;
 
-use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::PluginError;
+use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::properties::{Properties, WrapperProperty};
 
 pub use highest_weight::HighestWeightSelector;
@@ -94,9 +94,7 @@ impl HostSelector {
         match name {
             STRATEGY_RANDOM => Some(HostSelector::Random(RandomSelector)),
             STRATEGY_ROUND_ROBIN => Some(HostSelector::RoundRobin(RoundRobinSelector)),
-            STRATEGY_WEIGHTED_RANDOM => {
-                Some(HostSelector::WeightedRandom(WeightedRandomSelector))
-            }
+            STRATEGY_WEIGHTED_RANDOM => Some(HostSelector::WeightedRandom(WeightedRandomSelector)),
             STRATEGY_HIGHEST_WEIGHT => Some(HostSelector::HighestWeight(HighestWeightSelector)),
             _ => None,
         }
@@ -110,8 +108,7 @@ fn filter_eligible_hosts(
     let eligible: Vec<HostSpec> = hosts
         .iter()
         .filter(|h| {
-            role.map_or(true, |r| h.role == r)
-                && h.availability() == HostAvailability::Available
+            role.map_or(true, |r| h.role == r) && h.availability() == HostAvailability::Available
         })
         .cloned()
         .collect();
@@ -188,8 +185,14 @@ mod tests {
     #[rstest]
     #[case::random("random", Some(HostSelector::Random(RandomSelector)))]
     #[case::round_robin("roundRobin", Some(HostSelector::RoundRobin(RoundRobinSelector)))]
-    #[case::weighted_random("weightedRandom", Some(HostSelector::WeightedRandom(WeightedRandomSelector)))]
-    #[case::highest_weight("highestWeight", Some(HostSelector::HighestWeight(HighestWeightSelector)))]
+    #[case::weighted_random(
+        "weightedRandom",
+        Some(HostSelector::WeightedRandom(WeightedRandomSelector))
+    )]
+    #[case::highest_weight(
+        "highestWeight",
+        Some(HostSelector::HighestWeight(HighestWeightSelector))
+    )]
     #[case::unknown("unknown", None)]
     #[case::empty("", None)]
     #[case::random_caps("Random", None)]

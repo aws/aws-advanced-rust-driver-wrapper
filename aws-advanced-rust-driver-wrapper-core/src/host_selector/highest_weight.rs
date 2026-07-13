@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::host_info::HostSpec;
 use crate::PluginError;
+use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
 use super::traits::Strategy;
@@ -23,11 +23,7 @@ use super::traits::Strategy;
 pub struct HighestWeightSelector;
 
 impl Strategy for HighestWeightSelector {
-    fn select(
-        &self,
-        eligible: &[HostSpec],
-        _props: &Properties,
-    ) -> Result<HostSpec, PluginError> {
+    fn select(&self, eligible: &[HostSpec], _props: &Properties) -> Result<HostSpec, PluginError> {
         eligible
             .iter()
             .max_by_key(|h| h.weight)

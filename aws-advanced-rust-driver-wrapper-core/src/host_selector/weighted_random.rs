@@ -17,8 +17,8 @@ use std::sync::{LazyLock, Mutex};
 
 use rand::Rng;
 
-use crate::host_info::HostSpec;
 use crate::PluginError;
+use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
 use super::traits::Strategy;
@@ -39,11 +39,7 @@ struct WeightedRandomCache {
 pub struct WeightedRandomSelector;
 
 impl Strategy for WeightedRandomSelector {
-    fn select(
-        &self,
-        eligible: &[HostSpec],
-        props: &Properties,
-    ) -> Result<HostSpec, PluginError> {
+    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, PluginError> {
         let pairs_value = WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS
             .get_string(props)
             .unwrap_or("")
@@ -66,7 +62,10 @@ impl Strategy for WeightedRandomSelector {
         let weights: Vec<i64> = eligible
             .iter()
             .map(|h| {
-                if let Some(&w) = weight_map.get(&h.host_id).or_else(|| weight_map.get(&h.host)) {
+                if let Some(&w) = weight_map
+                    .get(&h.host_id)
+                    .or_else(|| weight_map.get(&h.host))
+                {
                     w
                 } else if h.weight >= 1 {
                     h.weight

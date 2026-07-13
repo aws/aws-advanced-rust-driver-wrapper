@@ -18,8 +18,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use dashmap::DashMap;
 use jiff::{Span, Timestamp};
 
-use crate::host_info::HostSpec;
 use crate::PluginError;
+use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
 use super::traits::Strategy;
@@ -56,11 +56,7 @@ fn new_expiration() -> Timestamp {
 pub struct RoundRobinSelector;
 
 impl Strategy for RoundRobinSelector {
-    fn select(
-        &self,
-        eligible: &[HostSpec],
-        props: &Properties,
-    ) -> Result<HostSpec, PluginError> {
+    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, PluginError> {
         let mut sorted = eligible.to_vec();
         sorted.sort_by(|a, b| a.host.cmp(&b.host));
 

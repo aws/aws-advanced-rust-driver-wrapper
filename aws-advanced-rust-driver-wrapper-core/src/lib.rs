@@ -85,8 +85,8 @@ pub use service_utility::create_standard_service_container;
 pub use storage::StorageService;
 
 pub use host_selector::{
-    HighestWeightSelector, HostSelector, RandomSelector, RoundRobinSelector,
-    WeightedRandomSelector, ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
-    STRATEGY_HIGHEST_WEIGHT, STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN, STRATEGY_WEIGHTED_RANDOM,
-    WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS,
+    HighestWeightSelector, HostSelector, ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
+    RandomSelector, RoundRobinSelector, STRATEGY_HIGHEST_WEIGHT, STRATEGY_RANDOM,
+    STRATEGY_ROUND_ROBIN, STRATEGY_WEIGHTED_RANDOM, WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS,
+    WeightedRandomSelector,
 };
