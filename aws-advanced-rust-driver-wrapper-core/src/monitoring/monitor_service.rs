@@ -362,11 +362,7 @@ impl MonitorService {
 
     /// Stop and remove all monitors.
     pub fn stop_and_remove_all(&self) {
-        let type_keys: Vec<MonitorClass> = self
-            .monitor_caches
-            .iter()
-            .map(|e| *e.key())
-            .collect();
+        let type_keys: Vec<MonitorClass> = self.monitor_caches.iter().map(|e| *e.key()).collect();
         for type_key in type_keys {
             self.stop_and_remove_monitors(type_key);
         }

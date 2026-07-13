@@ -185,7 +185,8 @@ where
     /// returns true for the current value. Returns the removed value, or `None`.
     pub fn remove_expired_if(&self, key: &K, predicate: impl FnOnce(&V) -> bool) -> Option<V> {
         if let Entry::Occupied(entry) = self.cache.entry(key.clone())
-            && entry.get().is_expired() && predicate(&entry.get().item)
+            && entry.get().is_expired()
+            && predicate(&entry.get().item)
         {
             let (_, cache_item) = entry.remove_entry();
             return Some(cache_item.item);
