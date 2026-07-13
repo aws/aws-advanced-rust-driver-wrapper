@@ -176,7 +176,7 @@ impl DefaultConnectionPlugin {
             host_spec.port
         );
 
-        if !HostListProviderService::is_dialect_confirmed(ctx.plugin_service) {
+        if !PluginServiceTrait::is_dialect_confirmed(ctx.plugin_service) {
             log::debug!(
                 "[DefaultConnectionPlugin] open() - dialect not yet confirmed, running Phase 2 probe"
             );

@@ -217,10 +217,7 @@ impl DatabaseDialect {
                 RdsUrlType::RdsGlobalWriterCluster => (Self::AuroraPg(AuroraPgDialect), false),
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
-                | RdsUrlType::RdsCustomCluster
-                | RdsUrlType::RdsAuroraLimitlessDbShardGroup => {
-                    (Self::AuroraPg(AuroraPgDialect), true)
-                }
+                | RdsUrlType::RdsCustomCluster => (Self::AuroraPg(AuroraPgDialect), true),
                 RdsUrlType::RdsInstance => (Self::RdsPg(RdsPgDialect), true),
                 _ => (Self::Pg(PgDialect), true),
             }

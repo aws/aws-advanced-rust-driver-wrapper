@@ -27,8 +27,8 @@ use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::host_info::HostRole;
 use crate::errors::plugin_error::PluginError;
+use crate::host_info::HostRole;
 
 /// Placeholder dialect for unidentified database engines.
 ///

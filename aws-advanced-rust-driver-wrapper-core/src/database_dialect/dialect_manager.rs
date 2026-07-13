@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Dialect confirmation — probes a live connection to confirm or upgrade the guessed dialect.
-//! Also manages the endpoint dialect cache and user dialect overrides.
+//! Two-phase dialect resolution:
+//!
+//! 1. `get_dialect` — called at init to guess the dialect from URL/props/cache.
+//! 2. `get_dialect_on_connect` — called after a live connection to confirm or upgrade.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -22,25 +24,105 @@ use dashmap::DashMap;
 use jiff::Timestamp;
 
 use crate::database_dialect::DatabaseDialect;
+use crate::driver_dialect::DatabaseFamily;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
+use crate::properties::Properties;
 
 /// Cache expiration: 24 hours.
 const ENDPOINT_CACHE_EXPIRATION: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Global endpoint-to-dialect cache. Shared across all PluginService instances.
-/// Keys are connection URLs or host URLs, values are (dialect, insertion_timestamp).
+/// Global endpoint-to-dialect cache shared across all connections.
 static ENDPOINT_DIALECT_CACHE: LazyLock<DashMap<String, (DatabaseDialect, Timestamp)>> =
     LazyLock::new(DashMap::new);
 
-/// Clear the endpoint dialect cache. Exposed for testing and operational use.
+/// Clear the endpoint dialect cache. Exposed for testing.
 pub fn reset_endpoint_cache() {
     ENDPOINT_DIALECT_CACHE.clear();
 }
 
-/// Look up a previously confirmed dialect for the given URL.
-/// Returns `None` if not cached or if the entry has expired.
-pub fn get_cached_dialect(url: &str) -> Option<DatabaseDialect> {
+/// Result of Phase 1 dialect resolution.
+pub struct DialectInfo {
+    pub dialect: DatabaseDialect,
+    pub can_update: bool,
+    pub confirmed: bool,
+}
+
+/// Phase 1: Resolve the initial dialect without a live connection.
+///
+/// Priority order:
+/// 1. User-specified dialect override via `wrapper_dialect` property
+/// 2. Endpoint cache lookup
+/// 3. Guess from host URL pattern
+pub fn get_dialect(
+    url: &str,
+    props: &Properties,
+    family: DatabaseFamily,
+) -> Result<DialectInfo, PluginError> {
+    if let Some(user_dialect) = props.get("wrapper_dialect") {
+        let dialect = DatabaseDialect::from_code(user_dialect).ok_or_else(|| {
+            PluginError::Configuration(format!(
+                "Unknown dialect code '{}'. Valid codes: {}",
+                user_dialect,
+                DatabaseDialect::valid_codes().join(", ")
+            ))
+        })?;
+        return Ok(DialectInfo {
+            dialect,
+            can_update: false,
+            confirmed: true,
+        });
+    }
+
+    if let Some(cached) = get_cached_dialect(url) {
+        return Ok(DialectInfo {
+            dialect: cached,
+            can_update: false,
+            confirmed: true,
+        });
+    }
+
+    let host = props.get("host").unwrap_or("localhost");
+    let is_postgres = family == DatabaseFamily::Postgres;
+    let (dialect, can_update) = DatabaseDialect::guess_from_host(host, is_postgres);
+    Ok(DialectInfo {
+        dialect,
+        can_update,
+        confirmed: !can_update,
+    })
+}
+
+/// Phase 2: Confirm or upgrade the dialect by probing a live connection.
+///
+/// If `can_update` is false, returns the dialect as-is (already confirmed).
+/// Otherwise probes candidates via `try_upgrade`, caches the result, and returns it.
+pub async fn get_dialect_on_connect(
+    dialect: DatabaseDialect,
+    can_update: bool,
+    original_url: &str,
+    host_url: &str,
+    executor: &mut impl QueryExecutor,
+) -> Result<DatabaseDialect, PluginError> {
+    if !can_update {
+        return Ok(dialect);
+    }
+
+    let confirmed = dialect.try_upgrade(executor).await?;
+
+    if matches!(confirmed, DatabaseDialect::Unknown(_)) {
+        return Err(PluginError::Configuration(
+            "Unable to determine the database dialect. \
+             No candidate matched the live connection. \
+             Set the 'wrapper_dialect' property to specify it explicitly."
+                .to_string(),
+        ));
+    }
+
+    cache_dialect(original_url, host_url, confirmed);
+    Ok(confirmed)
+}
+
+fn get_cached_dialect(url: &str) -> Option<DatabaseDialect> {
     let entry = ENDPOINT_DIALECT_CACHE.get(url)?;
     let (dialect, inserted_at) = entry.value();
     let now = Timestamp::now();
@@ -53,54 +135,10 @@ pub fn get_cached_dialect(url: &str) -> Option<DatabaseDialect> {
     Some(*dialect)
 }
 
-/// Store a confirmed dialect in the cache for both the original URL and host URL.
-pub fn cache_dialect(original_url: &str, host_url: &str, dialect: DatabaseDialect) {
+fn cache_dialect(original_url: &str, host_url: &str, dialect: DatabaseDialect) {
     let now = Timestamp::now();
     ENDPOINT_DIALECT_CACHE.insert(original_url.to_string(), (dialect, now));
     if original_url != host_url {
         ENDPOINT_DIALECT_CACHE.insert(host_url.to_string(), (dialect, now));
     }
-}
-
-/// Parse a user-specified dialect string into a `DatabaseDialect` variant.
-/// Returns `Err(PluginError::Configuration)` if the string is not recognized.
-pub fn parse_user_dialect(dialect_code: &str) -> Result<DatabaseDialect, PluginError> {
-    DatabaseDialect::from_code(dialect_code).ok_or_else(|| {
-        PluginError::Configuration(format!(
-            "Unknown dialect code '{}'. Valid codes: {}",
-            dialect_code,
-            DatabaseDialect::valid_codes().join(", ")
-        ))
-    })
-}
-
-/// Confirm or upgrade the guessed dialect by probing the live connection.
-///
-/// If `can_update` is `false`, returns `dialect` immediately (already confirmed by URL pattern).
-/// If `can_update` is `true`, delegates to `DatabaseDialect::try_upgrade()` which iterates
-/// candidates and calls `is_dialect()` on each until one matches.
-///
-/// If the confirmed dialect is still `Unknown` (no candidate matched), returns
-/// `Err(PluginError::Configuration)` — the database engine could not be identified.
-pub async fn confirm_dialect(
-    dialect: DatabaseDialect,
-    can_update: bool,
-    executor: &mut impl QueryExecutor,
-) -> Result<DatabaseDialect, PluginError> {
-    if !can_update {
-        return Ok(dialect);
-    }
-
-    let confirmed = dialect.try_upgrade(executor).await?;
-
-    if matches!(confirmed, DatabaseDialect::Unknown(_)) {
-        return Err(PluginError::Configuration(
-            "Unable to determine the database dialect. \
-             No candidate dialect matched the live connection. \
-             Set the 'wrapper_dialect' property to specify the dialect explicitly."
-                .to_string(),
-        ));
-    }
-
-    Ok(confirmed)
 }
