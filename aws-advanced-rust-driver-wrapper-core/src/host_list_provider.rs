@@ -24,9 +24,6 @@ pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
 use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
@@ -36,7 +33,6 @@ pub fn create_host_list_provider<D: DriverDialect + 'static>(
     dialect: DatabaseDialect,
     props: &Properties,
     _original_url: &str,
-    dialect_confirmed: Arc<AtomicBool>,
 ) -> Box<dyn HostListProvider<D>> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
@@ -54,7 +50,6 @@ pub fn create_host_list_provider<D: DriverDialect + 'static>(
                 props.clone(),
                 cluster_id,
                 Vec::new(),
-                dialect_confirmed,
             ))
         }
         HostListProviderType::ConnectionString => {

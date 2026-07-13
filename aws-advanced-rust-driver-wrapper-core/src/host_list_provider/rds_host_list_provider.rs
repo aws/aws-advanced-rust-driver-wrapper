@@ -123,11 +123,6 @@
 //!   using an existing connection.
 //! - TODO: add `stop_monitor()` to the `HostListProvider` or `DynamicHostListProvider` trait.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use async_trait::async_trait;
-
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
@@ -136,13 +131,13 @@ use crate::plugins::PluginError;
 use crate::properties::Properties;
 use crate::property_definition;
 use crate::rds_utils;
+use async_trait::async_trait;
 
 pub struct RdsHostListProvider {
     topology_query: String,
     props: Properties,
     cluster_id: String,
     initial_hosts: Vec<HostSpec>,
-    dialect_confirmed: Arc<AtomicBool>,
 }
 
 impl RdsHostListProvider {
@@ -151,19 +146,13 @@ impl RdsHostListProvider {
         props: Properties,
         cluster_id: String,
         initial_hosts: Vec<HostSpec>,
-        dialect_confirmed: Arc<AtomicBool>,
     ) -> Self {
         Self {
             topology_query,
             props,
             cluster_id,
             initial_hosts,
-            dialect_confirmed,
         }
-    }
-
-    fn is_dialect_confirmed(&self) -> bool {
-        self.dialect_confirmed.load(Ordering::Acquire)
     }
 
     async fn query_topology<D: DriverDialect>(
@@ -171,11 +160,6 @@ impl RdsHostListProvider {
         dialect: &D,
         props: &Properties,
     ) -> Result<Vec<HostSpec>, PluginError> {
-        if !self.is_dialect_confirmed() {
-            log::debug!("[RdsHostListProvider] dialect not confirmed, returning initial hosts");
-            return Ok(self.initial_hosts.clone());
-        }
-
         let host = property_definition::HOST
             .get_string(&self.props)
             .map(|s| s.to_string());

@@ -64,7 +64,7 @@ pub struct PluginService<D: DriverDialect> {
     state: Mutex<PipelineState<D>>,
     original_url: String,
     host_url: String,
-    /// Shared flag for RdsHostListProvider to check without locking PipelineState.
+    /// Shared flag for dialect confirmation, accessible without locking PipelineState.
     dialect_confirmed_flag: Arc<AtomicBool>,
 }
 
@@ -127,7 +127,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     }
 
     /// Get a clone of the shared dialect confirmation flag.
-    /// Used by `create_host_list_provider` to pass to `RdsHostListProvider`.
     pub fn dialect_confirmed_flag(&self) -> Arc<AtomicBool> {
         self.dialect_confirmed_flag.clone()
     }
@@ -244,7 +243,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             db_dialect,
             &props,
             &original_url,
-            self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(dialect, &props).await
@@ -265,7 +263,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             confirmed,
             &props,
             &original_url,
-            self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         // TODO: refresh host list once a DriverDialect reference is available

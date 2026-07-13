@@ -26,6 +26,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_service_trait::PluginServiceTrait;
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
@@ -45,6 +46,8 @@ where
 
     /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
     /// Builds a connection URL from the HostSpec and Properties, then connects.
+    /// After the initial connection, confirms/upgrades the dialect by probing the live connection
+    /// (mirrors Java's `DefaultConnectionPlugin.connectInternal` calling `updateDialect`).
     async fn open(
         &self,
         host_spec: &HostSpec,
@@ -67,7 +70,7 @@ where
             PluginError::configuration(format!("failed to parse connection URL: {e}"))
         })?;
 
-        let wrapper = ctx
+        let mut wrapper = ctx
             .driver_dialect
             .create_client_wrapper(&connect_props)
             .await
@@ -78,6 +81,16 @@ where
             host_spec.host,
             host_spec.port
         );
+
+        if !ctx.plugin_service.is_dialect_confirmed() {
+            log::debug!(
+                "[DefaultConnectionPlugin] open() - dialect not yet confirmed, running Phase 2 probe"
+            );
+            let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
+            ctx.plugin_service.update_dialect(&mut executor).await?;
+            log::debug!("[DefaultConnectionPlugin] open() - dialect confirmed");
+        }
+
         Ok(wrapper)
     }
 
