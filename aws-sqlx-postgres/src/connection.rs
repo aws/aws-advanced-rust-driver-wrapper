@@ -135,8 +135,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
+        let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
-            let ctx = self.container.pipeline_context();
+            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
@@ -168,8 +169,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
+        let sql_owned = query.sql().to_owned();
         Box::pin(async move {
-            let ctx = self.container.pipeline_context();
+            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 self.container.plugins(),
                 &ctx,

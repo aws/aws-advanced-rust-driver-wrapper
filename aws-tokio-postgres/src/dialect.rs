@@ -22,6 +22,7 @@ use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::query_executor::{TokioPgQueryExecutor, pg_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
     property_definition,
@@ -73,5 +74,27 @@ where
 
     fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         TokioPgQueryExecutor::new(wrapper.inner_mut())
+    }
+
+    fn execute_sql_methods(&self) -> Vec<DBMethod> {
+        vec![
+            DBMethod::new("execute", false, false, false, false),
+            DBMethod::new("query", false, false, false, false),
+            DBMethod::new("query_one", false, false, false, false),
+            DBMethod::new("query_opt", false, false, false, false),
+            DBMethod::new("batch_execute", false, false, false, false),
+            DBMethod::new("simple_query", false, false, false, false),
+        ]
+    }
+
+    fn close_transaction_methods(&self) -> Vec<DBMethod> {
+        vec![
+            DBMethod::new("commit", false, false, false, false),
+            DBMethod::new("rollback", false, false, false, false),
+        ]
+    }
+
+    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("close", false, false, false, false)]
     }
 }
