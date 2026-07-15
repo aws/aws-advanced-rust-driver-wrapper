@@ -61,7 +61,7 @@ impl Strategy for RoundRobinSelector {
         sorted.sort_by(|a, b| a.host.cmp(&b.host));
 
         let first_host = sorted
-            .get(0)
+            .first()
             .ok_or_else(|| PluginError::HostSelection("No eligible hosts".into()))?
             .host
             .clone();
@@ -171,8 +171,8 @@ impl Strategy for RoundRobinSelector {
             }
         } else {
             let first = sorted
-                .get(0)
-                .ok_or_else(|| PluginError::HohstSelection("No eligible hosts".into()))?;
+                .first()
+                .ok_or_else(|| PluginError::HostSelection("No eligible hosts".into()))?;
             let weight = get_weight(first);
             info.weight_counter = weight - 1;
             info.last_host = Some(first.host.clone());
