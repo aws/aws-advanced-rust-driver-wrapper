@@ -138,8 +138,8 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         for row in &rows {
             let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
             let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
-            let cpu_utilization: f64 = row.try_get(2).map_err(sqlx_driver_error)?;
-            let replica_lag: f64 = row.try_get(3).map_err(sqlx_driver_error)?;
+            let cpu_utilization: f32 = row.try_get(2).map_err(sqlx_driver_error)?;
+            let replica_lag: f32 = row.try_get(3).map_err(sqlx_driver_error)?;
             let last_update_time: Timestamp = row
                 .try_get::<time::OffsetDateTime, _>(4)
                 .ok()
