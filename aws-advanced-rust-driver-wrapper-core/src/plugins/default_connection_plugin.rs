@@ -52,7 +52,6 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
     /// Builds a connection URL from the HostSpec and Properties, then connects.
     /// After the initial connection, confirms/upgrades the dialect by probing the live connection
-    /// (mirrors Java's `DefaultConnectionPlugin.connectInternal` calling `updateDialect`).
     async fn open<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
