@@ -57,9 +57,6 @@ where
                     .batch_execute("BEGIN")
                     .await
                     .map_err(pg_plugin_error);
-                if r.is_ok() {
-                    w.set_transaction_state(TransactionState::Active);
-                }
                 (w, r)
             },
         )
@@ -237,7 +234,7 @@ where
         .await
     }
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
-        let ctx = self.container.pipeline_context();
+        let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
             &ctx,
@@ -254,7 +251,7 @@ where
         .await
     }
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
-        let ctx = self.container.pipeline_context();
+        let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
             &ctx,

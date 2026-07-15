@@ -50,6 +50,12 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
 
     /// Global services container (storage, monitor, event publisher).
     pub core_services: &'a CoreServicesContainer,
+
+    /// SQL statement being executed, if applicable.
+    /// Set by the user-facing API when the pipeline call involves a SQL query.
+    /// Used by `DefaultConnectionPlugin` for transaction state tracking via
+    /// `sql_method_analyzer`.
+    pub sql: Option<&'a str>,
 }
 
 impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> {
@@ -67,7 +73,14 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             parser,
             plugin_service,
             core_services,
+            sql: None,
         }
+    }
+
+    /// Create a new pipeline context with a SQL statement attached.
+    pub fn with_sql(mut self, sql: &'a str) -> Self {
+        self.sql = Some(sql);
+        self
     }
 
     /// Create a new context with different properties (clone-on-modify pattern).
@@ -81,6 +94,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             parser: self.parser,
             plugin_service: self.plugin_service,
             core_services: self.core_services,
+            sql: self.sql,
         }
     }
 }

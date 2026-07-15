@@ -22,8 +22,7 @@ use crate::dialect::SqlxDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
-    service_utility,
+    ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -106,9 +105,6 @@ impl AwsPgConnection {
                     let r = PgTransactionManager::begin(w.inner_mut(), None)
                         .await
                         .map_err(sqlx_plugin_error);
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::Active);
-                    }
                     (w, r)
                 },
             )
@@ -135,8 +131,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
+        let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
-            let ctx = self.container.pipeline_context();
+            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
@@ -168,8 +165,9 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
+        let sql_owned = query.sql().to_owned();
         Box::pin(async move {
-            let ctx = self.container.pipeline_context();
+            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 self.container.plugins(),
                 &ctx,

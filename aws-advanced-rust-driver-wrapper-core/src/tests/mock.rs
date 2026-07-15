@@ -25,6 +25,7 @@
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::DBMethod;
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect};
 use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
@@ -102,6 +103,25 @@ impl DriverDialect for MockDialect {
 
     fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         MockExecutor
+    }
+
+    fn execute_sql_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("execute", false, false, false, false)]
+    }
+
+    fn open_transaction_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("begin", false, false, false, false)]
+    }
+
+    fn close_transaction_methods(&self) -> Vec<DBMethod> {
+        vec![
+            DBMethod::new("commit", false, false, false, false),
+            DBMethod::new("rollback", false, false, false, false),
+        ]
+    }
+
+    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("close", false, false, false, false)]
     }
 }
 

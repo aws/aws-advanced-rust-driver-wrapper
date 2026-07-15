@@ -50,6 +50,7 @@ pub mod property_definition;
 pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
+pub mod sql_method_analyzer;
 pub mod storage;
 
 #[cfg(test)]
@@ -81,4 +82,7 @@ pub use rds_utils::{
 };
 pub use service_container::FullServiceContainer;
 pub use service_utility::create_standard_service_container;
+pub use sql_method_analyzer::{
+    does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
+};
 pub use storage::StorageService;

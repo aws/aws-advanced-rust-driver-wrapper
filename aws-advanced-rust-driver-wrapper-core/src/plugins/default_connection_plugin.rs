@@ -24,6 +24,7 @@
 use std::collections::HashSet;
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
+use crate::client_wrapper::{ClientWrapper as ClientWrapperTrait, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
@@ -33,6 +34,7 @@ use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
+use crate::sql_method_analyzer;
 use crate::{Properties, db_method};
 use async_trait::async_trait;
 
@@ -66,12 +68,13 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         self.open_internal(plugins, host_spec, ctx, open_func).await
     }
 
-    /// Terminal execute: calls execute_func directly on the wrapper.
+    /// Terminal execute: calls execute_func directly on the wrapper, then
+    /// tracks transaction state via sql_method_analyzer.
     async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
         method_name: &DBMethod,
-        _ctx: &PipelineContext<'_, D, P>,
+        ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
     where
@@ -83,13 +86,51 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
             method_name
         );
-        log::debug!("[DefaultConnectionPlugin] execute() - terminal plugin, delegating to driver");
-        let result = execute_func(wrapper).await;
+
+        // Capture autocommit switch *before* the call executes (state may change after).
+        let execute_methods = ctx.driver_dialect.execute_sql_methods();
+        let open_txn_methods = ctx.driver_dialect.open_transaction_methods();
+        let close_txn_methods = ctx.driver_dialect.close_transaction_methods();
+        let current_autocommit = wrapper.transaction_state() == TransactionState::None;
+
+        let does_switch_ac = sql_method_analyzer::does_switch_autocommit_false_true(
+            method_name.name(),
+            ctx.sql,
+            current_autocommit,
+            None,
+            &execute_methods,
+        );
+
+        // Execute the actual operation
+        let (mut wrapper, result) = execute_func(wrapper).await;
+
+        // Track transaction state after execution (only if the call succeeded)
+        if result.is_ok() {
+            if sql_method_analyzer::does_open_transaction(
+                method_name.name(),
+                ctx.sql,
+                current_autocommit,
+                &execute_methods,
+                &open_txn_methods,
+            ) {
+                wrapper.set_transaction_state(TransactionState::Active);
+            } else if sql_method_analyzer::does_close_transaction(
+                method_name.name(),
+                ctx.sql,
+                current_autocommit,
+                &execute_methods,
+                &close_txn_methods,
+            ) || does_switch_ac
+            {
+                wrapper.set_transaction_state(TransactionState::None);
+            }
+        }
+
         log::debug!(
             "[DefaultConnectionPlugin] execute() method=\"{}\" done",
             method_name
         );
-        result
+        (wrapper, result)
     }
 
     async fn force_open<D, P>(

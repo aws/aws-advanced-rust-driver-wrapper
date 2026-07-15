@@ -83,9 +83,6 @@ impl<'a> AwsPgTransaction<'a> {
                     let r = PgTransactionManager::commit(w.inner_mut())
                         .await
                         .map_err(sqlx_plugin_error);
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::None);
-                    }
                     (w, r)
                 },
             )
@@ -111,9 +108,6 @@ impl<'a> AwsPgTransaction<'a> {
                     let r = PgTransactionManager::rollback(w.inner_mut())
                         .await
                         .map_err(sqlx_plugin_error);
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::None);
-                    }
                     (w, r)
                 },
             )
@@ -152,8 +146,9 @@ where
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         let this = self;
+        let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
-            let ctx = this.container.pipeline_context();
+            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
@@ -184,8 +179,9 @@ where
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         let this = self;
+        let sql_owned = query.sql().to_owned();
         Box::pin(async move {
-            let ctx = this.container.pipeline_context();
+            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 this.container.plugins(),
                 &ctx,
