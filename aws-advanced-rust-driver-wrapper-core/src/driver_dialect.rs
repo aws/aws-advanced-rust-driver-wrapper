@@ -24,6 +24,7 @@ pub mod query_executor;
 pub use self::query_executor::QueryExecutor;
 
 use crate::client_wrapper::ClientWrapper;
+use crate::db_method::DBMethod;
 use crate::errors::plugin_error::DriverError;
 use crate::properties::Properties;
 use std::future::Future;
@@ -54,4 +55,20 @@ pub trait DriverDialect: Send + Sync {
     /// Create a QueryExecutor wrapping the given ClientWrapper's inner connection.
     /// The returned executor borrows the wrapper for its lifetime.
     fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a>;
+
+    /// Method names that execute SQL statements (e.g., "execute", "query", "fetch_many").
+    /// Used by `sql_method_analyzer` to detect transaction-opening calls.
+    fn execute_sql_methods(&self) -> Vec<DBMethod>;
+
+    /// Method names that open a transaction (e.g., "begin").
+    /// Used by `sql_method_analyzer` to detect transaction-opening calls by method name alone.
+    fn open_transaction_methods(&self) -> Vec<DBMethod>;
+
+    /// Method names that close a transaction (e.g., "commit", "rollback").
+    /// Used by `sql_method_analyzer` to detect transaction-closing calls.
+    fn close_transaction_methods(&self) -> Vec<DBMethod>;
+
+    /// Method names that close a SQL object (e.g., "close", "abort").
+    /// Used by `sql_method_analyzer` to detect resource cleanup calls.
+    fn closing_sql_object_methods(&self) -> Vec<DBMethod>;
 }
