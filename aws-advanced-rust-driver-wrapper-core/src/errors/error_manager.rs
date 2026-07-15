@@ -42,7 +42,7 @@ fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
         | DatabaseDialect::RdsMysql(_) => &MySqlErrorHandler,
-        DatabaseDialect::Unknown(_) => &PgErrorHandler, // TODO: proper handler for unknown dialect
+        DatabaseDialect::Unknown => &PgErrorHandler, // TODO: proper handler for unknown dialect
     }
 }
 

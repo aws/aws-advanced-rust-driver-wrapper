@@ -109,7 +109,7 @@ pub async fn get_dialect_on_connect(
 
     let confirmed = dialect.try_upgrade(executor).await?;
 
-    if matches!(confirmed, DatabaseDialect::Unknown(_)) {
+    if matches!(confirmed, DatabaseDialect::Unknown) {
         return Err(PluginError::Configuration(
             "Unable to determine the database dialect. \
              No candidate matched the live connection. \

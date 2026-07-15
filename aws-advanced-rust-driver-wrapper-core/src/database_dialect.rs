@@ -28,7 +28,6 @@ pub(crate) mod mysql_dialect;
 pub(crate) mod pg_dialect;
 pub(crate) mod rds_mysql_dialect;
 pub(crate) mod rds_pg_dialect;
-pub(crate) mod unknown_dialect;
 
 pub use self::dialect::DatabaseDialect;
 pub use self::dialect_trait::HostListProviderType;
