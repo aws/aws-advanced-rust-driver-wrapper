@@ -83,9 +83,6 @@ impl<'a> AwsPgTransaction<'a> {
                     let r = PgTransactionManager::commit(w.inner_mut())
                         .await
                         .map_err(sqlx_plugin_error);
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::None);
-                    }
                     (w, r)
                 },
             )
@@ -111,9 +108,6 @@ impl<'a> AwsPgTransaction<'a> {
                     let r = PgTransactionManager::rollback(w.inner_mut())
                         .await
                         .map_err(sqlx_plugin_error);
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::None);
-                    }
                     (w, r)
                 },
             )

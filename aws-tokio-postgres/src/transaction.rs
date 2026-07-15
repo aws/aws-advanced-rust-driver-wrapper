@@ -98,9 +98,6 @@ where
                     .batch_execute("COMMIT")
                     .await
                     .map_err(pg_plugin_error);
-                if r.is_ok() {
-                    w.set_transaction_state(TransactionState::None);
-                }
                 (w, r)
             },
         )
@@ -131,9 +128,6 @@ where
                     .batch_execute("ROLLBACK")
                     .await
                     .map_err(pg_plugin_error);
-                if r.is_ok() {
-                    w.set_transaction_state(TransactionState::None);
-                }
                 (w, r)
             },
         )

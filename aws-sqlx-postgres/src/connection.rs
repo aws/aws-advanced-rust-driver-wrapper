@@ -22,8 +22,7 @@ use crate::dialect::SqlxDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
-    service_utility,
+    ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -106,9 +105,6 @@ impl AwsPgConnection {
                     let r = PgTransactionManager::begin(w.inner_mut(), None)
                         .await
                         .map_err(sqlx_plugin_error);
-                    if r.is_ok() {
-                        w.set_transaction_state(TransactionState::Active);
-                    }
                     (w, r)
                 },
             )

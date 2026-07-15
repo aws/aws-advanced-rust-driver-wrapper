@@ -88,6 +88,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
 
         // Capture autocommit switch *before* the call executes (state may change after).
         let execute_methods = ctx.driver_dialect.execute_sql_methods();
+        let open_txn_methods = ctx.driver_dialect.open_transaction_methods();
         let close_txn_methods = ctx.driver_dialect.close_transaction_methods();
         let current_autocommit = wrapper.transaction_state() == TransactionState::None;
 
@@ -109,6 +110,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
                 ctx.sql,
                 current_autocommit,
                 &execute_methods,
+                &open_txn_methods,
             ) {
                 wrapper.set_transaction_state(TransactionState::Active);
             } else if sql_method_analyzer::does_close_transaction(

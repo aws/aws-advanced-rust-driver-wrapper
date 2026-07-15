@@ -87,6 +87,10 @@ where
         ]
     }
 
+    fn open_transaction_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("begin", false, false, false, false)]
+    }
+
     fn close_transaction_methods(&self) -> Vec<DBMethod> {
         vec![
             DBMethod::new("commit", false, false, false, false),

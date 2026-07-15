@@ -60,6 +60,10 @@ pub trait DriverDialect: Send + Sync {
     /// Used by `sql_method_analyzer` to detect transaction-opening calls.
     fn execute_sql_methods(&self) -> Vec<DBMethod>;
 
+    /// Method names that open a transaction (e.g., "begin").
+    /// Used by `sql_method_analyzer` to detect transaction-opening calls by method name alone.
+    fn open_transaction_methods(&self) -> Vec<DBMethod>;
+
     /// Method names that close a transaction (e.g., "commit", "rollback").
     /// Used by `sql_method_analyzer` to detect transaction-closing calls.
     fn close_transaction_methods(&self) -> Vec<DBMethod>;

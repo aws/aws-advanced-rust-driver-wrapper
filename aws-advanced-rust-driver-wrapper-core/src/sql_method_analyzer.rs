@@ -119,7 +119,12 @@ pub fn does_open_transaction(
     sql: Option<&str>,
     autocommit: bool,
     execute_methods: &[DBMethod],
+    open_transaction_methods: &[DBMethod],
 ) -> bool {
+    if method_matches(method_name, open_transaction_methods) {
+        return true;
+    }
+
     if !method_matches(method_name, execute_methods) {
         return false;
     }
@@ -225,6 +230,10 @@ mod tests {
         ]
     }
 
+    fn open_transaction_methods() -> Vec<DBMethod> {
+        vec![DBMethod::new("begin", false, false, false, false)]
+    }
+
     fn closing_object_methods() -> Vec<DBMethod> {
         vec![
             DBMethod::new("close", false, false, false, false),
@@ -278,6 +287,7 @@ mod tests {
     )]
     #[case::set_autocommit_off("executeUpdate", Some(" set autocommit = 1 "), false, false)]
     #[case::non_execute_method("commit", None, false, false)]
+    #[case::begin_method("begin", None, true, true)]
     fn test_does_open_transaction(
         #[case] method_name: &str,
         #[case] sql: Option<&str>,
@@ -285,8 +295,9 @@ mod tests {
         #[case] expected: bool,
     ) {
         let exec = execute_methods();
+        let open_txn = open_transaction_methods();
         assert_eq!(
-            does_open_transaction(method_name, sql, autocommit, &exec),
+            does_open_transaction(method_name, sql, autocommit, &exec, &open_txn),
             expected
         );
     }
@@ -294,7 +305,8 @@ mod tests {
     #[test]
     fn test_open_transaction_empty_sql() {
         let exec = execute_methods();
-        let _ = does_open_transaction("execute", Some(""), true, &exec);
+        let open_txn = open_transaction_methods();
+        let _ = does_open_transaction("execute", Some(""), true, &exec, &open_txn);
     }
 
     #[rstest]

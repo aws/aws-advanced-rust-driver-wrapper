@@ -57,9 +57,6 @@ where
                     .batch_execute("BEGIN")
                     .await
                     .map_err(pg_plugin_error);
-                if r.is_ok() {
-                    w.set_transaction_state(TransactionState::Active);
-                }
                 (w, r)
             },
         )
