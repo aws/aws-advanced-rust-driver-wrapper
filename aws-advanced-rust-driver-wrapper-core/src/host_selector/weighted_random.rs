@@ -35,7 +35,7 @@ struct WeightedRandomCache {
 
 /// Selects a host using cumulative weight algorithm.
 /// Weight priority: property value > HostSpec.weight > default 1.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct WeightedRandomSelector;
 
 impl Strategy for WeightedRandomSelector {

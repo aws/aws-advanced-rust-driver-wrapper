@@ -21,7 +21,7 @@ use crate::properties::Properties;
 use super::traits::Strategy;
 
 /// Selects one host uniformly at random from the eligible set.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct RandomSelector;
 
 impl Strategy for RandomSelector {

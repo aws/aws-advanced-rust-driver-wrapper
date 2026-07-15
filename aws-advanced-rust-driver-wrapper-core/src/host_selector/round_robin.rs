@@ -52,7 +52,7 @@ fn new_expiration() -> Timestamp {
 
 /// Round-robin host selection with per-host weight support.
 /// State is managed via a global cache keyed by cluster.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct RoundRobinSelector;
 
 impl Strategy for RoundRobinSelector {
@@ -60,7 +60,11 @@ impl Strategy for RoundRobinSelector {
         let mut sorted = eligible.to_vec();
         sorted.sort_by(|a, b| a.host.cmp(&b.host));
 
-        let first_host = sorted[0].host.clone();
+        let first_host = sorted
+            .get(0)
+            .ok_or_else(|| PluginError::HostSelection("No eligible hosts".into()))?
+            .host
+            .clone();
 
         let weight_pairs_value = ROUND_ROBIN_HOST_WEIGHT_PAIRS
             .get_string(props)
@@ -166,7 +170,9 @@ impl Strategy for RoundRobinSelector {
                 next_host.clone()
             }
         } else {
-            let first = &sorted[0];
+            let first = sorted
+                .get(0)
+                .ok_or_else(|| PluginError::HohstSelection("No eligible hosts".into()))?;
             let weight = get_weight(first);
             info.weight_counter = weight - 1;
             info.last_host = Some(first.host.clone());

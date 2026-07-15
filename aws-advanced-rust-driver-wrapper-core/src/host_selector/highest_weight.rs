@@ -19,7 +19,7 @@ use crate::properties::Properties;
 use super::traits::Strategy;
 
 /// Returns the host with the maximum weight value.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct HighestWeightSelector;
 
 impl Strategy for HighestWeightSelector {

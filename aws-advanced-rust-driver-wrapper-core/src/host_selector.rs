@@ -69,7 +69,7 @@ macro_rules! delegate {
 
 /// Host selection strategy enum. Each variant wraps a strategy struct
 /// implementing the internal `Strategy` trait.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum HostSelector {
     Random(RandomSelector),
     RoundRobin(RoundRobinSelector),
@@ -183,21 +183,47 @@ mod tests {
     }
 
     #[rstest]
-    #[case::random("random", Some(HostSelector::Random(RandomSelector)))]
-    #[case::round_robin("roundRobin", Some(HostSelector::RoundRobin(RoundRobinSelector)))]
-    #[case::weighted_random(
-        "weightedRandom",
-        Some(HostSelector::WeightedRandom(WeightedRandomSelector))
-    )]
-    #[case::highest_weight(
-        "highestWeight",
-        Some(HostSelector::HighestWeight(HighestWeightSelector))
-    )]
-    #[case::unknown("unknown", None)]
-    #[case::empty("", None)]
-    #[case::random_caps("Random", None)]
-    fn from_strategy_name(#[case] input: &str, #[case] expected: Option<HostSelector>) {
-        assert_eq!(HostSelector::from_strategy_name(input), expected);
+    #[case::random("random")]
+    fn from_strategy_name_random(#[case] input: &str) {
+        assert!(matches!(
+            HostSelector::from_strategy_name(input),
+            Some(HostSelector::Random(_))
+        ));
+    }
+
+    #[rstest]
+    #[case::round_robin("roundRobin")]
+    fn from_strategy_name_round_robin(#[case] input: &str) {
+        assert!(matches!(
+            HostSelector::from_strategy_name(input),
+            Some(HostSelector::RoundRobin(_))
+        ));
+    }
+
+    #[rstest]
+    #[case::weighted_random("weightedRandom")]
+    fn from_strategy_name_weighted_random(#[case] input: &str) {
+        assert!(matches!(
+            HostSelector::from_strategy_name(input),
+            Some(HostSelector::WeightedRandom(_))
+        ));
+    }
+
+    #[rstest]
+    #[case::highest_weight("highestWeight")]
+    fn from_strategy_name_highest_weight(#[case] input: &str) {
+        assert!(matches!(
+            HostSelector::from_strategy_name(input),
+            Some(HostSelector::HighestWeight(_))
+        ));
+    }
+
+    #[rstest]
+    #[case::unknown("unknown")]
+    #[case::empty("")]
+    #[case::random_caps("Random")]
+    fn from_strategy_name_returns_none(#[case] input: &str) {
+        assert!(HostSelector::from_strategy_name(input).is_none());
     }
 
     #[rstest]
@@ -314,24 +340,12 @@ mod tests {
     fn host_selector_clone() {
         let s = HostSelector::Random(RandomSelector);
         let c = s.clone();
-        assert_eq!(s, c);
+        assert!(matches!(c, HostSelector::Random(_)));
     }
 
     #[rstest]
     fn host_selector_debug() {
         let s = HostSelector::RoundRobin(RoundRobinSelector);
         assert!(format!("{:?}", s).contains("RoundRobin"));
-    }
-
-    #[rstest]
-    fn host_selector_partial_eq() {
-        assert_eq!(
-            HostSelector::Random(RandomSelector),
-            HostSelector::Random(RandomSelector)
-        );
-        assert_ne!(
-            HostSelector::Random(RandomSelector),
-            HostSelector::HighestWeight(HighestWeightSelector)
-        );
     }
 }
