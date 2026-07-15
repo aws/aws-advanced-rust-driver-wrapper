@@ -252,41 +252,17 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         self.refresh_host_list(dialect, &props).await
     }
 
-    /// Re-create the host list provider for a specific confirmed dialect.
-    /// Called after `update_dialect()` detects a dialect change.
-    async fn update_host_list_provider_for_dialect(
-        &self,
-        confirmed: DatabaseDialect,
-    ) -> Result<(), PluginError> {
-        let (props, original_url) = {
-            let state = self.state.lock().unwrap();
-            (state.props.clone(), self.original_url.clone())
-        };
-
-        let provider = crate::host_list_provider::create_host_list_provider::<D>(
-            confirmed,
-            &props,
-            &original_url,
-        );
-        self.state.lock().unwrap().host_list_provider = Some(provider);
-        // TODO: refresh host list once a DriverDialect reference is available
-        log::debug!(
-            "[PluginService] update_host_list_provider_for_dialect() — provider re-created for {:?}",
-            confirmed
-        );
-        Ok(())
-    }
-
     /// Confirm or upgrade the dialect by probing the live connection.
     ///
     /// Called after the first successful connection (Phase 2). Delegates to
     /// `dialect_manager::get_dialect_on_connect()`, then atomically stores the result
     /// and sets `is_dialect_confirmed = true`.
     ///
-    /// If the dialect changed, re-creates the host list provider.
+    /// If the dialect changed, re-creates the host list provider and refreshes.
     pub async fn update_dialect(
         &self,
         executor: &mut impl QueryExecutor,
+        driver_dialect: &D,
     ) -> Result<(), PluginError> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {
@@ -319,8 +295,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // 5. If dialect changed, re-create provider and refresh (async, no lock)
         if dialect_changed {
-            self.update_host_list_provider_for_dialect(confirmed)
-                .await?;
+            self.update_host_list_provider(driver_dialect).await?;
         }
 
         Ok(())
