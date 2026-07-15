@@ -177,7 +177,7 @@ impl DefaultConnectionPlugin {
 
         if !PluginServiceTrait::is_dialect_confirmed(ctx.plugin_service) {
             log::debug!(
-                "[DefaultConnectionPlugin] open() - dialect not yet confirmed, running Phase 2 probe"
+                "[DefaultConnectionPlugin] open() - querying database to confirm dialect"
             );
             let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
             ctx.plugin_service.update_dialect(&mut executor).await?;
