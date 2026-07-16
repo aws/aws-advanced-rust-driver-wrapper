@@ -16,8 +16,6 @@
 
 package integration.host;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eu.rekawek.toxiproxy.ToxiproxyClient;
@@ -31,7 +29,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ExecutionException;
@@ -46,7 +43,6 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.ToxiproxyContainer;
 import org.apache.commons.lang3.NotImplementedException;
-import org.testcontainers.utility.MountableFile;
 import software.amazon.awssdk.services.rds.model.BlueGreenDeployment;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DBInstance;
@@ -65,7 +61,6 @@ public class TestEnvironmentConfig implements AutoCloseable {
   private static final String PROXIED_DOMAIN_NAME_SUFFIX = ".proxied";
   protected static final int PROXY_CONTROL_PORT = 8474;
   protected static final int PROXY_PORT = 8666;
-  private static final String HIBERNATE_VERSION = "6.2.0.CR2";
 
   private static final TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
   private static final boolean USE_OTLP_CONTAINER_FOR_TRACES = true;
@@ -1041,33 +1036,9 @@ public class TestEnvironmentConfig implements AutoCloseable {
   private static void createTestContainer(TestEnvironmentConfig env) {
     final ContainerHelper containerHelper = new ContainerHelper();
 
-    if (env.info.getRequest().getFeatures().contains(TestEnvironmentFeatures.RUN_HIBERNATE_TESTS_ONLY)) {
-      env.testContainer =
-          containerHelper.createTestContainer(
-                  "aws/rds-test-container",
-                  getContainerBaseImageName(env.info.getRequest()),
-                  builder -> builder
-                      .run("apk", "add", "git")
-                      .run("git", "clone", "--depth", "1", "--branch", HIBERNATE_VERSION,
-                          "https://github.com/hibernate/hibernate-orm.git", "/app/hibernate-orm"))
-              .withCopyFileToContainer(MountableFile.forHostPath(
-                      "src/test/resources/hibernate_files/databases.gradle"),
-                  "app/hibernate-orm/gradle/databases.gradle")
-              .withCopyFileToContainer(MountableFile.forHostPath(
-                      "src/test/resources/hibernate_files/hibernate-core.gradle"),
-                  "hibernate-core/hibernate-core.gradle")
-              .withCopyFileToContainer(MountableFile.forHostPath(
-                      "src/test/resources/hibernate_files/java-module.gradle"),
-                  "app/hibernate-orm/gradle/java-module.gradle")
-              .withCopyFileToContainer(MountableFile.forHostPath(
-                      "src/test/resources/hibernate_files/collect_test_results.sh"),
-                  "app/collect_test_results.sh");
-
-    } else {
-      env.testContainer = containerHelper.createTestContainer(
-          "aws/rds-test-container",
-          getContainerBaseImageName(env.info.getRequest()));
-    }
+    env.testContainer = containerHelper.createTestContainer(
+        "aws/rds-test-container",
+        getContainerBaseImageName(env.info.getRequest()));
 
     env.testContainer
         .withNetworkAliases(TEST_CONTAINER_NAME)
@@ -1246,63 +1217,14 @@ public class TestEnvironmentConfig implements AutoCloseable {
 
   public void runTests(String taskName, String engineDeployment) throws IOException, InterruptedException {
     final ContainerHelper containerHelper = new ContainerHelper();
-
-    if (this.info.getRequest().getFeatures().contains(TestEnvironmentFeatures.RUN_HIBERNATE_TESTS_ONLY)) {
-      final Long exitCode = containerHelper.runCmdInDirectory(
-          this.testContainer,
-          "/app/hibernate-orm",
-          buildHibernateCommands(false));
-      containerHelper.runCmd(this.testContainer, "./collect_test_results.sh");
-      assertEquals(0, exitCode, "Hibernate ORM tests failed");
-    } else {
-      TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
-      containerHelper.runTest(this.testContainer, taskName, engineDeployment, config.includeTags, config.excludeTags);
-    }
+    TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
+    containerHelper.runTest(this.testContainer, taskName, engineDeployment, config.includeTags, config.excludeTags);
   }
 
   public void debugTests(String taskName) throws IOException, InterruptedException {
     final ContainerHelper containerHelper = new ContainerHelper();
-
-    if (this.info.getRequest().getFeatures().contains(TestEnvironmentFeatures.RUN_HIBERNATE_TESTS_ONLY)) {
-      final Long exitCode = containerHelper.runCmdInDirectory(
-          this.testContainer,
-          "/app/hibernate-orm",
-          buildHibernateCommands(true));
-      containerHelper.runCmd(this.testContainer, "./collect_test_results.sh");
-      assertEquals(0, exitCode, "Hibernate ORM tests failed");
-    } else {
-      TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
-      containerHelper.debugTest(this.testContainer, taskName, config.includeTags, config.excludeTags);
-    }
-  }
-
-  private String[] buildHibernateCommands(boolean debugMode) {
-    final TestDatabaseInfo dbInfo = this.info.getDatabaseInfo();
-    final List<String> command = new ArrayList<>(Arrays.asList(
-        "./gradlew", "test",
-        "-DdbHost=" + DATABASE_CONTAINER_NAME_PREFIX + 1, // Hibernate ORM tests only support 1 database instance
-        "-DdbUser=" + dbInfo.getUsername(),
-        "-DdbPass=" + dbInfo.getPassword(),
-        "-DdbName=" + dbInfo.getDefaultDbName(),
-        "--no-parallel", "--no-daemon"
-    ));
-
-    if (debugMode) {
-      command.add("--debug-jvm");
-    }
-
-    switch (this.info.getRequest().getDatabaseEngine()) {
-      case PG:
-        command.add("-Pdb=amazon_ci");
-        command.add("-PexcludeTests=PostgreSQLSkipAutoCommitTest");
-        break;
-      case MYSQL:
-      default:
-        command.add("-Pdb=amazon_mysql_ci");
-        command.add("-PexcludeTests=MySQLSkipAutoCommitTest");
-        break;
-    }
-    return command.toArray(new String[] {});
+    TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
+    containerHelper.debugTest(this.testContainer, taskName, config.includeTags, config.excludeTags);
   }
 
   @Override

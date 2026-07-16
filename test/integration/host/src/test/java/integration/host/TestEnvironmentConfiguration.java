@@ -44,9 +44,6 @@ public class TestEnvironmentConfiguration {
       Boolean.parseBoolean(System.getProperty("test-no-iam", "false"));
   public boolean noSecretsManager =
       Boolean.parseBoolean(System.getProperty("test-no-secrets-manager", "false"));
-  public boolean testHibernateOnly =
-      Boolean.parseBoolean(System.getProperty("test-hibernate-only", "false"));
-
   public boolean noInstances1 =
       Boolean.parseBoolean(System.getProperty("test-no-instances-1", "false"));
   public boolean noInstances2 =
