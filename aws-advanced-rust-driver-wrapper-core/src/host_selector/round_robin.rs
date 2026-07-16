@@ -148,9 +148,10 @@ impl Strategy for RoundRobinSelector {
             guard.info.last_weight_pairs_value = v.to_string();
         }
 
+        // A default-weight change updates the weight but does not reset rotation
+        // state (unlike a host-weight-pairs change above): the current position and
+        // remaining weight counter are preserved.
         if default_weight_value != guard.info.last_default_weight_value {
-            guard.info.last_host = None;
-            guard.info.weight_counter = 0;
             guard.info.default_weight = default_weight;
             guard.info.last_default_weight_value = default_weight_value.clone();
         }
@@ -364,6 +365,22 @@ mod tests {
                 "host-1", "host-2", "host-2", "host-2", "host-3", "host-3", "host-1",
             ],
         );
+    }
+
+    // Changing only the default-weight property mid-rotation updates the weight but
+    // preserves rotation state (last host + remaining counter), matching JDBC which
+    // resets state on a host-weight-pairs change but not on a default-weight change.
+    // Picks 1 -> 2 leave the rotation at host-2; raising the default weight to 2 then
+    // advances to host-3 (not restarting at host-1) and host-3 repeats per its weight.
+    #[rstest]
+    fn round_robin_default_weight_change_preserves_rotation() {
+        let _guard = isolate();
+        let hosts = hosts_123();
+        assert_sequence(&hosts, &default_props(), &["host-1", "host-2"]);
+
+        let mut heavier = Properties::new();
+        heavier.set("roundRobinDefaultWeight", "2");
+        assert_sequence(&hosts, &heavier, &["host-3", "host-3", "host-1"]);
     }
 
     // A new reader (4) added mid-rotation. After 1 -> 2 -> 3, adding reader-4

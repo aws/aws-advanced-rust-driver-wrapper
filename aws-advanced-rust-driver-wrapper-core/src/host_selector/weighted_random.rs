@@ -81,7 +81,7 @@ impl Strategy for WeightedRandomSelector {
 /// resolves correctly.
 fn host_weight(host: &HostSpec, weight_map: Option<&HashMap<String, i64>>) -> i64 {
     match weight_map {
-        Some(map) => match map.get(&host.host_id).or_else(|| map.get(&host.host)) {
+        Some(map) => match map.get(&host.host) {
             Some(&w) if w >= 1 => w,
             _ => 1,
         },
@@ -99,10 +99,6 @@ fn compute_weights(eligible: &[HostSpec], weight_map: Option<&HashMap<String, i6
 }
 
 /// Deterministic cumulative-weight selection for a given roll in `[0, total_weight)`.
-///
-/// Extracted as a free function so selection can be tested against explicit rolls
-/// without injecting randomness. The caller supplies `roll` as an integer in
-/// `[0, total_weight)` (in production, derived from the RNG).
 fn select_by_roll(eligible: &[HostSpec], weights: &[i64], mut roll: i64) -> HostSpec {
     for (i, host) in eligible.iter().enumerate() {
         if roll < weights[i] {
