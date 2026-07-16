@@ -52,9 +52,10 @@ impl ErrorHandler for MySqlErrorHandler {
             && matches!(
                 error_code,
                 Some(MYSQL_READ_ONLY_ERROR_CODE) | Some(MYSQL_READ_ONLY_MODE_ERROR_CODE)
-            ) {
-                return ErrorCategory::ReadOnly;
-            }
+            )
+        {
+            return ErrorCategory::ReadOnly;
+        }
 
         // Network: "08" prefix (login codes already handled above).
         if sql_state.starts_with("08") {

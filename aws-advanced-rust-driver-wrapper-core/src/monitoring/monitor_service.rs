@@ -143,9 +143,9 @@ impl EventSubscriber for MonitorServiceSubscriber {
                     && let Some(item) = container
                         .cache
                         .remove_and_get(&stop_event.key().to_string())
-                    {
-                        item.monitor.stop();
-                    }
+                {
+                    item.monitor.stop();
+                }
             }
             _ => {
                 self.propagate_event(event);
@@ -342,9 +342,10 @@ impl MonitorService {
     /// Stop and remove the monitor at (type, key).
     pub fn stop_and_remove(&self, monitor_type: MonitorClass, key: &str) {
         if let Some(container) = self.monitor_caches.get(&monitor_type)
-            && let Some(item) = container.cache.remove_and_get(&key.to_string()) {
-                item.monitor.stop();
-            }
+            && let Some(item) = container.cache.remove_and_get(&key.to_string())
+        {
+            item.monitor.stop();
+        }
     }
 
     /// Stop and remove all monitors of the given type.
@@ -361,11 +362,7 @@ impl MonitorService {
 
     /// Stop and remove all monitors.
     pub fn stop_and_remove_all(&self) {
-        let type_keys: Vec<MonitorClass> = self
-            .monitor_caches
-            .iter()
-            .map(|e| *e.key())
-            .collect();
+        let type_keys: Vec<MonitorClass> = self.monitor_caches.iter().map(|e| *e.key()).collect();
         for type_key in type_keys {
             self.stop_and_remove_monitors(type_key);
         }
