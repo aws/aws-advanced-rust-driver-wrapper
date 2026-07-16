@@ -139,13 +139,12 @@ impl EventSubscriber for MonitorServiceSubscriber {
             }
             EventEnvelope::MonitorStop(stop_event) => {
                 let monitor_type = stop_event.monitor_class();
-                if let Some(container) = self.monitor_caches.get(&monitor_type) {
-                    if let Some(item) = container
+                if let Some(container) = self.monitor_caches.get(&monitor_type)
+                    && let Some(item) = container
                         .cache
                         .remove_and_get(&stop_event.key().to_string())
-                    {
-                        item.monitor.stop();
-                    }
+                {
+                    item.monitor.stop();
                 }
             }
             _ => {
@@ -177,7 +176,7 @@ impl MonitorServiceSubscriber {
     fn propagate_event(&self, event: &EventEnvelope) {
         for container_ref in self.monitor_caches.iter() {
             let entries = container_ref.value().cache.get_entries();
-            for (_, item) in &entries {
+            for item in entries.values() {
                 item.monitor.process_event(event);
             }
         }
@@ -342,10 +341,10 @@ impl MonitorService {
 
     /// Stop and remove the monitor at (type, key).
     pub fn stop_and_remove(&self, monitor_type: MonitorClass, key: &str) {
-        if let Some(container) = self.monitor_caches.get(&monitor_type) {
-            if let Some(item) = container.cache.remove_and_get(&key.to_string()) {
-                item.monitor.stop();
-            }
+        if let Some(container) = self.monitor_caches.get(&monitor_type)
+            && let Some(item) = container.cache.remove_and_get(&key.to_string())
+        {
+            item.monitor.stop();
         }
     }
 
@@ -353,7 +352,7 @@ impl MonitorService {
     pub fn stop_and_remove_monitors(&self, monitor_type: MonitorClass) {
         if let Some(container) = self.monitor_caches.get(&monitor_type) {
             let entries = container.cache.get_entries();
-            for (key, _) in &entries {
+            for key in entries.keys() {
                 if let Some(item) = container.cache.remove_and_get(key) {
                     item.monitor.stop();
                 }
@@ -363,11 +362,7 @@ impl MonitorService {
 
     /// Stop and remove all monitors.
     pub fn stop_and_remove_all(&self) {
-        let type_keys: Vec<MonitorClass> = self
-            .monitor_caches
-            .iter()
-            .map(|e| e.key().clone())
-            .collect();
+        let type_keys: Vec<MonitorClass> = self.monitor_caches.iter().map(|e| *e.key()).collect();
         for type_key in type_keys {
             self.stop_and_remove_monitors(type_key);
         }
@@ -528,7 +523,7 @@ impl MonitorService {
                     &key.to_string(),
                     || {
                         let new_monitor_box = initializer(&init_context)?;
-                        let new_monitor: Arc<dyn Monitor> = Arc::from(new_monitor_box);
+                        let new_monitor: Arc<dyn Monitor> = new_monitor_box;
                         new_monitor.start();
                         log::debug!("[MonitorService] recreated monitor for key={}", key);
 
