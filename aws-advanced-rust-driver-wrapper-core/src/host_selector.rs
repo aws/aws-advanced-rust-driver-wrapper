@@ -129,7 +129,11 @@ fn parse_weight_pairs(input: &str) -> Result<HashMap<String, i64>, PluginError> 
         if pair.is_empty() {
             continue;
         }
-        let (host, weight_str) = pair.rsplit_once(':').ok_or_else(|| {
+        // Split on the first colon: a host segment must not contain a colon. Using the
+        // first colon means a pair with more than one colon (e.g. "instance-1:1:3")
+        // yields a weight like "1:3" that fails integer parsing below, so the malformed
+        // pair is rejected.
+        let (host, weight_str) = pair.split_once(':').ok_or_else(|| {
             PluginError::HostSelection(format!(
                 "Invalid host weight pair format: '{}'. Expected '<host>:<weight>'",
                 pair
@@ -285,6 +289,32 @@ mod tests {
     #[rstest]
     fn parse_weight_pairs_missing_colon() {
         assert!(parse_weight_pairs("host-a-5").is_err());
+    }
+
+    // A pair with an extra colon (e.g. "instance-1:1:3") must be rejected. A host
+    // segment must not contain a colon; splitting on the first colon makes the weight
+    // "1:3", which fails to parse.
+    #[rstest]
+    fn parse_weight_pairs_extra_colon() {
+        assert!(parse_weight_pairs("instance-0:1,instance-1:1:3").is_err());
+    }
+
+    // A float weight is rejected.
+    #[rstest]
+    fn parse_weight_pairs_float_weight() {
+        assert!(parse_weight_pairs("instance-0:1,instance-1:1.123").is_err());
+    }
+
+    // A negative weight is rejected.
+    #[rstest]
+    fn parse_weight_pairs_negative_weight_pair() {
+        assert!(parse_weight_pairs("instance-0:1,instance-1:-1").is_err());
+    }
+
+    // A weight with a trailing alpha character is rejected.
+    #[rstest]
+    fn parse_weight_pairs_trailing_alpha() {
+        assert!(parse_weight_pairs("instance-0:1,instance-1:1a").is_err());
     }
 
     #[rstest]

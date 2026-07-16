@@ -135,11 +135,6 @@ impl PluginError {
     pub fn parse_error(err: impl std::error::Error + Send + Sync + 'static) -> Self {
         PluginError::ParseError(Box::new(err))
     }
-
-    /// Create a host selection error from a string message.
-    pub fn host_selection(msg: impl Into<String>) -> Self {
-        PluginError::HostSelection(msg.into())
-    }
 }
 
 impl From<String> for PluginError {

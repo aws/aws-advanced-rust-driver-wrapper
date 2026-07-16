@@ -60,16 +60,14 @@ impl Strategy for RoundRobinSelector {
         let mut sorted = eligible.to_vec();
         sorted.sort_by(|a, b| a.host.cmp(&b.host));
 
-        let first_host = sorted
-            .first()
-            .ok_or_else(|| PluginError::HostSelection("No eligible hosts".into()))?
-            .host
-            .clone();
+        if sorted.is_empty() {
+            return Err(PluginError::HostSelection("No eligible hosts".into()));
+        }
 
-        let weight_pairs_value = ROUND_ROBIN_HOST_WEIGHT_PAIRS
-            .get_string(props)
-            .unwrap_or("")
-            .to_string();
+        // Distinguish an *absent* weight-pairs property (None) from an *empty* one
+        // (Some("")): they reset cached state differently below. `get_string` returns
+        // None only when absent, since this property has no default value.
+        let weight_pairs_opt = ROUND_ROBIN_HOST_WEIGHT_PAIRS.get_string(props);
         let default_weight_value = ROUND_ROBIN_DEFAULT_WEIGHT
             .get_string(props)
             .unwrap_or("1")
@@ -88,60 +86,74 @@ impl Strategy for RoundRobinSelector {
             )));
         }
 
-        let cluster_weights = if weight_pairs_value.is_empty() {
-            HashMap::new()
-        } else {
-            parse_weight_pairs(&weight_pairs_value)?
+        // Parse pairs when present and non-empty so validation errors always surface.
+        let parsed_pairs = match weight_pairs_opt {
+            Some(v) if !v.is_empty() => Some(parse_weight_pairs(v)?),
+            _ => None,
         };
 
-        let entry = ROUND_ROBIN_CACHE
-            .entry(first_host.clone())
-            .or_insert_with(|| {
+        // Fresh cluster info for a brand-new cache entry.
+        let fresh_info = || RoundRobinClusterInfo {
+            last_host: None,
+            weight_counter: 0,
+            cluster_weights: parsed_pairs.clone().unwrap_or_default(),
+            default_weight,
+            last_weight_pairs_value: weight_pairs_opt.unwrap_or("").to_string(),
+            last_default_weight_value: default_weight_value.clone(),
+        };
+
+        // Reuse the shared cluster info from the first sorted host that already has a
+        // live cache entry; otherwise create a fresh entry. All eligible hosts are then
+        // pointed at the same entry, which preserves round-robin state even when a new
+        // host sorts ahead of already-cached hosts.
+        let now = Timestamp::now();
+        let entry = sorted
+            .iter()
+            .find_map(|h| {
+                let arc = ROUND_ROBIN_CACHE.get(&h.host).map(|e| e.clone())?;
+                let live = arc.lock().unwrap().expires_at >= now;
+                live.then_some(arc)
+            })
+            .unwrap_or_else(|| {
                 Arc::new(Mutex::new(RoundRobinCacheEntry {
-                    info: RoundRobinClusterInfo {
-                        last_host: None,
-                        weight_counter: 0,
-                        cluster_weights: cluster_weights.clone(),
-                        default_weight,
-                        last_weight_pairs_value: weight_pairs_value.clone(),
-                        last_default_weight_value: default_weight_value.clone(),
-                    },
+                    info: fresh_info(),
                     expires_at: new_expiration(),
                 }))
-            })
-            .clone();
+            });
+
+        for host in &sorted {
+            ROUND_ROBIN_CACHE.insert(host.host.clone(), entry.clone());
+        }
 
         let mut guard = entry.lock().unwrap();
 
-        let now = Timestamp::now();
-        if now > guard.expires_at {
-            guard.info = RoundRobinClusterInfo {
-                last_host: None,
-                weight_counter: 0,
-                cluster_weights: cluster_weights.clone(),
-                default_weight,
-                last_weight_pairs_value: weight_pairs_value.clone(),
-                last_default_weight_value: default_weight_value.clone(),
-            };
-            guard.expires_at = new_expiration();
-        }
-
-        if guard.info.last_weight_pairs_value != weight_pairs_value
-            || guard.info.last_default_weight_value != default_weight_value
+        // Apply property-change deltas. For a freshly created entry these are no-ops
+        // (cached values already equal the current ones). An *absent* pairs property
+        // never triggers a reset — only a *present* value that differs does — which is
+        // why cached weights survive a switch back to a property-less connection.
+        if let Some(v) = weight_pairs_opt
+            && v != guard.info.last_weight_pairs_value
         {
-            guard.info = RoundRobinClusterInfo {
-                last_host: None,
-                weight_counter: 0,
-                cluster_weights: cluster_weights.clone(),
-                default_weight,
-                last_weight_pairs_value: weight_pairs_value.clone(),
-                last_default_weight_value: default_weight_value.clone(),
-            };
-            guard.expires_at = new_expiration();
+            guard.info.last_host = None;
+            guard.info.weight_counter = 0;
+            if v.is_empty() {
+                guard.info.cluster_weights.clear();
+            } else if let Some(pairs) = &parsed_pairs {
+                // Merge parsed pairs into the existing map (do not clear).
+                guard
+                    .info
+                    .cluster_weights
+                    .extend(pairs.iter().map(|(k, w)| (k.clone(), *w)));
+            }
+            guard.info.last_weight_pairs_value = v.to_string();
         }
 
-        guard.info.cluster_weights = cluster_weights;
-        guard.info.default_weight = default_weight;
+        if default_weight_value != guard.info.last_default_weight_value {
+            guard.info.last_host = None;
+            guard.info.weight_counter = 0;
+            guard.info.default_weight = default_weight;
+            guard.info.last_default_weight_value = default_weight_value.clone();
+        }
 
         let info = &mut guard.info;
 
@@ -170,9 +182,7 @@ impl Strategy for RoundRobinSelector {
                 next_host.clone()
             }
         } else {
-            let first = sorted
-                .first()
-                .ok_or_else(|| PluginError::HostSelection("No eligible hosts".into()))?;
+            let first = &sorted[0];
             let weight = get_weight(first);
             info.weight_counter = weight - 1;
             info.last_host = Some(first.host.clone());
@@ -181,142 +191,309 @@ impl Strategy for RoundRobinSelector {
 
         guard.expires_at = new_expiration();
 
-        let arc_ref = entry.clone();
-        drop(guard);
-        for host in &sorted {
-            if host.host != first_host {
-                ROUND_ROBIN_CACHE
-                    .entry(host.host.clone())
-                    .or_insert_with(|| arc_ref.clone());
-            }
-        }
-
         Ok(selected)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    //! Round-robin host selection tests.
+    //!
+    //! The round-robin selector is fully deterministic (no RNG), so each test drives
+    //! a sequence of selections and asserts the exact host returned at each step.
+    //!
+    //! Fixture: host `host-N` with host_id `instance-N`. The writer (instance-0) is
+    //! filtered out when selecting for the reader role. Weight pairs are keyed on
+    //! host_id (instance-N), matching `get_weight`'s cluster_weights
+    //! lookup.
+
     use super::*;
     use crate::host_info::HostRole;
+    use crate::host_selector::HostSelector;
     use rstest::*;
+    use std::sync::MutexGuard;
 
-    fn make_host(host_id: &str, host: &str, port: u16, role: HostRole, weight: i64) -> HostSpec {
-        HostSpec::new(host_id.into(), host.into(), port, role, weight)
+    const PORT: u16 = 5432;
+
+    // These tests share the global ROUND_ROBIN_CACHE and reuse host names, so they
+    // must not run concurrently. Acquire this guard (and clear the cache) at the
+    // start of each test to serialize them. A poisoned lock from a panicking test
+    // is recovered so one failure doesn't cascade into false failures elsewhere.
+    static TEST_GUARD: Mutex<()> = Mutex::new(());
+
+    fn isolate() -> MutexGuard<'static, ()> {
+        let guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        ROUND_ROBIN_CACHE.clear();
+        guard
     }
 
-    #[rstest]
-    fn round_robin_fresh_state_selects_first_sorted() {
-        ROUND_ROBIN_CACHE.clear();
-
-        let hosts = vec![
-            make_host("h2", "bbb.host", 5432, HostRole::Reader, 10),
-            make_host("h1", "aaa.host", 5432, HostRole::Reader, 10),
-        ];
-        let props = Properties::new();
-        let result = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(result.host, "aaa.host");
+    fn writer() -> HostSpec {
+        HostSpec::new(
+            "instance-0".into(),
+            "host-0".into(),
+            PORT,
+            HostRole::Writer,
+            0,
+        )
     }
 
-    #[rstest]
-    fn round_robin_advances_after_weight_exhausted() {
-        ROUND_ROBIN_CACHE.clear();
-
-        let hosts = vec![
-            make_host("h1", "ccc.host", 5432, HostRole::Reader, 10),
-            make_host("h2", "ddd.host", 5432, HostRole::Reader, 10),
-        ];
-        let props = Properties::new();
-
-        let r1 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r1.host, "ccc.host");
-
-        let r2 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r2.host, "ddd.host");
-
-        let r3 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r3.host, "ccc.host");
+    fn reader(n: u8) -> HostSpec {
+        HostSpec::new(
+            format!("instance-{n}"),
+            format!("host-{n}"),
+            PORT,
+            HostRole::Reader,
+            0,
+        )
     }
 
-    #[rstest]
-    fn round_robin_weight_counter() {
-        ROUND_ROBIN_CACHE.clear();
-
-        let hosts = vec![
-            make_host("h1", "eee.host", 5432, HostRole::Reader, 10),
-            make_host("h2", "fff.host", 5432, HostRole::Reader, 10),
-        ];
-        let mut props = Properties::new();
-        props.set("roundRobinDefaultWeight", "3");
-
-        let r1 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r1.host, "eee.host");
-        let r2 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r2.host, "eee.host");
-        let r3 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r3.host, "eee.host");
-        let r4 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r4.host, "fff.host");
+    // Writer + readers 2, 3, 1 (unsorted on purpose).
+    fn hosts_123() -> Vec<HostSpec> {
+        vec![writer(), reader(2), reader(3), reader(1)]
     }
 
-    #[rstest]
-    fn round_robin_previous_host_removed() {
-        ROUND_ROBIN_CACHE.clear();
-
-        let hosts = vec![
-            make_host("h1", "ggg.host", 5432, HostRole::Reader, 10),
-            make_host("h2", "hhh.host", 5432, HostRole::Reader, 10),
-        ];
-        let props = Properties::new();
-
-        let r1 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r1.host, "ggg.host");
-
-        let hosts2 = vec![make_host("h2", "hhh.host", 5432, HostRole::Reader, 10)];
-        let r2 = RoundRobinSelector.select(&hosts2, &props).unwrap();
-        assert_eq!(r2.host, "hhh.host");
+    // hostsList1234: writer + readers 4, 2, 3, 1.
+    fn hosts_1234() -> Vec<HostSpec> {
+        vec![writer(), reader(4), reader(2), reader(3), reader(1)]
     }
 
-    #[rstest]
-    fn round_robin_invalid_default_weight() {
-        ROUND_ROBIN_CACHE.clear();
+    // hostsList13: writer + readers 3, 1.
+    fn hosts_13() -> Vec<HostSpec> {
+        vec![writer(), reader(3), reader(1)]
+    }
 
-        let hosts = vec![make_host("h1", "iii.host", 5432, HostRole::Reader, 10)];
+    // hostsList14: writer + readers 4, 1.
+    fn hosts_14() -> Vec<HostSpec> {
+        vec![writer(), reader(4), reader(1)]
+    }
+
+    // hostsList23: writer + readers 3, 2.
+    fn hosts_23() -> Vec<HostSpec> {
+        vec![writer(), reader(3), reader(2)]
+    }
+
+    fn default_props() -> Properties {
+        Properties::new()
+    }
+
+    // Weight pairs: instance-0:1,instance-1:3,instance-2:2,instance-3:1
+    fn weighted_props() -> Properties {
+        let mut p = Properties::new();
+        p.set(
+            "roundRobinHostWeightPairs",
+            "instance-0:1,instance-1:3,instance-2:2,instance-3:1",
+        );
+        p
+    }
+
+    /// Select for the reader role and return the chosen host name (`host-N`).
+    fn pick(hosts: &[HostSpec], props: &Properties) -> String {
+        HostSelector::RoundRobin(RoundRobinSelector)
+            .get_host(hosts, Some(HostRole::Reader), props)
+            .unwrap()
+            .host
+    }
+
+    /// Assert a sequence of selections against the same host list and props.
+    fn assert_sequence(hosts: &[HostSpec], props: &Properties, expected: &[&str]) {
+        for (i, exp) in expected.iter().enumerate() {
+            assert_eq!(pick(hosts, props), *exp, "selection #{i}");
+        }
+    }
+
+    // A writer-only list has no eligible readers.
+    #[rstest]
+    fn no_readers_errors() {
+        let _guard = isolate();
+        let hosts = vec![writer()];
+        let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
+            &hosts,
+            Some(HostRole::Reader),
+            &default_props(),
+        );
+        assert!(result.is_err());
+    }
+
+    // Default weights: round-robins 1 -> 2 -> 3 -> 1.
+    #[rstest]
+    fn round_robin_default_weight_cycles() {
+        let _guard = isolate();
+        assert_sequence(
+            &hosts_123(),
+            &default_props(),
+            &["host-1", "host-2", "host-3", "host-1"],
+        );
+    }
+
+    // Weights i1:3, i2:2, i3:1 produce 1,1,1, 2,2, 3, then wrap to 1.
+    #[rstest]
+    fn round_robin_weighted_cycles() {
+        let _guard = isolate();
+        assert_sequence(
+            &hosts_123(),
+            &weighted_props(),
+            &[
+                "host-1", "host-1", "host-1", "host-2", "host-2", "host-3", "host-1",
+            ],
+        );
+    }
+
+    // After a full weighted cycle, changing the weight pairs resets state and
+    // applies the new weights (i2:3, i3:2).
+    #[rstest]
+    fn round_robin_weight_change_resets() {
+        let _guard = isolate();
+        let hosts = hosts_123();
+        assert_sequence(
+            &hosts,
+            &weighted_props(),
+            &[
+                "host-1", "host-1", "host-1", "host-2", "host-2", "host-3", "host-1",
+            ],
+        );
+
+        let mut new_props = Properties::new();
+        new_props.set(
+            "roundRobinHostWeightPairs",
+            "instance-0:1,instance-1:1,instance-2:3,instance-3:2",
+        );
+        assert_sequence(
+            &hosts,
+            &new_props,
+            &[
+                "host-1", "host-2", "host-2", "host-2", "host-3", "host-3", "host-1",
+            ],
+        );
+    }
+
+    // A new reader (4) added mid-rotation. After 1 -> 2 -> 3, adding reader-4
+    // continues to it.
+    #[rstest]
+    fn round_robin_scale_up() {
+        let _guard = isolate();
+        let props = default_props();
+        assert_sequence(&hosts_123(), &props, &["host-1", "host-2", "host-3"]);
+        assert_eq!(pick(&hosts_1234(), &props), "host-4");
+    }
+
+    // After selecting reader-1, a scaled-down list {1,3} continues to reader-3,
+    // then wraps to reader-1.
+    #[rstest]
+    fn round_robin_scale_down() {
+        let _guard = isolate();
+        let props = default_props();
+        assert_eq!(pick(&hosts_123(), &props), "host-1");
+        assert_sequence(&hosts_13(), &props, &["host-3", "host-1"]);
+    }
+
+    // The last selected host is absent from a later list; rotation resumes from
+    // the appropriate point.
+    #[rstest]
+    fn round_robin_last_host_not_in_list() {
+        let _guard = isolate();
+        let props = default_props();
+        assert_sequence(&hosts_123(), &props, &["host-1", "host-2"]);
+        assert_sequence(&hosts_13(), &props, &["host-1", "host-3"]);
+    }
+
+    // Regression guard for the "scan all hosts for an existing cache entry" fix.
+    // Selecting from {1,4} then
+    // {2,3} (which shares the cluster via reader-3/reader-1 cache entries) then back
+    // to {1,4} must preserve rotation: host-1, host-2, host-4.
+    #[rstest]
+    fn round_robin_all_hosts_changed() {
+        let _guard = isolate();
+        let props = default_props();
+        assert_eq!(pick(&hosts_14(), &props), "host-1");
+        assert_eq!(pick(&hosts_23(), &props), "host-2");
+        assert_eq!(pick(&hosts_14(), &props), "host-4");
+    }
+
+    // Clearing the cache resets rotation to the first host.
+    #[rstest]
+    fn round_robin_cache_cleared_resets() {
+        let _guard = isolate();
+        let props = default_props();
+        assert_sequence(&hosts_123(), &props, &["host-1", "host-2"]);
+        ROUND_ROBIN_CACHE.clear();
+        assert_sequence(&hosts_123(), &props, &["host-1", "host-2"]);
+    }
+
+    // Switching from a weighted property to one without the pairs keeps the cached
+    // weights (absent = "not provided", so no reset).
+    #[rstest]
+    fn round_robin_weight_pairs_to_null_keeps_weights() {
+        let _guard = isolate();
+        // Initial weighted pick selects host-1 (weight 3) and sets counter to 2.
+        pick(&hosts_123(), &weighted_props());
+        // Property now absent -> weights retained (still i1:3). The two remaining
+        // host-1 slots are consumed, then rotation advances to host-2.
+        assert_sequence(
+            &hosts_123(),
+            &default_props(),
+            &["host-1", "host-1", "host-2"],
+        );
+    }
+
+    // An *empty* (present) pairs value clears the weights and resets state, unlike
+    // the absent case above.
+    // After a weighted pick, switching to "" resets rotation to host-1 with the
+    // default weight (1), so the next picks cycle 1 -> 2 -> 3.
+    #[rstest]
+    fn round_robin_weight_pairs_to_empty_resets() {
+        let _guard = isolate();
+        let mut empty_props = Properties::new();
+        empty_props.set("roundRobinHostWeightPairs", "");
+
+        pick(&hosts_123(), &weighted_props());
+        assert_sequence(
+            &hosts_123(),
+            &empty_props,
+            &["host-1", "host-2", "host-3", "host-1"],
+        );
+    }
+
+    // A zero default weight is rejected.
+    #[rstest]
+    fn zero_default_weight_errors() {
+        let _guard = isolate();
         let mut props = Properties::new();
         props.set("roundRobinDefaultWeight", "0");
-
-        let result = RoundRobinSelector.select(&hosts, &props);
+        let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
+            &hosts_123(),
+            Some(HostRole::Reader),
+            &props,
+        );
         assert!(result.is_err());
     }
 
+    // A negative default weight is rejected.
     #[rstest]
-    fn round_robin_non_integer_default_weight() {
-        ROUND_ROBIN_CACHE.clear();
-
-        let hosts = vec![make_host("h1", "jjj.host", 5432, HostRole::Reader, 10)];
+    fn negative_default_weight_errors() {
+        let _guard = isolate();
         let mut props = Properties::new();
-        props.set("roundRobinDefaultWeight", "abc");
-
-        let result = RoundRobinSelector.select(&hosts, &props);
+        props.set("roundRobinDefaultWeight", "-1");
+        let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
+            &hosts_123(),
+            Some(HostRole::Reader),
+            &props,
+        );
         assert!(result.is_err());
     }
 
+    // A non-integer default weight (alpha or float) is rejected.
     #[rstest]
-    fn round_robin_property_change_resets_state() {
-        ROUND_ROBIN_CACHE.clear();
-
-        let hosts = vec![
-            make_host("h1", "kkk.host", 5432, HostRole::Reader, 10),
-            make_host("h2", "lll.host", 5432, HostRole::Reader, 10),
-        ];
+    #[case::alpha("1a")]
+    #[case::float("1.123")]
+    fn non_integer_default_weight_errors(#[case] value: &str) {
+        let _guard = isolate();
         let mut props = Properties::new();
-        props.set("roundRobinDefaultWeight", "2");
-
-        let r1 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r1.host, "kkk.host");
-
-        props.set("roundRobinDefaultWeight", "3");
-        let r2 = RoundRobinSelector.select(&hosts, &props).unwrap();
-        assert_eq!(r2.host, "kkk.host");
+        props.set("roundRobinDefaultWeight", value);
+        let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
+            &hosts_123(),
+            Some(HostRole::Reader),
+            &props,
+        );
+        assert!(result.is_err());
     }
 }
