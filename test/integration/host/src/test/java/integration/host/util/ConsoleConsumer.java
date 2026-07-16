@@ -20,7 +20,7 @@ import org.testcontainers.containers.output.BaseConsumer;
 import org.testcontainers.containers.output.OutputFrame;
 
 public class ConsoleConsumer
-    extends BaseConsumer<org.testcontainers.containers.output.Slf4jLogConsumer> {
+    extends BaseConsumer<ConsoleConsumer> {
 
   private boolean separateOutputStreams;
 
