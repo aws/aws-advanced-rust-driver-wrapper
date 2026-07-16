@@ -412,7 +412,7 @@ public class TestEnvironmentConfig implements AutoCloseable {
                   env.info.getDatabaseInfo().getDefaultDbName(),
                   env.info.getDatabaseInfo().getUsername(),
                   env.info.getDatabaseInfo().getPassword()));
-          env.databaseContainers.get(0).start();
+          env.databaseContainers.get(i - 1).start();
 
           env.info
               .getDatabaseInfo()
@@ -434,7 +434,7 @@ public class TestEnvironmentConfig implements AutoCloseable {
                   env.info.getDatabaseInfo().getDefaultDbName(),
                   env.info.getDatabaseInfo().getUsername(),
                   env.info.getDatabaseInfo().getPassword()));
-          env.databaseContainers.get(0).start();
+          env.databaseContainers.get(i - 1).start();
 
           env.info
               .getDatabaseInfo()
