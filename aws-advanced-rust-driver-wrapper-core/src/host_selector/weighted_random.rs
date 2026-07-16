@@ -33,8 +33,11 @@ struct WeightedRandomCache {
     cached_weight_map: HashMap<String, i64>,
 }
 
+/// Default weight applied when a host has no configured or valid weight.
+const DEFAULT_WEIGHT: i64 = 1;
+
 /// Selects a host using cumulative weight algorithm.
-/// Weight priority: property value > HostSpec.weight > default 1.
+/// Weight priority: property value > HostSpec.weight > DEFAULT_WEIGHT.
 #[derive(Debug, Clone, Copy)]
 pub struct WeightedRandomSelector;
 
@@ -71,22 +74,14 @@ impl Strategy for WeightedRandomSelector {
 }
 
 /// Resolve the weight for a single host.
-///
-/// When the weight-pairs property is provided (`weight_map` is `Some`), the weight
-/// comes solely from a matching map entry (>= 1) or the default of 1 — the host's
-/// own weight is never consulted. When the property is absent (`weight_map` is
-/// `None`), the weight comes from `HostSpec.weight`, defaulting to 1 when it is < 1.
-///
-/// The map lookup falls back from `host_id` to `host`, so a pair keyed by either
-/// resolves correctly.
 fn host_weight(host: &HostSpec, weight_map: Option<&HashMap<String, i64>>) -> i64 {
     match weight_map {
         Some(map) => match map.get(&host.host) {
-            Some(&w) if w >= 1 => w,
-            _ => 1,
+            Some(&w) if w >= DEFAULT_WEIGHT => w,
+            _ => DEFAULT_WEIGHT,
         },
-        None if host.weight >= 1 => host.weight,
-        None => 1,
+        None if host.weight >= DEFAULT_WEIGHT => host.weight,
+        None => DEFAULT_WEIGHT,
     }
 }
 
@@ -111,13 +106,6 @@ fn select_by_roll(eligible: &[HostSpec], weights: &[i64], mut roll: i64) -> Host
 
 #[cfg(test)]
 mod tests {
-    //! Weighted-random host selection tests.
-    //!
-    //! Rather than relying on statistical behavior, these test the deterministic core
-    //! `select_by_roll` against explicit integer rolls in `[0, total_weight)`, so
-    //! selection is verified branch-by-branch. Each roll below is the value the RNG
-    //! path would produce for the noted fraction of the total weight.
-
     use super::*;
     use crate::host_info::HostRole;
     use rstest::*;
@@ -272,8 +260,4 @@ mod tests {
         assert_eq!(weights, vec![5, 5]);
         assert_eq!(select_by_roll(&hosts, &weights, 0).host_id, "instance-1");
     }
-
-    // Note: empty-host-list and role/availability filtering are handled upstream by
-    // `filter_eligible_hosts` in host_selector.rs, which runs before any strategy's
-    // `select`. They are not re-tested per-selector here.
 }
