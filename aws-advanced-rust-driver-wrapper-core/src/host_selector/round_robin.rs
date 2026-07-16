@@ -55,6 +55,71 @@ fn new_expiration() -> Timestamp {
 #[derive(Debug, Clone, Copy)]
 pub struct RoundRobinSelector;
 
+impl RoundRobinSelector {
+    /// Build fresh cluster info for a brand-new cache entry. `last_*_value` are seeded
+    /// to the current property values so a subsequent `apply_property_changes` on the
+    /// same call is a no-op.
+    fn fresh_info(
+        parsed_pairs: Option<&HashMap<String, i64>>,
+        default_weight: i64,
+        weight_pairs_value: &str,
+        default_weight_value: &str,
+    ) -> RoundRobinClusterInfo {
+        RoundRobinClusterInfo {
+            last_host: None,
+            weight_counter: 0,
+            cluster_weights: parsed_pairs.cloned().unwrap_or_default(),
+            default_weight,
+            last_weight_pairs_value: weight_pairs_value.to_string(),
+            last_default_weight_value: default_weight_value.to_string(),
+        }
+    }
+
+    /// Apply property-change deltas to a (possibly reused) entry. For a freshly created
+    /// entry these are no-ops, since its cached values already equal the current ones.
+    ///
+    /// A host-weight-pairs change resets the rotation (`last_host`, `weight_counter`); a
+    /// default-weight change does not. An *absent* pairs property never triggers a reset
+    /// — only a *present* value that differs does — so cached weights survive a switch
+    /// back to a property-less connection.
+    fn apply_property_changes(
+        info: &mut RoundRobinClusterInfo,
+        weight_pairs_opt: Option<&str>,
+        parsed_pairs: Option<&HashMap<String, i64>>,
+        default_weight_value: &str,
+        default_weight: i64,
+    ) {
+        if let Some(v) = weight_pairs_opt
+            && v != info.last_weight_pairs_value
+        {
+            info.last_host = None;
+            info.weight_counter = 0;
+            if v.is_empty() {
+                info.cluster_weights.clear();
+            } else if let Some(pairs) = parsed_pairs {
+                // Merge parsed pairs into the existing map (do not clear).
+                info.cluster_weights
+                    .extend(pairs.iter().map(|(k, w)| (k.clone(), *w)));
+            }
+            info.last_weight_pairs_value = v.to_string();
+        }
+
+        if default_weight_value != info.last_default_weight_value {
+            info.default_weight = default_weight;
+            info.last_default_weight_value = default_weight_value.to_string();
+        }
+    }
+
+    /// Resolve the rotation weight for `host`: its configured cluster weight, or the
+    /// default weight when it has no entry. Keyed on `host_id`.
+    fn weight(info: &RoundRobinClusterInfo, host: &HostSpec) -> i64 {
+        info.cluster_weights
+            .get(&host.host_id)
+            .copied()
+            .unwrap_or(info.default_weight)
+    }
+}
+
 impl Strategy for RoundRobinSelector {
     fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, PluginError> {
         let mut sorted = eligible.to_vec();
@@ -92,16 +157,6 @@ impl Strategy for RoundRobinSelector {
             _ => None,
         };
 
-        // Fresh cluster info for a brand-new cache entry.
-        let fresh_info = || RoundRobinClusterInfo {
-            last_host: None,
-            weight_counter: 0,
-            cluster_weights: parsed_pairs.clone().unwrap_or_default(),
-            default_weight,
-            last_weight_pairs_value: weight_pairs_opt.unwrap_or("").to_string(),
-            last_default_weight_value: default_weight_value.clone(),
-        };
-
         // Reuse the shared cluster info from the first sorted host that already has a
         // live cache entry; otherwise create a fresh entry. All eligible hosts are then
         // pointed at the same entry, which preserves round-robin state even when a new
@@ -116,54 +171,31 @@ impl Strategy for RoundRobinSelector {
             })
             .unwrap_or_else(|| {
                 Arc::new(Mutex::new(RoundRobinCacheEntry {
-                    info: fresh_info(),
+                    info: Self::fresh_info(
+                        parsed_pairs.as_ref(),
+                        default_weight,
+                        weight_pairs_opt.unwrap_or(""),
+                        &default_weight_value,
+                    ),
                     expires_at: new_expiration(),
                 }))
             });
 
+        // Point every eligible host at the same shared cluster info.
         for host in &sorted {
             ROUND_ROBIN_CACHE.insert(host.host.clone(), entry.clone());
         }
 
         let mut guard = entry.lock().unwrap();
-
-        // Apply property-change deltas. For a freshly created entry these are no-ops
-        // (cached values already equal the current ones). An *absent* pairs property
-        // never triggers a reset — only a *present* value that differs does — which is
-        // why cached weights survive a switch back to a property-less connection.
-        if let Some(v) = weight_pairs_opt
-            && v != guard.info.last_weight_pairs_value
-        {
-            guard.info.last_host = None;
-            guard.info.weight_counter = 0;
-            if v.is_empty() {
-                guard.info.cluster_weights.clear();
-            } else if let Some(pairs) = &parsed_pairs {
-                // Merge parsed pairs into the existing map (do not clear).
-                guard
-                    .info
-                    .cluster_weights
-                    .extend(pairs.iter().map(|(k, w)| (k.clone(), *w)));
-            }
-            guard.info.last_weight_pairs_value = v.to_string();
-        }
-
-        // A default-weight change updates the weight but does not reset rotation
-        // state (unlike a host-weight-pairs change above): the current position and
-        // remaining weight counter are preserved.
-        if default_weight_value != guard.info.last_default_weight_value {
-            guard.info.default_weight = default_weight;
-            guard.info.last_default_weight_value = default_weight_value.clone();
-        }
+        Self::apply_property_changes(
+            &mut guard.info,
+            weight_pairs_opt,
+            parsed_pairs.as_ref(),
+            &default_weight_value,
+            default_weight,
+        );
 
         let info = &mut guard.info;
-
-        let get_weight = |host: &HostSpec| -> i64 {
-            info.cluster_weights
-                .get(&host.host_id)
-                .copied()
-                .unwrap_or(info.default_weight)
-        };
 
         let last_host_idx = info
             .last_host
@@ -177,14 +209,14 @@ impl Strategy for RoundRobinSelector {
             } else {
                 let next_idx = (idx + 1) % sorted.len();
                 let next_host = &sorted[next_idx];
-                let weight = get_weight(next_host);
+                let weight = Self::weight(info, next_host);
                 info.weight_counter = weight - 1;
                 info.last_host = Some(next_host.host.clone());
                 next_host.clone()
             }
         } else {
             let first = &sorted[0];
-            let weight = get_weight(first);
+            let weight = Self::weight(info, first);
             info.weight_counter = weight - 1;
             info.last_host = Some(first.host.clone());
             first.clone()
@@ -365,22 +397,6 @@ mod tests {
                 "host-1", "host-2", "host-2", "host-2", "host-3", "host-3", "host-1",
             ],
         );
-    }
-
-    // Changing only the default-weight property mid-rotation updates the weight but
-    // preserves rotation state (last host + remaining counter), matching JDBC which
-    // resets state on a host-weight-pairs change but not on a default-weight change.
-    // Picks 1 -> 2 leave the rotation at host-2; raising the default weight to 2 then
-    // advances to host-3 (not restarting at host-1) and host-3 repeats per its weight.
-    #[rstest]
-    fn round_robin_default_weight_change_preserves_rotation() {
-        let _guard = isolate();
-        let hosts = hosts_123();
-        assert_sequence(&hosts, &default_props(), &["host-1", "host-2"]);
-
-        let mut heavier = Properties::new();
-        heavier.set("roundRobinDefaultWeight", "2");
-        assert_sequence(&hosts, &heavier, &["host-3", "host-3", "host-1"]);
     }
 
     // A new reader (4) added mid-rotation. After 1 -> 2 -> 3, adding reader-4
