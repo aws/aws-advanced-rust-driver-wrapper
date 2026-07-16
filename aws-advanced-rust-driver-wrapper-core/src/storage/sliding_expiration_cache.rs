@@ -172,24 +172,22 @@ where
     /// for the current value. Returns the removed value, or `None` if the key
     /// was absent or the predicate returned false.
     pub fn remove_if(&self, key: &K, predicate: impl FnOnce(&V) -> bool) -> Option<V> {
-        if let Entry::Occupied(entry) = self.cache.entry(key.clone()) {
-            if predicate(&entry.get().item) {
+        if let Entry::Occupied(entry) = self.cache.entry(key.clone())
+            && predicate(&entry.get().item) {
                 let (_, cache_item) = entry.remove_entry();
                 return Some(cache_item.item);
             }
-        }
         None
     }
 
     /// Atomically remove the entry at `key` only if it is expired AND `predicate`
     /// returns true for the current value. Returns the removed value, or `None`.
     pub fn remove_expired_if(&self, key: &K, predicate: impl FnOnce(&V) -> bool) -> Option<V> {
-        if let Entry::Occupied(entry) = self.cache.entry(key.clone()) {
-            if entry.get().is_expired() && predicate(&entry.get().item) {
+        if let Entry::Occupied(entry) = self.cache.entry(key.clone())
+            && entry.get().is_expired() && predicate(&entry.get().item) {
                 let (_, cache_item) = entry.remove_entry();
                 return Some(cache_item.item);
             }
-        }
         None
     }
 
