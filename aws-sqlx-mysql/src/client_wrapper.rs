@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! sqlx MySql ClientWrapper implementation.
+//!
+//! The connection is opened during construction via `connect(url)`.
+
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::Connection;

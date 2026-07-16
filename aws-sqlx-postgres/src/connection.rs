@@ -18,7 +18,6 @@
 //! opens the underlying connection during wrapper construction.
 
 use crate::connection_props::SqlxPgConnectionStringParser;
-<<<<<<< HEAD
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;

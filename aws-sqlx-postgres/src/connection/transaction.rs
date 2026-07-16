@@ -62,7 +62,8 @@ fn tx_not_active_error() -> PluginError {
 
 #[derive(Debug)]
 pub struct AwsPgTransaction<'a> {
-    pub(crate) container: &'a FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser>,
+    pub(crate) container:
+        &'a FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser>,
 }
 
 impl<'a> AwsPgTransaction<'a> {

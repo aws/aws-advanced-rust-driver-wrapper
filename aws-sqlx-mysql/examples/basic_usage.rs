@@ -34,7 +34,7 @@ use sqlx::Row;
 
 const TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
      CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
-     CPU, COALESCE(REPLICA_LAG_IN_MSEC, 0), LAST_UPDATE_TIMESTAMP \
+     CPU, COALESCE(REPLICA_LAG_IN_MILLISECONDS, 0), LAST_UPDATE_TIMESTAMP \
      FROM information_schema.replica_host_status";
 
 #[tokio::main]
@@ -65,12 +65,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     println!("SERVER_ID (outside transaction):");
     for row in &rows {
-        let server_id: String = row.get("server_id");
+        let server_id: String = row.get("SERVER_ID");
         println!("  {}", server_id);
     }
     println!("SERVER_ID (inside transaction, {} rows):", tx_row_count);
     for row in &tx_rows {
-        let server_id: String = row.get("server_id");
+        let server_id: String = row.get("SERVER_ID");
         println!("  {}", server_id);
     }
 

@@ -19,9 +19,9 @@
 //! Converts `sqlx::Error` to `DriverError` internally via `sqlx_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
 use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::mysql::MySqlConnection;
@@ -77,9 +77,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
             .await
             .map_err(sqlx_driver_error)?;
         match rows.first() {
-            Some(row) => Ok(Some(
-                row.try_get::<bool, _>(0).map_err(sqlx_driver_error)?,
-            )),
+            Some(row) => Ok(Some(row.try_get::<bool, _>(0).map_err(sqlx_driver_error)?)),
             None => Ok(None),
         }
     }
