@@ -100,10 +100,9 @@ fn get_autocommit_value_from_sql(sql: Option<&str>) -> Option<bool> {
 
     let value_start = if let Some(eq_idx) = normalized.find('=') {
         eq_idx + 1
-    } else if let Some(to_idx) = normalized.find(" TO ") {
-        to_idx + 4
     } else {
-        return None;
+        let to_idx = normalized.find(" TO ")?;
+        to_idx + 4
     };
 
     match normalized[value_start..].trim() {
