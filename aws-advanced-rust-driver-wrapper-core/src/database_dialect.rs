@@ -18,6 +18,7 @@
 //! that implements the internal `Dialect` trait in its own file.
 
 pub mod dialect;
+pub mod dialect_manager;
 
 pub(crate) mod aurora_mysql_dialect;
 pub(crate) mod aurora_pg_dialect;

@@ -53,6 +53,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
 
     /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
     /// Builds a connection URL from the HostSpec and Properties, then connects.
+    /// After the initial connection, confirms/upgrades the dialect by probing the live connection
     async fn open<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
@@ -204,7 +205,7 @@ impl DefaultConnectionPlugin {
             PluginError::configuration(format!("failed to parse connection URL: {e}"))
         })?;
 
-        let wrapper = ctx
+        let mut wrapper = ctx
             .driver_dialect
             .create_client_wrapper(&connect_props)
             .await?;
@@ -214,6 +215,18 @@ impl DefaultConnectionPlugin {
             host_spec.host,
             host_spec.port
         );
+
+        if !PluginServiceTrait::is_dialect_confirmed(ctx.plugin_service) {
+            log::debug!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
+            let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
+            ctx.plugin_service
+                .update_dialect(&mut executor, ctx.driver_dialect)
+                .await?;
+            log::debug!(
+                "[DefaultConnectionPlugin] open() - dialect confirmed: {}",
+                PluginServiceTrait::dialect(ctx.plugin_service).code()
+            );
+        }
 
         ctx.plugin_service
             .set_availability(plugins, host_spec, HostAvailability::Available);

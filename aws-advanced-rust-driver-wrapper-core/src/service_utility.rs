@@ -48,7 +48,11 @@ where
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
     let props = parser.parse(conn_str)?;
-    let plugin_service = PluginService::<D>::new(props.clone(), conn_str.to_string());
+    let plugin_service = PluginService::<D>::new(
+        props.clone(),
+        conn_str.to_string(),
+        driver_dialect.database_family(),
+    )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
     let plugins = build_plugin_chain(&props)?;

@@ -34,6 +34,14 @@ use std::pin::Pin;
 pub type CreateWrapperFuture<'a, W> =
     Pin<Box<dyn Future<Output = Result<W, DriverError>> + Send + 'a>>;
 
+/// The database family that a driver targets.
+/// Used by dialect resolution to narrow the initial guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseFamily {
+    Postgres,
+    Mysql,
+}
+
 /// Connection factory and QueryExecutor provider.
 /// Creates ClientWrapper instances from properties and provides QueryExecutor
 /// instances for executing queries against those connections.
@@ -47,6 +55,10 @@ pub trait DriverDialect: Send + Sync {
     type Executor<'a>: QueryExecutor + 'a
     where
         Self: 'a;
+
+    /// The database family this driver targets (Postgres, MySQL, etc.).
+    /// Used during Phase 1 dialect resolution to choose the right dialect family.
+    fn database_family(&self) -> DatabaseFamily;
 
     /// Create the ClientWrapper from connection properties.
     /// Each driver converts native errors to `DriverError` internally.

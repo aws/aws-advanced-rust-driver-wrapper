@@ -61,7 +61,7 @@ pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
 pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
-pub use driver_dialect::{CreateWrapperFuture, DriverDialect, QueryExecutor};
+pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;

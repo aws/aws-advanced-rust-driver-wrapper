@@ -24,8 +24,8 @@ use crate::query_executor::{TokioPgQueryExecutor, pg_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
-    property_definition,
+    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
+    driver_dialect::DriverDialect, properties::Properties, property_definition,
 };
 use tokio_postgres::Socket;
 
@@ -57,6 +57,10 @@ where
 {
     type Wrapper = TokioPgClientWrapper;
     type Executor<'a> = TokioPgQueryExecutor<'a>;
+
+    fn database_family(&self) -> DatabaseFamily {
+        DatabaseFamily::Postgres
+    }
 
     fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         let host = property_definition::HOST

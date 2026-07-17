@@ -26,7 +26,7 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
-use crate::driver_dialect::{CreateWrapperFuture, DriverDialect};
+use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect};
 use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
@@ -92,6 +92,10 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = MockExecutor;
+
+    fn database_family(&self) -> DatabaseFamily {
+        DatabaseFamily::Postgres
+    }
 
     fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         Box::pin(async { Ok(MockWrapper::new()) })

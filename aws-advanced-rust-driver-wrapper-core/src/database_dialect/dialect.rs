@@ -36,7 +36,8 @@ use crate::rds_utils::{self, RdsUrlType};
 
 // ─── Delegation macro ────────────────────────────────────────────────────────
 
-/// Delegates a method call to the inner dialect struct for all variants.
+/// Delegates a method call to the inner dialect struct for all concrete variants.
+/// `Unknown` is excluded — it must be handled explicitly at each call site.
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
@@ -46,6 +47,9 @@ macro_rules! delegate {
             DatabaseDialect::Mysql(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::Unknown => {
+                unreachable!("Unknown dialect does not support this operation")
+            }
         }
     };
 }
@@ -60,6 +64,9 @@ macro_rules! delegate_async {
             DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::Unknown => {
+                unreachable!("Unknown dialect does not support this operation")
+            }
         }
     };
 }
@@ -78,6 +85,12 @@ pub enum DatabaseDialect {
     Mysql(MysqlDialect),
     AuroraMysql(AuroraMysqlDialect),
     RdsMysql(RdsMysqlDialect),
+    /// Placeholder for unidentified database engines.
+    ///
+    /// Used transiently during dialect resolution when the host URL doesn't match
+    /// any known pattern. `try_upgrade` will probe all candidates; if none matches,
+    /// confirmation fails with an error. This is never a valid final state.
+    Unknown,
 }
 
 impl DatabaseDialect {
@@ -85,6 +98,9 @@ impl DatabaseDialect {
 
     /// Probe whether this dialect matches the connection.
     pub async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+        if matches!(self, Self::Unknown) {
+            return Ok(false);
+        }
         delegate_async!(self, is_dialect, executor)
     }
 
@@ -93,6 +109,11 @@ impl DatabaseDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<HostRole, PluginError> {
+        if matches!(self, Self::Unknown) {
+            return Err(PluginError::Configuration(
+                "Cannot determine host role: dialect has not been confirmed".to_string(),
+            ));
+        }
         delegate_async!(self, host_role, executor)
     }
 
@@ -102,6 +123,11 @@ impl DatabaseDialect {
         &self,
         executor: &mut impl QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError> {
+        if matches!(self, Self::Unknown) {
+            return Err(PluginError::Configuration(
+                "Cannot determine host ID: dialect has not been confirmed".to_string(),
+            ));
+        }
         delegate_async!(self, host_id, executor)
     }
 
@@ -109,21 +135,40 @@ impl DatabaseDialect {
 
     /// Default port for this database engine.
     pub fn default_port(&self) -> u16 {
+        if matches!(self, Self::Unknown) {
+            return 0;
+        }
         delegate!(self, default_port)
     }
 
     /// Dialect codes to try upgrading to after initial connection.
     pub fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
+        if matches!(self, Self::Unknown) {
+            return &[
+                Self::AuroraPg(AuroraPgDialect),
+                Self::RdsPg(RdsPgDialect),
+                Self::Pg(PgDialect),
+                Self::AuroraMysql(AuroraMysqlDialect),
+                Self::RdsMysql(RdsMysqlDialect),
+                Self::Mysql(MysqlDialect),
+            ];
+        }
         delegate!(self, dialect_update_candidates)
     }
 
     /// SQL query returning the host alias (typically IP:port).
     pub fn host_alias_query(&self) -> &'static str {
+        if matches!(self, Self::Unknown) {
+            return "";
+        }
         delegate!(self, host_alias_query)
     }
 
     /// SQL query returning the database server version.
     pub fn server_version_query(&self) -> &'static str {
+        if matches!(self, Self::Unknown) {
+            return "";
+        }
         delegate!(self, server_version_query)
     }
 
@@ -141,27 +186,83 @@ impl DatabaseDialect {
 
     /// Whether this dialect supports topology discovery.
     pub fn supports_topology(&self) -> bool {
+        if matches!(self, Self::Unknown) {
+            return false;
+        }
         delegate!(self, supports_topology)
     }
 
     /// Get topology info if this dialect supports topology discovery.
-    /// Returns `None` for non-topology dialects (Pg, Mysql, RdsPg, RdsMysql).
+    /// Returns `None` for non-topology dialects (Pg, Mysql, RdsPg, RdsMysql, Unknown).
     /// Returns `Some(TopologyInfo)` for Aurora dialects.
     pub fn topology_info(&self) -> Option<TopologyInfo> {
+        if matches!(self, Self::Unknown) {
+            return None;
+        }
         delegate!(self, topology_info)
     }
 
     /// Which host list provider type this dialect uses.
     pub fn host_list_provider_type(&self) -> HostListProviderType {
+        if matches!(self, Self::Unknown) {
+            return HostListProviderType::ConnectionString;
+        }
         delegate!(self, host_list_provider_type)
     }
 
     /// Mutate connection properties with dialect-specific settings before connecting.
     pub fn prepare_connect_properties(&self, properties: &mut Properties, host_spec: &HostSpec) {
+        if matches!(self, Self::Unknown) {
+            return;
+        }
         delegate!(self, prepare_connect_properties, properties, host_spec)
     }
 
     // ─── Dialect detection and upgrade ───
+
+    /// Parse a user-specified dialect code string into a `DatabaseDialect` variant.
+    /// Returns `None` for unrecognized codes.
+    ///
+    /// `unknown` is deliberately not parseable here: it is only used transiently
+    /// during dialect resolution and is never a valid user-specified value.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "pg" => Some(Self::Pg(PgDialect)),
+            "aurora-pg" => Some(Self::AuroraPg(AuroraPgDialect)),
+            "rds-pg" => Some(Self::RdsPg(RdsPgDialect)),
+            "mysql" => Some(Self::Mysql(MysqlDialect)),
+            "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
+            "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
+            _ => None,
+        }
+    }
+
+    /// All dialect codes a user may set via the `wrapper_dialect` property.
+    /// `unknown` is intentionally excluded — it is only used transiently during
+    /// dialect resolution and is never a valid user-specified value.
+    pub fn valid_codes() -> &'static [&'static str] {
+        &[
+            "pg",
+            "aurora-pg",
+            "rds-pg",
+            "mysql",
+            "aurora-mysql",
+            "rds-mysql",
+        ]
+    }
+
+    /// Return the dialect code string for this variant.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Pg(_) => "pg",
+            Self::AuroraPg(_) => "aurora-pg",
+            Self::RdsPg(_) => "rds-pg",
+            Self::Mysql(_) => "mysql",
+            Self::AuroraMysql(_) => "aurora-mysql",
+            Self::RdsMysql(_) => "rds-mysql",
+            Self::Unknown => "unknown",
+        }
+    }
 
     /// Guess the initial dialect from the connection host without probing.
     pub fn guess_from_host(host: &str, is_postgres: bool) -> (Self, bool) {
@@ -172,10 +273,7 @@ impl DatabaseDialect {
                 RdsUrlType::RdsGlobalWriterCluster => (Self::AuroraPg(AuroraPgDialect), false),
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
-                | RdsUrlType::RdsCustomCluster
-                | RdsUrlType::RdsAuroraLimitlessDbShardGroup => {
-                    (Self::AuroraPg(AuroraPgDialect), true)
-                }
+                | RdsUrlType::RdsCustomCluster => (Self::AuroraPg(AuroraPgDialect), true),
                 RdsUrlType::RdsInstance => (Self::RdsPg(RdsPgDialect), true),
                 _ => (Self::Pg(PgDialect), true),
             }
