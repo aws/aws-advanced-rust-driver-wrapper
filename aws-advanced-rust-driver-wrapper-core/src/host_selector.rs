@@ -24,12 +24,14 @@ use std::collections::HashMap;
 
 use crate::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
-use crate::properties::{Properties, WrapperProperty};
+use crate::properties::Properties;
 
 pub use highest_weight::HighestWeightSelector;
 pub use random::RandomSelector;
-pub use round_robin::RoundRobinSelector;
-pub use weighted_random::WeightedRandomSelector;
+pub use round_robin::{
+    ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS, RoundRobinSelector,
+};
+pub use weighted_random::{WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS, WeightedRandomSelector};
 
 use traits::Strategy;
 
@@ -37,24 +39,6 @@ pub const STRATEGY_RANDOM: &str = "random";
 pub const STRATEGY_ROUND_ROBIN: &str = "roundRobin";
 pub const STRATEGY_WEIGHTED_RANDOM: &str = "weightedRandom";
 pub const STRATEGY_HIGHEST_WEIGHT: &str = "highestWeight";
-
-pub const ROUND_ROBIN_HOST_WEIGHT_PAIRS: WrapperProperty = WrapperProperty::new(
-    "roundRobinHostWeightPairs",
-    None,
-    "Comma separated list of host-weight pairs: <host_id>:<weight>,<host_id>:<weight>",
-);
-
-pub const ROUND_ROBIN_DEFAULT_WEIGHT: WrapperProperty = WrapperProperty::new(
-    "roundRobinDefaultWeight",
-    Some("1"),
-    "Default weight for hosts not listed in roundRobinHostWeightPairs (must be >= 1)",
-);
-
-pub const WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS: WrapperProperty = WrapperProperty::new(
-    "weightedRandomHostWeightPairs",
-    None,
-    "Comma separated list of host-weight pairs: <host>:<weight>,<host>:<weight>",
-);
 
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
@@ -340,30 +324,6 @@ mod tests {
     #[rstest]
     fn parse_weight_pairs_negative_weight() {
         assert!(parse_weight_pairs("host-a:-1").is_err());
-    }
-
-    #[rstest]
-    fn wrapper_property_round_robin_host_weight_pairs() {
-        assert_eq!(
-            ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
-            "roundRobinHostWeightPairs"
-        );
-        assert_eq!(ROUND_ROBIN_HOST_WEIGHT_PAIRS.default_value, None);
-    }
-
-    #[rstest]
-    fn wrapper_property_round_robin_default_weight() {
-        assert_eq!(ROUND_ROBIN_DEFAULT_WEIGHT.name, "roundRobinDefaultWeight");
-        assert_eq!(ROUND_ROBIN_DEFAULT_WEIGHT.default_value, Some("1"));
-    }
-
-    #[rstest]
-    fn wrapper_property_weighted_random_host_weight_pairs() {
-        assert_eq!(
-            WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name,
-            "weightedRandomHostWeightPairs"
-        );
-        assert_eq!(WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.default_value, None);
     }
 
     #[rstest]

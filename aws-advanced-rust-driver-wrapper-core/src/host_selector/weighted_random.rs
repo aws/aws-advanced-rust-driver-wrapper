@@ -19,10 +19,16 @@ use rand::Rng;
 
 use crate::PluginError;
 use crate::host_info::HostSpec;
-use crate::properties::Properties;
+use crate::properties::{Properties, WrapperProperty};
 
+use super::parse_weight_pairs;
 use super::traits::Strategy;
-use super::{WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS, parse_weight_pairs};
+
+pub const WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS: WrapperProperty = WrapperProperty::new(
+    "weightedRandomHostWeightPairs",
+    None,
+    "Comma separated list of host-weight pairs: <host>:<weight>,<host>:<weight>",
+);
 
 static WEIGHTED_RANDOM_CACHE: LazyLock<Mutex<WeightedRandomCache>> =
     LazyLock::new(|| Mutex::new(WeightedRandomCache::default()));
@@ -77,10 +83,10 @@ impl Strategy for WeightedRandomSelector {
 fn host_weight(host: &HostSpec, weight_map: Option<&HashMap<String, i64>>) -> i64 {
     match weight_map {
         Some(map) => match map.get(&host.host) {
-            Some(&w) if w >= DEFAULT_WEIGHT => w,
+            Some(&w) if w >= 1 => w,
             _ => DEFAULT_WEIGHT,
         },
-        None if host.weight >= DEFAULT_WEIGHT => host.weight,
+        None if host.weight >= 1 => host.weight,
         None => DEFAULT_WEIGHT,
     }
 }
@@ -116,6 +122,15 @@ mod tests {
 
     fn reset_cache() {
         *WEIGHTED_RANDOM_CACHE.lock().unwrap() = WeightedRandomCache::default();
+    }
+
+    #[rstest]
+    fn wrapper_property_weighted_random_host_weight_pairs() {
+        assert_eq!(
+            WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name,
+            "weightedRandomHostWeightPairs"
+        );
+        assert_eq!(WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.default_value, None);
     }
 
     /// Build the weights the selector would compute for `hosts` under `props`,

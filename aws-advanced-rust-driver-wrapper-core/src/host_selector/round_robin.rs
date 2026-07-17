@@ -20,10 +20,22 @@ use jiff::{Span, Timestamp};
 
 use crate::PluginError;
 use crate::host_info::HostSpec;
-use crate::properties::Properties;
+use crate::properties::{Properties, WrapperProperty};
 
+use super::parse_weight_pairs;
 use super::traits::Strategy;
-use super::{ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS, parse_weight_pairs};
+
+pub const ROUND_ROBIN_HOST_WEIGHT_PAIRS: WrapperProperty = WrapperProperty::new(
+    "roundRobinHostWeightPairs",
+    None,
+    "Comma separated list of host-weight pairs: <host_id>:<weight>,<host_id>:<weight>",
+);
+
+pub const ROUND_ROBIN_DEFAULT_WEIGHT: WrapperProperty = WrapperProperty::new(
+    "roundRobinDefaultWeight",
+    Some("1"),
+    "Default weight for hosts not listed in roundRobinHostWeightPairs (must be >= 1)",
+);
 
 struct RoundRobinClusterInfo {
     last_host: Option<String>,
@@ -56,9 +68,7 @@ fn new_expiration() -> Timestamp {
 pub struct RoundRobinSelector;
 
 impl RoundRobinSelector {
-    /// Build fresh cluster info for a brand-new cache entry. `last_*_value` are seeded
-    /// to the current property values so a subsequent `apply_property_changes` on the
-    /// same call is a no-op.
+    /// Build fresh cluster info for a brand-new cache entry.
     fn fresh_info(
         parsed_pairs: Option<&HashMap<String, i64>>,
         default_weight: i64,
@@ -77,11 +87,6 @@ impl RoundRobinSelector {
 
     /// Apply property-change deltas to a (possibly reused) entry. For a freshly created
     /// entry these are no-ops, since its cached values already equal the current ones.
-    ///
-    /// A host-weight-pairs change resets the rotation (`last_host`, `weight_counter`); a
-    /// default-weight change does not. An *absent* pairs property never triggers a reset
-    /// — only a *present* value that differs does — so cached weights survive a switch
-    /// back to a property-less connection.
     fn apply_property_changes(
         info: &mut RoundRobinClusterInfo,
         weight_pairs_opt: Option<&str>,
@@ -230,16 +235,6 @@ impl Strategy for RoundRobinSelector {
 
 #[cfg(test)]
 mod tests {
-    //! Round-robin host selection tests.
-    //!
-    //! The round-robin selector is fully deterministic (no RNG), so each test drives
-    //! a sequence of selections and asserts the exact host returned at each step.
-    //!
-    //! Fixture: host `host-N` with host_id `instance-N`. The writer (instance-0) is
-    //! filtered out when selecting for the reader role. Weight pairs are keyed on
-    //! host_id (instance-N), matching `get_weight`'s cluster_weights
-    //! lookup.
-
     use super::*;
     use crate::host_info::HostRole;
     use crate::host_selector::HostSelector;
@@ -248,10 +243,6 @@ mod tests {
 
     const PORT: u16 = 5432;
 
-    // These tests share the global ROUND_ROBIN_CACHE and reuse host names, so they
-    // must not run concurrently. Acquire this guard (and clear the cache) at the
-    // start of each test to serialize them. A poisoned lock from a panicking test
-    // is recovered so one failure doesn't cascade into false failures elsewhere.
     static TEST_GUARD: Mutex<()> = Mutex::new(());
 
     fn isolate() -> MutexGuard<'static, ()> {
@@ -332,6 +323,21 @@ mod tests {
         for (i, exp) in expected.iter().enumerate() {
             assert_eq!(pick(hosts, props), *exp, "selection #{i}");
         }
+    }
+
+    #[rstest]
+    fn wrapper_property_round_robin_host_weight_pairs() {
+        assert_eq!(
+            ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
+            "roundRobinHostWeightPairs"
+        );
+        assert_eq!(ROUND_ROBIN_HOST_WEIGHT_PAIRS.default_value, None);
+    }
+
+    #[rstest]
+    fn wrapper_property_round_robin_default_weight() {
+        assert_eq!(ROUND_ROBIN_DEFAULT_WEIGHT.name, "roundRobinDefaultWeight");
+        assert_eq!(ROUND_ROBIN_DEFAULT_WEIGHT.default_value, Some("1"));
     }
 
     // A writer-only list has no eligible readers.
