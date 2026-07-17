@@ -220,8 +220,11 @@ impl DatabaseDialect {
 
     // ─── Dialect detection and upgrade ───
 
-    /// Parse a dialect code string into a `DatabaseDialect` variant.
+    /// Parse a user-specified dialect code string into a `DatabaseDialect` variant.
     /// Returns `None` for unrecognized codes.
+    ///
+    /// `unknown` is deliberately not parseable here: it is only used transiently
+    /// during dialect resolution and is never a valid user-specified value.
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
             "pg" => Some(Self::Pg(PgDialect)),
@@ -230,12 +233,13 @@ impl DatabaseDialect {
             "mysql" => Some(Self::Mysql(MysqlDialect)),
             "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
             "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
-            "unknown" => Some(Self::Unknown),
             _ => None,
         }
     }
 
-    /// All valid dialect code strings.
+    /// All dialect codes a user may set via the `wrapper_dialect` property.
+    /// `unknown` is intentionally excluded — it is only used transiently during
+    /// dialect resolution and is never a valid user-specified value.
     pub fn valid_codes() -> &'static [&'static str] {
         &[
             "pg",
@@ -244,7 +248,6 @@ impl DatabaseDialect {
             "mysql",
             "aurora-mysql",
             "rds-mysql",
-            "unknown",
         ]
     }
 

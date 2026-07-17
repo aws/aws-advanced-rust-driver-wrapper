@@ -142,3 +142,42 @@ fn cache_dialect(original_url: &str, host_url: &str, dialect: DatabaseDialect) {
         ENDPOINT_DIALECT_CACHE.insert(host_url.to_string(), (dialect, now));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+    use crate::database_dialect::pg_dialect::PgDialect;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::pg("pg", DatabaseDialect::Pg(PgDialect))]
+    #[case::aurora_pg("aurora-pg", DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    fn test_user_specified_dialect_is_confirmed(
+        #[case] code: &str,
+        #[case] expected: DatabaseDialect,
+    ) {
+        let mut props = Properties::new();
+        props.set("wrapper_dialect", code);
+        let info = get_dialect("localhost", &props, DatabaseFamily::Postgres).unwrap();
+        assert_eq!(info.dialect, expected);
+        assert!(!info.can_update);
+        assert!(info.confirmed);
+    }
+
+    #[test]
+    fn test_user_specified_unknown_dialect_is_rejected() {
+        let mut props = Properties::new();
+        props.set("wrapper_dialect", "unknown");
+        let result = get_dialect("localhost", &props, DatabaseFamily::Postgres);
+        assert!(matches!(result, Err(PluginError::Configuration(_))));
+    }
+
+    #[test]
+    fn test_user_specified_invalid_dialect_is_rejected() {
+        let mut props = Properties::new();
+        props.set("wrapper_dialect", "not-a-real-code");
+        let result = get_dialect("localhost", &props, DatabaseFamily::Postgres);
+        assert!(matches!(result, Err(PluginError::Configuration(_))));
+    }
+}
