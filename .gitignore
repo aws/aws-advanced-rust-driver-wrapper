@@ -35,8 +35,6 @@ Thumbs.db
 # Build artifacts
 *.rlib
 
-Temp/
-
 # Java host runner (Gradle) build artifacts
 test/integration/host/.gradle/
 test/integration/host/build/
