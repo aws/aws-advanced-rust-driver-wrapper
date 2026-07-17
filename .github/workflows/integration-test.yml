@@ -1,0 +1,96 @@
+name: Integration Tests
+
+# Runs the Java host runner -> Rust test container flow end to end:
+#   1. the Java host provisions an Aurora PostgreSQL cluster (and Toxiproxy),
+#   2. builds the Rust test container from Dockerfile.rust-test-container,
+#   3. launches it with TEST_ENV_INFO_JSON, which the smoke-test binary reads to
+#      connect through both wrapper drivers and run SELECT 1,
+#   4. archives results and de-authorizes the runner IP.
+#
+# Skeleton scope: PG x Aurora only. Additional engines/deployments are added by
+# registering more Gradle tasks (see test/integration/host/build.gradle.kts).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+
+permissions:
+  id-token: write   # required for requesting the OIDC JWT for AWS credentials
+  contents: read    # required for actions/checkout
+
+jobs:
+  run-integration-tests:
+    name: Run Integration Tests (pg-aurora)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dbEngine: ["pg"]
+        deployment: ["aurora"]
+    steps:
+      - name: 'Clone repository'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: 'Set up JDK 17'
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: "corretto"
+          java-version: 17
+
+      - name: 'Set up Rust toolchain'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # Cache the integration-test crate's build across runs. The crate is its own
+      # workspace (test/integration/container), separate from the main workspace.
+      - name: 'Cache Rust build'
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: test/integration/container
+
+      - name: 'Configure AWS credentials'
+        id: creds
+        uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ secrets.AWS_DEPLOY_ROLE }}
+          role-session-name: rust_integration_test
+          role-duration-seconds: 21600
+          aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
+          output-credentials: true
+
+      - name: 'Run integration tests'
+        run: |
+          cd test/integration/host
+          ./gradlew --no-parallel --no-daemon test-all-${{ matrix.dbEngine }}-${{ matrix.deployment }} --info
+        env:
+          RDS_DB_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ steps.creds.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.creds.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.creds.outputs.aws-session-token }}
+          PG_VERSION: "default"
+
+      - name: 'Archive results'
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integration-report-${{ matrix.dbEngine }}-${{ matrix.deployment }}
+          path: ./test/integration/host/build/reports
+          retention-days: 5
+
+      - name: 'Get GitHub Action IP'
+        if: always()
+        id: ip
+        uses: haythem/public-ip@bdddd92c198b0955f0b494a8ebeac529754262ff # v1.3
+
+      - name: 'Remove GitHub Action IP from security group'
+        if: always()
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --group-name default \
+            --protocol all \
+            --port 0-65535 \
+            --cidr ${{ steps.ip.outputs.ipv4 }}/32 || true
