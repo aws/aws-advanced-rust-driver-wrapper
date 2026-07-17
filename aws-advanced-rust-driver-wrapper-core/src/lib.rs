@@ -37,6 +37,7 @@ pub use errors::error_manager;
 pub mod failover_error;
 pub mod host_info;
 pub mod host_list_provider;
+pub mod host_selector;
 pub mod monitoring;
 pub mod node_change_options;
 pub mod old_connection_suggested_action;
@@ -86,3 +87,10 @@ pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
 };
 pub use storage::StorageService;
+
+pub use host_selector::{
+    HighestWeightSelector, HostSelector, ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
+    RandomSelector, RoundRobinSelector, STRATEGY_HIGHEST_WEIGHT, STRATEGY_RANDOM,
+    STRATEGY_ROUND_ROBIN, STRATEGY_WEIGHTED_RANDOM, WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS,
+    WeightedRandomSelector,
+};

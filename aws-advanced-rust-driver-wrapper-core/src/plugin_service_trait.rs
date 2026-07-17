@@ -20,10 +20,13 @@
 
 use crate::ConnectionPlugin;
 use crate::HostAvailability;
+use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
+use crate::driver_dialect::DriverDialect;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
+use crate::pipeline_context::PipelineContext;
 use crate::properties::Properties;
 
 /// Interface for plugins to access shared connection state.
@@ -47,8 +50,42 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn writer(&self) -> Option<HostSpec>;
     fn readers(&self) -> Vec<HostSpec>;
 
-    // TODO: fn accepts_strategy(role, strategy) -> bool
-    // TODO: fn get_host_spec_by_strategy(role, strategy) -> Result<HostSpec, ...>
+    // -- Host selection by strategy --
+
+    fn accepts_strategy<P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
+    fn get_host_spec_by_strategy<P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
+    fn get_host_spec_by_strategy_from_hosts<P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        hosts: &[HostSpec],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
     fn set_availability(
         &self,
         plugins: &[ConnectionPlugin],

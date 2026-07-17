@@ -104,25 +104,33 @@ pub trait ConnectionPlugin: Send + Sync {
         force_open_func(host_spec).await
     }
 
-    fn accepts_strategy(&self, _role: Option<&HostRole>, _strategy: &str) -> bool {
-        false
-    }
-
-    fn get_host_spec_by_strategy(
+    fn accepts_strategy<D, P>(
         &self,
         _role: Option<&HostRole>,
         _strategy: &str,
-    ) -> Result<HostSpec, PluginError> {
-        panic!("get_host_spec_by_strategy is not supported by this plugin.")
+        _ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        false
     }
 
-    fn get_host_spec_by_strategy_from_hosts(
+    fn get_host_spec_by_strategy_from_hosts<D, P>(
         &self,
         _hosts: &[HostSpec],
         _role: Option<&HostRole>,
         _strategy: &str,
-    ) -> Result<HostSpec, PluginError> {
-        panic!("get_host_spec_by_strategy_from_host is not supported by this plugin.")
+        _ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        Err(PluginError::configuration(
+            "get_host_spec_by_strategy_from_hosts is not supported by this plugin.",
+        ))
     }
 
     fn init_host_provider<D>(

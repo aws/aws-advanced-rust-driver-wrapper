@@ -35,7 +35,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
@@ -165,6 +165,65 @@ where
         ),
     }
     result
+}
+
+/// Check whether any subscribed plugin accepts the given host selection strategy.
+///
+/// Iterates the plugin chain in order. Returns `true` as soon as any
+/// subscribed plugin reports that it supports the strategy for the given role.
+pub fn accepts_strategy<D, P>(
+    plugins: &[ConnectionPlugin],
+    role: Option<&HostRole>,
+    strategy: &str,
+    ctx: &PipelineContext<'_, D, P>,
+) -> bool
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    for plugin in plugins {
+        if is_subscribed(plugin.subscribed_methods(), db_method::ACCEPTS_STRATEGY)
+            && plugin.accepts_strategy(role, strategy, ctx)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Select a host from a provided host list using the specified strategy.
+///
+/// Iterates subscribed plugins in order. The first plugin that returns a
+/// successful result wins. Plugins that don't support the strategy return an
+/// error, which is caught and the next plugin is tried.
+///
+/// If no plugin can handle the strategy, returns an error.
+pub fn get_host_spec_by_strategy_from_hosts<D, P>(
+    plugins: &[ConnectionPlugin],
+    hosts: &[HostSpec],
+    role: Option<&HostRole>,
+    strategy: &str,
+    ctx: &PipelineContext<'_, D, P>,
+) -> Result<HostSpec, PluginError>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    for plugin in plugins {
+        if is_subscribed(
+            plugin.subscribed_methods(),
+            db_method::GET_HOST_SPEC_BY_STRATEGY,
+        ) {
+            match plugin.get_host_spec_by_strategy_from_hosts(hosts, role, strategy, ctx) {
+                Ok(host) => return Ok(host),
+                Err(_) => continue,
+            }
+        }
+    }
+    Err(PluginError::configuration(format!(
+        "No plugin supports the requested host selection strategy: {}",
+        strategy
+    )))
 }
 
 pub fn notify_node_list_changed(

@@ -90,6 +90,10 @@ pub enum PluginError {
     /// A connection string parsing error.
     #[error("connection string parse error: {0}")]
     ParseError(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+
+    /// A host selection error (no eligible hosts, invalid configuration).
+    #[error("host selection error: {0}")]
+    HostSelection(String),
 }
 
 impl PluginError {

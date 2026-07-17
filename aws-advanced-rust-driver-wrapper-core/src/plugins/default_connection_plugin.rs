@@ -29,8 +29,9 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::{HostAvailability, HostSpec};
+use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
+use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
@@ -162,6 +163,52 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
         // can be omitted.
         Ok(())
+    }
+
+    fn accepts_strategy<D, P>(
+        &self,
+        role: Option<&HostRole>,
+        strategy: &str,
+        _ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        if role.copied() == Some(HostRole::Unknown) {
+            return false;
+        }
+        HostSelector::from_strategy_name(strategy).is_some()
+    }
+
+    fn get_host_spec_by_strategy_from_hosts<D, P>(
+        &self,
+        hosts: &[HostSpec],
+        role: Option<&HostRole>,
+        strategy: &str,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        if role.copied() == Some(HostRole::Unknown) {
+            return Err(PluginError::configuration(
+                "Host selection requires a Writer or Reader role, not Unknown.",
+            ));
+        }
+
+        if hosts.is_empty() {
+            return Err(PluginError::configuration(
+                "No hosts available for host selection.",
+            ));
+        }
+
+        let selector = HostSelector::from_strategy_name(strategy).ok_or_else(|| {
+            PluginError::configuration(format!("Unsupported host selection strategy: {}", strategy))
+        })?;
+
+        selector.get_host(hosts, role.copied(), &ctx.props)
     }
 }
 

@@ -177,33 +177,37 @@ impl ConnectionPlugin {
         delegate_async!(self, force_open, plugins, host_spec, ctx, force_open_func)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn accepts_strategy(&self, role: Option<&HostRole>, strategy: &str) -> bool {
-        delegate!(self, accepts_strategy, role, strategy)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn get_host_spec_by_strategy(
+    pub(crate) fn accepts_strategy<D, P>(
         &self,
         role: Option<&HostRole>,
         strategy: &str,
-    ) -> Result<HostSpec, PluginError> {
-        delegate!(self, get_host_spec_by_strategy, role, strategy)
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        delegate!(self, accepts_strategy, role, strategy, ctx)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn get_host_spec_by_strategy_from_hosts(
+    pub(crate) fn get_host_spec_by_strategy_from_hosts<D, P>(
         &self,
         hosts: &[HostSpec],
         role: Option<&HostRole>,
         strategy: &str,
-    ) -> Result<HostSpec, PluginError> {
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
         delegate!(
             self,
             get_host_spec_by_strategy_from_hosts,
             hosts,
             role,
-            strategy
+            strategy,
+            ctx
         )
     }
 
