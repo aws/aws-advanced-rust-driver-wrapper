@@ -19,10 +19,12 @@
 
 use std::collections::HashMap;
 
+use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
-use crate::plugins::connection_plugin::PluginFactory;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+
+type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError>>;
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]
@@ -36,14 +38,18 @@ impl PluginRegistry {
         let mut registry = Self {
             factories: HashMap::new(),
         };
-        registry.register("initialConnection", || {
-            Ok(ConnectionPlugin::InitialConnectionPlugin(
-                InitialConnectionPlugin::new(),
-            ))
-        });
-        registry.register("failover", || {
-            Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))
-        });
+        registry.register(
+            "initialConnection",
+            Box::new(|| {
+                Ok(ConnectionPlugin::InitialConnectionPlugin(
+                    InitialConnectionPlugin::new(),
+                ))
+            }),
+        );
+        registry.register(
+            "failover",
+            Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+        );
         registry
     }
 
@@ -53,8 +59,8 @@ impl PluginRegistry {
     }
 
     /// Look up a factory by plugin code.
-    pub fn get(&self, code: &str) -> Option<PluginFactory> {
-        self.factories.get(code).copied()
+    pub fn get(&self, code: &str) -> Option<&PluginFactory> {
+        self.factories.get(code)
     }
 
     /// Return all registered plugin codes.
@@ -88,11 +94,14 @@ mod tests {
             connection_plugin::ConnectionPlugin, default_connection_plugin::DefaultConnectionPlugin,
         };
         let mut registry = PluginRegistry::new();
-        registry.register("default", || {
-            Ok(ConnectionPlugin::DefaultConnectionPlugin(
-                DefaultConnectionPlugin::new(),
-            ))
-        });
+        registry.register(
+            "default",
+            Box::new(|| {
+                Ok(ConnectionPlugin::DefaultConnectionPlugin(
+                    DefaultConnectionPlugin::new(),
+                ))
+            }),
+        );
         assert!(registry.get("default").is_some());
     }
 

@@ -20,7 +20,7 @@
 //! the terminal plugin.
 
 use crate::errors::plugin_error::PluginError;
-use crate::plugins::connection_plugin::{ConnectionPlugin, PluginFactory};
+use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
 use crate::plugins::plugin_weight_map::PluginWeightMap;
@@ -48,8 +48,11 @@ impl ConnectionPluginChainBuilder {
     }
 
     /// Allow external code to register additional plugin factories.
-    pub fn register_plugin(&mut self, code: impl Into<String>, factory: PluginFactory) {
-        self.registry.register(code, factory);
+    pub fn register_plugin<F>(&mut self, code: impl Into<String>, factory: F)
+    where
+        F: Fn() -> Result<ConnectionPlugin, PluginError> + 'static,
+    {
+        self.registry.register(code, Box::new(factory));
     }
 
     /// Build the plugin chain from configuration.

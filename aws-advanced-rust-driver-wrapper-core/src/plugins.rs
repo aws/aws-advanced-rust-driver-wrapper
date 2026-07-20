@@ -28,5 +28,5 @@ pub use crate::plugin_manager::{
     run_execute, run_open,
 };
 pub use crate::plugin_service::PluginService;
-pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc, PluginFactory};
+pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
