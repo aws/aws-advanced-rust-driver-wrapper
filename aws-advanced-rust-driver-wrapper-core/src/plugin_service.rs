@@ -247,6 +247,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             db_dialect,
             &props,
             &original_url,
+            self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(dialect, &props).await
@@ -561,5 +562,29 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             Some(sql_state) => self.classify_error(sql_state, info.error_code),
             None => ErrorCategory::None,
         }
+    }
+
+    async fn identify_connection(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<Option<HostSpec>, PluginError> {
+        let host_id_pair = PluginServiceTrait::dialect(self).host_id(executor).await?;
+        let Some((instance_id, instance_name)) = host_id_pair else {
+            return Ok(None);
+        };
+
+        // TODO: refresh topology from the host list provider if hosts is empty or
+        // the host isn't found. Requires access to the DriverDialect instance.
+        let hosts = self.state.lock().unwrap().hosts.clone();
+        if hosts.is_empty() {
+            return Ok(None);
+        }
+
+        let matched = hosts.into_iter().find(|h| {
+            h.host_id == instance_id
+                || (!instance_name.is_empty()
+                    && (instance_name == h.host_id || instance_name == h.host))
+        });
+        Ok(matched)
     }
 }

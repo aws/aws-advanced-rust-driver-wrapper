@@ -16,173 +16,292 @@
 //!
 //! Generic over `D: DriverDialect` so it can create its own connection
 //! and run the topology query directly, just like DefaultConnectionPlugin.
-//!
-//! ## JDBC parity TODOs (grouped by area)
-//!
-//! ### Initialization / lazy init
-//! - TODO: implement lazy `init()` with double-checked locking (`is_initialized` flag + Mutex),
-//!   so that `refresh`, `force_refresh`, `cluster_id`, and `get_rds_url_type` all call `init()`
-//!   before doing any work (mirrors `RdsHostListProvider.init()` / `initSettings()`).
-//!
-//! ### Connection URL parsing
-//! - TODO: accept `original_url: String` in the constructor and use `ConnectionUrlParser` (Rust
-//!   equivalent) to parse the initial host list from it (`getHostsFromConnectionUrl`).
-//! - TODO: error if the parsed initial host list is empty.
-//! - TODO: set `initial_host_spec` (first host) and call
-//!   `host_list_provider_service.set_initial_connection_host_spec(initial_host_spec)`.
-//!
-//! ### Instance host pattern / instance template
-//! - TODO: read `CLUSTER_INSTANCE_HOST_PATTERN` property; if set, parse it into an
-//!   `instance_template: HostSpec` via `ConnectionUrlParser::parse_host_port_pair`.
-//! - TODO: if not set, derive the instance host pattern from the initial host using
-//!   `RdsUtils::get_rds_instance_host_pattern` and build the instance template from it.
-//! - TODO: validate the host pattern via `validate_host_pattern_setting`:
-//!   - reject if `RdsUtils::is_dns_pattern_valid` returns false
-//!   - reject if the pattern resolves to `RdsUrlType::RdsProxy` or `RdsUrlType::RdsProxyEndpoint`
-//!   - reject if the pattern resolves to `RdsUrlType::RdsCustomCluster`
-//!
-//! ### RDS URL type detection
-//! - TODO: add `RdsUrlType` enum (IpAddress, RdsWriterCluster, RdsReaderCluster,
-//!   RdsCustomCluster, RdsProxy, RdsProxyEndpoint, RdsInstance,
-//!   RdsAuroraLimitlessDbShardGroup, RdsGlobalWriterCluster, Other) with
-//!   `is_rds`, `is_rds_cluster`, `has_region` predicates.
-//! - TODO: add `RdsUtils` helper with regex-based URL classification
-//!   (`identify_rds_type`, `get_rds_instance_host_pattern`, `is_dns_pattern_valid`).
-//! - TODO: store `rds_url_type` on the provider, derived from `initial_host_spec.host`
-//!   during `init_settings()`. Expose via `pub fn rds_url_type(&self) -> RdsUrlType`.
-//!
-//! ### Cluster ID
-//! - TODO: add `CLUSTER_ID` WrapperProperty (default "1") and read it from properties
-//!   during `init_settings()` instead of deriving from `clusterInstanceHostPattern`.
-//!
-//! ### Configurable refresh rates
-//! - TODO: add `CLUSTER_TOPOLOGY_REFRESH_RATE_MS` WrapperProperty (default 30000).
-//! - TODO: add `CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS` WrapperProperty (default 100).
-//! - TODO: store `refresh_rate_ns` and `high_refresh_rate_ns` (converted from ms) on the provider.
-//!
-//! ### Topology caching (StorageService integration)
-//! - TODO: integrate with a `StorageService` (shared across providers with the same cluster ID)
-//!   to cache `Topology` (list of `HostSpec` + timestamp).
-//! - TODO: in `get_stored_topology()`, return `None` if cache is missing or expired
-//!   (age > `refresh_rate_ns`).
-//! - TODO: in `get_topology()`, return cached data if fresh; otherwise trigger a monitor refresh.
-//! - TODO: in `clear()`, remove the cached topology for this cluster ID.
-//!
-//! ### ClusterTopologyMonitor integration
-//! - TODO: implement `get_or_create_monitor()` that uses `MonitorService::run_if_absent`
-//!   to lazily create a `ClusterTopologyMonitorImpl` keyed by `cluster_id`.
-//! - TODO: the monitor should own its own connection, run periodic background topology queries
-//!   at `refresh_rate_ns`, and store results in the `StorageService`.
-//! - TODO: `force_refresh_monitor(verify_topology, timeout_ms)` delegates to
-//!   `monitor.force_refresh(verify_topology, timeout_ms)` and handles `TimeoutException`.
-//! - TODO: implement `stop_monitor()` that publishes a `MonitorStopEvent` to shut down
-//!   the background monitor for this cluster.
-//!
-//! ### TopologyUtils integration
-//! - TODO: accept a `TopologyUtils` (or Rust equivalent) in the constructor.
-//! - TODO: `query_for_topology(conn, initial_host_spec, instance_template)` should:
-//!   1. set a network timeout on the connection if none is set (DEFAULT_QUERY_TIMEOUT_MS = 1000)
-//!   2. execute `dialect.topology_query()`
-//!   3. parse ALL rows (not just one) into `Vec<HostSpec>` using `create_host()`:
-//!      - columns: SERVER_ID, IS_WRITER, CPU_UTILIZATION, REPLICA_LAG, LAST_UPDATE_TIMESTAMP
-//!      - weight = round(replica_lag) * 100 + round(cpu_utilization)
-//!      - endpoint = instance_template.host.replace("?", server_id)
-//!      - port from instance_template or initial_host_spec
-//!   4. deduplicate by host, keeping the record with the latest `last_update_time`
-//!   5. call `verify_writer()` to ensure exactly one writer is at position 0:
-//!      - if 0 writers → return None (invalid topology)
-//!      - if 1 writer → place it at the end (JDBC convention: writer last in list, then moved)
-//!      - if multiple writers → pick the one with the latest `last_update_time`
-//!   6. restore the original network timeout
-//! - TODO: implement `is_writer_instance(conn)` using `dialect.writer_id_query()`.
-//!
-//! ### Dialect confirmation gate
-//! - TODO: in `get_topology()` and `force_refresh()`, check
-//!   `plugin_service.is_dialect_confirmed()` before creating the topology monitor.
-//!   If the dialect is not yet confirmed, return `initial_host_list` instead of querying.
-//!   This prevents using the wrong SQL queries before the dialect is identified.
-//!
-//! ### PluginService connection reuse
-//! - TODO: reuse the existing connection from `PluginService` (via
-//!   `get_current_topology(conn, initial_host_spec)`) instead of creating a new connection
-//!   each time topology is queried. Only create a new connection if none is available.
-//!
-//! ### identify_connection
-//! - TODO: implement `identify_connection(host)` by querying the database to determine
-//!   which instance the current connection is actually connected to (e.g., via
-//!   `SELECT @@server_id` or Aurora-specific query), then match against the topology.
-//!
-//! ### Resource cleanup
-//! - TODO: implement `CanReleaseResources` equivalent — `release_resources()` method
-//!   for cleanup when the provider is no longer needed.
-//! - TODO: implement `Drop` to stop the monitor and release resources.
-//!
-//! ### HostListProvider trait additions
-//! - TODO: add `get_current_topology(conn, initial_host_spec) -> Vec<HostSpec>` to the
-//!   `HostListProvider` trait (or as a method on this provider) for direct topology query
-//!   using an existing connection.
-//! - TODO: add `stop_monitor()` to the `HostListProvider` or `DynamicHostListProvider` trait.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use async_trait::async_trait;
+use tokio::sync::OnceCell;
+
+use crate::connection_url_parser;
+use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
+use crate::events::DataClass;
+use crate::events::MonitorStopEvent;
 use crate::host_info::HostSpec;
+use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
+use crate::monitoring::{
+    Monitor, MonitorClass, MonitorErrorResponse, MonitorInitContext, MonitorTypeConfig,
+};
 use crate::properties::Properties;
 use crate::property_definition;
-use crate::rds_utils;
-use async_trait::async_trait;
+use crate::rds_utils::{self, RdsUrlType};
+use crate::storage::StorageService;
+
+#[cfg(test)]
+use super::cluster_topology_monitor::ClusterTopology;
+use super::cluster_topology_monitor::ClusterTopologyMonitor;
+use super::cluster_topology_monitor_impl::ClusterTopologyMonitorImpl;
+
+const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 
 pub struct RdsHostListProvider {
     topology_query: String,
     props: Properties,
+    initial_host_list: Vec<HostSpec>,
+    initial_host_spec: HostSpec,
     cluster_id: String,
-    initial_hosts: Vec<HostSpec>,
+    instance_template: HostSpec,
+    rds_url_type: RdsUrlType,
+    refresh_rate_ns: u64,
+    high_refresh_rate_ns: u64,
+    storage_service: &'static StorageService,
+    monitor: OnceCell<Arc<dyn ClusterTopologyMonitor>>,
+    dialect_confirmed: Arc<AtomicBool>,
 }
 
 impl RdsHostListProvider {
     pub fn new(
         topology_query: String,
         props: Properties,
-        cluster_id: String,
-        initial_hosts: Vec<HostSpec>,
-    ) -> Self {
-        Self {
+        original_url: &str,
+        dialect_confirmed: Arc<AtomicBool>,
+    ) -> Result<Self, PluginError> {
+        // 1. Parse initial host list from connection URL.
+        let initial_host_list =
+            connection_url_parser::get_hosts_from_connection_url(original_url, false);
+        if initial_host_list.is_empty() {
+            return Err(PluginError::configuration(format!(
+                "The initial host list parsed from '{}' is empty",
+                original_url
+            )));
+        }
+        let initial_host_spec = initial_host_list[0].clone();
+
+        // 2. Resolve instance template.
+        let instance_template =
+            match property_definition::CLUSTER_INSTANCE_HOST_PATTERN.get_string(&props) {
+                Some(pattern) => connection_url_parser::parse_host_port_pair(pattern),
+                None => {
+                    let pattern = rds_utils::get_rds_instance_host_pattern(&initial_host_spec.host);
+                    connection_url_parser::parse_host_port_pair_with_role(
+                        &format!("{}:{}", pattern, initial_host_spec.port),
+                        initial_host_spec.role,
+                    )
+                }
+            };
+
+        // 3. Validate host pattern.
+        if !rds_utils::is_dns_pattern_valid(&instance_template.host) {
+            return Err(PluginError::configuration(format!(
+                "Invalid host pattern: '{}'. Must contain a '?' placeholder.",
+                instance_template.host
+            )));
+        }
+        let pattern_type = rds_utils::identify_rds_type(&instance_template.host);
+        if matches!(
+            pattern_type,
+            RdsUrlType::RdsProxy | RdsUrlType::RdsProxyEndpoint | RdsUrlType::RdsCustomCluster
+        ) {
+            return Err(PluginError::configuration(format!(
+                "Host pattern '{}' resolves to unsupported type: {:?}",
+                instance_template.host, pattern_type
+            )));
+        }
+
+        // 4. Resolve cluster ID.
+        let cluster_id = property_definition::CLUSTER_ID
+            .get_string(&props)
+            .map(|s| s.to_string())
+            .or_else(|| rds_utils::get_rds_cluster_id(&instance_template.host))
+            .unwrap_or_else(|| instance_template.host.clone());
+
+        // 5. Identify RDS URL type.
+        let rds_url_type = rds_utils::identify_rds_type(&initial_host_spec.host);
+
+        // 6. Refresh rates (ms → ns).
+        let refresh_rate_ms = property_definition::CLUSTER_TOPOLOGY_REFRESH_RATE_MS
+            .get_i64(&props)
+            .unwrap_or(30_000) as u64;
+        let high_refresh_rate_ms = property_definition::CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS
+            .get_i64(&props)
+            .unwrap_or(100) as u64;
+
+        let storage_service = &get_core_services().storage_service;
+
+        Ok(Self {
             topology_query,
             props,
+            initial_host_list,
+            initial_host_spec,
             cluster_id,
-            initial_hosts,
+            instance_template,
+            rds_url_type,
+            refresh_rate_ns: refresh_rate_ms * 1_000_000,
+            high_refresh_rate_ns: high_refresh_rate_ms * 1_000_000,
+            storage_service,
+            monitor: OnceCell::new(),
+            dialect_confirmed,
+        })
+    }
+
+    pub fn rds_url_type(&self) -> RdsUrlType {
+        self.rds_url_type
+    }
+
+    pub fn instance_template(&self) -> &HostSpec {
+        &self.instance_template
+    }
+
+    pub fn initial_host_spec(&self) -> &HostSpec {
+        &self.initial_host_spec
+    }
+
+    async fn get_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
+        if let Some(topology) = self.get_stored_topology() {
+            return Ok(topology);
+        }
+
+        if !self.dialect_confirmed.load(Ordering::Acquire) {
+            return Ok(self.initial_host_list.clone());
+        }
+
+        if let Some(hosts) = self
+            .force_refresh_monitor(false, DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS)
+            .await
+            && !hosts.is_empty()
+        {
+            return Ok(hosts);
+        }
+
+        // The monitor may have stored topology even if it returned None (e.g., on timeout).
+        if let Some(cached) = self.get_stored_topology() {
+            return Ok(cached);
+        }
+
+        Ok(self.initial_host_list.clone())
+    }
+
+    pub fn get_stored_topology(&self) -> Option<Vec<HostSpec>> {
+        self.storage_service
+            .get_cluster_topology(&self.cluster_id, false)
+            .map(|topology| topology.hosts)
+    }
+
+    pub fn clear(&self) {
+        self.storage_service
+            .remove_cluster_topology(&self.cluster_id);
+    }
+
+    async fn get_or_create_monitor(&self) -> Result<&Arc<dyn ClusterTopologyMonitor>, PluginError> {
+        self.monitor
+            .get_or_try_init(|| async {
+                let core = get_core_services();
+
+                // Register with MonitorService for lifecycle management.
+                core.monitor_service.register_monitor_type_if_absent(
+                    MonitorClass::ClusterTopologyMonitor,
+                    MonitorTypeConfig {
+                        expiration_timeout: Duration::from_nanos(self.refresh_rate_ns),
+                        inactive_timeout: Duration::from_secs(5 * 60),
+                        error_responses: vec![MonitorErrorResponse::Recreate],
+                        produced_data_class: Some(DataClass::ClusterTopology),
+                    },
+                );
+
+                let cluster_id = self.cluster_id.clone();
+                let initial_host_spec = self.initial_host_spec.clone();
+                let instance_template = self.instance_template.clone();
+                let props = self.props.clone();
+                let topology_query = self.topology_query.clone();
+                let refresh_rate_ns = self.refresh_rate_ns;
+                let high_refresh_rate_ns = self.high_refresh_rate_ns;
+
+                // run_if_absent ensures only one monitor per cluster ID globally.
+                // If a monitor already exists, the closure is not called and the
+                // existing shared monitor is returned.
+                let registered = core
+                    .monitor_service
+                    .run_if_absent(
+                        MonitorClass::ClusterTopologyMonitor,
+                        &self.cluster_id,
+                        MonitorInitContext {
+                            core_services: Some(core),
+                            original_url: None,
+                            properties: Some(self.props.clone()),
+                            connection_provider: None,
+                            database_dialect: None,
+                        },
+                        Arc::new(move |ctx| {
+                            let core = ctx.core_services.unwrap();
+                            Ok(Arc::new(ClusterTopologyMonitorImpl::new(
+                                core,
+                                cluster_id.clone(),
+                                initial_host_spec.clone(),
+                                instance_template.clone(),
+                                props.clone(),
+                                topology_query.clone(),
+                                refresh_rate_ns,
+                                high_refresh_rate_ns,
+                            )) as Arc<dyn Monitor>)
+                        }),
+                    )
+                    .map_err(|e| {
+                        PluginError::configuration(format!("monitor registration failed: {}", e))
+                    })?;
+
+                // Downcast to ClusterTopologyMonitor — safe because all monitors
+                // at this key are ClusterTopologyMonitorImpl.
+                let any = registered.as_any_arc();
+                let concrete = any.downcast::<ClusterTopologyMonitorImpl>().map_err(|_| {
+                    PluginError::configuration("ClusterTopologyMonitor downcast failed")
+                })?;
+                Ok(concrete as Arc<dyn ClusterTopologyMonitor>)
+            })
+            .await
+    }
+
+    async fn force_refresh_monitor(
+        &self,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Option<Vec<HostSpec>> {
+        let monitor = self.get_or_create_monitor().await.ok()?;
+        match monitor.force_refresh(verify_writer, timeout_ms).await {
+            Ok(hosts) => hosts,
+            Err(e) => {
+                log::debug!(
+                    "[RdsHostListProvider] force_refresh failed for cluster '{}': {}",
+                    self.cluster_id,
+                    e
+                );
+                None
+            }
         }
     }
 
-    async fn query_topology<D: DriverDialect>(
-        &self,
-        dialect: &D,
-        props: &Properties,
-    ) -> Result<Vec<HostSpec>, PluginError> {
-        let host = property_definition::HOST
-            .get_string(&self.props)
-            .map(|s| s.to_string());
-        let port = property_definition::PORT
-            .get_i64(&self.props)
-            .map(|p| p as u16);
-        let rds_utils_pattern = host
-            .as_deref()
-            .map(rds_utils::get_rds_instance_host_pattern);
+    fn stop_monitor_impl(&self) {
+        get_core_services()
+            .event_publisher
+            .publish(MonitorStopEvent::new(
+                MonitorClass::ClusterTopologyMonitor,
+                self.cluster_id.clone(),
+            ));
+    }
 
-        let Some(pattern) = rds_utils_pattern else {
-            return Ok(Vec::new());
-        };
-        let default_port = port.unwrap_or(5432);
-
-        let mut wrapper = dialect.create_client_wrapper(props).await?;
-
-        let mut executor = dialect.query_executor(&mut wrapper);
-        let hosts = executor
-            .query_topology(&self.topology_query, &pattern, default_port)
-            .await?;
-
-        Ok(hosts)
+    #[cfg(test)]
+    fn store_topology(&self, hosts: &[HostSpec]) {
+        let ttl = Duration::from_nanos(self.refresh_rate_ns);
+        self.storage_service.set_cluster_topology(
+            self.cluster_id.clone(),
+            ClusterTopology {
+                hosts: hosts.to_vec(),
+            },
+            ttl,
+        );
     }
 }
 
@@ -190,42 +309,433 @@ impl<D: DriverDialect + 'static> DynamicHostListProvider<D> for RdsHostListProvi
 
 #[async_trait]
 impl<D: DriverDialect + 'static> HostListProvider<D> for RdsHostListProvider {
-    async fn refresh(&self, dialect: &D, props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
-        let hosts = self.query_topology(dialect, props).await?;
+    async fn refresh(
+        &self,
+        _dialect: &D,
+        _props: &Properties,
+    ) -> Result<Vec<HostSpec>, PluginError> {
+        let hosts = self.get_topology().await?;
         if !hosts.is_empty() {
             return Ok(hosts);
         }
-        Ok(self.initial_hosts.clone())
+
+        Ok(self.initial_host_list.clone())
     }
 
     async fn force_refresh(
         &self,
-        dialect: &D,
-        props: &Properties,
+        _dialect: &D,
+        _props: &Properties,
     ) -> Result<Vec<HostSpec>, PluginError> {
-        self.refresh(dialect, props).await
+        if !self.dialect_confirmed.load(Ordering::Acquire) {
+            return Ok(self.initial_host_list.clone());
+        }
+
+        match self
+            .force_refresh_monitor(false, DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS)
+            .await
+        {
+            Some(hosts) if !hosts.is_empty() => Ok(hosts),
+            _ => Ok(self.initial_host_list.clone()),
+        }
     }
 
     async fn force_refresh_with_timeout(
         &self,
-        dialect: &D,
-        props: &Properties,
-        _verify_writer: bool,
-        _timeout_ms: u64,
+        _dialect: &D,
+        _props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
     ) -> Result<Vec<HostSpec>, PluginError> {
-        self.refresh(dialect, props).await
+        if !self.dialect_confirmed.load(Ordering::Acquire) {
+            return Ok(self.initial_host_list.clone());
+        }
+
+        if let Some(hosts) = self.force_refresh_monitor(verify_writer, timeout_ms).await
+            && !hosts.is_empty()
+        {
+            return Ok(hosts);
+        }
+
+        if let Some(cached) = self.get_stored_topology() {
+            return Ok(cached);
+        }
+
+        Ok(self.initial_host_list.clone())
     }
 
     fn cluster_id(&self) -> &str {
         &self.cluster_id
     }
 
-    async fn identify_connection(
+    async fn get_current_topology(
         &self,
-        _dialect: &D,
-        _props: &Properties,
-        _host: &HostSpec,
-    ) -> Result<Option<HostSpec>, PluginError> {
-        Ok(None)
+        executor: &mut dyn QueryExecutor,
+        topology_utils: &dyn TopologyUtils,
+    ) -> Result<Vec<HostSpec>, PluginError> {
+        let result = topology_utils
+            .query_for_topology(executor, &self.initial_host_spec, &self.instance_template)
+            .await?;
+        Ok(result.unwrap_or_default())
+    }
+
+    fn stop_monitor(&self) {
+        self.stop_monitor_impl();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_info::HostRole;
+    use crate::host_list_provider::cluster_topology_monitor::MockClusterTopologyMonitor;
+    use std::sync::atomic::AtomicU64;
+
+    const CLUSTER_URL: &str =
+        "mysql://my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com:3306/mydb";
+
+    /// Generate a unique cluster ID for test isolation.
+    /// Tests run concurrently and share the global StorageService singleton,
+    /// so each test needs its own cluster ID to avoid interference.
+    fn unique_cluster_id() -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        format!("test-cluster-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Helper: construct an RdsHostListProvider with a unique cluster ID and dialect_confirmed = false.
+    fn make_provider(url: &str) -> RdsHostListProvider {
+        let mut props = Properties::new();
+        props.set("clusterId", unique_cluster_id());
+        let dialect_confirmed = Arc::new(AtomicBool::new(false));
+        RdsHostListProvider::new("SELECT ...".to_string(), props, url, dialect_confirmed).unwrap()
+    }
+
+    /// Helper: construct a provider with dialect_confirmed = true and a mock monitor injected.
+    fn make_provider_with_mock_monitor(
+        url: &str,
+        mock: MockClusterTopologyMonitor,
+    ) -> RdsHostListProvider {
+        let mut props = Properties::new();
+        props.set("clusterId", unique_cluster_id());
+        let dialect_confirmed = Arc::new(AtomicBool::new(true));
+        let provider =
+            RdsHostListProvider::new("SELECT ...".to_string(), props, url, dialect_confirmed)
+                .unwrap();
+
+        let arc_monitor: Arc<dyn ClusterTopologyMonitor> = Arc::new(mock);
+        assert!(
+            provider.monitor.set(arc_monitor).is_ok(),
+            "monitor OnceCell was already set"
+        );
+        provider
+    }
+
+    // ─── Construction tests ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_new_valid_cluster_url() {
+        let provider = make_provider(CLUSTER_URL);
+        assert_eq!(provider.rds_url_type(), RdsUrlType::RdsWriterCluster);
+        assert!(!provider.cluster_id.is_empty());
+        assert_eq!(provider.initial_host_spec.port, 3306);
+    }
+
+    #[test]
+    fn test_new_empty_host_list_returns_error() {
+        let result = RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            Properties::new(),
+            "not-a-valid-url",
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_new_rejects_invalid_host_pattern_without_placeholder() {
+        let mut props = Properties::new();
+        props.set(
+            "clusterInstanceHostPattern",
+            "no-placeholder.us-east-1.rds.amazonaws.com",
+        );
+        let result = RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            props,
+            CLUSTER_URL,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_new_with_custom_cluster_instance_host_pattern() {
+        let mut props = Properties::new();
+        props.set(
+            "clusterInstanceHostPattern",
+            "?.custom-xyz.us-east-1.rds.amazonaws.com",
+        );
+        props.set("clusterId", unique_cluster_id());
+        let dialect_confirmed = Arc::new(AtomicBool::new(false));
+        let provider = RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            props,
+            CLUSTER_URL,
+            dialect_confirmed,
+        )
+        .unwrap();
+
+        assert_eq!(
+            provider.instance_template().host,
+            "?.custom-xyz.us-east-1.rds.amazonaws.com"
+        );
+    }
+
+    #[test]
+    fn test_cluster_id_uses_property_when_set() {
+        let mut props = Properties::new();
+        props.set("clusterId", "my-explicit-cluster");
+        let provider = RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            props,
+            CLUSTER_URL,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(provider.cluster_id, "my-explicit-cluster");
+    }
+
+    #[test]
+    fn test_cluster_id_derived_when_no_property() {
+        let provider = RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            Properties::new(),
+            CLUSTER_URL,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        // Derived from instance_template via get_rds_cluster_id.
+        // For pattern "?.cluster-xyz.us-east-1.rds.amazonaws.com", the instance
+        // capture group is "?" (the placeholder).
+        assert!(!provider.cluster_id.is_empty());
+    }
+
+    #[test]
+    fn test_instance_template_contains_placeholder() {
+        let provider = make_provider(CLUSTER_URL);
+        assert!(provider.instance_template().host.contains('?'));
+    }
+
+    #[test]
+    fn test_initial_host_spec_matches_url() {
+        let provider = make_provider(CLUSTER_URL);
+        assert_eq!(
+            provider.initial_host_spec().host,
+            "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com"
+        );
+        assert_eq!(provider.initial_host_spec().port, 3306);
+    }
+
+    // ─── Topology caching tests ─────────────────────────────────────────────────
+
+    #[test]
+    fn test_get_stored_topology_returns_none_when_empty() {
+        let provider = make_provider(CLUSTER_URL);
+        assert!(provider.get_stored_topology().is_none());
+    }
+
+    #[test]
+    fn test_get_stored_topology_returns_cached_topology() {
+        let provider = make_provider(CLUSTER_URL);
+        let hosts = vec![
+            HostSpec::new(
+                "host1".into(),
+                "host1.com".into(),
+                3306,
+                HostRole::Writer,
+                0,
+            ),
+            HostSpec::new(
+                "host2".into(),
+                "host2.com".into(),
+                3306,
+                HostRole::Reader,
+                0,
+            ),
+        ];
+        provider.store_topology(&hosts);
+
+        let result = provider.get_stored_topology().unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].host_id, "host1");
+        assert_eq!(result[1].host_id, "host2");
+    }
+
+    #[test]
+    fn test_clear_removes_cached_topology() {
+        let provider = make_provider(CLUSTER_URL);
+        let hosts = vec![HostSpec::new(
+            "host1".into(),
+            "host1.com".into(),
+            3306,
+            HostRole::Writer,
+            0,
+        )];
+        provider.store_topology(&hosts);
+        assert!(provider.get_stored_topology().is_some());
+
+        provider.clear();
+        assert!(provider.get_stored_topology().is_none());
+    }
+
+    // ─── get_topology tests ─────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_get_topology_returns_cached_topology() {
+        let provider = make_provider(CLUSTER_URL);
+        let hosts = vec![
+            HostSpec::new(
+                "host1".into(),
+                "host1.com".into(),
+                3306,
+                HostRole::Writer,
+                0,
+            ),
+            HostSpec::new(
+                "host2".into(),
+                "host2.com".into(),
+                3306,
+                HostRole::Reader,
+                0,
+            ),
+        ];
+        provider.store_topology(&hosts);
+
+        let result = provider.get_topology().await.unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].host_id, "host1");
+        assert_eq!(result[1].host_id, "host2");
+    }
+
+    #[tokio::test]
+    async fn test_get_topology_returns_initial_host_list_when_dialect_not_confirmed() {
+        let provider = make_provider(CLUSTER_URL);
+
+        let result = provider.get_topology().await.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result[0].host,
+            "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com"
+        );
+    }
+
+    // ─── force_refresh_monitor tests (with mock) ────────────────────────────────
+
+    #[tokio::test]
+    async fn test_get_topology_uses_monitor_when_no_cache_and_dialect_confirmed() {
+        let new_hosts = vec![HostSpec::new(
+            "new1".into(),
+            "new1.com".into(),
+            3306,
+            HostRole::Writer,
+            0,
+        )];
+        let expected = new_hosts.clone();
+
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh()
+            .returning(move |_, _| Ok(Some(new_hosts.clone())));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+
+        let result = provider.get_topology().await.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].host_id, "new1");
+        assert_eq!(result, expected);
+    }
+
+    #[tokio::test]
+    async fn test_get_topology_falls_back_to_initial_when_monitor_returns_none() {
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh().returning(|_, _| Ok(None));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+
+        let result = provider.get_topology().await.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result[0].host,
+            "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_topology_returns_cache_without_calling_monitor() {
+        let cached_hosts = vec![
+            HostSpec::new(
+                "cached1".into(),
+                "cached1.com".into(),
+                3306,
+                HostRole::Writer,
+                0,
+            ),
+            HostSpec::new(
+                "cached2".into(),
+                "cached2.com".into(),
+                3306,
+                HostRole::Reader,
+                0,
+            ),
+        ];
+
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh().times(0);
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+        provider.store_topology(&cached_hosts);
+
+        let result = provider.get_topology().await.unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].host_id, "cached1");
+    }
+
+    #[tokio::test]
+    async fn test_force_refresh_monitor_returns_hosts() {
+        let refreshed = vec![
+            HostSpec::new("w1".into(), "writer.com".into(), 3306, HostRole::Writer, 0),
+            HostSpec::new("r1".into(), "reader.com".into(), 3306, HostRole::Reader, 0),
+        ];
+        let expected = refreshed.clone();
+
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh()
+            .withf(|verify, timeout| *verify && *timeout == 10_000)
+            .returning(move |_, _| Ok(Some(refreshed.clone())));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+
+        let result = provider.force_refresh_monitor(true, 10_000).await;
+        assert_eq!(result, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn test_force_refresh_monitor_returns_none_on_error() {
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh()
+            .returning(|_, _| Err(PluginError::configuration("timed out")));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+
+        let result = provider.force_refresh_monitor(false, 5000).await;
+        assert_eq!(result, None);
     }
 }

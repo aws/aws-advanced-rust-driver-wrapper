@@ -23,6 +23,7 @@ use crate::HostAvailability;
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
@@ -120,6 +121,21 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     /// Convenience: classify a PluginError into an [`ErrorCategory`].
     /// Extracts ErrorInfo from the Driver variant and classifies.
     fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory;
+
+    // -- Connection identification --
+
+    /// Identify which host in the topology the given connection is connected to.
+    ///
+    /// Queries the server identity via the dialect and matches it against the current
+    /// host topology. Mirrors Java's `PluginService.identifyConnection`.
+    ///
+    /// Returns `None` if the host cannot be identified (e.g., dialect returns no ID,
+    /// or the host isn't in the current topology).
+    #[allow(async_fn_in_trait)]
+    async fn identify_connection(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<Option<HostSpec>, PluginError>;
 
     // -- Session state --
 
