@@ -1,0 +1,423 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PartialPluginService — a stripped-down PluginService for use by monitors.
+//!
+//! Monitors (e.g. ClusterTopologyMonitor, NodeMonitoringWorker) need access to
+//! topology, host availability, dialect, and error classification. However, they
+//! should NOT access the user's connection or session state.
+//!
+//! Supported: host list management, availability tracking, error classification,
+//! dialect access, properties, original URL.
+//!
+//! Panics: is_in_transaction, accepts_strategy, get_host_spec_by_strategy.
+
+use crate::connection_props::ConnectionStringParser;
+use crate::database_dialect::DatabaseDialect;
+use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
+use crate::errors::plugin_error::PluginError;
+use crate::host_availability_cache::{
+    CACHE as HOST_AVAILABILITY_CACHE, DEFAULT_EXPIRE as HOST_AVAILABILITY_CACHE_EXPIRE,
+};
+use crate::host_info::{HostRole, HostSpec};
+use crate::host_list_provider::HostListProviderService;
+use crate::host_list_provider::traits::HostListProvider;
+use crate::node_change_options::NodeChangeOptions;
+use crate::node_list_diff;
+use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager;
+use crate::plugin_service_trait::PluginServiceTrait;
+use crate::properties::Properties;
+use crate::{ConnectionPlugin, HostAvailability};
+use enumset::EnumSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
+const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
+
+/// Inner mutable state for PartialPluginService.
+struct PartialState<D: DriverDialect> {
+    props: Properties,
+    current_host: Option<HostSpec>,
+    hosts: Vec<HostSpec>,
+    host_list_provider: Option<Box<dyn HostListProvider<D>>>,
+    initial_connection_host: Option<HostSpec>,
+}
+
+/// A stripped-down PluginService for use by monitors.
+///
+/// Implements [`PluginServiceTrait`] and [`HostListProviderService`] with
+/// the subset of operations monitors need. Connection-dependent operations
+/// panic — they indicate a logic bug in the caller.
+pub struct PartialPluginService<D: DriverDialect> {
+    state: Mutex<PartialState<D>>,
+    dialect: DatabaseDialect,
+    original_url: String,
+}
+
+impl<D: DriverDialect> std::fmt::Debug for PartialPluginService<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Ok(state) = self.state.try_lock() {
+            f.debug_struct("PartialPluginService")
+                .field("current_host", &state.current_host)
+                .field("host_count", &state.hosts.len())
+                .field("dialect", &self.dialect)
+                .finish()
+        } else {
+            f.debug_struct("PartialPluginService")
+                .field("state", &"<locked>")
+                .field("dialect", &self.dialect)
+                .finish()
+        }
+    }
+}
+
+impl<D: DriverDialect + 'static> PartialPluginService<D> {
+    /// Create a new PartialPluginService with the given properties and dialect.
+    pub fn new(props: Properties, original_url: String, dialect: DatabaseDialect) -> Self {
+        Self {
+            state: Mutex::new(PartialState {
+                props,
+                current_host: None,
+                hosts: Vec::new(),
+                host_list_provider: None,
+                initial_connection_host: None,
+            }),
+            dialect,
+            original_url,
+        }
+    }
+
+    /// Establish a new connection bypassing custom connection providers.
+    ///
+    /// Monitors use this to open their own connections to cluster nodes for
+    /// topology verification without going through the user's connection state.
+    pub async fn force_connect<P: ConnectionStringParser + 'static>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<D::Wrapper, PluginError> {
+        log::debug!(
+            "[PartialPluginService] force_connect() - running open pipeline for {}:{}",
+            host_spec.host,
+            host_spec.port
+        );
+        // TODO: use the force_open pipeline instead of run_open
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+    }
+
+    /// Refresh the host list from the current provider.
+    pub async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        dialect: &D,
+        props: &Properties,
+    ) -> Result<(), PluginError> {
+        log::debug!("[PartialPluginService] refresh_host_list() called");
+        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let Some(provider) = provider else {
+            log::debug!("[PartialPluginService] refresh_host_list() - no provider set, skipping");
+            return Ok(());
+        };
+
+        let result = provider.refresh(dialect, props).await;
+        {
+            self.state.lock().unwrap().host_list_provider = Some(provider);
+        }
+        let updated_hosts = result?;
+
+        let current_hosts = self.state.lock().unwrap().hosts.clone();
+        if updated_hosts == current_hosts {
+            log::debug!(
+                "[PartialPluginService] refresh_host_list() - topology unchanged ({} hosts)",
+                current_hosts.len()
+            );
+            return Ok(());
+        }
+
+        node_list_diff::update_host_availability(&updated_hosts);
+
+        log::debug!(
+            "[PartialPluginService] refresh_host_list() - topology updated: {} -> {} hosts",
+            current_hosts.len(),
+            updated_hosts.len()
+        );
+
+        let changes = node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts);
+        if let Some(changes) = changes {
+            self.state.lock().unwrap().hosts = updated_hosts;
+            plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+
+        Ok(())
+    }
+
+    /// Force-refresh the host list, bypassing any cached topology.
+    ///
+    /// Uses the default topology query timeout (5000ms).
+    pub async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        dialect: &D,
+        props: &Properties,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list_with_timeout(
+            plugins,
+            dialect,
+            props,
+            false,
+            DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    /// Force-refresh the host list with verification and timeout options.
+    ///
+    /// Returns `true` if the topology was successfully updated, `false` otherwise.
+    pub async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        dialect: &D,
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        log::debug!("[PartialPluginService] force_refresh_host_list() called");
+        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let Some(provider) = provider else {
+            log::debug!(
+                "[PartialPluginService] force_refresh_host_list() - no provider set, skipping"
+            );
+            return Ok(false);
+        };
+
+        let result = provider
+            .force_refresh_with_timeout(dialect, props, verify_writer, timeout_ms)
+            .await;
+        {
+            self.state.lock().unwrap().host_list_provider = Some(provider);
+        }
+
+        match result {
+            Ok(updated_hosts) => {
+                node_list_diff::update_host_availability(&updated_hosts);
+
+                let current_hosts = self.state.lock().unwrap().hosts.clone();
+                let changes =
+                    node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts);
+                if let Some(changes) = changes {
+                    self.state.lock().unwrap().hosts = updated_hosts;
+                    plugin_manager::notify_node_list_changed(plugins, changes);
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                log::debug!(
+                    "[PartialPluginService] force_refresh_host_list() - failed: {}",
+                    e
+                );
+                Err(e)
+            }
+        }
+    }
+}
+
+// ─── HostListProviderService ─────────────────────────────────────────────────
+
+impl<D: DriverDialect + 'static> HostListProviderService<D> for PartialPluginService<D> {
+    fn is_static_host_list_provider(&self) -> bool {
+        false
+    }
+
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider<D>>) {
+        self.state.lock().unwrap().host_list_provider = Some(provider);
+    }
+
+    fn initial_connection_host_spec(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().initial_connection_host.clone()
+    }
+
+    fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
+        self.state.lock().unwrap().initial_connection_host = Some(host_spec);
+    }
+
+    fn current_host_spec(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().current_host.clone()
+    }
+
+    fn dialect(&self) -> DatabaseDialect {
+        self.dialect
+    }
+}
+
+// ─── PluginServiceTrait ──────────────────────────────────────────────────────
+
+impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService<D> {
+    fn current_host(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().current_host.clone()
+    }
+
+    fn set_current_host(&self, host: HostSpec) {
+        self.state.lock().unwrap().current_host = Some(host);
+    }
+
+    fn hosts(&self) -> Vec<HostSpec> {
+        self.state.lock().unwrap().hosts.clone()
+    }
+
+    fn set_hosts(&self, hosts: Vec<HostSpec>) {
+        self.state.lock().unwrap().hosts = hosts;
+    }
+
+    fn writer(&self) -> Option<HostSpec> {
+        self.state
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
+            .find(|h| h.role == HostRole::Writer)
+            .cloned()
+    }
+
+    fn readers(&self) -> Vec<HostSpec> {
+        self.state
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
+            .filter(|h| h.role == HostRole::Reader)
+            .cloned()
+            .collect()
+    }
+
+    fn accepts_strategy<P>(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _role: Option<&HostRole>,
+        _strategy: &str,
+        _ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        panic!("PartialPluginService: accepts_strategy() is not supported for monitors");
+    }
+
+    fn get_host_spec_by_strategy<P>(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _role: Option<&HostRole>,
+        _strategy: &str,
+        _ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        panic!("PartialPluginService: get_host_spec_by_strategy() is not supported for monitors");
+    }
+
+    fn get_host_spec_by_strategy_from_hosts<P>(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _hosts: &[HostSpec],
+        _role: Option<&HostRole>,
+        _strategy: &str,
+        _ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        panic!("PartialPluginService: get_host_spec_by_strategy() is not supported for monitors");
+    }
+
+    fn set_availability(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        availability: HostAvailability,
+    ) {
+        let hosts_to_change: Vec<HostSpec> = self
+            .hosts()
+            .into_iter()
+            .filter(|host| {
+                host_spec.host_id == host.host_id || host_spec.host.eq_ignore_ascii_case(&host.host)
+            })
+            .collect::<HashSet<HostSpec>>()
+            .into_iter()
+            .collect();
+
+        if hosts_to_change.is_empty() {
+            return;
+        }
+
+        let mut changes: HashMap<String, EnumSet<NodeChangeOptions>> = HashMap::new();
+        for host in hosts_to_change {
+            let current_availability: HostAvailability = host.availability();
+            host.set_availability(availability);
+            HOST_AVAILABILITY_CACHE.put(host.url(), availability, HOST_AVAILABILITY_CACHE_EXPIRE);
+            if current_availability != availability {
+                let host_changes: EnumSet<NodeChangeOptions> = match availability {
+                    HostAvailability::Available => {
+                        NodeChangeOptions::WentUp | NodeChangeOptions::NodeChanged
+                    }
+                    _ => NodeChangeOptions::WentDown | NodeChangeOptions::NodeChanged,
+                };
+                changes.insert(host.url(), host_changes);
+            }
+        }
+
+        if !changes.is_empty() {
+            plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+    }
+
+    fn dialect(&self) -> DatabaseDialect {
+        self.dialect
+    }
+
+    fn is_dialect_confirmed(&self) -> bool {
+        // Monitors receive the dialect from the parent container after confirmation.
+        // It's always considered confirmed in this context.
+        true
+    }
+
+    fn props(&self) -> Properties {
+        self.state.lock().unwrap().props.clone()
+    }
+
+    fn original_url(&self) -> &str {
+        &self.original_url
+    }
+
+    fn is_in_transaction(&self) -> bool {
+        panic!("PartialPluginService: is_in_transaction() is not supported for monitors");
+    }
+
+    fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
+        crate::error_manager::classify(self.dialect, sql_state, error_code)
+    }
+
+    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+        let info = error.error_info();
+        match info.sql_state.as_deref() {
+            Some(sql_state) => self.classify_error(sql_state, info.error_code),
+            None => ErrorCategory::None,
+        }
+    }
+}

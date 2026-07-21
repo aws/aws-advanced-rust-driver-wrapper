@@ -25,24 +25,24 @@ use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
+use crate::host_availability_cache::{
+    CACHE as HOST_AVAILABILITY_CACHE, DEFAULT_EXPIRE as HOST_AVAILABILITY_CACHE_EXPIRE,
+};
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
 use crate::node_change_options::NodeChangeOptions;
+use crate::node_list_diff;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
-use dashmap::DashMap;
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
-
-static HOST_AVAILABILITY_EXPIRING_CACHE: LazyLock<DashMap<String, HostAvailability>> =
-    LazyLock::new(DashMap::new);
+use std::sync::{Arc, Mutex};
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -233,7 +233,11 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Re-create the host list provider based on the current dialect and refresh.
     /// Called after dialect upgrades to swap from static → dynamic provider.
-    pub async fn update_host_list_provider(&self, dialect: &D) -> Result<(), PluginError> {
+    pub async fn update_host_list_provider(
+        &self,
+        plugins: &[ConnectionPlugin],
+        dialect: &D,
+    ) -> Result<(), PluginError> {
         let (db_dialect, props, original_url) = {
             let state = self.state.lock().unwrap();
             (
@@ -250,7 +254,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
-        self.refresh_host_list(dialect, &props).await
+        self.refresh_host_list(plugins, dialect, &props).await
     }
 
     /// Confirm or upgrade the dialect by probing the live connection.
@@ -262,6 +266,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// If the dialect changed, re-creates the host list provider and refreshes.
     pub async fn update_dialect(
         &self,
+        plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
         driver_dialect: &D,
     ) -> Result<(), PluginError> {
@@ -296,7 +301,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // 5. If dialect changed, re-create provider and refresh (async, no lock)
         if dialect_changed {
-            self.update_host_list_provider(driver_dialect).await?;
+            self.update_host_list_provider(plugins, driver_dialect)
+                .await?;
         }
 
         Ok(())
@@ -305,6 +311,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Refresh the host list from the current provider.
     pub async fn refresh_host_list(
         &self,
+        plugins: &[ConnectionPlugin],
         dialect: &D,
         props: &Properties,
     ) -> Result<(), PluginError> {
@@ -332,10 +339,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             return Ok(());
         }
 
-        // TODO: updateHostAvailability — apply cached availability status to new hosts
-        // TODO: setNodeList — compute diff (NODE_ADDED, NODE_DELETED, PROMOTED_TO_WRITER,
-        //       PROMOTED_TO_READER, WENT_UP, WENT_DOWN) and call
-        //       pluginManager.notifyNodeListChanged(changes)
+        node_list_diff::update_host_availability(&updated_hosts);
 
         log::debug!(
             "[PluginService] refresh_host_list() - topology updated: {} -> {} hosts",
@@ -350,7 +354,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 h.role
             );
         }
-        self.state.lock().unwrap().hosts = updated_hosts;
+
+        if let Some(changes) =
+            node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts)
+        {
+            self.state.lock().unwrap().hosts = updated_hosts;
+            plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+
         log::debug!("[PluginService] refresh_host_list() done");
         Ok(())
     }
@@ -535,7 +546,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         for host in hosts_to_change {
             let current_availability: HostAvailability = host.availability();
             host.set_availability(availability);
-            HOST_AVAILABILITY_EXPIRING_CACHE.insert(host.url(), availability);
+            HOST_AVAILABILITY_CACHE.put(host.url(), availability, HOST_AVAILABILITY_CACHE_EXPIRE);
             if current_availability != availability {
                 let host_changes: EnumSet<NodeChangeOptions> = match availability {
                     HostAvailability::Available => {
@@ -562,29 +573,5 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             Some(sql_state) => self.classify_error(sql_state, info.error_code),
             None => ErrorCategory::None,
         }
-    }
-
-    async fn identify_connection(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError> {
-        let host_id_pair = PluginServiceTrait::dialect(self).host_id(executor).await?;
-        let Some((instance_id, instance_name)) = host_id_pair else {
-            return Ok(None);
-        };
-
-        // TODO: refresh topology from the host list provider if hosts is empty or
-        // the host isn't found. Requires access to the DriverDialect instance.
-        let hosts = self.state.lock().unwrap().hosts.clone();
-        if hosts.is_empty() {
-            return Ok(None);
-        }
-
-        let matched = hosts.into_iter().find(|h| {
-            h.host_id == instance_id
-                || (!instance_name.is_empty()
-                    && (instance_name == h.host_id || instance_name == h.host))
-        });
-        Ok(matched)
     }
 }
