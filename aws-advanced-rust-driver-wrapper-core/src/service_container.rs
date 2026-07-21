@@ -174,3 +174,142 @@ where
         self.configuration_profile = profile;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection_provider::manager::ConnectionProviderManager;
+    use crate::core_services_container::get_core_services;
+    use crate::plugin_manager::PluginChain;
+    use crate::plugin_service::PluginService;
+    use crate::profile::builder::Builder;
+    use crate::profile::configuration_profile::ConfigurationProfile;
+    use crate::properties::Properties;
+    use crate::tests::mock::{MockDialect, MockParser};
+    use rstest::*;
+
+    type TestContainer = FullServiceContainer<MockDialect, MockParser>;
+
+    fn make_container(profile: Option<ConfigurationProfile>) -> TestContainer {
+        let props = Properties::new();
+        let plugin_service = PluginService::<MockDialect>::new(
+            props,
+            "mock://somehost:5432".to_string(),
+            crate::driver_dialect::DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let plugins: PluginChain = Vec::new();
+
+        FullServiceContainer::new(
+            plugins,
+            plugin_service,
+            MockDialect,
+            MockParser,
+            get_core_services(),
+            profile,
+            ConnectionProviderManager::new(),
+        )
+    }
+
+    #[fixture]
+    fn container() -> TestContainer {
+        make_container(None)
+    }
+
+    #[fixture]
+    fn container_with_profile() -> TestContainer {
+        let profile = Builder::new()
+            .name("test-profile".to_string())
+            .build()
+            .unwrap();
+        make_container(Some(profile))
+    }
+
+    // -- Global services --
+
+    #[rstest]
+    fn core_services_returns_static_ref(container: TestContainer) {
+        let cs = container.core_services();
+        // Verify it's the same global singleton
+        let global_core_services = get_core_services();
+        assert!(std::ptr::eq(cs, global_core_services));
+    }
+
+    #[rstest]
+    fn storage_service_accessible(container: TestContainer) {
+        let _ss = container.storage_service();
+    }
+
+    #[rstest]
+    fn monitor_service_accessible(container: TestContainer) {
+        let _ms = container.monitor_service();
+    }
+
+    #[rstest]
+    fn event_publisher_accessible(container: TestContainer) {
+        let _ep = container.event_publisher();
+    }
+
+    // -- Configuration profile --
+    #[rstest]
+    fn configuration_profile_none_by_default(container: TestContainer) {
+        assert!(container.configuration_profile().is_none());
+    }
+
+    #[rstest]
+    fn configuration_profile_returns_some_when_set(container_with_profile: TestContainer) {
+        let profile = container_with_profile.configuration_profile().unwrap();
+        assert_eq!(profile.name, "test-profile");
+    }
+
+    #[rstest]
+    fn set_configuration_profile_updates_value(mut container: TestContainer) {
+        assert!(container.configuration_profile().is_none());
+
+        let profile = Builder::new()
+            .name("new-profile".to_string())
+            .build()
+            .unwrap();
+        container.set_configuration_profile(Some(profile));
+
+        let p = container.configuration_profile().unwrap();
+        assert_eq!(p.name, "new-profile");
+    }
+
+    #[rstest]
+    fn set_configuration_profile_to_none_clears(mut container_with_profile: TestContainer) {
+        assert!(container_with_profile.configuration_profile().is_some());
+        container_with_profile.set_configuration_profile(None);
+        assert!(container_with_profile.configuration_profile().is_none());
+    }
+
+    // -- Pipeline context --
+
+    #[rstest]
+    fn pipeline_context_has_correct_references(container: TestContainer) {
+        let ctx = container.pipeline_context();
+        // Verify core_services points to the global singleton
+        assert!(std::ptr::eq(ctx.core_services, get_core_services()));
+        // Verify driver_dialect points to the container's dialect
+        assert!(std::ptr::eq(ctx.driver_dialect, container.driver_dialect()));
+        // Verify parser points to the container's parser
+        assert!(std::ptr::eq(ctx.parser, container.parser()));
+    }
+
+    // -- Debug --
+
+    #[rstest]
+    fn debug_format_includes_struct_name(container: TestContainer) {
+        let debug = format!("{:?}", container);
+        assert!(debug.contains("FullServiceContainer"));
+        assert!(debug.contains("plugin_count"));
+        assert!(debug.contains("has_configuration_profile"));
+    }
+
+    #[rstest]
+    fn debug_shows_profile_presence(container_with_profile: TestContainer) {
+        let debug = format!("{:?}", container_with_profile);
+        assert!(debug.contains("has_configuration_profile"));
+        assert!(debug.contains("true"));
+    }
+}
