@@ -20,8 +20,8 @@ use crate::query_executor::{SqlxMySqlQueryExecutor, sqlx_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, CreateWrapperFuture, driver_dialect::DriverDialect, properties::Properties,
-    property_definition,
+    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
+    driver_dialect::DriverDialect, properties::Properties, property_definition,
 };
 
 /// sqlx Aurora MySql driver dialect. Implements DriverDialect; create_client_wrapper
@@ -34,12 +34,16 @@ impl DriverDialect for SqlxMySqlDriverDialect {
     type Wrapper = SqlxMySqlConnectionWrapper;
     type Executor<'a> = SqlxMySqlQueryExecutor<'a>;
 
+    fn database_family(&self) -> DatabaseFamily {
+        DatabaseFamily::Mysql
+    }
+
     fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         let parser = SqlxMySqlConnectionStringParser;
         let host = property_definition::HOST
             .get_string(props)
             .unwrap_or("localhost");
-        let port = property_definition::PORT.get_i64(props).unwrap_or(3066) as u16;
+        let port = property_definition::PORT.get_i64(props).unwrap_or(3306) as u16;
         let url = parser.build_url(props, host, port);
         Box::pin(async move {
             SqlxMySqlConnectionWrapper::connect(&url)

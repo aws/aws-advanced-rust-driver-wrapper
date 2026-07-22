@@ -16,6 +16,7 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
+use crate::connection::plugin_error_to_sqlx;
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
@@ -29,25 +30,6 @@ use sqlx::mysql::{
     MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager, MySqlTypeInfo,
 };
 use sqlx::{Describe, Either, Error, Executor, MySql, TransactionManager};
-
-/// Convert a PluginError back to sqlx::Error at the Executor trait boundary.
-///
-/// The plugin chain operates on `PluginError` (driver-agnostic) so that plugins
-/// like failover can classify errors via `ErrorInfo` without driver-specific types.
-/// However, sqlx's `Executor` trait requires `Result<T, sqlx::Error>` at the public
-/// API boundary. This function recovers the original `sqlx::Error` from the boxed
-/// source inside `DriverError` via downcast — this is safe because we know the sqlx
-/// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
-/// For non-driver errors (failover, config), falls back to `Error::Protocol`.
-fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
-    match e {
-        PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
-            Ok(sqlx_err) => *sqlx_err,
-            Err(other) => Error::Protocol(other.to_string()),
-        },
-        other => Error::Protocol(other.to_string()),
-    }
-}
 
 fn tx_unknown_error() -> PluginError {
     PluginError::Failover(
@@ -151,7 +133,7 @@ where
         let this = self;
         let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
-            let ctx = this.container.pipeline_context();
+            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
@@ -184,7 +166,7 @@ where
         let this = self;
         let sql_owned = query.sql().to_owned();
         Box::pin(async move {
-            let ctx = this.container.pipeline_context();
+            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 this.container.plugins(),
                 &ctx,

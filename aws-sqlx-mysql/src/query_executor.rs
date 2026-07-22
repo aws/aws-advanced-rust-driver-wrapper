@@ -49,7 +49,7 @@ pub fn sqlx_plugin_error(err: sqlx::Error) -> PluginError {
 ///
 /// Creating this struct is free — it's just a reference wrapper with no heap allocation.
 /// Each method delegates to the underlying connection and parses the native `MySqlRow` type.
-/// /// Converts native errors to `DriverError` internally.
+/// Converts native errors to `DriverError` internally.
 pub struct SqlxMySqlQueryExecutor<'a> {
     conn: &'a mut MySqlConnection,
 }
@@ -141,11 +141,22 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
             let cpu_utilization: f32 = row.try_get(2).map_err(sqlx_driver_error)?;
             let replica_lag: f32 = row.try_get(3).map_err(sqlx_driver_error)?;
             let last_update_time: Timestamp = row
-                .try_get::<time::OffsetDateTime, _>(4)
+                .try_get::<String, _>(4)
                 .ok()
-                .and_then(|odt| Timestamp::new(odt.unix_timestamp(), odt.nanosecond() as i32).ok())
-                .unwrap_or_else(Timestamp::now);
-
+                .and_then(|s| {
+                    // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
+                    let dt: jiff::civil::DateTime = s.parse().ok()?;
+                    dt.to_zoned(jiff::tz::TimeZone::UTC)
+                        .ok()
+                        .map(|z| z.timestamp())
+                })
+                .unwrap_or_else(|| {
+                    log::warn!(
+                        "Failed to parse last_update_time for server_id='{}'; using Timestamp::now()",
+                        server_id
+                    );
+                    Timestamp::now()
+                });
             let host = instance_host_pattern.replace('?', &server_id);
             let role = if is_writer {
                 HostRole::Writer

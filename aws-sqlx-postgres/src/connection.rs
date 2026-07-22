@@ -43,7 +43,7 @@ use transaction::AwsPgTransaction;
 /// source inside `DriverError` via downcast — this is safe because we know the sqlx
 /// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
 /// For non-driver errors (failover, config), falls back to `Error::Protocol`.
-fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
+pub(crate) fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
     match e {
         PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
             Ok(sqlx_err) => *sqlx_err,

@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .init();
 
     let host = std::env::var("DB_HOST").expect("DB_HOST must be set");
-    let port = std::env::var("DB_PORT").unwrap_or_else(|_| "5432".to_string());
+    let port = std::env::var("DB_PORT").unwrap_or_else(|_| "3306".to_string());
     let user = std::env::var("DB_USER").expect("DB_USER must be set");
     let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "mysql".to_string());

@@ -23,7 +23,6 @@ pub mod client_wrapper;
 pub mod connection;
 pub mod connection_props;
 pub mod dialect;
-pub mod error;
 pub mod query_executor;
 
 pub use aws_advanced_rust_driver_wrapper_core::{
@@ -36,5 +35,4 @@ pub use client_wrapper::SqlxMySqlConnectionWrapper;
 pub use connection::AwsMySqlConnection;
 pub use connection_props::SqlxMySqlConnectionStringParser;
 pub use dialect::SqlxMySqlDriverDialect;
-pub use error::WrapError;
 pub use query_executor::SqlxMySqlQueryExecutor;
