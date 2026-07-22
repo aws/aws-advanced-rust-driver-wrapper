@@ -27,7 +27,7 @@ use std::io::BufReader;
 
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::{AwsGenericClient, WrapError, connect};
+use aws_tokio_postgres::{AwsGenericClient, connect};
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -92,21 +92,17 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 /// Connect via aws-tokio-postgres and run `SELECT 1`.
-async fn check_tokio(target: &Target) -> Result<(), WrapError> {
+async fn check_tokio(target: &Target) -> Result<(), PluginError> {
     let conn_str = format!(
         "host={} port={} user={} password={} dbname={} sslmode=require",
         target.host, target.port, target.user, target.password, target.dbname
     );
-    let tls = MakeRustlsConnect::new(
-        rustls_config().map_err(|e| WrapError::Plugin(PluginError::Driver(e)))?,
-    );
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
     let mut client = connect(&conn_str, tls).await?;
     let row = client.query_one("SELECT 1", &[]).await?;
     let value: i32 = row.get(0);
     if value != 1 {
-        return Err(WrapError::Plugin(PluginError::Driver(
-            format!("tokio-postgres SELECT 1 returned {value}").into(),
-        )));
+        return Err(format!("tokio-postgres SELECT 1 returned {value}").into());
     }
     Ok(())
 }

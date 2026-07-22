@@ -641,6 +641,10 @@ mod tests {
         fn can_dispose(&self) -> bool {
             true
         }
+
+        fn as_any_arc(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+            self
+        }
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

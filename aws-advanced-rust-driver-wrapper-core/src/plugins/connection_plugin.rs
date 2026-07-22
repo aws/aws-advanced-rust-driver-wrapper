@@ -52,12 +52,6 @@ use crate::errors::plugin_error::PluginError;
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;
 
-/// A factory function that creates [`ConnectionPlugin`] instances.
-///
-/// Used by the [`PluginRegistry`](super::plugin_registry::PluginRegistry) to
-/// construct plugins on demand.
-pub type PluginFactory = fn() -> Result<ConnectionPlugin, PluginError>;
-
 /// Next-callable for the open pipeline.
 /// Receives the target host; plugins call this to delegate downstream.
 /// The `PipelineContext` is captured in the closure's environment.

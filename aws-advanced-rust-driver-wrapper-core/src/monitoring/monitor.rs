@@ -14,6 +14,8 @@
 
 //! Monitor trait — interface for all background monitors.
 
+use std::any::Any;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::events::EventEnvelope;
@@ -58,4 +60,7 @@ pub trait Monitor: Send + Sync {
     /// Default implementation does nothing. Override in monitors
     /// that need to react to events (e.g., MonitorResetEvent).
     fn process_event(&self, _event: &EventEnvelope) {}
+
+    /// Downcast support. Enables recovering the concrete type from `Arc<dyn Monitor>`.
+    fn as_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
 }

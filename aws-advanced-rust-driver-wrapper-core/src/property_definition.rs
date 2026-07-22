@@ -83,3 +83,27 @@ pub const ROLLBACK_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
     "Enables rollback of in-progress transaction when switching connections",
     &["true", "false"],
 );
+
+pub const CLUSTER_ID: WrapperProperty = WrapperProperty::new(
+    "clusterId",
+    None,
+    "A unique identifier for the cluster. Connections with the same cluster id share a topology cache.",
+);
+
+pub const CLUSTER_INSTANCE_HOST_PATTERN: WrapperProperty = WrapperProperty::new(
+    "clusterInstanceHostPattern",
+    None,
+    "The cluster instance DNS pattern. Use '?' as a placeholder for instance names.",
+);
+
+pub const CLUSTER_TOPOLOGY_REFRESH_RATE_MS: WrapperProperty = WrapperProperty::new(
+    "clusterTopologyRefreshRateMs",
+    Some("30000"),
+    "Cluster topology refresh rate in milliseconds.",
+);
+
+pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProperty::new(
+    "clusterTopologyHighRefreshRateMs",
+    Some("100"),
+    "Cluster topology high refresh rate in milliseconds.",
+);

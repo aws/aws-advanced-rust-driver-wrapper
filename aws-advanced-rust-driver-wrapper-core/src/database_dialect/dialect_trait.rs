@@ -57,7 +57,7 @@ pub(crate) trait Dialect {
     /// Retrieve the instance identifier of the connected host.
     async fn host_id(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<Option<(String, String)>, PluginError>;
 
     /// Default port for this database engine.
