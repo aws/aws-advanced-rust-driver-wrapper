@@ -16,11 +16,13 @@
 //!
 //! The default implementation (`DriverConnectionProvider`) delegates directly to
 //! `DriverDialect::create_client_wrapper` and host selection to `HostSelector`.
-//! Custom implementations can route connections through internal or external pools.
+//! Non-default implementations (e.g. an internal connection pool) can route
+//! connections through pooled or external sources.
 //!
-//! The `ConnectionProviderManager` holds a default provider plus an optional
-//! effective provider and resolves which provider to use via a priority chain:
-//! custom > effective > default.
+//! Provider resolution lives on `PluginService`: it uses a configured non-default
+//! provider when present and it accepts the URL, otherwise falls back to the
+//! default `DriverConnectionProvider`. `force_open_connection` always uses the
+//! default, bypassing any non-default provider.
 
 pub mod driver_connection_provider;
 pub mod manager;

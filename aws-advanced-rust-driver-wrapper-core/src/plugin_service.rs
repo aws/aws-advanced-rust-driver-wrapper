@@ -21,8 +21,8 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
-use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::driver_dialect::{DatabaseFamily, DriverDialect};
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
@@ -76,6 +76,8 @@ pub struct PluginService<D: DriverDialect> {
     host_url: String,
     /// Shared flag for dialect confirmation, accessible without locking PipelineState.
     dialect_confirmed_flag: Arc<AtomicBool>,
+    /// Database family, used to derive the driver protocol for provider resolution.
+    family: DatabaseFamily,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -98,7 +100,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub fn new(
         props: Properties,
         original_url: String,
-        family: crate::driver_dialect::DatabaseFamily,
+        family: DatabaseFamily,
     ) -> Result<Self, PluginError> {
         let host = props.get("host").unwrap_or("localhost");
         let host_url = host.to_string();
@@ -127,7 +129,16 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             original_url,
             host_url,
             dialect_confirmed_flag,
+            family,
         })
+    }
+
+    /// Driver protocol string used for connection-provider URL acceptance checks.
+    pub fn protocol(&self) -> &'static str {
+        match self.family {
+            DatabaseFamily::Postgres => "postgresql",
+            DatabaseFamily::Mysql => "mysql",
+        }
     }
 
     /// Get a clone of the shared dialect confirmation flag.
