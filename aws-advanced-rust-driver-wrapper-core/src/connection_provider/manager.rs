@@ -32,7 +32,7 @@ use crate::properties::Properties;
 
 /// Owns the optional non-default connection provider and resolves which provider
 /// to use when opening a connection.
-pub struct ConnectionProviderManager<D: DriverDialect> {
+pub struct ConnectionProviderManager<D> {
     /// Optional non-default connection provider (e.g. an internal connection pool).
     // TODO: add a process-global "custom" provider slot (user-supplied) checked
     // ahead of this one, giving priority custom > non-default > default.
