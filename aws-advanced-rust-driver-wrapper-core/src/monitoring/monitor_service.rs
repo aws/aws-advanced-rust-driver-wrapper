@@ -84,7 +84,6 @@ pub struct MonitorInitContext {
     pub core_services: Option<&'static crate::core_services_container::CoreServicesContainer>,
     pub original_url: Option<String>,
     pub properties: Option<crate::properties::Properties>,
-    pub connection_provider: Option<Arc<dyn crate::connection_provider::ConnectionProvider>>,
     pub database_dialect: Option<crate::database_dialect::DatabaseDialect>,
 }
 
@@ -674,7 +673,6 @@ mod tests {
             core_services: None,
             original_url: None,
             properties: None,
-            connection_provider: None,
             database_dialect: None,
         }
     }

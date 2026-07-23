@@ -24,6 +24,7 @@
 
 use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::events::EventPublisher;
@@ -55,6 +56,7 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
 
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<ConfigurationProfile>,
+    connection_provider_manager: ConnectionProviderManager<D>,
 }
 
 impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
@@ -87,6 +89,7 @@ where
         parser: P,
         core_services: &'static CoreServicesContainer,
         configuration_profile: Option<ConfigurationProfile>,
+        connection_provider_manager: ConnectionProviderManager<D>,
     ) -> Self {
         Self {
             plugins,
@@ -95,6 +98,7 @@ where
             parser,
             core_services,
             configuration_profile,
+            connection_provider_manager,
         }
     }
 
@@ -111,7 +115,13 @@ where
             &self.parser,
             &self.plugin_service,
             self.core_services,
+            &self.connection_provider_manager,
         )
+    }
+
+    /// Get the connection provider manager.
+    pub fn connection_provider_manager(&self) -> &ConnectionProviderManager<D> {
+        &self.connection_provider_manager
     }
 
     // -- Accessors: per-connection services --

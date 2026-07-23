@@ -21,6 +21,7 @@
 //! access to everything they need at call time.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::plugin_service::PluginService;
@@ -51,6 +52,9 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Global services container (storage, monitor, event publisher).
     pub core_services: &'a CoreServicesContainer,
 
+    /// Resolves and opens physical connections (non-default provider vs. default).
+    pub connection_provider_manager: &'a ConnectionProviderManager<D>,
+
     /// SQL statement being executed, if applicable.
     /// Set by the user-facing API when the pipeline call involves a SQL query.
     /// Used by `DefaultConnectionPlugin` for transaction state tracking via
@@ -66,6 +70,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         parser: &'a P,
         plugin_service: &'a PluginService<D>,
         core_services: &'a CoreServicesContainer,
+        connection_provider_manager: &'a ConnectionProviderManager<D>,
     ) -> Self {
         Self {
             props,
@@ -73,6 +78,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             parser,
             plugin_service,
             core_services,
+            connection_provider_manager,
             sql: None,
         }
     }
@@ -94,6 +100,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             parser: self.parser,
             plugin_service: self.plugin_service,
             core_services: self.core_services,
+            connection_provider_manager: self.connection_provider_manager,
             sql: self.sql,
         }
     }

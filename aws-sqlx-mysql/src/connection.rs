@@ -72,6 +72,7 @@ impl AwsMySqlConnection {
                 parser,
                 &url,
                 None,
+                None,
             )
             .await
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
