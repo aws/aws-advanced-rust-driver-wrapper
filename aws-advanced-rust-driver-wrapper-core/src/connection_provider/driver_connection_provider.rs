@@ -194,8 +194,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
-        // Feature: connection-provider, Property 1: DriverConnectionProvider accepts all URLs
-        // Validates: Requirements 2.2
+        // The default provider accepts any URL regardless of protocol, host, or port.
         #[test]
         fn accepts_all_urls(
             protocol in ".*",
@@ -210,8 +209,8 @@ mod tests {
             prop_assert!(provider.accepts_url(&protocol, &host_spec, &props));
         }
 
-        // Feature: connection-provider, Property 2: Strategy acceptance matches HostSelector recognition
-        // Validates: Requirements 2.3, 2.5, 9.1
+        // accepts_strategy is true exactly when HostSelector recognizes the strategy,
+        // and an unrecognized strategy yields a Configuration error.
         #[test]
         fn strategy_acceptance_matches_recognition(
             strategy in arb_strategy_name(),
@@ -231,8 +230,8 @@ mod tests {
             }
         }
 
-        // Feature: connection-provider, Property 3: Strategy delegation returns eligible host
-        // Validates: Requirements 2.4
+        // A supported strategy selects an available host matching the requested role,
+        // or errors when no eligible host exists.
         #[test]
         fn strategy_delegation_returns_eligible_host(
             hosts in arb_hosts(),
