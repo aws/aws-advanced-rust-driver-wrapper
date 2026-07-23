@@ -1,0 +1,245 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! SQLx-style transaction guard.
+//!
+//! Routes every query through FullServiceContainer with transaction-state checks.
+
+use crate::connection::plugin_error_to_sqlx;
+use crate::connection_props::SqlxMySqlConnectionStringParser;
+use crate::dialect::SqlxMySqlDriverDialect;
+use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
+};
+use futures_core::future::BoxFuture;
+use futures_core::stream::BoxStream;
+use sqlx::mysql::{
+    MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager, MySqlTypeInfo,
+};
+use sqlx::{Describe, Either, Error, Executor, MySql, TransactionManager};
+
+fn tx_unknown_error() -> PluginError {
+    PluginError::Failover(
+        aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
+            cause: "transaction state is unknown due to failover/disconnect".into(),
+            new_host: String::new(),
+        },
+    )
+}
+
+fn tx_not_active_error() -> PluginError {
+    PluginError::configuration("transaction is not active")
+}
+
+#[derive(Debug)]
+pub struct AwsMySqlTransaction<'a> {
+    pub(crate) container:
+        &'a FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser>,
+}
+
+impl<'a> AwsMySqlTransaction<'a> {
+    pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new("commit", false, false, false, false),
+                |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Ok(()));
+                    }
+                    let r = MySqlTransactionManager::commit(w.inner_mut())
+                        .await
+                        .map_err(sqlx_plugin_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(plugin_error_to_sqlx)
+        })
+    }
+
+    pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new("rollback", false, false, false, false),
+                |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Ok(()));
+                    }
+                    let r = MySqlTransactionManager::rollback(w.inner_mut())
+                        .await
+                        .map_err(sqlx_plugin_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(plugin_error_to_sqlx)
+        })
+    }
+}
+
+impl<'a> Drop for AwsMySqlTransaction<'a> {
+    fn drop(&mut self) {
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| {
+                if w.transaction_state() == TransactionState::Active {
+                    MySqlTransactionManager::start_rollback(w.inner_mut());
+                    w.set_transaction_state(TransactionState::None);
+                }
+            });
+    }
+}
+
+impl<'c, 'a> Executor<'c> for &'c mut AwsMySqlTransaction<'a>
+where
+    'a: 'c,
+{
+    type Database = MySql;
+
+    fn fetch_many<'e, 'q, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+        E: 'q + sqlx::Execute<'q, MySql>,
+    {
+        let this = self;
+        let sql_owned = query.sql().to_owned();
+        Box::pin(async_stream::stream! {
+            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
+            let collected = run_execute(
+                    this.container.plugins(),
+                    &ctx,
+                    &DBMethod::new("fetch_many", false, false, false, false),
+                    |mut w| async move {
+                        if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
+                        if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                        let r = {
+                            use futures_util::TryStreamExt;
+                            w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
+                                .map_err(sqlx_plugin_error)
+                        };
+                        (w, r)
+                    },
+                )
+                .await;
+            match collected {
+                Ok(vec) => { for item in vec { yield Ok(item); } }
+                Err(e) => yield Err(plugin_error_to_sqlx(e)),
+            }
+        })
+    }
+
+    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<MySqlRow>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+        E: 'q + sqlx::Execute<'q, MySql>,
+    {
+        let this = self;
+        let sql_owned = query.sql().to_owned();
+        Box::pin(async move {
+            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
+            run_execute(
+                this.container.plugins(),
+                &ctx,
+                &DBMethod::new("fetch_optional", false, false, false, false),
+                |mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(tx_unknown_error()));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(tx_not_active_error()));
+                    }
+                    let r = w
+                        .inner_mut()
+                        .fetch_optional(query)
+                        .await
+                        .map_err(sqlx_plugin_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(plugin_error_to_sqlx)
+        })
+    }
+
+    fn prepare_with<'e, 'q>(
+        self,
+        sql: &'q str,
+        parameters: &'e [MySqlTypeInfo],
+    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+    {
+        let this = self;
+        Box::pin(async move {
+            this.container
+                .plugin_service()
+                .with_client_wrapper_async(|mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(Error::Protocol("transaction state unknown".into())));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(Error::Protocol("transaction not active".into())));
+                    }
+                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    (w, r)
+                })
+                .await
+                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
+        })
+    }
+
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, Error>>
+    where
+        'q: 'e,
+        'c: 'e,
+    {
+        let this = self;
+        Box::pin(async move {
+            this.container
+                .plugin_service()
+                .with_client_wrapper_async(|mut w| async move {
+                    if w.transaction_state() == TransactionState::Unknown {
+                        return (w, Err(Error::Protocol("transaction state unknown".into())));
+                    }
+                    if w.transaction_state() != TransactionState::Active {
+                        return (w, Err(Error::Protocol("transaction not active".into())));
+                    }
+                    let r = w.inner_mut().describe(sql).await;
+                    (w, r)
+                })
+                .await
+                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
+        })
+    }
+}
