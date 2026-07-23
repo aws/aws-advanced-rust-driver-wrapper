@@ -22,7 +22,6 @@
 //! and user-facing API.
 
 pub mod client_wrapper;
-pub mod configuration_profile;
 pub mod connection_props;
 pub mod connection_provider;
 pub mod connection_url_parser;
@@ -32,6 +31,7 @@ pub mod db_method;
 pub mod driver_dialect;
 pub mod errors;
 pub mod events;
+pub mod profile;
 pub use errors::error_handler;
 pub use errors::error_manager;
 pub mod failover_error;
@@ -58,7 +58,6 @@ pub mod storage;
 mod tests;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
-pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
 pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
@@ -76,6 +75,7 @@ pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
     build_plugin_chain, run_execute, run_open,
 };
+pub use profile::ConfigurationProfile;
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{
     RdsUrlType, get_rds_cluster_id, get_rds_instance_host_pattern, get_rds_instance_id,

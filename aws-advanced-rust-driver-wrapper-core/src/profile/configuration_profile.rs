@@ -16,15 +16,16 @@
 //!
 //! Full implementation in TICKET-020.
 
-use crate::properties::Properties;
+use crate::{DatabaseDialect, plugins::plugin_registry::PluginFactory, properties::Properties};
 
 /// A named configuration profile that bundles plugin factories and property presets.
 ///
 /// In Java this is `ConfigurationProfile` — users select a profile by name
 /// (via the `wrapperProfileName` property) to get a pre-configured set of
 /// plugins and default settings appropriate for their use case.
-#[derive(Debug, Clone)]
-pub struct ConfigurationProfile {
+
+//#[derive(Debug, Clone)]
+pub struct ConfigurationProfile<D, E> {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").
     pub name: String,
 
@@ -33,27 +34,14 @@ pub struct ConfigurationProfile {
 
     /// Property presets applied as defaults (user-supplied props take precedence).
     pub property_presets: Option<Properties>,
+
+    pub plugin_factories: Option<Vec<PluginFactory>>,
+
+    pub dialect: Option<DatabaseDialect>,
+
+    pub target_driver_dialect: Option<D>,
+
+    pub error_handler: Option<E>,
 }
 
-impl ConfigurationProfile {
-    /// Create a new configuration profile with just a name.
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            plugin_codes: None,
-            property_presets: None,
-        }
-    }
-
-    /// Set the plugin codes for this profile.
-    pub fn with_plugin_codes(mut self, codes: Vec<String>) -> Self {
-        self.plugin_codes = Some(codes);
-        self
-    }
-
-    /// Set the property presets for this profile.
-    pub fn with_property_presets(mut self, presets: Properties) -> Self {
-        self.property_presets = Some(presets);
-        self
-    }
-}
+impl<D, E> ConfigurationProfile<D, E> {}

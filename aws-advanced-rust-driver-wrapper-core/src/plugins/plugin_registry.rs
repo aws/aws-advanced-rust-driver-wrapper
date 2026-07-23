@@ -24,7 +24,7 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
-type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError>>;
+pub type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]

@@ -20,6 +20,7 @@ use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::errors::pg_error_handler::PgErrorHandler;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
 };
@@ -62,7 +63,8 @@ fn tx_not_active_error() -> PluginError {
 
 #[derive(Debug)]
 pub struct AwsPgTransaction<'a> {
-    pub(crate) container: &'a FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
+    pub(crate) container:
+        &'a FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>,
 }
 
 impl<'a> AwsPgTransaction<'a> {

@@ -21,6 +21,7 @@ use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::errors::pg_error_handler::PgErrorHandler;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
@@ -57,7 +58,8 @@ fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
 /// Owns a FullServiceContainer that holds the plugin manager and plugin service.
 #[derive(Debug)]
 pub struct AwsPgConnection {
-    container: FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser>,
+    container:
+        FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>,
 }
 
 impl AwsPgConnection {
@@ -89,7 +91,8 @@ impl AwsPgConnection {
 
     pub fn container(
         &self,
-    ) -> &FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser> {
+    ) -> &FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>
+    {
         &self.container
     }
 

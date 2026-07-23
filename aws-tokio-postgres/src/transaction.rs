@@ -23,6 +23,7 @@ use crate::query_executor::pg_plugin_error;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::errors::pg_error_handler::PgErrorHandler;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute,
 };
@@ -52,8 +53,11 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
-    pub(crate) container:
-        &'a FullServiceContainer<TokioDriverDialect<Tls>, TokioPgConnectionStringParser>,
+    pub(crate) container: &'a FullServiceContainer<
+        TokioDriverDialect<Tls>,
+        TokioPgConnectionStringParser,
+        PgErrorHandler,
+    >,
     _tls: PhantomData<Tls>,
 }
 
@@ -66,7 +70,11 @@ where
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
     pub(crate) fn new(
-        container: &'a FullServiceContainer<TokioDriverDialect<Tls>, TokioPgConnectionStringParser>,
+        container: &'a FullServiceContainer<
+            TokioDriverDialect<Tls>,
+            TokioPgConnectionStringParser,
+            PgErrorHandler,
+        >,
     ) -> Self {
         Self {
             container,

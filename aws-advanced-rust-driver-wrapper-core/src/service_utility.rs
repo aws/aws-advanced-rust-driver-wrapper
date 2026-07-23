@@ -15,7 +15,6 @@
 //! Service utility - factory functions to instantiate a FullServiceContainer
 //! with the standard plugin chain.
 
-use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::driver_dialect::DriverDialect;
@@ -26,6 +25,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::profile::ConfigurationProfile;
 use crate::service_container::FullServiceContainer;
 
 /// Create a standard service container with the default plugin chain.
@@ -33,12 +33,12 @@ use crate::service_container::FullServiceContainer;
 ///
 /// Connections are created via the `driver_dialect` — it *is* the connection
 /// provider. There is no separate `ConnectionProvider` abstraction.
-pub async fn create_standard_service_container<D, P>(
+pub async fn create_standard_service_container<D, P, E>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
-    configuration_profile: Option<ConfigurationProfile>,
-) -> Result<FullServiceContainer<D, P>, PluginError>
+    configuration_profile: Option<ConfigurationProfile<D, E>>,
+) -> Result<FullServiceContainer<D, P, E>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser + 'static,

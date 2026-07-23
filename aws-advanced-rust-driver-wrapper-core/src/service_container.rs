@@ -22,7 +22,6 @@
 //! free functions. Driver-level clients call those directly, building a
 //! `PipelineContext` from this container's fields.
 
-use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
@@ -32,6 +31,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::profile::ConfigurationProfile;
 use crate::storage::StorageService;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
@@ -43,7 +43,7 @@ use crate::storage::StorageService;
 ///
 /// Use [`pipeline_context()`](Self::pipeline_context) to build a `PipelineContext`
 /// for pipeline invocations.
-pub struct FullServiceContainer<D: DriverDialect, P> {
+pub struct FullServiceContainer<D: DriverDialect, P, E> {
     // -- Per-connection --
     plugins: PluginChain,
     plugin_service: PluginService<D>,
@@ -54,10 +54,10 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     core_services: &'static CoreServicesContainer,
 
     // -- Per-connection (optional/configurable) --
-    configuration_profile: Option<ConfigurationProfile>,
+    configuration_profile: Option<ConfigurationProfile<D, E>>,
 }
 
-impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
+impl<D, P, E> std::fmt::Debug for FullServiceContainer<D, P, E>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
@@ -74,7 +74,7 @@ where
     }
 }
 
-impl<D, P> FullServiceContainer<D, P>
+impl<D, P, E> FullServiceContainer<D, P, E>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
@@ -86,7 +86,7 @@ where
         driver_dialect: D,
         parser: P,
         core_services: &'static CoreServicesContainer,
-        configuration_profile: Option<ConfigurationProfile>,
+        configuration_profile: Option<ConfigurationProfile<D, E>>,
     ) -> Self {
         Self {
             plugins,
@@ -154,13 +154,13 @@ where
 
     // -- Accessors: per-connection optional services --
 
-    pub fn configuration_profile(&self) -> Option<&ConfigurationProfile> {
+    pub fn configuration_profile(&self) -> Option<&ConfigurationProfile<D, E>> {
         self.configuration_profile.as_ref()
     }
 
     // -- Setters for late initialization --
 
-    pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile>) {
+    pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile<D, E>>) {
         self.configuration_profile = profile;
     }
 }
