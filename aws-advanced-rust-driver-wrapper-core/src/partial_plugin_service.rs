@@ -48,11 +48,11 @@ use std::sync::Mutex;
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 
 /// Inner mutable state for PartialPluginService.
-struct PartialState<D: DriverDialect> {
+struct PartialState {
     props: Properties,
     current_host: Option<HostSpec>,
     hosts: Vec<HostSpec>,
-    host_list_provider: Option<Box<dyn HostListProvider<D>>>,
+    host_list_provider: Option<Box<dyn HostListProvider>>,
     initial_connection_host: Option<HostSpec>,
 }
 
@@ -61,13 +61,13 @@ struct PartialState<D: DriverDialect> {
 /// Implements [`PluginServiceTrait`] and [`HostListProviderService`] with
 /// the subset of operations monitors need. Connection-dependent operations
 /// panic — they indicate a logic bug in the caller.
-pub struct PartialPluginService<D: DriverDialect> {
-    state: Mutex<PartialState<D>>,
+pub struct PartialPluginService {
+    state: Mutex<PartialState>,
     dialect: DatabaseDialect,
     original_url: String,
 }
 
-impl<D: DriverDialect> std::fmt::Debug for PartialPluginService<D> {
+impl std::fmt::Debug for PartialPluginService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Ok(state) = self.state.try_lock() {
             f.debug_struct("PartialPluginService")
@@ -84,7 +84,7 @@ impl<D: DriverDialect> std::fmt::Debug for PartialPluginService<D> {
     }
 }
 
-impl<D: DriverDialect + 'static> PartialPluginService<D> {
+impl PartialPluginService {
     /// Create a new PartialPluginService with the given properties and dialect.
     pub fn new(props: Properties, original_url: String, dialect: DatabaseDialect) -> Self {
         Self {
@@ -104,7 +104,7 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
     ///
     /// Monitors use this to open their own connections to cluster nodes for
     /// topology verification without going through the user's connection state.
-    pub async fn force_connect<P: ConnectionStringParser + 'static>(
+    pub async fn force_connect<D: DriverDialect + 'static, P: ConnectionStringParser + 'static>(
         &self,
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
@@ -123,7 +123,6 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
     pub async fn refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
-        dialect: &D,
         props: &Properties,
     ) -> Result<(), PluginError> {
         log::debug!("[PartialPluginService] refresh_host_list() called");
@@ -133,7 +132,7 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
             return Ok(());
         };
 
-        let result = provider.refresh(dialect, props).await;
+        let result = provider.refresh(props).await;
         {
             self.state.lock().unwrap().host_list_provider = Some(provider);
         }
@@ -171,12 +170,10 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
     pub async fn force_refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
-        dialect: &D,
         props: &Properties,
     ) -> Result<bool, PluginError> {
         self.force_refresh_host_list_with_timeout(
             plugins,
-            dialect,
             props,
             false,
             DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS,
@@ -190,7 +187,6 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
     pub async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
-        dialect: &D,
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
@@ -205,7 +201,7 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
         };
 
         let result = provider
-            .force_refresh_with_timeout(dialect, props, verify_writer, timeout_ms)
+            .force_refresh_with_timeout(props, verify_writer, timeout_ms)
             .await;
         {
             self.state.lock().unwrap().host_list_provider = Some(provider);
@@ -237,12 +233,12 @@ impl<D: DriverDialect + 'static> PartialPluginService<D> {
 
 // ─── HostListProviderService ─────────────────────────────────────────────────
 
-impl<D: DriverDialect + 'static> HostListProviderService<D> for PartialPluginService<D> {
+impl HostListProviderService for PartialPluginService {
     fn is_static_host_list_provider(&self) -> bool {
         false
     }
 
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider<D>>) {
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>) {
         self.state.lock().unwrap().host_list_provider = Some(provider);
     }
 
@@ -265,7 +261,7 @@ impl<D: DriverDialect + 'static> HostListProviderService<D> for PartialPluginSer
 
 // ─── PluginServiceTrait ──────────────────────────────────────────────────────
 
-impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService<D> {
+impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService {
     fn current_host(&self) -> Option<HostSpec> {
         self.state.lock().unwrap().current_host.clone()
     }
@@ -353,11 +349,15 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService<
         availability: HostAvailability,
     ) {
         let hosts_to_change: Vec<HostSpec> = self
-            .hosts()
-            .into_iter()
+            .state
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
             .filter(|host| {
                 host_spec.host_id == host.host_id || host_spec.host.eq_ignore_ascii_case(&host.host)
             })
+            .cloned()
             .collect::<HashSet<HostSpec>>()
             .into_iter()
             .collect();
@@ -416,7 +416,9 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService<
     fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
         let info = error.error_info();
         match info.sql_state.as_deref() {
-            Some(sql_state) => self.classify_error(sql_state, info.error_code),
+            Some(sql_state) => {
+                crate::error_manager::classify(self.dialect, sql_state, info.error_code)
+            }
             None => ErrorCategory::None,
         }
     }

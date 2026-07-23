@@ -64,7 +64,7 @@ where
 
     // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
-    let provider = host_list_provider::create_host_list_provider::<D>(
+    let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
         &props,
         conn_str,
@@ -73,9 +73,7 @@ where
     plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
-    plugin_service
-        .refresh_host_list(&plugins, &driver_dialect, &props)
-        .await?;
+    plugin_service.refresh_host_list(&plugins, &props).await?;
 
     // Resolve the initial host to connect to: prefer writer from topology,
     // fall back to HOST/PORT from the original connection string.
@@ -109,9 +107,7 @@ where
     plugin_service.set_current_host(initial_host);
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
-    plugin_service
-        .refresh_host_list(&plugins, &driver_dialect, &props)
-        .await?;
+    plugin_service.refresh_host_list(&plugins, &props).await?;
 
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
     Ok(FullServiceContainer::new(
@@ -131,20 +127,17 @@ where
 /// classification without access to the user's connection.
 ///
 /// Returns `(PartialPluginService, PluginChain)` — the monitor owns both.
-pub fn create_monitor_plugin_service<D>(
+pub fn create_monitor_plugin_service(
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
-) -> Result<(PartialPluginService<D>, PluginChain), PluginError>
-where
-    D: DriverDialect + 'static,
-{
+) -> Result<(PartialPluginService, PluginChain), PluginError> {
     log::debug!("[ServiceUtility] create_monitor_plugin_service() called");
 
-    let partial = PartialPluginService::<D>::new(props.clone(), original_url.to_string(), dialect);
+    let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
 
     let dialect_confirmed = Arc::new(AtomicBool::new(true));
-    let provider = host_list_provider::create_host_list_provider::<D>(
+    let provider = host_list_provider::create_host_list_provider(
         dialect,
         &props,
         original_url,

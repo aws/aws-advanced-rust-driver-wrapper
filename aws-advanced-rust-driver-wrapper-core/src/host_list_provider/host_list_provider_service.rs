@@ -14,21 +14,19 @@
 
 //! HostListProviderService trait — service interface for host list providers.
 //!
-//! Mirrors Java's HostListProviderService.
 //! Provides host list providers with access to connection state, dialect, and host info.
-//! Implemented by PluginService.
+//! Implemented by PluginService and PartialPluginService.
 
 use crate::database_dialect::DatabaseDialect;
-use crate::driver_dialect::DriverDialect;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::traits::HostListProvider;
 
-pub trait HostListProviderService<D: DriverDialect>: Send + Sync {
+pub trait HostListProviderService: Send + Sync {
     /// Check if the current host list provider is static (doesn't query the database).
     fn is_static_host_list_provider(&self) -> bool;
 
     /// Set the host list provider.
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider<D>>);
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>);
 
     /// Get the initial connection host spec (parsed from the connection string).
     fn initial_connection_host_spec(&self) -> Option<HostSpec>;

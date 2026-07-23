@@ -149,16 +149,13 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             .await
     }
 
-    fn init_host_provider<D>(
+    fn init_host_provider(
         &mut self,
         _initial_url: &str,
         _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService<D>,
+        _host_list_provider_service: &dyn HostListProviderService,
         _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-    {
+    ) -> Result<(), PluginError> {
         // do nothing
         // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
         // can be omitted.
@@ -267,7 +264,7 @@ impl DefaultConnectionPlugin {
             log::debug!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
             let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
             ctx.plugin_service
-                .update_dialect(plugins, &mut executor, ctx.driver_dialect)
+                .update_dialect(plugins, &mut executor)
                 .await?;
             log::debug!(
                 "[DefaultConnectionPlugin] open() - dialect confirmed: {}",

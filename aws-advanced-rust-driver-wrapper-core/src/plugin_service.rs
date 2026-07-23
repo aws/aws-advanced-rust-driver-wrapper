@@ -50,7 +50,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
-    pub(crate) host_list_provider: Option<Box<dyn HostListProvider<D>>>,
+    pub(crate) host_list_provider: Option<Box<dyn HostListProvider>>,
     pub(crate) initial_connection_host: Option<HostSpec>,
     pub(crate) dialect: DatabaseDialect,
     pub(crate) is_dialect_confirmed: bool,
@@ -236,7 +236,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn update_host_list_provider(
         &self,
         plugins: &[ConnectionPlugin],
-        dialect: &D,
     ) -> Result<(), PluginError> {
         let (db_dialect, props, original_url) = {
             let state = self.state.lock().unwrap();
@@ -247,14 +246,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             )
         };
 
-        let provider = crate::host_list_provider::create_host_list_provider::<D>(
+        let provider = crate::host_list_provider::create_host_list_provider(
             db_dialect,
             &props,
             &original_url,
             self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
-        self.refresh_host_list(plugins, dialect, &props).await
+        self.refresh_host_list(plugins, &props).await
     }
 
     /// Confirm or upgrade the dialect by probing the live connection.
@@ -268,7 +267,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
-        driver_dialect: &D,
     ) -> Result<(), PluginError> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {
@@ -301,8 +299,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // 5. If dialect changed, re-create provider and refresh (async, no lock)
         if dialect_changed {
-            self.update_host_list_provider(plugins, driver_dialect)
-                .await?;
+            self.update_host_list_provider(plugins).await?;
         }
 
         Ok(())
@@ -312,7 +309,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
-        dialect: &D,
         props: &Properties,
     ) -> Result<(), PluginError> {
         log::debug!("[PluginService] refresh_host_list() called");
@@ -322,7 +318,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             return Ok(());
         };
         // Provider is taken out so the Mutex is not held across .await
-        let result = provider.refresh(dialect, props).await;
+        let result = provider.refresh(props).await;
         // Always restore provider before inspecting the result
         {
             let mut state = self.state.lock().unwrap();
@@ -393,13 +389,13 @@ impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
     }
 }
 
-impl<D: DriverDialect + 'static> HostListProviderService<D> for PluginService<D> {
+impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
     fn is_static_host_list_provider(&self) -> bool {
         // TODO: implement once StaticHostListProvider has concrete implementations
         false
     }
 
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider<D>>) {
+    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>) {
         self.state.lock().unwrap().host_list_provider = Some(provider);
     }
 
