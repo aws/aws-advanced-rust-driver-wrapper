@@ -21,6 +21,7 @@
 //! Each driver crate (aws-tokio-postgres, aws-sqlx-postgres) provides its own ClientWrapper
 //! and user-facing API.
 
+pub mod allowed_blocked_hosts;
 pub mod client_wrapper;
 pub mod configuration_profile;
 pub mod connection_props;
@@ -60,6 +61,7 @@ pub mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;

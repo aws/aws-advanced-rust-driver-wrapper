@@ -20,6 +20,7 @@
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::get_core_services;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -366,8 +367,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     }
 
     /// Force-refresh the host list, bypassing any cached topology.
-    ///
-    /// Uses the default topology query timeout.
     pub async fn force_refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
@@ -486,8 +485,26 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    fn hosts(&self) -> Vec<HostSpec> {
+    fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
+    }
+
+    fn hosts(&self) -> Vec<HostSpec> {
+        let all_hosts = self.all_hosts();
+
+        // The permissions cache is keyed by the initial connection URL. Without
+        // an initial host spec there's nothing to look up, so return everything.
+        let Some(initial_host) = self.initial_connection_host_spec() else {
+            return all_hosts;
+        };
+
+        match get_core_services()
+            .storage_service
+            .get_allowed_and_blocked_hosts(&initial_host.url(), false)
+        {
+            Some(permissions) => permissions.filter(&all_hosts),
+            None => all_hosts,
+        }
     }
 
     fn set_hosts(&self, hosts: Vec<HostSpec>) {
@@ -586,7 +603,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         availability: HostAvailability,
     ) {
         let hosts_to_change: Vec<HostSpec> = self
-            .hosts()
+            .all_hosts()
             .into_iter()
             .filter(|host| {
                 host_spec.host_id == host.host_id || host_spec.host.eq_ignore_ascii_case(&host.host)
