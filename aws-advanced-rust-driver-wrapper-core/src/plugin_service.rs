@@ -44,6 +44,9 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Default timeout for topology queries during a force refresh (5 seconds).
+const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
+
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
     pub(crate) client_wrapper: Option<D::Wrapper>,
@@ -360,6 +363,64 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         log::debug!("[PluginService] refresh_host_list() done");
         Ok(())
+    }
+
+    /// Force-refresh the host list, bypassing any cached topology.
+    ///
+    /// Uses the default topology query timeout.
+    pub async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list_with_timeout(
+            plugins,
+            props,
+            false,
+            DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    /// Force-refresh the host list with verification and timeout options.
+    ///
+    /// Returns `true` if the topology was successfully updated, `false` if no
+    /// provider is set.
+    pub async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        log::debug!("[PluginService] force_refresh_host_list() called");
+        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let Some(provider) = provider else {
+            log::debug!("[PluginService] force_refresh_host_list() - no provider set, skipping");
+            return Ok(false);
+        };
+        // Provider is taken out so the Mutex is not held across .await
+        let result = provider
+            .force_refresh_with_timeout(props, verify_writer, timeout_ms)
+            .await;
+        // Always restore provider before inspecting the result
+        {
+            self.state.lock().unwrap().host_list_provider = Some(provider);
+        }
+        let updated_hosts = result?;
+
+        node_list_diff::update_host_availability(&updated_hosts);
+
+        let current_hosts = self.state.lock().unwrap().hosts.clone();
+        if let Some(changes) =
+            node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts)
+        {
+            self.state.lock().unwrap().hosts = updated_hosts;
+            plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+
+        log::debug!("[PluginService] force_refresh_host_list() done");
+        Ok(true)
     }
 
     /// Get the current transaction state from the wrapper.
