@@ -42,14 +42,14 @@ pub fn create_host_list_provider(
     props: &Properties,
     original_url: &str,
     dialect_confirmed: Arc<AtomicBool>,
-) -> Box<dyn HostListProvider> {
+) -> Arc<dyn HostListProvider> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
             let topology_query = dialect
                 .topology_query()
                 .expect("Rds provider type requires topology_query");
 
-            Box::new(
+            Arc::new(
                 RdsHostListProvider::new(
                     topology_query.to_string(),
                     props.clone(),
@@ -66,7 +66,7 @@ pub fn create_host_list_provider(
                 .and_then(|p| p.parse::<u16>().ok())
                 .unwrap_or_else(|| dialect.default_port());
 
-            Box::new(ConnectionStringHostListProvider::from_host_port(host, port))
+            Arc::new(ConnectionStringHostListProvider::from_host_port(host, port))
         }
     }
 }
