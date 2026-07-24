@@ -47,7 +47,13 @@ where
     let core_services = get_core_services();
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
-    let props = parser.parse(conn_str)?;
+    let props = if let Some(profile) = &configuration_profile
+        && let Some(presets) = &profile.property_presets
+    {
+        presets.clone()
+    } else {
+        parser.parse(conn_str)?
+    };
     let plugin_service = PluginService::<D>::new(
         props.clone(),
         conn_str.to_string(),
@@ -55,7 +61,7 @@ where
     )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain(&props)?;
+    let plugins = build_plugin_chain(&props, &configuration_profile)?;
 
     // Set up the host list provider (mirrors Java's dialect.getHostListProviderSupplier() pattern).
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);

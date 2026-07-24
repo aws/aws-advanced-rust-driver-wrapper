@@ -14,6 +14,7 @@
 
 pub mod builder;
 pub mod configuration_profile;
+pub mod preset_codes;
 
-pub use builder::ConfigurationProfileBuilder;
+pub use builder::{Builder, Named, Unnamed};
 pub use configuration_profile::ConfigurationProfile;

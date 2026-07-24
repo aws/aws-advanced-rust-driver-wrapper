@@ -13,80 +13,101 @@
 // limitations under the License.
 
 use crate::{
-    ConfigurationProfile, DatabaseDialect, DriverDialect, Properties, error_handler::ErrorHandler,
-    plugins::plugin_registry::PluginFactory,
+    ConfigurationProfile, DatabaseDialect, DriverDialect, PluginError, Properties,
+    error_handler::ErrorHandler, plugins::plugin_registry::PluginFactory, profile::preset_codes,
 };
 
-pub type ConfigurationProfileBuilder = Builder<Unnamed>;
+struct ProfileState<D, E> {
+    property_presets: Option<Properties>,
+    plugin_factories: Option<Vec<PluginFactory>>,
+    dialect: Option<DatabaseDialect>,
+    target_driver_dialect: Option<D>,
+    error_handler: Option<E>,
+}
 
-pub struct Builder<S: State> {
+pub struct Builder<D, E, S: State> {
+    profile_state: ProfileState<D, E>,
     state: S,
 }
 
-impl Builder<Unnamed> {
+impl<D, E> Builder<D, E, Unnamed> {
     pub fn new() -> Self {
-        Self { state: Unnamed }
+        Self {
+            profile_state: ProfileState {
+                property_presets: None,
+                plugin_factories: None,
+                dialect: None,
+                target_driver_dialect: None,
+                error_handler: None,
+            },
+            state: Unnamed,
+        }
     }
 
-    pub fn name<D, E>(self, name: String) -> Builder<Named<D, E>> {
+    pub fn name(self, name: String) -> Builder<D, E, Named> {
         Builder {
-            state: Named {
-                profile: ConfigurationProfile {
-                    name,
-                    plugin_codes: None,
-                    property_presets: None,
-                    plugin_factories: None,
-                    dialect: None,
-                    target_driver_dialect: None,
-                    error_handler: None,
-                },
-            },
+            profile_state: self.profile_state,
+            state: Named { name },
         }
     }
 }
 
-impl<D: DriverDialect, E: ErrorHandler> Builder<Named<D, E>> {
-    pub fn plugin_codes(mut self, plugin_codes: Vec<String>) -> Self {
-        self.state.profile.plugin_codes = Some(plugin_codes);
-        self
-    }
-
+impl<D, E, S: State> Builder<D, E, S> {
     pub fn property_presets(mut self, property_presets: Properties) -> Self {
-        self.state.profile.property_presets = Some(property_presets);
+        self.profile_state.property_presets = Some(property_presets);
         self
     }
 
     pub fn plugin_factories(mut self, plugin_factories: Vec<PluginFactory>) -> Self {
-        self.state.profile.plugin_factories = Some(plugin_factories);
+        self.profile_state.plugin_factories = Some(plugin_factories);
         self
     }
 
     pub fn dialect(mut self, dialect: DatabaseDialect) -> Self {
-        self.state.profile.dialect = Some(dialect);
+        self.profile_state.dialect = Some(dialect);
         self
     }
 
     pub fn target_driver_dialect(mut self, target_driver_dialect: D) -> Self {
-        self.state.profile.target_driver_dialect = Some(target_driver_dialect);
+        self.profile_state.target_driver_dialect = Some(target_driver_dialect);
         self
     }
 
     pub fn error_handler(mut self, error_handler: E) -> Self {
-        self.state.profile.error_handler = Some(error_handler);
+        self.profile_state.error_handler = Some(error_handler);
         self
-    }
-
-    // TODO: Add proper error type here
-    pub fn build(self) -> Result<ConfigurationProfile<D, E>, String> {
-        Ok(self.state.profile)
     }
 }
 
-pub trait State {}
+impl<D: DriverDialect, E: ErrorHandler> Builder<D, E, Named> {
+    pub fn build(self) -> Result<ConfigurationProfile<D, E>, PluginError> {
+        if preset_codes::is_known_preset(&self.state.name) {
+            return Err(PluginError::Configuration(
+                "Can't add or update a built-in preset configuration profile.".to_string(),
+            ));
+        }
+        Ok(ConfigurationProfile {
+            name: self.state.name,
+            property_presets: self.profile_state.property_presets,
+            plugin_factories: self.profile_state.plugin_factories,
+            dialect: self.profile_state.dialect,
+            target_driver_dialect: self.profile_state.target_driver_dialect,
+            error_handler: self.profile_state.error_handler,
+        })
+    }
+}
+
+mod private {
+    pub trait Sealed {}
+}
+
+pub trait State: private::Sealed {}
 pub struct Unnamed;
-pub struct Named<D, E> {
-    profile: ConfigurationProfile<D, E>,
+pub struct Named {
+    name: String,
 }
 
 impl State for Unnamed {}
-impl<D, E> State for Named<D, E> {}
+impl State for Named {}
+impl private::Sealed for Unnamed {}
+impl private::Sealed for Named {}

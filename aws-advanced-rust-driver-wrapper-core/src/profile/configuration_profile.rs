@@ -24,24 +24,19 @@ use crate::{DatabaseDialect, plugins::plugin_registry::PluginFactory, properties
 /// (via the `wrapperProfileName` property) to get a pre-configured set of
 /// plugins and default settings appropriate for their use case.
 
-//#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ConfigurationProfile<D, E> {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").
-    pub name: String,
-
-    /// Plugin codes to use (overrides `wrapperPlugins` property when present).
-    pub plugin_codes: Option<Vec<String>>,
+    pub(crate) name: String,
 
     /// Property presets applied as defaults (user-supplied props take precedence).
-    pub property_presets: Option<Properties>,
+    pub(crate) property_presets: Option<Properties>,
 
-    pub plugin_factories: Option<Vec<PluginFactory>>,
+    pub(crate) plugin_factories: Option<Vec<PluginFactory>>,
 
-    pub dialect: Option<DatabaseDialect>,
+    pub(crate) dialect: Option<DatabaseDialect>,
 
-    pub target_driver_dialect: Option<D>,
+    pub(crate) target_driver_dialect: Option<D>,
 
-    pub error_handler: Option<E>,
+    pub(crate) error_handler: Option<E>,
 }
-
-impl<D, E> ConfigurationProfile<D, E> {}
