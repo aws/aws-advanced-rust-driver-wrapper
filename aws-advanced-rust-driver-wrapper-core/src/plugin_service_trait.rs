@@ -14,9 +14,8 @@
 
 //! PluginServiceTrait — the interface plugins use to access shared connection state.
 //!
-//! Mirrors Java's PluginService interface. All plugins interact with connection state,
-//! host topology, dialect, and properties through this trait rather than the concrete
-//! PluginService struct.
+//! All plugins interact with connection state, host topology, dialect, and properties
+//! through this trait rather than the concrete PluginService struct.
 
 use crate::ConnectionPlugin;
 use crate::HostAvailability;
@@ -32,8 +31,8 @@ use crate::properties::Properties;
 
 /// Interface for plugins to access shared connection state.
 ///
-/// Mirrors Java's `PluginService`. Methods take `&self` — the implementor
-/// uses interior mutability (Mutex) for mutable state.
+/// Methods take `&self` — the implementor uses interior mutability (Mutex)
+/// for mutable state.
 pub trait PluginServiceTrait<D>: Send + Sync {
     // -- Connection state --
 
@@ -126,8 +125,8 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     /// Identify which host in the topology the given connection is connected to.
     ///
-    /// Queries the server identity via the dialect and matches it against the current
-    /// host topology. Mirrors Java's `PluginService.identifyConnection`.
+    /// Queries the server identity via the dialect and matches it against the
+    /// topology from the host list provider.
     ///
     /// Returns `None` if the host cannot be identified (e.g., dialect returns no ID,
     /// or the host isn't in the current topology).

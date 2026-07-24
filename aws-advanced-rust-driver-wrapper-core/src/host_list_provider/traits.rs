@@ -14,10 +14,9 @@
 
 //! HostListProvider trait — topology discovery strategy.
 //!
-//! Generic over `D: DriverDialect` so providers can receive `&D` at call time
-//! for creating connections to query topology, without needing to own the dialect.
+//! Non-generic: providers are self-contained and receive everything they need
+//! at construction time.
 
-use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
@@ -26,28 +25,23 @@ use crate::properties::Properties;
 use async_trait::async_trait;
 
 /// Marker trait for static host list providers that don't dynamically discover hosts.
-pub trait StaticHostListProvider<D: DriverDialect>: HostListProvider<D> {}
+pub trait StaticHostListProvider: HostListProvider {}
 
 /// Marker trait for dynamic host list providers that discover hosts at runtime.
-pub trait DynamicHostListProvider<D: DriverDialect>: HostListProvider<D> {}
+pub trait DynamicHostListProvider: HostListProvider {}
 
 #[async_trait]
-pub trait HostListProvider<D: DriverDialect>: Send + Sync {
+pub trait HostListProvider: Send + Sync {
     /// Refresh the host list. Returns cached topology if still valid,
     /// or queries the database for fresh topology.
-    async fn refresh(&self, dialect: &D, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
+    async fn refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh, ignoring any cached data.
-    async fn force_refresh(
-        &self,
-        dialect: &D,
-        props: &Properties,
-    ) -> Result<Vec<HostSpec>, PluginError>;
+    async fn force_refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh with verification and timeout options.
     async fn force_refresh_with_timeout(
         &self,
-        dialect: &D,
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
