@@ -21,6 +21,7 @@ use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::errors::mysql_error_handler::MySqlErrorHandler;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
 };
@@ -46,8 +47,11 @@ fn tx_not_active_error() -> PluginError {
 
 #[derive(Debug)]
 pub struct AwsMySqlTransaction<'a> {
-    pub(crate) container:
-        &'a FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser>,
+    pub(crate) container: &'a FullServiceContainer<
+        SqlxMySqlDriverDialect,
+        SqlxMySqlConnectionStringParser,
+        MySqlErrorHandler,
+    >,
 }
 
 impl<'a> AwsMySqlTransaction<'a> {

@@ -79,7 +79,7 @@ pub fn build_plugin_chain<D, E>(
     let props = if let Some(profile) = configuration_profile
         && let Some(presets) = &profile.property_presets
     {
-        &presets
+        presets
     } else {
         props
     };

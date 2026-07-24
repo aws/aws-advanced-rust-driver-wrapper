@@ -23,7 +23,6 @@ use crate::{DatabaseDialect, plugins::plugin_registry::PluginFactory, properties
 /// In Java this is `ConfigurationProfile` — users select a profile by name
 /// (via the `wrapperProfileName` property) to get a pre-configured set of
 /// plugins and default settings appropriate for their use case.
-
 #[allow(dead_code)]
 pub struct ConfigurationProfile<D, E> {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").

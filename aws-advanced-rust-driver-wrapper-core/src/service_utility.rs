@@ -147,7 +147,7 @@ where
 /// classification without access to the user's connection.
 ///
 /// Returns `(PartialPluginService, PluginChain)` — the monitor owns both.
-pub fn create_monitor_plugin_service(
+pub fn create_monitor_plugin_service<D, E>(
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
@@ -165,7 +165,7 @@ pub fn create_monitor_plugin_service(
     );
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props)?;
+    let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile<D, E>>)?;
 
     log::debug!("[ServiceUtility] create_monitor_plugin_service() completed");
     Ok((partial, plugins))

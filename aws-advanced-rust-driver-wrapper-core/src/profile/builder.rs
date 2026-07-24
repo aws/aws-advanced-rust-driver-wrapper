@@ -30,6 +30,12 @@ pub struct Builder<D, E, S: State> {
     state: S,
 }
 
+impl<D, E> Default for Builder<D, E, Unnamed> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<D, E> Builder<D, E, Unnamed> {
     pub fn new() -> Self {
         Self {
