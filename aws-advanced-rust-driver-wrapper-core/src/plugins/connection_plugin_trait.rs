@@ -133,16 +133,13 @@ pub trait ConnectionPlugin: Send + Sync {
         ))
     }
 
-    fn init_host_provider<D>(
+    fn init_host_provider(
         &mut self,
         _initial_url: &str,
         _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService<D>,
+        _host_list_provider_service: &dyn HostListProviderService,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-    {
+    ) -> Result<(), PluginError> {
         init_host_provider_func()
     }
 

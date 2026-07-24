@@ -66,7 +66,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.open_internal(plugins, host_spec, ctx, open_func).await
+        self.open_internal(plugins, host_spec, ctx, open_func, false)
+            .await
     }
 
     /// Terminal execute: calls execute_func directly on the wrapper, then
@@ -145,20 +146,17 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.open_internal(plugins, host_spec, ctx, force_open_func)
+        self.open_internal(plugins, host_spec, ctx, force_open_func, true)
             .await
     }
 
-    fn init_host_provider<D>(
+    fn init_host_provider(
         &mut self,
         _initial_url: &str,
         _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService<D>,
+        _host_list_provider_service: &dyn HostListProviderService,
         _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-    {
+    ) -> Result<(), PluginError> {
         // do nothing
         // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
         // can be omitted.
@@ -231,6 +229,7 @@ impl DefaultConnectionPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
+        force: bool,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -252,10 +251,21 @@ impl DefaultConnectionPlugin {
             PluginError::configuration(format!("failed to parse connection URL: {e}"))
         })?;
 
-        let mut wrapper = ctx
-            .driver_dialect
-            .create_client_wrapper(&connect_props)
-            .await?;
+        let manager = ctx.connection_provider_manager;
+        let mut wrapper = if force {
+            manager
+                .force_connect(ctx.driver_dialect, host_spec, &connect_props)
+                .await?
+        } else {
+            manager
+                .connect(
+                    ctx.driver_dialect,
+                    ctx.plugin_service.protocol(),
+                    host_spec,
+                    &connect_props,
+                )
+                .await?
+        };
 
         log::debug!(
             "[DefaultConnectionPlugin] open() - connected to {}:{}",
@@ -267,7 +277,7 @@ impl DefaultConnectionPlugin {
             log::debug!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
             let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
             ctx.plugin_service
-                .update_dialect(&mut executor, ctx.driver_dialect)
+                .update_dialect(plugins, &mut executor)
                 .await?;
             log::debug!(
                 "[DefaultConnectionPlugin] open() - dialect confirmed: {}",

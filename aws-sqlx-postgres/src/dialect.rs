@@ -28,9 +28,9 @@ use aws_advanced_rust_driver_wrapper_core::{
 /// opens the connection inside SqlxPgConnectionWrapper::connect.
 /// Database dialect is provided by the plugin manager.
 #[derive(Debug, Default)]
-pub struct SqlxDriverDialect;
+pub struct SqlxPgDriverDialect;
 
-impl DriverDialect for SqlxDriverDialect {
+impl DriverDialect for SqlxPgDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
     type Executor<'a> = SqlxPgQueryExecutor<'a>;
 

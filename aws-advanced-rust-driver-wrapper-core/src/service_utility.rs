@@ -14,19 +14,30 @@
 
 //! Service utility - factory functions to instantiate a FullServiceContainer
 //! with the standard plugin chain.
+//!
+//! Physical connections are obtained through the `ConnectionProvider` abstraction
+//! in the terminal `DefaultConnectionPlugin`. The default provider delegates to
+//! the `driver_dialect`; pool-based providers can intercept without changing the
+//! open pipeline.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
 use crate::core_services_container::get_core_services;
+use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
+use crate::partial_plugin_service::PartialPluginService;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::{build_plugin_chain, run_open};
+use crate::plugin_manager::{PluginChain, build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::profile::ConfigurationProfile;
+use crate::properties::Properties;
 use crate::service_container::FullServiceContainer;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
@@ -38,6 +49,7 @@ pub async fn create_standard_service_container<D, P, E>(
     parser: P,
     conn_str: &str,
     configuration_profile: Option<ConfigurationProfile<D, E>>,
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P, E>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
@@ -63,9 +75,9 @@ where
     log::debug!("[ServiceUtility] building plugin chain");
     let plugins = build_plugin_chain(&props, &configuration_profile)?;
 
-    // Set up the host list provider (mirrors Java's dialect.getHostListProviderSupplier() pattern).
+    // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
-    let provider = host_list_provider::create_host_list_provider::<D>(
+    let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
         &props,
         conn_str,
@@ -74,9 +86,7 @@ where
     plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
-    plugin_service
-        .refresh_host_list(&driver_dialect, &props)
-        .await?;
+    plugin_service.refresh_host_list(&plugins, &props).await?;
 
     // Resolve the initial host to connect to: prefer writer from topology,
     // fall back to HOST/PORT from the original connection string.
@@ -92,6 +102,11 @@ where
     );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
+    let connection_provider_manager = match connection_provider {
+        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
+        None => ConnectionProviderManager::<D>::new(),
+    };
+
     // Build the pipeline context for the open call.
     let ctx = PipelineContext::new(
         props.clone(),
@@ -99,6 +114,7 @@ where
         &parser,
         &plugin_service,
         core_services,
+        &connection_provider_manager,
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
@@ -110,9 +126,7 @@ where
     plugin_service.set_current_host(initial_host);
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
-    plugin_service
-        .refresh_host_list(&driver_dialect, &props)
-        .await?;
+    plugin_service.refresh_host_list(&plugins, &props).await?;
 
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
     Ok(FullServiceContainer::new(
@@ -122,5 +136,37 @@ where
         parser,
         core_services,
         configuration_profile,
+        connection_provider_manager,
     ))
+}
+
+/// Create a PartialPluginService and independent plugin chain for monitors.
+///
+/// Monitors hold these directly — no container wrapper needed.
+/// The PartialPluginService provides topology, availability, and error
+/// classification without access to the user's connection.
+///
+/// Returns `(PartialPluginService, PluginChain)` — the monitor owns both.
+pub fn create_monitor_plugin_service(
+    props: Properties,
+    original_url: &str,
+    dialect: DatabaseDialect,
+) -> Result<(PartialPluginService, PluginChain), PluginError> {
+    log::debug!("[ServiceUtility] create_monitor_plugin_service() called");
+
+    let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
+
+    let dialect_confirmed = Arc::new(AtomicBool::new(true));
+    let provider = host_list_provider::create_host_list_provider(
+        dialect,
+        &props,
+        original_url,
+        dialect_confirmed,
+    );
+    partial.set_host_list_provider(provider);
+
+    let plugins = build_plugin_chain(&props)?;
+
+    log::debug!("[ServiceUtility] create_monitor_plugin_service() completed");
+    Ok((partial, plugins))
 }

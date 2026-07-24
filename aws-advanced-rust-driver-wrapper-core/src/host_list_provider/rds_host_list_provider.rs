@@ -13,9 +13,6 @@
 // limitations under the License.
 
 //! RdsHostListProvider — dynamic topology discovery for Aurora clusters.
-//!
-//! Generic over `D: DriverDialect` so it can create its own connection
-//! and run the topology query directly, just like DefaultConnectionPlugin.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -25,7 +22,6 @@ use tokio::sync::OnceCell;
 
 use crate::connection_url_parser;
 use crate::core_services_container::get_core_services;
-use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::events::DataClass;
@@ -232,7 +228,6 @@ impl RdsHostListProvider {
                             core_services: Some(core),
                             original_url: None,
                             properties: Some(self.props.clone()),
-                            connection_provider: None,
                             database_dialect: None,
                         },
                         Arc::new(move |ctx| {
@@ -305,15 +300,11 @@ impl RdsHostListProvider {
     }
 }
 
-impl<D: DriverDialect + 'static> DynamicHostListProvider<D> for RdsHostListProvider {}
+impl DynamicHostListProvider for RdsHostListProvider {}
 
 #[async_trait]
-impl<D: DriverDialect + 'static> HostListProvider<D> for RdsHostListProvider {
-    async fn refresh(
-        &self,
-        _dialect: &D,
-        _props: &Properties,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+impl HostListProvider for RdsHostListProvider {
+    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
         let hosts = self.get_topology().await?;
         if !hosts.is_empty() {
             return Ok(hosts);
@@ -322,11 +313,7 @@ impl<D: DriverDialect + 'static> HostListProvider<D> for RdsHostListProvider {
         Ok(self.initial_host_list.clone())
     }
 
-    async fn force_refresh(
-        &self,
-        _dialect: &D,
-        _props: &Properties,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
         if !self.dialect_confirmed.load(Ordering::Acquire) {
             return Ok(self.initial_host_list.clone());
         }
@@ -342,7 +329,6 @@ impl<D: DriverDialect + 'static> HostListProvider<D> for RdsHostListProvider {
 
     async fn force_refresh_with_timeout(
         &self,
-        _dialect: &D,
         _props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,

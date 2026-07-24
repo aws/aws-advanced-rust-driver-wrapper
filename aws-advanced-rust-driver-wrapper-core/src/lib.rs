@@ -35,12 +35,15 @@ pub mod profile;
 pub use errors::error_handler;
 pub use errors::error_manager;
 pub mod failover_error;
+pub mod host_availability_cache;
 pub mod host_info;
 pub mod host_list_provider;
 pub mod host_selector;
 pub mod monitoring;
 pub mod node_change_options;
+pub mod node_list_diff;
 pub mod old_connection_suggested_action;
+pub mod partial_plugin_service;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugin_service;
@@ -59,6 +62,7 @@ mod tests;
 
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_props::ConnectionStringParser;
+pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};
@@ -69,6 +73,7 @@ pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
 };
 pub use monitoring::{MonitorService, MonitorServiceError};
+pub use partial_plugin_service::PartialPluginService;
 pub use pipeline_context::PipelineContext;
 pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
@@ -82,6 +87,7 @@ pub use rds_utils::{
     get_rds_region, identify_rds_type,
 };
 pub use service_container::FullServiceContainer;
+pub use service_utility::create_monitor_plugin_service;
 pub use service_utility::create_standard_service_container;
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,

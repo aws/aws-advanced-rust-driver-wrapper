@@ -18,7 +18,7 @@
 //! opens the underlying connection during wrapper construction.
 
 use crate::connection_props::SqlxPgConnectionStringParser;
-use crate::dialect::SqlxDriverDialect;
+use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::errors::pg_error_handler::PgErrorHandler;
@@ -44,7 +44,7 @@ use transaction::AwsPgTransaction;
 /// source inside `DriverError` via downcast — this is safe because we know the sqlx
 /// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
 /// For non-driver errors (failover, config), falls back to `Error::Protocol`.
-fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
+pub(crate) fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
     match e {
         PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
             Ok(sqlx_err) => *sqlx_err,
@@ -59,7 +59,7 @@ fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
 #[derive(Debug)]
 pub struct AwsPgConnection {
     container:
-        FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>,
+        FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>,
 }
 
 impl AwsPgConnection {
@@ -69,9 +69,10 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
-                SqlxDriverDialect,
+                SqlxPgDriverDialect,
                 parser,
                 &url,
+                None,
                 None,
             )
             .await
@@ -91,7 +92,7 @@ impl AwsPgConnection {
 
     pub fn container(
         &self,
-    ) -> &FullServiceContainer<SqlxDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>
+    ) -> &FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser, PgErrorHandler>
     {
         &self.container
     }

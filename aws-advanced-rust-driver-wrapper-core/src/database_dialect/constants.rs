@@ -69,7 +69,7 @@ pub(crate) const AURORA_MYSQL_VERSION_EXISTS_QUERY: &str = "SHOW VARIABLES LIKE 
 pub(crate) const AURORA_MYSQL_HOST_ID_QUERY: &str = "SELECT @@aurora_server_id, @@aurora_server_id";
 pub(crate) const AURORA_MYSQL_TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
      CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
-     CPU, COALESCE(REPLICA_LAG_IN_MSEC, 0), LAST_UPDATE_TIMESTAMP \
+     CPU, COALESCE(REPLICA_LAG_IN_MILLISECONDS, 0), LAST_UPDATE_TIMESTAMP \
      FROM information_schema.replica_host_status";
 pub(crate) const AURORA_MYSQL_WRITER_ID_QUERY: &str = "SELECT SERVER_ID FROM information_schema.replica_host_status \
      WHERE SESSION_ID = 'MASTER_SESSION_ID'";

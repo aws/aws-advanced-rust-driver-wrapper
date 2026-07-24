@@ -32,25 +32,24 @@ pub use topology_utils::TopologyUtils;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
 
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
-use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// Create the host list provider based on the dialect's declared type.
-pub fn create_host_list_provider<D: DriverDialect + 'static>(
+pub fn create_host_list_provider(
     dialect: DatabaseDialect,
     props: &Properties,
     original_url: &str,
     dialect_confirmed: Arc<AtomicBool>,
-) -> Box<dyn HostListProvider<D>> {
+) -> Arc<dyn HostListProvider> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
             let topology_query = dialect
                 .topology_query()
                 .expect("Rds provider type requires topology_query");
 
-            Box::new(
+            Arc::new(
                 RdsHostListProvider::new(
                     topology_query.to_string(),
                     props.clone(),
@@ -67,7 +66,7 @@ pub fn create_host_list_provider<D: DriverDialect + 'static>(
                 .and_then(|p| p.parse::<u16>().ok())
                 .unwrap_or_else(|| dialect.default_port());
 
-            Box::new(ConnectionStringHostListProvider::from_host_port(host, port))
+            Arc::new(ConnectionStringHostListProvider::from_host_port(host, port))
         }
     }
 }

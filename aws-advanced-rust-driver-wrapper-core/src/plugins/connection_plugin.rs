@@ -206,16 +206,13 @@ impl ConnectionPlugin {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn init_host_provider<D>(
+    pub(crate) fn init_host_provider(
         &mut self,
         initial_url: &str,
         props: &Properties,
-        host_list_provider_service: &dyn HostListProviderService<D>,
+        host_list_provider_service: &dyn HostListProviderService,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-    {
+    ) -> Result<(), PluginError> {
         delegate!(
             self,
             init_host_provider,
