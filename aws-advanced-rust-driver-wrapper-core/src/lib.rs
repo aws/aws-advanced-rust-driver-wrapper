@@ -65,6 +65,7 @@ pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use configuration_profile::ConfigurationProfile;
 pub use connection_props::ConnectionStringParser;
+pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::{CoreServicesContainer, get_core_services};
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};

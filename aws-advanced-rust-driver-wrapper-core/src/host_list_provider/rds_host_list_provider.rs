@@ -228,7 +228,6 @@ impl RdsHostListProvider {
                             core_services: Some(core),
                             original_url: None,
                             properties: Some(self.props.clone()),
-                            connection_provider: None,
                             database_dialect: None,
                         },
                         Arc::new(move |ctx| {

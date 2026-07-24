@@ -131,8 +131,13 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     /// Identify which host in the topology the given connection is connected to.
     ///
+<<<<<<< HEAD
     /// Queries the server identity via the dialect and matches it against the current
     /// host topology.
+=======
+    /// Queries the server identity via the dialect and matches it against the
+    /// topology from the host list provider.
+>>>>>>> main
     ///
     /// Returns `None` if the host cannot be identified (e.g., dialect returns no ID,
     /// or the host isn't in the current topology).

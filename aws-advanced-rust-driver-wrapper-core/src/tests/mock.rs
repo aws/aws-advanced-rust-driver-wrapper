@@ -127,6 +127,8 @@ impl DriverDialect for MockDialect {
 
 // ─── ConnectionStringParser mock (needs Debug + deterministic build_url) ─────
 
+// Reusable test mock; not all test binaries construct it.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub struct MockParser;
 

@@ -14,9 +14,15 @@
 
 //! Service utility - factory functions to instantiate a FullServiceContainer
 //! with the standard plugin chain.
+//!
+//! Physical connections are obtained through the `ConnectionProvider` abstraction
+//! in the terminal `DefaultConnectionPlugin`. The default provider delegates to
+//! the `driver_dialect`; pool-based providers can intercept without changing the
+//! open pipeline.
 
 use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
 use crate::core_services_container::get_core_services;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
@@ -36,13 +42,14 @@ use std::sync::atomic::AtomicBool;
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
-/// Connections are created via the `driver_dialect` — it *is* the connection
-/// provider. There is no separate `ConnectionProvider` abstraction.
+/// Connections flow through the `ConnectionProvider` abstraction in the terminal
+/// `DefaultConnectionPlugin`; the default provider delegates to the `driver_dialect`.
 pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
     configuration_profile: Option<ConfigurationProfile>,
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
@@ -89,6 +96,11 @@ where
     );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
+    let connection_provider_manager = match connection_provider {
+        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
+        None => ConnectionProviderManager::<D>::new(),
+    };
+
     // Build the pipeline context for the open call.
     let ctx = PipelineContext::new(
         props.clone(),
@@ -96,6 +108,7 @@ where
         &parser,
         &plugin_service,
         core_services,
+        &connection_provider_manager,
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
@@ -117,6 +130,7 @@ where
         parser,
         core_services,
         configuration_profile,
+        connection_provider_manager,
     ))
 }
 

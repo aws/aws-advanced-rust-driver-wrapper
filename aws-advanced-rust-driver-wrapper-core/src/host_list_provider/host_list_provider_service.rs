@@ -20,13 +20,14 @@
 use crate::database_dialect::DatabaseDialect;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::traits::HostListProvider;
+use std::sync::Arc;
 
 pub trait HostListProviderService: Send + Sync {
     /// Check if the current host list provider is static (doesn't query the database).
     fn is_static_host_list_provider(&self) -> bool;
 
     /// Set the host list provider.
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>);
+    fn set_host_list_provider(&self, provider: Arc<dyn HostListProvider>);
 
     /// Get the initial connection host spec (parsed from the connection string).
     fn initial_connection_host_spec(&self) -> Option<HostSpec>;

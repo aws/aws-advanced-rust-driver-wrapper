@@ -25,8 +25,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
-use crate::database_dialect::DatabaseDialect;
-use crate::driver_dialect::DriverDialect;
+use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_availability_cache::{
@@ -44,7 +43,7 @@ use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 
@@ -53,7 +52,7 @@ struct PartialState {
     props: Properties,
     current_host: Option<HostSpec>,
     hosts: Vec<HostSpec>,
-    host_list_provider: Option<Box<dyn HostListProvider>>,
+    host_list_provider: Option<Arc<dyn HostListProvider>>,
     initial_connection_host: Option<HostSpec>,
 }
 
@@ -127,17 +126,13 @@ impl PartialPluginService {
         props: &Properties,
     ) -> Result<(), PluginError> {
         log::debug!("[PartialPluginService] refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!("[PartialPluginService] refresh_host_list() - no provider set, skipping");
             return Ok(());
         };
 
-        let result = provider.refresh(props).await;
-        {
-            self.state.lock().unwrap().host_list_provider = Some(provider);
-        }
-        let updated_hosts = result?;
+        let updated_hosts = provider.refresh(props).await?;
 
         let current_hosts = self.state.lock().unwrap().hosts.clone();
         if updated_hosts == current_hosts {
@@ -193,7 +188,7 @@ impl PartialPluginService {
         timeout_ms: u64,
     ) -> Result<bool, PluginError> {
         log::debug!("[PartialPluginService] force_refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!(
                 "[PartialPluginService] force_refresh_host_list() - no provider set, skipping"
@@ -204,9 +199,6 @@ impl PartialPluginService {
         let result = provider
             .force_refresh_with_timeout(props, verify_writer, timeout_ms)
             .await;
-        {
-            self.state.lock().unwrap().host_list_provider = Some(provider);
-        }
 
         match result {
             Ok(updated_hosts) => {
@@ -239,7 +231,7 @@ impl HostListProviderService for PartialPluginService {
         false
     }
 
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>) {
+    fn set_host_list_provider(&self, provider: Arc<dyn HostListProvider>) {
         self.state.lock().unwrap().host_list_provider = Some(provider);
     }
 
@@ -441,5 +433,65 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             }
             None => ErrorCategory::None,
         }
+    }
+
+    async fn identify_connection(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<Option<HostSpec>, PluginError> {
+        let host_id_pair = self.dialect.host_id(executor).await?;
+        let Some((instance_id, instance_name)) = host_id_pair else {
+            return Err(PluginError::configuration(
+                "identify_connection: dialect returned no host ID",
+            ));
+        };
+
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let Some(provider) = provider else {
+            return Ok(None);
+        };
+
+        let props = self.state.lock().unwrap().props.clone();
+
+        // First attempt: use refresh (returns cached if valid).
+        let topology = provider.refresh(&props).await?;
+        let mut is_forced_refresh = false;
+
+        let topology = if topology.is_empty() {
+            is_forced_refresh = true;
+            provider.force_refresh(&props).await?
+        } else {
+            topology
+        };
+
+        if topology.is_empty() {
+            return Ok(None);
+        }
+
+        let find_host = |hosts: &[HostSpec]| -> Option<HostSpec> {
+            hosts
+                .iter()
+                .find(|h| {
+                    h.host_id == instance_id
+                        || (!instance_name.is_empty()
+                            && (instance_name == h.host_id || instance_name == h.host))
+                })
+                .cloned()
+        };
+
+        if let Some(found) = find_host(&topology) {
+            return Ok(Some(found));
+        }
+
+        // Retry with force refresh if we haven't already.
+        if !is_forced_refresh {
+            let topology = provider.force_refresh(&props).await?;
+            if topology.is_empty() {
+                return Ok(None);
+            }
+            return Ok(find_host(&topology));
+        }
+
+        Ok(None)
     }
 }

@@ -25,6 +25,10 @@ jobs:
       run: cargo test -p aws-advanced-rust-driver-wrapper-core
     - name: Check formatting of aws-advanced-rust-driver-wrapper-core
       run: cargo fmt --check -p aws-advanced-rust-driver-wrapper-core
+    - name: Run aws-sqlx-mysql tests
+      run: cargo test -p aws-sqlx-mysql --verbose
+    - name: Check formatting of aws-sqlx-mysql
+      run: cargo fmt --check -p aws-sqlx-mysql
     - name: Run aws-sqlx-postgres tests
       run: cargo test -p aws-sqlx-postgres --verbose
     - name: Check formatting of aws-sqlx-postgres
@@ -39,7 +43,7 @@ jobs:
       run: cargo llvm-cov --fail-under-lines 40 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
     - name: Upload Rust coverage results
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v7.0.1
       with:
         name: Rust-Coverage-Results
         path: |

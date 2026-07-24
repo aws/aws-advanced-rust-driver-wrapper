@@ -66,7 +66,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.open_internal(plugins, host_spec, ctx, open_func).await
+        self.open_internal(plugins, host_spec, ctx, open_func, false)
+            .await
     }
 
     /// Terminal execute: calls execute_func directly on the wrapper, then
@@ -145,7 +146,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.open_internal(plugins, host_spec, ctx, force_open_func)
+        self.open_internal(plugins, host_spec, ctx, force_open_func, true)
             .await
     }
 
@@ -228,6 +229,7 @@ impl DefaultConnectionPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
+        force: bool,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -249,10 +251,21 @@ impl DefaultConnectionPlugin {
             PluginError::configuration(format!("failed to parse connection URL: {e}"))
         })?;
 
-        let mut wrapper = ctx
-            .driver_dialect
-            .create_client_wrapper(&connect_props)
-            .await?;
+        let manager = ctx.connection_provider_manager;
+        let mut wrapper = if force {
+            manager
+                .force_connect(ctx.driver_dialect, host_spec, &connect_props)
+                .await?
+        } else {
+            manager
+                .connect(
+                    ctx.driver_dialect,
+                    ctx.plugin_service.protocol(),
+                    host_spec,
+                    &connect_props,
+                )
+                .await?
+        };
 
         log::debug!(
             "[DefaultConnectionPlugin] open() - connected to {}:{}",

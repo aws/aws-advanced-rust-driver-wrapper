@@ -22,8 +22,8 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
-use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::driver_dialect::{DatabaseFamily, DriverDialect};
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_availability_cache::{
@@ -54,7 +54,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
-    pub(crate) host_list_provider: Option<Box<dyn HostListProvider>>,
+    pub(crate) host_list_provider: Option<Arc<dyn HostListProvider>>,
     pub(crate) initial_connection_host: Option<HostSpec>,
     pub(crate) dialect: DatabaseDialect,
     pub(crate) is_dialect_confirmed: bool,
@@ -80,6 +80,8 @@ pub struct PluginService<D: DriverDialect> {
     host_url: String,
     /// Shared flag for dialect confirmation, accessible without locking PipelineState.
     dialect_confirmed_flag: Arc<AtomicBool>,
+    /// Database family, used to derive the driver protocol for provider resolution.
+    family: DatabaseFamily,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -102,7 +104,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub fn new(
         props: Properties,
         original_url: String,
-        family: crate::driver_dialect::DatabaseFamily,
+        family: DatabaseFamily,
     ) -> Result<Self, PluginError> {
         let host = props.get("host").unwrap_or("localhost");
         let host_url = host.to_string();
@@ -131,7 +133,16 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             original_url,
             host_url,
             dialect_confirmed_flag,
+            family,
         })
+    }
+
+    /// Driver protocol string used for connection-provider URL acceptance checks.
+    pub fn protocol(&self) -> &'static str {
+        match self.family {
+            DatabaseFamily::Postgres => "postgresql",
+            DatabaseFamily::Mysql => "mysql",
+        }
     }
 
     /// Get a clone of the shared dialect confirmation flag.
@@ -316,19 +327,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         props: &Properties,
     ) -> Result<(), PluginError> {
         log::debug!("[PluginService] refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!("[PluginService] refresh_host_list() - no provider set, skipping");
             return Ok(());
         };
-        // Provider is taken out so the Mutex is not held across .await
-        let result = provider.refresh(props).await;
-        // Always restore provider before inspecting the result
-        {
-            let mut state = self.state.lock().unwrap();
-            state.host_list_provider = Some(provider);
-        }
-        let updated_hosts = result?;
+        let updated_hosts = provider.refresh(props).await?;
 
         let current_hosts = self.state.lock().unwrap().hosts.clone();
         if updated_hosts == current_hosts {
@@ -455,7 +459,7 @@ impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
         false
     }
 
-    fn set_host_list_provider(&self, provider: Box<dyn HostListProvider>) {
+    fn set_host_list_provider(&self, provider: Arc<dyn HostListProvider>) {
         self.state.lock().unwrap().host_list_provider = Some(provider);
     }
 
@@ -647,5 +651,40 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             Some(sql_state) => self.classify_error(sql_state, info.error_code),
             None => ErrorCategory::None,
         }
+    }
+
+    async fn identify_connection(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<Option<HostSpec>, PluginError> {
+        let dialect = self.state.lock().unwrap().dialect;
+        let host_id_pair = dialect.host_id(executor).await?;
+        let Some((instance_id, instance_name)) = host_id_pair else {
+            return Ok(None);
+        };
+
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let Some(provider) = provider else {
+            return Ok(None);
+        };
+
+        let props = self.state.lock().unwrap().props.clone();
+
+        // Refresh topology from provider (returns cached if valid).
+        let mut topology = provider.refresh(&props).await?;
+        if topology.is_empty() {
+            topology = provider.force_refresh(&props).await?;
+        }
+
+        if topology.is_empty() {
+            return Ok(None);
+        }
+
+        let matched = topology.into_iter().find(|h| {
+            h.host_id == instance_id
+                || (!instance_name.is_empty()
+                    && (instance_name == h.host_id || instance_name == h.host))
+        });
+        Ok(matched)
     }
 }

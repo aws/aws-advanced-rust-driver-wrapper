@@ -39,9 +39,10 @@ where
     pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, PluginError> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
-        let container =
-            service_utility::create_standard_service_container(dialect, parser, conn_str, None)
-                .await?;
+        let container = service_utility::create_standard_service_container(
+            dialect, parser, conn_str, None, None,
+        )
+        .await?;
         Ok(Self { container })
     }
 
