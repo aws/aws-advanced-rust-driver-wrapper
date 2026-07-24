@@ -16,7 +16,10 @@
 //!
 //! Full implementation in TICKET-020.
 
-use crate::{DatabaseDialect, plugins::plugin_registry::PluginFactory, properties::Properties};
+use crate::{
+    DatabaseDialect, connection_provider::ConnectionProvider,
+    plugins::plugin_registry::PluginFactory, properties::Properties,
+};
 
 /// A named configuration profile that bundles plugin factories and property presets.
 ///
@@ -38,4 +41,6 @@ pub struct ConfigurationProfile<D, E> {
     pub(crate) target_driver_dialect: Option<D>,
 
     pub(crate) error_handler: Option<E>,
+
+    pub(crate) connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 }

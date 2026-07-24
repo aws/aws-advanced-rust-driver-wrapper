@@ -14,7 +14,8 @@
 
 use crate::{
     ConfigurationProfile, DatabaseDialect, DriverDialect, PluginError, Properties,
-    error_handler::ErrorHandler, plugins::plugin_registry::PluginFactory, profile::preset_codes,
+    connection_provider::ConnectionProvider, error_handler::ErrorHandler,
+    plugins::plugin_registry::PluginFactory, profile::preset_codes,
 };
 
 struct ProfileState<D, E> {
@@ -23,6 +24,7 @@ struct ProfileState<D, E> {
     dialect: Option<DatabaseDialect>,
     target_driver_dialect: Option<D>,
     error_handler: Option<E>,
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 }
 
 pub struct Builder<D, E, S: State> {
@@ -45,6 +47,7 @@ impl<D, E> Builder<D, E, Unnamed> {
                 dialect: None,
                 target_driver_dialect: None,
                 error_handler: None,
+                connection_provider: None,
             },
             state: Unnamed,
         }
@@ -83,6 +86,14 @@ impl<D, E, S: State> Builder<D, E, S> {
         self.profile_state.error_handler = Some(error_handler);
         self
     }
+
+    pub fn connection_provider(
+        mut self,
+        connection_provider: Box<dyn ConnectionProvider<D>>,
+    ) -> Self {
+        self.profile_state.connection_provider = Some(connection_provider);
+        self
+    }
 }
 
 impl<D: DriverDialect, E: ErrorHandler> Builder<D, E, Named> {
@@ -99,6 +110,7 @@ impl<D: DriverDialect, E: ErrorHandler> Builder<D, E, Named> {
             dialect: self.profile_state.dialect,
             target_driver_dialect: self.profile_state.target_driver_dialect,
             error_handler: self.profile_state.error_handler,
+            connection_provider: self.profile_state.connection_provider,
         })
     }
 }
