@@ -131,13 +131,8 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     /// Identify which host in the topology the given connection is connected to.
     ///
-<<<<<<< HEAD
-    /// Queries the server identity via the dialect and matches it against the current
-    /// host topology.
-=======
     /// Queries the server identity via the dialect and matches it against the
     /// topology from the host list provider.
->>>>>>> main
     ///
     /// Returns `None` if the host cannot be identified (e.g., dialect returns no ID,
     /// or the host isn't in the current topology).
@@ -145,24 +140,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError> {
-        let host_id_pair = self.dialect().host_id(executor).await?;
-        let Some((instance_id, instance_name)) = host_id_pair else {
-            return Ok(None);
-        };
-
-        let hosts = self.hosts();
-        if hosts.is_empty() {
-            return Ok(None);
-        }
-
-        let matched = hosts.into_iter().find(|h| {
-            h.host_id == instance_id
-                || (!instance_name.is_empty()
-                    && (instance_name == h.host_id || instance_name == h.host))
-        });
-        Ok(matched)
-    }
+    ) -> Result<Option<HostSpec>, PluginError>;
 
     // -- Session state --
 

@@ -397,20 +397,15 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         timeout_ms: u64,
     ) -> Result<bool, PluginError> {
         log::debug!("[PluginService] force_refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.take();
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!("[PluginService] force_refresh_host_list() - no provider set, skipping");
             return Ok(false);
         };
-        // Provider is taken out so the Mutex is not held across .await
-        let result = provider
+        // Provider is a cloned Arc so the Mutex is not held across .await
+        let updated_hosts = provider
             .force_refresh_with_timeout(props, verify_writer, timeout_ms)
-            .await;
-        // Always restore provider before inspecting the result
-        {
-            self.state.lock().unwrap().host_list_provider = Some(provider);
-        }
-        let updated_hosts = result?;
+            .await?;
 
         node_list_diff::update_host_availability(&updated_hosts);
 

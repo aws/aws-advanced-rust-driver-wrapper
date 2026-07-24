@@ -25,6 +25,8 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
+use crate::database_dialect::DatabaseDialect;
+use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
