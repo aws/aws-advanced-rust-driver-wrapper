@@ -531,6 +531,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             .collect()
     }
 
+    fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>> {
+        self.state.lock().unwrap().host_list_provider.clone()
+    }
+
     fn accepts_strategy<P>(
         &self,
         plugins: &[ConnectionPlugin],
@@ -595,6 +599,15 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.transaction_state() == TransactionState::Active
     }
 
+    fn set_in_transaction(&self, in_transaction: bool) {
+        let state = if in_transaction {
+            TransactionState::Active
+        } else {
+            TransactionState::None
+        };
+        self.with_client_wrapper_mut(|w| w.set_transaction_state(state));
+    }
+
     fn set_availability(
         &self,
         plugins: &[ConnectionPlugin],
@@ -646,6 +659,14 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             Some(sql_state) => self.classify_error(sql_state, info.error_code),
             None => ErrorCategory::None,
         }
+    }
+
+    async fn get_host_role(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<HostRole, PluginError> {
+        let dialect = self.state.lock().unwrap().dialect;
+        dialect.host_role(executor).await
     }
 
     async fn identify_connection(

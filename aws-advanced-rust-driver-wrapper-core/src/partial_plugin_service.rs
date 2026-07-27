@@ -313,6 +313,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             .collect()
     }
 
+    fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>> {
+        self.state.lock().unwrap().host_list_provider.clone()
+    }
+
     fn accepts_strategy<P>(
         &self,
         _plugins: &[ConnectionPlugin],
@@ -423,6 +427,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         panic!("PartialPluginService: is_in_transaction() is not supported for monitors");
     }
 
+    fn set_in_transaction(&self, _in_transaction: bool) {
+        panic!("PartialPluginService: set_in_transaction() is not supported for monitors");
+    }
+
     fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
         crate::error_manager::classify(self.dialect, sql_state, error_code)
     }
@@ -435,6 +443,13 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             }
             None => ErrorCategory::None,
         }
+    }
+
+    async fn get_host_role(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<HostRole, PluginError> {
+        self.dialect.host_role(executor).await
     }
 
     async fn identify_connection(

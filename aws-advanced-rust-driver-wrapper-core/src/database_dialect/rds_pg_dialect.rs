@@ -35,7 +35,7 @@ impl Dialect for RdsPgDialect {
         Ok(executor.check_exists(RDS_PG_EXTENSIONS_EXIST_QUERY).await?)
     }
 
-    async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
         match executor.query_bool(PG_HOST_ROLE_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
