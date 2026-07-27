@@ -21,7 +21,7 @@
 
 pub mod query_executor;
 
-pub use self::query_executor::QueryExecutor;
+pub use self::query_executor::{QueryExecutor, SqlValue};
 
 use crate::client_wrapper::ClientWrapper;
 use crate::db_method::DBMethod;

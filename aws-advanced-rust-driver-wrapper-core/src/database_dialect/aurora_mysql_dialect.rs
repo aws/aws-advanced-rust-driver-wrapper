@@ -32,7 +32,7 @@ impl Dialect for AuroraMysqlDialect {
     }
 
     async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
-        match executor.query_bool(MYSQL_IS_READER_QUERY).await? {
+        match executor.query_bool(AURORA_MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
             None => Err("Host role query returned no rows".into()),
