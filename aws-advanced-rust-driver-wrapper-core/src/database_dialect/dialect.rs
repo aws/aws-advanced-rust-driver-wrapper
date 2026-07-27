@@ -107,7 +107,7 @@ impl DatabaseDialect {
     /// Determine the role of the connected host (Writer or Reader).
     pub async fn host_role(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<HostRole, PluginError> {
         if matches!(self, Self::Unknown) {
             return Err(PluginError::Configuration(
