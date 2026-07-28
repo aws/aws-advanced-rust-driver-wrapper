@@ -156,7 +156,6 @@ impl ConnectionPlugin {
         delegate_async!(self, execute, wrapper, method, ctx, execute_func)
     }
 
-    #[allow(dead_code)]
     pub(crate) async fn force_open<D, P>(
         &self,
         plugins: &[ConnectionPlugin],

@@ -114,12 +114,11 @@ impl PartialPluginService {
         skip: Option<&ConnectionPlugin>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
-            "[PartialPluginService] force_connect() - running open pipeline for {}:{}",
+            "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
             host_spec.host,
             host_spec.port
         );
-        // TODO: use the force_open pipeline instead of run_open
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
     }
 
     /// Refresh the host list from the current provider.

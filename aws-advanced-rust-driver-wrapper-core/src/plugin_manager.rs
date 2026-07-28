@@ -120,6 +120,40 @@ where
     result
 }
 
+/// Run the force-open pipeline: creates a new connection through the plugin
+/// chain, bypassing any custom connection provider.
+///
+/// Differs from `run_open` in that the terminal plugin always uses the default
+/// connection provider even if a custom one is configured. Subscribed plugins
+/// handle `force_open` instead of `open`.
+///
+/// `skip` names a plugin to bypass in the chain (typically the plugin initiating
+/// the reconnection, so it isn't re-entered). The terminal
+/// `DefaultConnectionPlugin` is never skipped.
+pub async fn run_force_open<D, P>(
+    plugins: &PluginChain,
+    host_spec: &HostSpec,
+    ctx: &PipelineContext<'_, D, P>,
+    skip: Option<&ConnectionPlugin>,
+) -> Result<D::Wrapper, PluginError>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    log::debug!(
+        "[pipeline] run_force_open() for {}:{} role={:?}",
+        host_spec.host,
+        host_spec.port,
+        host_spec.role
+    );
+    let result = run_force_open_chain::<D, P>(plugins, host_spec, ctx, skip).await;
+    match &result {
+        Ok(_) => log::debug!("[pipeline] run_force_open() - connection established"),
+        Err(e) => log::debug!("[pipeline] run_force_open() - failed: {}", e),
+    }
+    result
+}
+
 /// Run the execute pipeline: executes an async closure through the plugin chain.
 ///
 /// Takes the wrapper out of PluginService, moves it through the chain, and
@@ -390,8 +424,7 @@ where
         .enumerate()
         .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::OPEN))
         .filter(|(_, p)| {
-            Some(*p) != skip
-                || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+            Some(*p) != skip || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
         })
         .map(|(i, _)| i)
         .collect();
@@ -442,6 +475,77 @@ where
         };
 
         plugin.open(plugins, host_spec, ctx, &next_func).await
+    })
+}
+
+fn run_force_open_chain<'a, D, P>(
+    plugins: &'a [ConnectionPlugin],
+    host_spec: &'a HostSpec,
+    ctx: &'a PipelineContext<'a, D, P>,
+    skip: Option<&ConnectionPlugin>,
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    // The terminal DefaultConnectionPlugin can never be skipped — it is what
+    // actually opens the physical connection.
+    let subscribed: Vec<usize> = plugins
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::FORCE_OPEN))
+        .filter(|(_, p)| {
+            Some(*p) != skip || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    Box::pin(async move {
+        if subscribed.is_empty() {
+            return Err("no plugins subscribed to force_open".into());
+        }
+        call_force_open_at::<D, P>(plugins, &subscribed, 0, host_spec, ctx).await
+    })
+}
+
+fn call_force_open_at<'a, D, P>(
+    plugins: &'a [ConnectionPlugin],
+    subscribed: &'a [usize],
+    pos: usize,
+    host_spec: &'a HostSpec,
+    ctx: &'a PipelineContext<'a, D, P>,
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    Box::pin(async move {
+        if pos >= subscribed.len() {
+            log::debug!("[PluginManager] force_open chain: exhausted without terminal plugin");
+            return Err("force_open chain exhausted without terminal plugin".into());
+        }
+
+        let plugin_idx = subscribed[pos];
+        let plugin = &plugins[plugin_idx];
+
+        log::debug!(
+            "[PluginManager] force_open chain step {}: plugin[{}] handling force_open for {}:{}",
+            pos,
+            plugin_idx,
+            host_spec.host,
+            host_spec.port
+        );
+
+        let next_func = |h: &HostSpec| -> Pin<
+            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+        > {
+            let h_clone = h.clone();
+            Box::pin(async move {
+                call_force_open_at::<D, P>(plugins, subscribed, pos + 1, &h_clone, ctx).await
+            })
+        };
+
+        plugin.force_open(plugins, host_spec, ctx, &next_func).await
     })
 }
 
