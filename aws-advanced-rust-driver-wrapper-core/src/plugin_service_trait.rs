@@ -109,7 +109,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     fn is_in_transaction(&self) -> bool;
 
-    // TODO: fn set_in_transaction(bool)
+    fn set_in_transaction(&self, bool);
 
     // -- Error classification --
 
@@ -138,5 +138,5 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     // -- Session state --
 
-    // TODO: fn session_state_service() -> &dyn SessionStateService
+    fn session_state_service(&self) -> &dyn SessionStateServiceTrait;
 }
