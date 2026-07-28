@@ -268,12 +268,11 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         skip: Option<&ConnectionPlugin>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
-            "[PluginService] force_connect() - running open pipeline for {}:{}",
+            "[PluginService] force_connect() - running force_open pipeline for {}:{}",
             host_spec.host,
             host_spec.port
         );
-        // TODO: use the force_open pipeline instead of run_open
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
     }
 
     /// Swap the current physical connection for a new one, notifying plugins of
@@ -819,7 +818,6 @@ mod tests {
     use super::*;
     use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
     use rstest::rstest;
-
 
     #[rstest]
     #[case(OldConnectionSuggestedAction::NoOpinion.into(), true)]
