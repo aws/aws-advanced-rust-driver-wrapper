@@ -84,6 +84,14 @@ pub const ROLLBACK_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
     &["true", "false"],
 );
 
+pub const SINGLE_WRITER_CONNECTION_STRING: WrapperProperty = WrapperProperty::with_choices(
+    "singleWriterConnectionString",
+    Some("false"),
+    "Set to true when the connection string contains multiple comma-delimited hosts and the \
+     cluster has a single writer. The writer must be the first host in the connection string.",
+    &["true", "false"],
+);
+
 pub const CLUSTER_ID: WrapperProperty = WrapperProperty::new(
     "clusterId",
     None,

@@ -17,6 +17,7 @@
 //! Parses hosts from the initial connection string and returns them unchanged
 //! on every refresh.
 
+use crate::connection_url_parser;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
@@ -37,6 +38,18 @@ impl ConnectionStringHostListProvider {
             hosts,
             cluster_id: "<none>".to_string(),
         }
+    }
+
+    /// Create a provider by parsing the initial connection URL.
+    /// Returns an error when the URL parses to an empty host list.
+    pub fn from_url(url: &str, single_writer: bool) -> Result<Self, PluginError> {
+        let hosts = connection_url_parser::get_hosts_from_connection_url(url, single_writer);
+        if hosts.is_empty() {
+            return Err(PluginError::configuration(format!(
+                "The host list parsed from '{url}' is empty"
+            )));
+        }
+        Ok(Self::new(hosts))
     }
 
     /// Create a provider from a single host/port (common case for simple connection strings).
@@ -77,5 +90,52 @@ impl HostListProvider for ConnectionStringHostListProvider {
         _topology_utils: &dyn TopologyUtils,
     ) -> Result<Vec<HostSpec>, PluginError> {
         Ok(self.hosts.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_url_single_host() {
+        let provider = ConnectionStringHostListProvider::from_url(
+            "postgresql://instance-1.abc123.us-east-1.rds.amazonaws.com:5432/db",
+            false,
+        )
+        .unwrap();
+        assert_eq!(provider.hosts.len(), 1);
+        assert_eq!(provider.hosts[0].port, 5432);
+        assert_eq!(provider.cluster_id(), "<none>");
+    }
+
+    #[test]
+    fn from_url_multi_host_single_writer_roles() {
+        let provider = ConnectionStringHostListProvider::from_url(
+            "postgresql://instance-1:5432,instance-2:5432,instance-3:5432/db",
+            true,
+        )
+        .unwrap();
+        assert_eq!(provider.hosts.len(), 3);
+        assert_eq!(provider.hosts[0].role, HostRole::Writer);
+        assert_eq!(provider.hosts[1].role, HostRole::Reader);
+        assert_eq!(provider.hosts[2].role, HostRole::Reader);
+    }
+
+    #[test]
+    fn from_url_empty_returns_error() {
+        let result = ConnectionStringHostListProvider::from_url("not-a-valid-url", false);
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn refresh_returns_parsed_hosts() {
+        let provider = ConnectionStringHostListProvider::from_url(
+            "postgresql://host-a:5432,host-b:5432/db",
+            false,
+        )
+        .unwrap();
+        let hosts = provider.refresh(&Properties::new()).await.unwrap();
+        assert_eq!(hosts.len(), 2);
     }
 }

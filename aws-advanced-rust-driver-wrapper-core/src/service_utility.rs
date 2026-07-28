@@ -76,7 +76,7 @@ where
         &props,
         conn_str,
         plugin_service.dialect_confirmed_flag(),
-    );
+    )?;
     plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
@@ -156,7 +156,7 @@ pub fn create_monitor_plugin_service(
         &props,
         original_url,
         dialect_confirmed,
-    );
+    )?;
     partial.set_host_list_provider(provider);
 
     let plugins = build_plugin_chain(&props)?;

@@ -262,7 +262,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             &props,
             &original_url,
             self.dialect_confirmed_flag.clone(),
-        );
+        )?;
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(plugins, &props).await
     }

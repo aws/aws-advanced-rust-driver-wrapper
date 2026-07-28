@@ -32,6 +32,7 @@ pub use topology_utils::TopologyUtils;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
 
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
+use crate::errors::plugin_error::PluginError;
 use crate::properties::Properties;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -42,31 +43,44 @@ pub fn create_host_list_provider(
     props: &Properties,
     original_url: &str,
     dialect_confirmed: Arc<AtomicBool>,
-) -> Arc<dyn HostListProvider> {
+) -> Result<Arc<dyn HostListProvider>, PluginError> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
-            let topology_query = dialect
-                .topology_query()
-                .expect("Rds provider type requires topology_query");
+            let topology_query = dialect.topology_query().ok_or_else(|| {
+                PluginError::configuration("Rds provider type requires a topology query")
+            })?;
 
-            Arc::new(
-                RdsHostListProvider::new(
-                    topology_query.to_string(),
-                    props.clone(),
-                    original_url,
-                    dialect_confirmed,
-                )
-                .expect("Failed to create RdsHostListProvider"),
-            )
+            Ok(Arc::new(RdsHostListProvider::new(
+                topology_query.to_string(),
+                props.clone(),
+                original_url,
+                dialect_confirmed,
+            )?))
         }
         HostListProviderType::ConnectionString => {
-            let host = props.get("host").unwrap_or("localhost").to_string();
-            let port = props
-                .get("port")
-                .and_then(|p| p.parse::<u16>().ok())
-                .unwrap_or_else(|| dialect.default_port());
+            let single_writer =
+                crate::property_definition::SINGLE_WRITER_CONNECTION_STRING.get_bool(props);
 
-            Arc::new(ConnectionStringHostListProvider::from_host_port(host, port))
+            // Prefer parsing the (possibly multi-host) connection URL. Fall back
+            // to the host/port from properties when the URL yields no hosts.
+            match ConnectionStringHostListProvider::from_url(original_url, single_writer) {
+                Ok(provider) => Ok(Arc::new(provider)),
+                Err(_) => {
+                    let host = props.get("host").ok_or_else(|| {
+                        PluginError::configuration(format!(
+                            "Could not determine a host from '{original_url}' or the connection properties"
+                        ))
+                    })?;
+                    let port = props
+                        .get("port")
+                        .and_then(|p| p.parse::<u16>().ok())
+                        .unwrap_or_else(|| dialect.default_port());
+                    Ok(Arc::new(ConnectionStringHostListProvider::from_host_port(
+                        host.to_string(),
+                        port,
+                    )))
+                }
+            }
         }
     }
 }
