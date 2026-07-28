@@ -34,7 +34,7 @@ pub fn update_host_availability(hosts: &[HostSpec]) {
 }
 
 /// Compare two host specs and produce a set of change flags.
-fn compare(old: &HostSpec, new: &HostSpec) -> EnumSet<NodeChangeOptions> {
+pub(crate) fn compare(old: &HostSpec, new: &HostSpec) -> EnumSet<NodeChangeOptions> {
     let mut changes = EnumSet::empty();
 
     if old.host != new.host || old.port != new.port {
@@ -60,6 +60,19 @@ fn compare(old: &HostSpec, new: &HostSpec) -> EnumSet<NodeChangeOptions> {
         changes.insert(NodeChangeOptions::NodeChanged);
     }
 
+    changes
+}
+
+/// Compare an old/new connection pair for a connection switch.
+pub(crate) fn compare_connection(
+    connection_object_changed: bool,
+    old_host: &HostSpec,
+    new_host: &HostSpec,
+) -> EnumSet<NodeChangeOptions> {
+    let mut changes = compare(old_host, new_host);
+    if connection_object_changed {
+        changes.insert(NodeChangeOptions::ConnectionObjectChanged);
+    }
     changes
 }
 
@@ -115,6 +128,123 @@ mod tests {
 
     fn host_with_port(name: &str, port: u16, role: HostRole) -> HostSpec {
         HostSpec::new(name.to_string(), name.to_string(), port, role, 0)
+    }
+
+    fn host_full(name: &str, port: u16, role: HostRole, avail: HostAvailability) -> HostSpec {
+        let h = HostSpec::new(name.to_string(), name.to_string(), port, role, 0);
+        h.set_availability(avail);
+        h
+    }
+
+    // -- compare_connection tests (ported from JDBC PluginServiceImplTests) --
+
+    // JDBC: testChangesNewConnectionNewHostNewPortNewRoleNewAvailability
+    #[test]
+    fn compare_connection_new_host_port_role_availability() {
+        let old = host_full(
+            "old-host",
+            1000,
+            HostRole::Writer,
+            HostAvailability::Available,
+        );
+        let new = host_full(
+            "new-host",
+            2000,
+            HostRole::Reader,
+            HostAvailability::NotAvailable,
+        );
+
+        let changes = compare_connection(true, &old, &new);
+
+        assert!(changes.contains(NodeChangeOptions::NodeChanged));
+        assert!(!changes.contains(NodeChangeOptions::NodeAdded));
+        assert!(!changes.contains(NodeChangeOptions::NodeDeleted));
+        assert!(changes.contains(NodeChangeOptions::ConnectionObjectChanged));
+        assert!(changes.contains(NodeChangeOptions::Hostname));
+        assert!(changes.contains(NodeChangeOptions::PromotedToReader));
+        assert!(!changes.contains(NodeChangeOptions::PromotedToWriter));
+        assert!(changes.contains(NodeChangeOptions::WentDown));
+        assert!(!changes.contains(NodeChangeOptions::WentUp));
+    }
+
+    // JDBC: testChangesNewConnectionNewRoleNewAvailability
+    #[test]
+    fn compare_connection_new_role_availability() {
+        let old = host_full(
+            "old-host",
+            1000,
+            HostRole::Reader,
+            HostAvailability::NotAvailable,
+        );
+        let new = host_full(
+            "old-host",
+            1000,
+            HostRole::Writer,
+            HostAvailability::Available,
+        );
+
+        let changes = compare_connection(true, &old, &new);
+
+        assert!(changes.contains(NodeChangeOptions::NodeChanged));
+        assert!(!changes.contains(NodeChangeOptions::NodeAdded));
+        assert!(!changes.contains(NodeChangeOptions::NodeDeleted));
+        assert!(changes.contains(NodeChangeOptions::ConnectionObjectChanged));
+        assert!(!changes.contains(NodeChangeOptions::Hostname));
+        assert!(!changes.contains(NodeChangeOptions::PromotedToReader));
+        assert!(changes.contains(NodeChangeOptions::PromotedToWriter));
+        assert!(!changes.contains(NodeChangeOptions::WentDown));
+        assert!(changes.contains(NodeChangeOptions::WentUp));
+    }
+
+    // JDBC: testChangesNewConnection — only the connection object differs.
+    #[test]
+    fn compare_connection_only_connection_changed() {
+        let old = host_full(
+            "old-host",
+            1000,
+            HostRole::Reader,
+            HostAvailability::Available,
+        );
+        let new = host_full(
+            "old-host",
+            1000,
+            HostRole::Reader,
+            HostAvailability::Available,
+        );
+
+        let changes = compare_connection(true, &old, &new);
+
+        assert!(!changes.contains(NodeChangeOptions::NodeChanged));
+        assert!(!changes.contains(NodeChangeOptions::NodeAdded));
+        assert!(!changes.contains(NodeChangeOptions::NodeDeleted));
+        assert!(changes.contains(NodeChangeOptions::ConnectionObjectChanged));
+        assert!(!changes.contains(NodeChangeOptions::Hostname));
+        assert!(!changes.contains(NodeChangeOptions::PromotedToReader));
+        assert!(!changes.contains(NodeChangeOptions::PromotedToWriter));
+        assert!(!changes.contains(NodeChangeOptions::WentDown));
+        assert!(!changes.contains(NodeChangeOptions::WentUp));
+    }
+
+    // JDBC: testChangesNoChanges — same connection object and same host means
+    // an empty change set.
+    #[test]
+    fn compare_connection_no_changes() {
+        let old = host_full(
+            "old-host",
+            1000,
+            HostRole::Reader,
+            HostAvailability::Available,
+        );
+        let new = host_full(
+            "old-host",
+            1000,
+            HostRole::Reader,
+            HostAvailability::Available,
+        );
+
+        let changes = compare_connection(false, &old, &new);
+
+        assert!(changes.is_empty());
     }
 
     // -- compute_node_list_changes tests --

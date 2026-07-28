@@ -34,6 +34,7 @@ use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
 use crate::node_change_options::NodeChangeOptions;
 use crate::node_list_diff;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::plugin_service_trait::PluginServiceTrait;
@@ -47,6 +48,29 @@ use std::sync::{Arc, Mutex};
 
 /// Default timeout for topology queries during a force refresh (5 seconds).
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
+
+/// Outcome of [`PluginService::set_current_connection`].
+///
+/// `changes` is the set of [`NodeChangeOptions`] that plugins were notified
+/// about. `old_connection` carries the previous wrapper back to the caller when
+/// it must **not** be disposed (a plugin voted `Preserve`, or there was nothing
+/// to change); it is `None` when the old connection was disposed (dropped/closed)
+/// or on an initial connection.
+pub struct ConnectionSwitchResult<D: DriverDialect> {
+    pub changes: EnumSet<NodeChangeOptions>,
+    pub old_connection: Option<D::Wrapper>,
+}
+
+/// Decide whether the old connection should be disposed after a switch.
+fn should_dispose_old_connection(
+    changes: EnumSet<NodeChangeOptions>,
+    old_is_closed: bool,
+    opinions: EnumSet<OldConnectionSuggestedAction>,
+) -> bool {
+    changes.contains(NodeChangeOptions::ConnectionObjectChanged)
+        && !old_is_closed
+        && !opinions.contains(OldConnectionSuggestedAction::Preserve)
+}
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -152,9 +176,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     // -- Connection state (short locks only) --
 
-    /// Take the wrapper out of state. Used by execute to avoid holding
-    /// the Mutex lock across the async plugin chain.
-    pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
+    /// Take the wrapper out of state so it can be moved through the execute
+    /// plugin chain without holding the Mutex across `.await`.
+    fn take_client_wrapper(&self) -> Option<D::Wrapper> {
         let result = self.state.lock().unwrap().client_wrapper.take();
         log::trace!(
             "PluginService::take_client_wrapper() → {}",
@@ -163,8 +187,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         result
     }
 
-    /// Put the wrapper back after execute completes.
-    pub fn set_client_wrapper(&self, wrapper: D::Wrapper) {
+    /// Restore the wrapper previously removed by [`take_client_wrapper`].
+    fn set_client_wrapper(&self, wrapper: D::Wrapper) {
         log::trace!("PluginService::set_client_wrapper() — restoring wrapper");
         self.state.lock().unwrap().client_wrapper = Some(wrapper);
     }
@@ -214,26 +238,34 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     // -- Connect pipelines (use free functions from plugin_manager) --
 
     /// Establish a new connection to the given host through the plugin chain.
+    ///
+    /// `skip` names a plugin to bypass in the open chain (typically the plugin
+    /// initiating the reconnection, so it isn't re-entered).
     pub async fn connect<P: ConnectionStringParser + 'static>(
         &self,
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PluginService] connect() - running open pipeline for {}:{}",
             host_spec.host,
             host_spec.port
         );
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
     }
 
     /// Establish a new connection bypassing custom connection providers.
+    ///
+    /// `skip` names a plugin to bypass in the open chain (typically the plugin
+    /// initiating the reconnection, so it isn't re-entered).
     pub async fn force_connect<P: ConnectionStringParser + 'static>(
         &self,
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PluginService] force_connect() - running open pipeline for {}:{}",
@@ -241,7 +273,89 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             host_spec.port
         );
         // TODO: use the force_open pipeline instead of run_open
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+    }
+
+    /// Swap the current physical connection for a new one, notifying plugins of
+    /// the change and deciding the fate of the old connection.
+    pub fn set_current_connection(
+        &self,
+        plugins: &[ConnectionPlugin],
+        new_wrapper: D::Wrapper,
+        new_host: HostSpec,
+        skip: Option<&ConnectionPlugin>,
+    ) -> ConnectionSwitchResult<D> {
+        let (had_connection, old_host) = {
+            let state = self.state.lock().unwrap();
+            (state.client_wrapper.is_some(), state.current_host.clone())
+        };
+
+        // Initial-connection branch.
+        if !had_connection {
+            {
+                let mut state = self.state.lock().unwrap();
+                state.client_wrapper = Some(new_wrapper);
+                state.current_host = Some(new_host);
+            }
+            // TODO: session_state_service.reset()
+            let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::InitialConnection.into();
+            plugin_manager::notify_connection_changed(plugins, changes, skip);
+            return ConnectionSwitchResult {
+                changes,
+                old_connection: None,
+            };
+        }
+
+        // current_host is always set together with the connection, so it is
+        // present here.
+        let old_host = old_host.expect("current_host is set whenever a connection is present");
+        let changes = node_list_diff::compare_connection(true, &old_host, &new_host);
+
+        if changes.is_empty() {
+            return ConnectionSwitchResult {
+                changes,
+                old_connection: None,
+            };
+        }
+
+        let _was_in_transaction = self.is_in_transaction();
+
+        // Swap in the new connection and host; take out the old wrapper.
+        let old_wrapper = {
+            let mut state = self.state.lock().unwrap();
+            let old = state.client_wrapper.replace(new_wrapper);
+            state.current_host = Some(new_host);
+            old
+        };
+
+        // TODO: session_state_service.begin() + apply current session state to
+        //       the new connection.
+        self.set_in_transaction(false);
+
+        // TODO: if _was_in_transaction && ROLLBACK_ON_SWITCH, roll back the old
+        //       connection (async) before disposing it.
+
+        let opinions = plugin_manager::notify_connection_changed(plugins, changes, skip);
+
+        // Wrappers are open until dropped, so the old connection is never
+        // already-closed at this point.
+        let old_is_closed = false;
+        let old_connection = match old_wrapper {
+            Some(w) if should_dispose_old_connection(changes, old_is_closed, opinions) => {
+                // TODO: apply pristine session state to the old connection first.
+                // Dropping the wrapper closes the underlying connection.
+                drop(w);
+                None
+            }
+            // No opinion to dispose (or a Preserve vote): hand the old
+            // connection back so the caller controls its lifetime.
+            other => other,
+        };
+
+        ConnectionSwitchResult {
+            changes,
+            old_connection,
+        }
     }
 
     // -- Host topology --
@@ -702,5 +816,60 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
                     && (instance_name == h.host_id || instance_name == h.host))
         });
         Ok(matched)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
+    use rstest::rstest;
+
+
+    #[rstest]
+    #[case(OldConnectionSuggestedAction::NoOpinion.into(), true)]
+    #[case(OldConnectionSuggestedAction::Dispose.into(), true)]
+    #[case(OldConnectionSuggestedAction::Preserve.into(), false)]
+    #[case(
+        OldConnectionSuggestedAction::NoOpinion
+            | OldConnectionSuggestedAction::Preserve
+            | OldConnectionSuggestedAction::Dispose,
+        false
+    )]
+    fn dispose_decision_matches_opinions(
+        #[case] opinions: EnumSet<OldConnectionSuggestedAction>,
+        #[case] expect_dispose: bool,
+    ) {
+        let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::ConnectionObjectChanged
+            | NodeChangeOptions::NodeChanged
+            | NodeChangeOptions::Hostname;
+        let old_is_closed = false;
+        assert_eq!(
+            should_dispose_old_connection(changes, old_is_closed, opinions),
+            expect_dispose
+        );
+    }
+
+    // An already-closed old connection is never disposed again.
+    #[test]
+    fn dispose_decision_skips_already_closed() {
+        let changes: EnumSet<NodeChangeOptions> =
+            NodeChangeOptions::ConnectionObjectChanged | NodeChangeOptions::NodeChanged;
+        assert!(!should_dispose_old_connection(
+            changes,
+            true,
+            OldConnectionSuggestedAction::Dispose.into()
+        ));
+    }
+
+    // Without ConnectionObjectChanged there is nothing to dispose.
+    #[test]
+    fn dispose_decision_requires_connection_object_changed() {
+        let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::WentDown.into();
+        assert!(!should_dispose_old_connection(
+            changes,
+            false,
+            OldConnectionSuggestedAction::Dispose.into()
+        ));
     }
 }

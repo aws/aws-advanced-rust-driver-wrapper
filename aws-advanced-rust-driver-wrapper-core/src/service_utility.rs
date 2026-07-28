@@ -112,12 +112,10 @@ where
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx).await?;
+    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx, None).await?;
 
-    // Post-connect: set both the connection and current host together.
-    log::debug!("[ServiceUtility] post-connect: storing wrapper and setting current host");
-    plugin_service.set_client_wrapper(wrapper);
-    plugin_service.set_current_host(initial_host);
+    log::debug!("[ServiceUtility] post-connect: registering initial connection");
+    let _switch = plugin_service.set_current_connection(&plugins, wrapper, initial_host, None);
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
     plugin_service.refresh_host_list(&plugins, &props).await?;

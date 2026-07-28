@@ -37,6 +37,7 @@ use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
@@ -99,6 +100,7 @@ pub async fn run_open<D, P>(
     plugins: &PluginChain,
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
+    skip: Option<&ConnectionPlugin>,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -110,7 +112,7 @@ where
         host_spec.port,
         host_spec.role
     );
-    let result = run_open_chain::<D, P>(plugins, host_spec, ctx).await;
+    let result = run_open_chain::<D, P>(plugins, host_spec, ctx, skip).await;
     match &result {
         Ok(_) => log::debug!("[pipeline] run_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_open() - failed: {}", e),
@@ -136,22 +138,29 @@ where
     R: Send + 'static,
 {
     log::debug!("[pipeline] run_execute() called for method=\"{}\"", method);
-    log::debug!("[pipeline] run_execute() - taking client wrapper from PluginService");
-    let wrapper = ctx
-        .plugin_service
-        .take_client_wrapper()
-        .ok_or_else(|| PluginError::configuration("connection not established; call open first"))?;
-
     log::debug!(
-        "[pipeline] run_execute() - running execute chain through {} plugin(s)",
+        "[pipeline] run_execute() - borrowing client wrapper for {} plugin(s)",
         plugins.len()
     );
-    let (wrapper, result) =
-        execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await;
 
-    // Always restore the wrapper, regardless of success or failure.
-    log::debug!("[pipeline] run_execute() - restoring client wrapper to PluginService");
-    ctx.plugin_service.set_client_wrapper(wrapper);
+    // Borrow the wrapper through the combinator, which guarantees the same
+    // wrapper is restored afterwards (even on panic) via its drop guard. This
+    // keeps the raw take/restore primitives private to PluginService.
+    let outcome = ctx
+        .plugin_service
+        .with_client_wrapper_async(|wrapper| async move {
+            execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await
+        })
+        .await;
+
+    let result = match outcome {
+        Some(result) => result,
+        None => {
+            return Err(PluginError::configuration(
+                "connection not established; call open first",
+            ));
+        }
+    };
 
     match &result {
         Ok(_) => log::debug!(
@@ -236,6 +245,29 @@ pub fn notify_node_list_changed(
         |plugin| plugin.notify_node_list_changed(&changes),
         None,
     )
+}
+
+/// Notify subscribed plugins that the current connection changed, aggregating
+/// each plugin's [`OldConnectionSuggestedAction`] opinion about the old
+/// connection.
+pub fn notify_connection_changed(
+    plugins: &[ConnectionPlugin],
+    changes: EnumSet<NodeChangeOptions>,
+    skip: Option<&ConnectionPlugin>,
+) -> EnumSet<OldConnectionSuggestedAction> {
+    let mut result: EnumSet<OldConnectionSuggestedAction> = EnumSet::empty();
+    for plugin in plugins {
+        if Some(plugin) == skip {
+            continue;
+        }
+        if is_subscribed(
+            plugin.subscribed_methods(),
+            db_method::NOTIFY_CONNECTION_CHANGED,
+        ) {
+            result.insert(plugin.notify_connection_changed(changes));
+        }
+    }
+    result
 }
 
 // ===== Internal pipeline helpers =====
@@ -345,15 +377,22 @@ fn run_open_chain<'a, D, P>(
     plugins: &'a [ConnectionPlugin],
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
+    skip: Option<&ConnectionPlugin>,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
+    // The terminal DefaultConnectionPlugin can never be skipped — it is what
+    // actually opens the physical connection.
     let subscribed: Vec<usize> = plugins
         .iter()
         .enumerate()
         .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::OPEN))
+        .filter(|(_, p)| {
+            Some(*p) != skip
+                || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+        })
         .map(|(i, _)| i)
         .collect();
 
