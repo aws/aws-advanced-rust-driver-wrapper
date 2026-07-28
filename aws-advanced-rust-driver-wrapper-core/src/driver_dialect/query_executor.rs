@@ -74,31 +74,6 @@ impl SqlValue {
 /// The single interface for all query execution — scalar primitives and domain-specific queries.
 /// Implemented per driver crate as a struct wrapping a mutable reference to the driver's
 /// native client/connection (e.g., `&mut tokio_postgres::Client`).
-///
-/// # Design
-///
-/// - **Object-safe**: usable as `&mut dyn QueryExecutor` in Dialect methods.
-/// - **Zero-cost creation**: implementations are just reference wrappers, no heap allocation.
-/// - **Driver-specific parsing**: each implementation knows how to parse its native row types
-///   into the generic return types.
-///
-/// # Scalar Methods
-///
-/// The scalar methods (`query_bool`, `query_int`, `query_string`, `query_string_pair`) cover
-/// the common single-value and simple-pair query patterns used by dialect probing, host role
-/// detection, and host ID retrieval.
-///
-/// # Row Queries
-///
-/// `query_rows` is the general-purpose escape hatch for result shapes the scalar methods don't
-/// cover (e.g. multiple typed columns in one row). It returns each row as a `Vec<SqlValue>`,
-/// and callers extract columns via the `SqlValue` accessors (`as_bool`, `as_int`, `as_str`),
-/// so a new result shape needs no new trait method or driver implementation.
-///
-/// # Domain Methods
-///
-/// `query_topology` handles multi-row topology queries that return `Vec<HostSpec>`.
-/// Future domain methods (e.g., blue/green status, limitless endpoints) will be added here.
 #[cfg_attr(test, automock)]
 #[async_trait]
 pub trait QueryExecutor: Send {
@@ -129,10 +104,6 @@ pub trait QueryExecutor: Send {
 
     /// Execute a query and return all rows, each as a vector of typed column values.
     /// Returns an empty vector if the query returns no rows.
-    ///
-    /// This is the general-purpose escape hatch for result shapes not covered by the
-    /// scalar accessors above (e.g. multiple typed columns in one row). Callers extract
-    /// columns via the `SqlValue` accessors, so new shapes need no new trait method.
     async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError>;
 
     /// Execute a topology query and parse results into HostSpec entries.
