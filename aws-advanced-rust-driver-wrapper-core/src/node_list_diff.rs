@@ -136,9 +136,6 @@ mod tests {
         h
     }
 
-    // -- compare_connection tests (ported from JDBC PluginServiceImplTests) --
-
-    // JDBC: testChangesNewConnectionNewHostNewPortNewRoleNewAvailability
     #[test]
     fn compare_connection_new_host_port_role_availability() {
         let old = host_full(
@@ -167,7 +164,6 @@ mod tests {
         assert!(!changes.contains(NodeChangeOptions::WentUp));
     }
 
-    // JDBC: testChangesNewConnectionNewRoleNewAvailability
     #[test]
     fn compare_connection_new_role_availability() {
         let old = host_full(
@@ -196,7 +192,6 @@ mod tests {
         assert!(changes.contains(NodeChangeOptions::WentUp));
     }
 
-    // JDBC: testChangesNewConnection — only the connection object differs.
     #[test]
     fn compare_connection_only_connection_changed() {
         let old = host_full(
@@ -225,8 +220,6 @@ mod tests {
         assert!(!changes.contains(NodeChangeOptions::WentUp));
     }
 
-    // JDBC: testChangesNoChanges — same connection object and same host means
-    // an empty change set.
     #[test]
     fn compare_connection_no_changes() {
         let old = host_full(
