@@ -45,7 +45,13 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     // -- Host topology --
 
+    /// All hosts in the cluster, unfiltered.
+    fn all_hosts(&self) -> Vec<HostSpec>;
+
+    /// Allowed hosts in the cluster. Certain hosts may be disallowed (e.g. hosts
+    /// outside a custom endpoint) and are excluded here.
     fn hosts(&self) -> Vec<HostSpec>;
+
     fn set_hosts(&self, hosts: Vec<HostSpec>);
     fn writer(&self) -> Option<HostSpec>;
     fn readers(&self) -> Vec<HostSpec>;

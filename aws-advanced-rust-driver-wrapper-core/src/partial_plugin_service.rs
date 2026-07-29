@@ -24,6 +24,7 @@
 //! Panics: is_in_transaction, accepts_strategy, get_host_spec_by_strategy.
 
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::get_core_services;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -264,8 +265,27 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    fn hosts(&self) -> Vec<HostSpec> {
+    fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
+    }
+
+    fn hosts(&self) -> Vec<HostSpec> {
+        let (all_hosts, initial_host) = {
+            let state = self.state.lock().unwrap();
+            (state.hosts.clone(), state.initial_connection_host.clone())
+        };
+
+        let Some(initial_host) = initial_host else {
+            return all_hosts;
+        };
+
+        match get_core_services()
+            .storage_service
+            .get_allowed_and_blocked_hosts(&initial_host.url(), false)
+        {
+            Some(permissions) => permissions.filter(&all_hosts),
+            None => all_hosts,
+        }
     }
 
     fn set_hosts(&self, hosts: Vec<HostSpec>) {
