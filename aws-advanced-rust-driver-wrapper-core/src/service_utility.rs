@@ -44,13 +44,13 @@ use std::sync::atomic::AtomicBool;
 ///
 /// Connections are created via the `driver_dialect` — it *is* the connection
 /// provider. There is no separate `ConnectionProvider` abstraction.
-pub async fn create_standard_service_container<D, P, E>(
+pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
-    configuration_profile: Option<ConfigurationProfile<D, E>>,
+    configuration_profile: Option<ConfigurationProfile>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
-) -> Result<FullServiceContainer<D, P, E>, PluginError>
+) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser + 'static,
@@ -59,13 +59,16 @@ where
     let core_services = get_core_services();
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
-    let props = if let Some(profile) = &configuration_profile
+
+    let mut props = parser.parse(conn_str)?;
+    if let Some(profile) = &configuration_profile
         && let Some(presets) = &profile.property_presets
     {
-        presets.clone()
-    } else {
-        parser.parse(conn_str)?
-    };
+        for (k, v) in presets.iter() {
+            props.set(k, v);
+        }
+    }
+
     let plugin_service = PluginService::<D>::new(
         props.clone(),
         conn_str.to_string(),
@@ -147,7 +150,7 @@ where
 /// classification without access to the user's connection.
 ///
 /// Returns `(PartialPluginService, PluginChain)` — the monitor owns both.
-pub fn create_monitor_plugin_service<D, E>(
+pub fn create_monitor_plugin_service(
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
@@ -165,7 +168,7 @@ pub fn create_monitor_plugin_service<D, E>(
     );
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile<D, E>>)?;
+    let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile>)?;
 
     log::debug!("[ServiceUtility] create_monitor_plugin_service() completed");
     Ok((partial, plugins))

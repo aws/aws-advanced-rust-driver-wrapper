@@ -51,8 +51,6 @@ pub type ConnectFuture<'a, W> = Pin<Box<dyn Future<Output = Result<W, PluginErro
 ///
 /// Generic over `D: DriverDialect` so that `connect` returns the concrete
 /// `D::Wrapper` type without boxing.
-///
-/// Dyn-compatible: stored as `Box<dyn ConnectionProvider<D>>`.
 pub trait ConnectionProvider<D: DriverDialect>: Send + Sync {
     /// Whether this provider can handle connections to the given host.
     ///

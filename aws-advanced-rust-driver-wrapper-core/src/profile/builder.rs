@@ -13,47 +13,42 @@
 // limitations under the License.
 
 use crate::{
-    ConfigurationProfile, DatabaseDialect, DriverDialect, PluginError, Properties,
-    connection_provider::ConnectionProvider, error_handler::ErrorHandler,
+    ConfigurationProfile, DatabaseDialect, PluginError, Properties, error_handler::ErrorHandler,
     plugins::plugin_registry::PluginFactory, profile::preset_codes,
 };
 
-struct ProfileState<D, E> {
+struct ProfileState {
     property_presets: Option<Properties>,
     plugin_factories: Option<Vec<PluginFactory>>,
     dialect: Option<DatabaseDialect>,
-    target_driver_dialect: Option<D>,
-    error_handler: Option<E>,
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    error_handler: Option<Box<dyn ErrorHandler>>,
 }
 
-pub struct Builder<D, E, S: State> {
-    profile_state: ProfileState<D, E>,
+pub struct Builder<S: State> {
+    profile_state: ProfileState,
     state: S,
 }
 
-impl<D, E> Default for Builder<D, E, Unnamed> {
+impl Default for Builder<Unnamed> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<D, E> Builder<D, E, Unnamed> {
+impl Builder<Unnamed> {
     pub fn new() -> Self {
         Self {
             profile_state: ProfileState {
                 property_presets: None,
                 plugin_factories: None,
                 dialect: None,
-                target_driver_dialect: None,
                 error_handler: None,
-                connection_provider: None,
             },
             state: Unnamed,
         }
     }
 
-    pub fn name(self, name: String) -> Builder<D, E, Named> {
+    pub fn name(self, name: String) -> Builder<Named> {
         Builder {
             profile_state: self.profile_state,
             state: Named { name },
@@ -61,7 +56,7 @@ impl<D, E> Builder<D, E, Unnamed> {
     }
 }
 
-impl<D, E, S: State> Builder<D, E, S> {
+impl<S: State> Builder<S> {
     pub fn property_presets(mut self, property_presets: Properties) -> Self {
         self.profile_state.property_presets = Some(property_presets);
         self
@@ -77,27 +72,14 @@ impl<D, E, S: State> Builder<D, E, S> {
         self
     }
 
-    pub fn target_driver_dialect(mut self, target_driver_dialect: D) -> Self {
-        self.profile_state.target_driver_dialect = Some(target_driver_dialect);
-        self
-    }
-
-    pub fn error_handler(mut self, error_handler: E) -> Self {
+    pub fn error_handler(mut self, error_handler: Box<dyn ErrorHandler>) -> Self {
         self.profile_state.error_handler = Some(error_handler);
-        self
-    }
-
-    pub fn connection_provider(
-        mut self,
-        connection_provider: Box<dyn ConnectionProvider<D>>,
-    ) -> Self {
-        self.profile_state.connection_provider = Some(connection_provider);
         self
     }
 }
 
-impl<D: DriverDialect, E: ErrorHandler> Builder<D, E, Named> {
-    pub fn build(self) -> Result<ConfigurationProfile<D, E>, PluginError> {
+impl Builder<Named> {
+    pub fn build(self) -> Result<ConfigurationProfile, PluginError> {
         if preset_codes::is_known_preset(&self.state.name) {
             return Err(PluginError::Configuration(
                 "Can't add or update a built-in preset configuration profile.".to_string(),
@@ -108,9 +90,7 @@ impl<D: DriverDialect, E: ErrorHandler> Builder<D, E, Named> {
             property_presets: self.profile_state.property_presets,
             plugin_factories: self.profile_state.plugin_factories,
             dialect: self.profile_state.dialect,
-            target_driver_dialect: self.profile_state.target_driver_dialect,
             error_handler: self.profile_state.error_handler,
-            connection_provider: self.profile_state.connection_provider,
         })
     }
 }

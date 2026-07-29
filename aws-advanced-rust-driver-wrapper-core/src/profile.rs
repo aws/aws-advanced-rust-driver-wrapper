@@ -14,6 +14,7 @@
 
 pub mod builder;
 pub mod configuration_profile;
+pub mod driver_configuration_profiles;
 pub mod preset_codes;
 
 pub use builder::{Builder, Named, Unnamed};

@@ -21,7 +21,6 @@ use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
-use aws_advanced_rust_driver_wrapper_core::errors::mysql_error_handler::MySqlErrorHandler;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
@@ -59,11 +58,7 @@ pub fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
 /// Owns a FullServiceContainer that holds the plugin manager and plugin service.
 #[derive(Debug)]
 pub struct AwsMySqlConnection {
-    container: FullServiceContainer<
-        SqlxMySqlDriverDialect,
-        SqlxMySqlConnectionStringParser,
-        MySqlErrorHandler,
-    >,
+    container: FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser>,
 }
 
 impl AwsMySqlConnection {
@@ -96,11 +91,7 @@ impl AwsMySqlConnection {
 
     pub fn container(
         &self,
-    ) -> &FullServiceContainer<
-        SqlxMySqlDriverDialect,
-        SqlxMySqlConnectionStringParser,
-        MySqlErrorHandler,
-    > {
+    ) -> &FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser> {
         &self.container
     }
 

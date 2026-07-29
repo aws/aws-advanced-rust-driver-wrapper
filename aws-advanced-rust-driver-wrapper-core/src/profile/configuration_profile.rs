@@ -13,21 +13,15 @@
 // limitations under the License.
 
 //! Configuration profile — named bundles of plugin factories and property presets.
-//!
-//! Full implementation in TICKET-020.
 
 use crate::{
-    DatabaseDialect, connection_provider::ConnectionProvider,
-    plugins::plugin_registry::PluginFactory, properties::Properties,
+    DatabaseDialect, error_handler::ErrorHandler, plugins::plugin_registry::PluginFactory,
+    properties::Properties,
 };
 
 /// A named configuration profile that bundles plugin factories and property presets.
-///
-/// In Java this is `ConfigurationProfile` — users select a profile by name
-/// (via the `wrapperProfileName` property) to get a pre-configured set of
-/// plugins and default settings appropriate for their use case.
 #[allow(dead_code)]
-pub struct ConfigurationProfile<D, E> {
+pub struct ConfigurationProfile {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").
     pub(crate) name: String,
 
@@ -38,9 +32,5 @@ pub struct ConfigurationProfile<D, E> {
 
     pub(crate) dialect: Option<DatabaseDialect>,
 
-    pub(crate) target_driver_dialect: Option<D>,
-
-    pub(crate) error_handler: Option<E>,
-
-    pub(crate) connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    pub(crate) error_handler: Option<Box<dyn ErrorHandler>>,
 }
