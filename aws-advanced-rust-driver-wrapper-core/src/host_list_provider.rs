@@ -19,45 +19,127 @@ pub mod cluster_topology_monitor;
 pub mod cluster_topology_monitor_impl;
 pub mod connection_string_host_list_provider;
 pub mod host_list_provider_service;
+pub mod monitoring_connection_adapter;
 pub mod rds_host_list_provider;
 pub mod topology_utils;
 pub mod traits;
 
 pub use aurora_topology_utils::AuroraTopologyUtils;
 pub use cluster_topology_monitor::ClusterTopologyMonitor;
+pub use cluster_topology_monitor_impl::{MonitoringConnectFn, MonitoringConnection};
 pub use connection_string_host_list_provider::ConnectionStringHostListProvider;
 pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
 pub use topology_utils::TopologyUtils;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
 
+use crate::connection_plugin_service::{PartialPluginService, PluginServiceHolder};
+use crate::connection_props::ConnectionStringParser;
+use crate::connection_provider::ConnectionProviderManager;
+use crate::core_services_container::get_core_services;
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
+use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
+use crate::host_info::HostSpec;
+use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager::{build_plugin_chain, run_open};
+use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
+use monitoring_connection_adapter::MonitoringConnectionAdapter;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+/// Build a [`MonitoringConnectFn`] closure that opens monitoring connections
+/// through the plugin chain.
+///
+/// The closure creates a [`PartialPluginService`], wraps it in a
+/// [`PluginServiceHolder::Partial`], builds a plugin chain, and calls
+/// [`run_open`] — ensuring auth plugins (e.g., IAM) inject credentials into
+/// monitoring connections just as they do for user connections.
+///
+/// This is the type-erasure boundary: the generic `D` and `P` are captured
+/// inside the closure and never exposed to the non-generic monitoring
+/// infrastructure.
+pub fn build_monitoring_connect_fn<D, P>(
+    driver_dialect: Arc<D>,
+    parser: Arc<P>,
+    original_url: String,
+    db_dialect: DatabaseDialect,
+    configuration_profile: Option<Arc<ConfigurationProfile>>,
+) -> MonitoringConnectFn
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    Arc::new(move |host_spec: HostSpec, mut props: Properties| {
+        let dialect = Arc::clone(&driver_dialect);
+        let parser = Arc::clone(&parser);
+        let original_url = original_url.clone();
+        let db_dialect = db_dialect;
+        let config_profile = configuration_profile.clone();
+
+        Box::pin(async move {
+            props.set("host", &host_spec.host);
+            props.set("port", &host_spec.port.to_string());
+
+            let partial = PartialPluginService::new(
+                props.clone(),
+                original_url,
+                db_dialect,
+            );
+            let holder = PluginServiceHolder::<D>::Partial(partial);
+
+            let plugins = build_plugin_chain(&props, config_profile.as_deref())?;
+            let cpm = ConnectionProviderManager::<D>::new();
+            let core_services = get_core_services();
+
+            let ctx = PipelineContext::new(
+                props,
+                &*dialect,
+                &*parser,
+                &holder,
+                core_services,
+                &cpm,
+            );
+
+            let wrapper = run_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
+
+            let conn: Box<dyn MonitoringConnection> =
+                Box::new(MonitoringConnectionAdapter::new(wrapper, dialect));
+            Ok(conn)
+        }) as Pin<Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, PluginError>> + Send>>
+    })
+}
+
 /// Create the host list provider based on the dialect's declared type.
+///
+/// If `connect_fn` is provided and the provider is an `RdsHostListProvider`,
+/// it will be set on the provider so that the topology monitor can open
+/// connections to cluster nodes.
 pub fn create_host_list_provider(
     dialect: DatabaseDialect,
     props: &Properties,
     original_url: &str,
     dialect_confirmed: Arc<AtomicBool>,
+    connect_fn: Option<MonitoringConnectFn>,
 ) -> Arc<dyn HostListProvider> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
-            let topology_query = dialect
-                .topology_query()
-                .expect("Rds provider type requires topology_query");
-
-            Arc::new(
-                RdsHostListProvider::new(
-                    topology_query.to_string(),
-                    props.clone(),
-                    original_url,
-                    dialect_confirmed,
-                )
-                .expect("Failed to create RdsHostListProvider"),
+            let provider = RdsHostListProvider::new(
+                props.clone(),
+                original_url,
+                dialect_confirmed,
+                dialect,
             )
+            .expect("Failed to create RdsHostListProvider");
+
+            if let Some(connect_fn) = connect_fn {
+                provider.set_connect_fn(connect_fn);
+            }
+
+            Arc::new(provider)
         }
         HostListProviderType::ConnectionString => {
             let host = props.get("host").unwrap_or("localhost").to_string();

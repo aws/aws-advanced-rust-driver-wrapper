@@ -106,6 +106,10 @@ pub struct PluginService<D: DriverDialect> {
     dialect_confirmed_flag: Arc<AtomicBool>,
     /// Database family, used to derive the driver protocol for provider resolution.
     family: DatabaseFamily,
+    /// Type-erased connection factory for topology monitors.
+    /// Set once during container initialization; used when re-creating the host
+    /// list provider after dialect upgrades.
+    monitoring_connect_fn: Mutex<Option<crate::host_list_provider::MonitoringConnectFn>>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -158,6 +162,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             host_url,
             dialect_confirmed_flag,
             family,
+            monitoring_connect_fn: Mutex::new(None),
         })
     }
 
@@ -172,6 +177,11 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Get a clone of the shared dialect confirmation flag.
     pub fn dialect_confirmed_flag(&self) -> Arc<AtomicBool> {
         self.dialect_confirmed_flag.clone()
+    }
+
+    /// Store the monitoring connection factory for use during dialect upgrades.
+    pub fn set_monitoring_connect_fn(&self, connect_fn: crate::host_list_provider::MonitoringConnectFn) {
+        *self.monitoring_connect_fn.lock().unwrap() = Some(connect_fn);
     }
 
     // -- Connection state (short locks only) --
@@ -337,11 +347,13 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             )
         };
 
+        let connect_fn = self.monitoring_connect_fn.lock().unwrap().clone();
         let provider = crate::host_list_provider::create_host_list_provider(
             db_dialect,
             &props,
             &original_url,
             self.dialect_confirmed_flag.clone(),
+            connect_fn,
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(plugins, &props).await

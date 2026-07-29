@@ -107,3 +107,28 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
     Some("100"),
     "Cluster topology high refresh rate in milliseconds.",
 );
+
+/// All wrapper-specific property keys that should NOT be passed through to
+/// the underlying driver connection string.
+const WRAPPER_PROPERTY_KEYS: &[&str] = &[
+    PLUGINS.name,
+    AUTO_SORT_PLUGIN_ORDER.name,
+    PROFILE_NAME.name,
+    LOGIN_TIMEOUT.name,
+    CONNECT_TIMEOUT.name,
+    SOCKET_TIMEOUT.name,
+    TCP_KEEP_ALIVE.name,
+    TRANSFER_SESSION_STATE_ON_SWITCH.name,
+    RESET_SESSION_STATE_ON_CLOSE.name,
+    ROLLBACK_ON_SWITCH.name,
+    CLUSTER_ID.name,
+    CLUSTER_INSTANCE_HOST_PATTERN.name,
+    CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
+    CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
+];
+
+/// Returns true if the given key is a wrapper-specific property that should
+/// be excluded from driver connection strings.
+pub fn is_wrapper_property(key: &str) -> bool {
+    WRAPPER_PROPERTY_KEYS.contains(&key) || key.starts_with("topology-monitoring-")
+}

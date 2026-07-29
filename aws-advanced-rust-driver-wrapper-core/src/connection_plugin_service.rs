@@ -367,7 +367,18 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
 
     /// Driver protocol string used for connection-provider URL acceptance checks.
     pub fn protocol(&self) -> &'static str {
-        full_only!(self, protocol)
+        match self {
+            Self::Full(p) => p.protocol(),
+            Self::Partial(p) => {
+                use crate::host_list_provider::HostListProviderService;
+                let code = HostListProviderService::dialect(p).code();
+                if code.contains("mysql") {
+                    "mysql"
+                } else {
+                    "postgresql"
+                }
+            }
+        }
     }
 
     /// Confirm or upgrade the dialect by probing the live connection.

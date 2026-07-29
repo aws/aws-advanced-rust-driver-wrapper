@@ -67,6 +67,7 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         let extra: String = props
             .iter()
             .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))
+            .filter(|(k, _)| !property_definition::is_wrapper_property(k))
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("&");

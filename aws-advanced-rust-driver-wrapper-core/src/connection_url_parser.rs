@@ -107,6 +107,11 @@ pub fn get_hosts_from_connection_url(url: &str, single_writer: bool) -> Vec<Host
     };
 
     let hosts_str = hosts_match.as_str().trim();
+    // Strip userinfo (user:pass@) if present
+    let hosts_str = match hosts_str.rfind('@') {
+        Some(idx) => &hosts_str[idx + 1..],
+        None => hosts_str,
+    };
     if hosts_str.is_empty() {
         return Vec::new();
     }
@@ -414,6 +419,28 @@ mod tests {
         let hosts = get_hosts_from_connection_url(url, false);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].role, HostRole::Reader);
+    }
+
+    #[test]
+    fn url_with_userinfo_strips_credentials() {
+        let url = "postgres://user:pass@atlas-pg-cl.cluster-cx422ywmsto6.us-east-2.rds.amazonaws.com:5432/postgres";
+        let hosts = get_hosts_from_connection_url(url, false);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(
+            hosts[0].host,
+            "atlas-pg-cl.cluster-cx422ywmsto6.us-east-2.rds.amazonaws.com"
+        );
+        assert_eq!(hosts[0].port, 5432);
+        assert_eq!(hosts[0].role, HostRole::Writer);
+    }
+
+    #[test]
+    fn url_with_userinfo_no_port() {
+        let url = "postgres://user:pass@my-host.abc123.us-east-1.rds.amazonaws.com/mydb";
+        let hosts = get_hosts_from_connection_url(url, false);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].host, "my-host.abc123.us-east-1.rds.amazonaws.com");
+        assert_eq!(hosts[0].port, NO_PORT);
     }
 
     // -- parse_host_port_pair --

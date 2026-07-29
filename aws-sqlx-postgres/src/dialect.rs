@@ -27,7 +27,7 @@ use aws_advanced_rust_driver_wrapper_core::{
 /// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
 /// opens the connection inside SqlxPgConnectionWrapper::connect.
 /// Database dialect is provided by the plugin manager.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SqlxPgDriverDialect;
 
 impl DriverDialect for SqlxPgDriverDialect {

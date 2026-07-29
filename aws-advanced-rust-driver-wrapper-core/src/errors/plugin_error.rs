@@ -94,6 +94,10 @@ pub enum PluginError {
     /// A host selection error (no eligible hosts, invalid configuration).
     #[error("host selection error: {0}")]
     HostSelection(String),
+
+    /// A timeout expired before the operation could complete.
+    #[error("timeout: {0}")]
+    Timeout(String),
 }
 
 impl PluginError {
@@ -134,6 +138,11 @@ impl PluginError {
     /// Create a parse error from any error type.
     pub fn parse_error(err: impl std::error::Error + Send + Sync + 'static) -> Self {
         PluginError::ParseError(Box::new(err))
+    }
+
+    /// Create a timeout error from a string message.
+    pub fn timeout(msg: impl Into<String>) -> Self {
+        PluginError::Timeout(msg.into())
     }
 }
 

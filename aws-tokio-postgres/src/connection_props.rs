@@ -94,6 +94,7 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
         for (k, v) in props.iter() {
             match k {
                 "host" | "port" | "user" | "password" | "database" => {}
+                k if property_definition::is_wrapper_property(k) => {}
                 _ => parts.push(format!("{}={}", k, v)),
             }
         }
