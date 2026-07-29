@@ -19,12 +19,31 @@
 //! Converts `sqlx::Error` to `DriverError` internally via `sqlx_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
+    QueryExecutor, SqlValue,
+};
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
 use jiff::Timestamp;
 use sqlx::Row;
-use sqlx::mysql::MySqlConnection;
+use sqlx::mysql::{MySqlConnection, MySqlRow};
+
+/// Decode a single column into a `SqlValue` by attempting typed decodes in order.
+/// MySQL returns boolean-style columns as integers, so integers are captured as
+/// `SqlValue::Int` and coerced to bool at the call site via `SqlValue::as_bool`.
+/// Falls back to `Null` for SQL NULL or any type we don't model.
+fn decode_column(row: &MySqlRow, i: usize) -> SqlValue {
+    if let Ok(v) = row.try_get::<Option<bool>, _>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Bool);
+    }
+    if let Ok(v) = row.try_get::<Option<i64>, _>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Int);
+    }
+    if let Ok(v) = row.try_get::<Option<String>, _>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Text);
+    }
+    SqlValue::Null
+}
 
 /// Convert a sqlx::Error into a DriverError with extracted ErrorInfo.
 pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
@@ -124,6 +143,17 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         }
     }
 
+    async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
+        let rows = sqlx::query(sql)
+            .fetch_all(&mut *self.conn)
+            .await
+            .map_err(sqlx_driver_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| (0..row.len()).map(|i| decode_column(row, i)).collect())
+            .collect())
+    }
+
     async fn query_topology(
         &mut self,
         sql: &str,
@@ -138,8 +168,14 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         for row in &rows {
             let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
             let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
-            let cpu_utilization: f32 = row.try_get(2).map_err(sqlx_driver_error)?;
-            let replica_lag: f32 = row.try_get(3).map_err(sqlx_driver_error)?;
+            let cpu_utilization: f32 = row
+                .try_get::<Option<f32>, _>(2)
+                .map_err(sqlx_driver_error)?
+                .unwrap_or(0.0);
+            let replica_lag: f32 = row
+                .try_get::<Option<f32>, _>(3)
+                .map_err(sqlx_driver_error)?
+                .unwrap_or(0.0);
             let last_update_time: Timestamp = row
                 .try_get::<String, _>(4)
                 .ok()
