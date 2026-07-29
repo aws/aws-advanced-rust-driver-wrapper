@@ -139,7 +139,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
 /// See [`ALL_WRAPPER_PROPERTIES`] for the full set and the rationale for what is
 /// included and excluded.
 pub fn is_wrapper_only(name: &str) -> bool {
-    ALL_WRAPPER_PROPERTIES.contains(&name)
+    ALL_WRAPPER_PROPERTIES.contains(&name) || name.starts_with("topology-monitoring-")
 }
 
 #[cfg(test)]

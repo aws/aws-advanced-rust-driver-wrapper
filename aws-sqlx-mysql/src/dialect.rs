@@ -27,7 +27,7 @@ use aws_advanced_rust_driver_wrapper_core::{
 /// sqlx Aurora MySql driver dialect. Implements DriverDialect; create_client_wrapper
 /// opens the connection inside SqlxMySqlConnectionWrapper::connect.
 /// Database dialect is provided by the plugin manager.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SqlxMySqlDriverDialect;
 
 impl DriverDialect for SqlxMySqlDriverDialect {

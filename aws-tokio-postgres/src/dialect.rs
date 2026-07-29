@@ -32,6 +32,7 @@ use tokio_postgres::Socket;
 /// tokio-postgres Aurora PostgreSQL driver dialect. Holds TLS configuration;
 /// `create_client_wrapper` opens the connection via TokioPgClientWrapper::connect.
 /// Database dialect (e.g. topology query string) is provided by the plugin manager.
+#[derive(Clone)]
 pub struct TokioDriverDialect<T> {
     tls: T,
 }

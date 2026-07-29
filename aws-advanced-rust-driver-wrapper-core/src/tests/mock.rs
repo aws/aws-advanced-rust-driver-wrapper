@@ -54,7 +54,7 @@ impl ClientWrapper for MockWrapper {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MockDialect;
 
 pub struct MockExecutor;

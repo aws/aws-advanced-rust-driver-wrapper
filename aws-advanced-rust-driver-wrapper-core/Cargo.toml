@@ -29,7 +29,7 @@ paste = "1"
 rand = "0.9"
 regex = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
 url = "2"
 enumset = "1"
 
