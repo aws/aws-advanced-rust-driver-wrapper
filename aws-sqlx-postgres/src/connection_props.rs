@@ -64,9 +64,13 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         let db = property_definition::DATABASE
             .get_string(props)
             .unwrap_or("postgres");
+        // Forward only real driver parameters. Drop the driver keys handled
+        // explicitly above, and drop wrapper-owned props (e.g. wrapperPlugins,
+        // clusterId) so they never reach PgConnection::connect.
         let extra: String = props
             .iter()
             .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))
+            .filter(|(k, _)| !property_definition::is_wrapper_only(k))
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("&");
@@ -76,5 +80,46 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
             format!("?{}", extra)
         };
         format!("postgres://{user}{pass}@{host}:{port}/{db}{query}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_props() -> Properties {
+        let mut props = Properties::new();
+        property_definition::USER.set(&mut props, "test_user");
+        property_definition::PASSWORD.set(&mut props, "secret");
+        property_definition::DATABASE.set(&mut props, "test_db");
+        props
+    }
+
+    #[test]
+    fn build_url_strips_wrapper_only_props() {
+        let mut props = base_props();
+        property_definition::PLUGINS.set(&mut props, "");
+        property_definition::CLUSTER_ID.set(&mut props, "my-cluster");
+
+        let url = SqlxPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
+
+        assert!(
+            !url.contains("wrapperPlugins"),
+            "url leaked wrapperPlugins: {url}"
+        );
+        assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+    }
+
+    #[test]
+    fn build_url_preserves_real_driver_params() {
+        let mut props = base_props();
+        props.set("application_name", "my_app");
+
+        let url = SqlxPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
+
+        assert!(
+            url.contains("application_name=my_app"),
+            "url dropped a real driver param: {url}"
+        );
     }
 }
