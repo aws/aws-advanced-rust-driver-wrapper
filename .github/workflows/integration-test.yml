@@ -1,14 +1,16 @@
 name: Integration Tests
 
 # Runs the Java host runner -> Rust test container flow end to end:
-#   1. the Java host provisions an Aurora PostgreSQL cluster (and Toxiproxy),
+#   1. the Java host provisions a PostgreSQL database (and Toxiproxy),
 #   2. builds the Rust test container from Dockerfile.rust-test-container,
-#   3. launches it with TEST_ENV_INFO_JSON, which the smoke-test binary reads to
-#      connect through both wrapper drivers and run SELECT 1,
+#   3. launches it with TEST_ENV_INFO_JSON, then runs the integration tests via
+#      `cargo test` (connectivity through both wrapper drivers + a proxied test),
 #   4. archives results and de-authorizes the runner IP.
 #
-# Skeleton scope: PG x Aurora only. Additional engines/deployments are added by
-# registering more Gradle tasks (see test/integration/host/build.gradle.kts).
+# Scope: PG and MySQL across all deployment types the Rust host can provision —
+# Aurora, RDS multi-az cluster, and RDS multi-az instance (matching the reference
+# wrappers). The matrix is dbEngine x deployment; each cell maps to a Gradle task
+# `test-all-<engine>-<deployment>` in test/integration/host/build.gradle.kts.
 
 on:
   workflow_dispatch:
@@ -25,13 +27,13 @@ permissions:
 
 jobs:
   run-integration-tests:
-    name: Run Integration Tests (pg-aurora)
+    name: Run Integration Tests (${{ matrix.dbEngine }}-${{ matrix.deployment }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        dbEngine: ["pg"]
-        deployment: ["aurora"]
+        dbEngine: ["pg", "mysql"]
+        deployment: ["aurora", "multi-az-cluster", "multi-az-instance"]
     steps:
       - name: 'Clone repository'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +74,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.creds.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.creds.outputs.aws-session-token }}
           PG_VERSION: "default"
+          MYSQL_VERSION: "default"
 
       - name: 'Archive results'
         if: always()

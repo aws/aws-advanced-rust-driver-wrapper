@@ -30,6 +30,8 @@ use std::io::BufReader;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 
+pub mod toxiproxy;
+
 // ===== Host <-> container contract (TEST_ENV_INFO_JSON) =====
 //
 // These structs deserialize the JSON the Java host emits. The host serializes

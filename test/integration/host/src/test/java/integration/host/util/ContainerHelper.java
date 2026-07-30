@@ -94,15 +94,36 @@ public class ContainerHelper {
     Consumer<OutputFrame> consumer = new ConsoleConsumer(true);
     execInContainer(container, consumer, "printenv", "TEST_ENV_DESCRIPTION");
 
-    // Compile the integration test binary inside the container.
+    // Compile the integration tests inside the container (build first so the run
+    // step's timing reflects test execution, not compilation).
     Long exitCode = execInContainer(container, consumer,
-        "cargo", "build", "--manifest-path", CONTAINER_TEST_MANIFEST);
-    assertEquals(0, exitCode, "cargo build failed.");
+        "cargo", "build", "--tests", "--manifest-path", CONTAINER_TEST_MANIFEST);
+    assertEquals(0, exitCode, "cargo build --tests failed.");
 
-    // Run it. The binary reads TEST_ENV_INFO_JSON from the environment, connects to the
-    // provisioned cluster, and exits 0 on success / non-zero on failure.
-    exitCode = execInContainer(container, consumer,
-        "cargo", "run", "--manifest-path", CONTAINER_TEST_MANIFEST);
+    // Run the integration tests via `cargo test`. Each test reads TEST_ENV_INFO_JSON
+    // and connects to the provisioned cluster; the exit code is 0 only if all
+    // (non-ignored) tests pass.
+    //
+    // Flags:
+    //   --nocapture       stream test stdout/stderr to the ConsoleConsumer for CI logs.
+    //   --test-threads=1  run serially: readable interleaved logs, and (critically for
+    //                     the proxied tests) no races on shared Toxiproxy state.
+    //
+    // An optional FILTER env var narrows which tests run (name substring), mirroring
+    // the Go/Python host runners. When unset, all non-ignored tests run.
+    final String filter = System.getenv("FILTER");
+
+    final java.util.List<String> command = new java.util.ArrayList<>(java.util.List.of(
+        "cargo", "test", "--manifest-path", CONTAINER_TEST_MANIFEST));
+    if (!StringUtils.isNullOrEmpty(filter)) {
+      command.add(filter);
+    }
+    // Everything after `--` is passed to the libtest harness.
+    command.add("--");
+    command.add("--nocapture");
+    command.add("--test-threads=1");
+
+    exitCode = execInContainer(container, consumer, command.toArray(new String[0]));
 
     System.out.println("==== Container console feed ==== <<<<");
     assertEquals(0, exitCode, "Some tests failed.");
@@ -119,7 +140,11 @@ public class ContainerHelper {
     Consumer<OutputFrame> consumer = new ConsoleConsumer();
     execInContainer(container, consumer, "printenv", "TEST_ENV_DESCRIPTION");
 
-    Long exitCode = execInContainer(container, consumer, "dotnet", "test", "--filter", "Category!=Integration");
+    // Run the crate's inline unit tests (fast, no cluster needed) as a debug/plumbing
+    // check. Full integration tests run via runTest(). (Replaces a `dotnet test` call
+    // left over from the .NET fork this host was adapted from.)
+    Long exitCode = execInContainer(container, consumer,
+        "cargo", "test", "--lib", "--manifest-path", CONTAINER_TEST_MANIFEST);
     System.out.println("==== Container console feed ==== <<<<");
     assertEquals(0, exitCode, "Some tests failed.");
   }

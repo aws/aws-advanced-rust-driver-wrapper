@@ -92,6 +92,17 @@ tasks.register<Test>("test-all-mysql-aurora") {
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
+
+        // Basic-connectivity scope (mirrors test-all-pg-aurora): single-instance Aurora
+        // MySQL cell with Toxiproxy network outages ENABLED (proxied test runs). Features
+        // the connectivity suite does not exercise yet stay off to save provisioning cost.
+        systemProperty("test-no-instances-2", "true")
+        systemProperty("test-no-instances-5", "true")
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 
@@ -149,15 +160,16 @@ tasks.register<Test>("test-all-pg-aurora") {
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
 
-        // Skeleton scope: run a single PG/Aurora cell (single-instance) with only what the
-        // SELECT-1 smoke test needs. Excluding the multi-instance counts (2, 5) leaves exactly
-        // one cell, which also avoids the pre-created next-cell cluster that can be orphaned on
-        // failure. The disabled features (Toxiproxy network outages, IAM, Secrets Manager,
-        // failover, telemetry) are unused by the smoke test and only add provisioning time/cost.
-        // AWS_CREDENTIALS_ENABLED stays on for Aurora regardless, so creds still reach the container.
+        // Basic-connectivity scope: run a single-instance PG/Aurora cell with Toxiproxy
+        // network outages ENABLED (so the proxied connectivity test runs and
+        // proxyDatabaseInfo is emitted). Restricting to a single instance count (excluding
+        // the 2- and 5-instance cells) keeps exactly one cell, which also avoids the
+        // pre-created next-cell cluster that can be orphaned on failure. Features the
+        // connectivity suite does not exercise yet (IAM, Secrets Manager, failover,
+        // telemetry) stay off to save provisioning time/cost; AWS_CREDENTIALS_ENABLED
+        // stays on for Aurora regardless, so creds still reach the container.
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-instances-5", "true")
-        systemProperty("test-no-network-outages", "true")
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
@@ -191,6 +203,16 @@ tasks.register<Test>("test-all-pg-multi-az-cluster") {
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
+
+        // Basic-connectivity scope (mirrors test-all-pg-aurora): Toxiproxy network outages
+        // stay ENABLED (default) so the proxied test runs; features the connectivity suite
+        // does not exercise yet stay off to save provisioning cost. A multi-az cluster is
+        // provisioned with 3 instances (the deployment's fixed instance count).
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 
@@ -219,6 +241,14 @@ tasks.register<Test>("test-all-mysql-multi-az-cluster") {
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
+
+        // Basic-connectivity scope (mirrors test-all-pg-multi-az-cluster): network outages
+        // stay ENABLED (default); non-connectivity features off. 3-instance multi-az cluster.
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 
@@ -233,6 +263,16 @@ tasks.register<Test>("test-all-pg-multi-az-instance") {
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-bg", "true")
+
+        // Basic-connectivity scope (mirrors test-all-pg-aurora): Toxiproxy network outages
+        // stay ENABLED (default) so the proxied test runs; features the connectivity suite
+        // does not exercise yet stay off to save provisioning cost. A single RDS instance
+        // is provisioned (this deployment is fixed at 1 instance, with no cluster endpoint).
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 
@@ -261,6 +301,14 @@ tasks.register<Test>("test-all-mysql-multi-az-instance") {
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-cluster", "true")
         systemProperty("test-no-bg", "true")
+
+        // Basic-connectivity scope (mirrors test-all-pg-multi-az-instance): network outages
+        // stay ENABLED (default); non-connectivity features off. Single RDS instance.
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 

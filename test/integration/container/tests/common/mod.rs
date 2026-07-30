@@ -46,3 +46,22 @@ pub fn env_info() -> Result<TestEnvironmentInfo, BoxError> {
     init_logging();
     TestEnvironmentInfo::from_env()
 }
+
+/// Load the test environment info, or return `None` (with a logged reason) when
+/// `TEST_ENV_INFO_JSON` is absent/unparseable.
+///
+/// These integration tests are host/container-driven: they only run meaningfully
+/// when the Java host provisions a database and injects the contract. Locally
+/// (plain `cargo test`, no host) the variable is missing, so the test cannot
+/// run. Rust's built-in harness has no native "skip", so the idiom is a runtime
+/// soft-skip: the test early-returns `Ok(())` and logs why. In CI the host
+/// always sets the variable, so the tests run for real there.
+pub fn env_info_or_skip() -> Option<TestEnvironmentInfo> {
+    match env_info() {
+        Ok(info) => Some(info),
+        Err(e) => {
+            eprintln!("[skip] no usable TEST_ENV_INFO_JSON ({e}); skipping host-driven test");
+            None
+        }
+    }
+}
