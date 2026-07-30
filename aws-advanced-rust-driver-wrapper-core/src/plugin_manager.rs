@@ -31,6 +31,7 @@
 //! The execute pipeline uses ownership passing: the wrapper is taken out of
 //! PluginService, moved through the plugin chain, and put back after.
 
+use crate::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
@@ -69,10 +70,23 @@ pub type PluginChain = Vec<ConnectionPlugin>;
 /// Creates a `ConnectionPluginChainBuilder`, reads plugin codes from properties,
 /// resolves them against the registry, sorts by weight, and appends
 /// `DefaultConnectionPlugin` as the terminal plugin.
-pub fn build_plugin_chain(props: &Properties) -> Result<PluginChain, PluginError> {
+pub fn build_plugin_chain(
+    props: &Properties,
+    configuration_profile: &Option<ConfigurationProfile>,
+) -> Result<PluginChain, PluginError> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
-    let plugins = builder.get_plugins(props)?;
+    let plugins = if let Some(profile) = configuration_profile
+        && let Some(factories) = &profile.plugin_factories
+    {
+        factories
+            .iter()
+            .map(|factory| factory())
+            .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()
+    } else {
+        builder.get_plugins(props)
+    }?;
+
     log::debug!(
         "[plugin_manager] plugin chain built with {} plugin(s)",
         plugins.len()

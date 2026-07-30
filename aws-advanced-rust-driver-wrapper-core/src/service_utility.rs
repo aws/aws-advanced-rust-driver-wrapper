@@ -20,7 +20,6 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
-use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
 use crate::core_services_container::get_core_services;
@@ -34,6 +33,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{PluginChain, build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
 use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
@@ -42,8 +42,8 @@ use std::sync::atomic::AtomicBool;
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
-/// Connections flow through the `ConnectionProvider` abstraction in the terminal
-/// `DefaultConnectionPlugin`; the default provider delegates to the `driver_dialect`.
+/// Connections are created via the `driver_dialect` — it *is* the connection
+/// provider. There is no separate `ConnectionProvider` abstraction.
 pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
@@ -59,7 +59,16 @@ where
     let core_services = get_core_services();
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
-    let props = parser.parse(conn_str)?;
+
+    let mut props = parser.parse(conn_str)?;
+    if let Some(profile) = &configuration_profile
+        && let Some(presets) = &profile.property_presets
+    {
+        for (k, v) in presets.iter() {
+            props.set(k, v);
+        }
+    }
+
     let plugin_service = PluginService::<D>::new(
         props.clone(),
         conn_str.to_string(),
@@ -67,7 +76,7 @@ where
     )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain(&props)?;
+    let plugins = build_plugin_chain(&props, &configuration_profile)?;
 
     // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
@@ -159,7 +168,7 @@ pub fn create_monitor_plugin_service(
     );
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props)?;
+    let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile>)?;
 
     log::debug!("[ServiceUtility] create_monitor_plugin_service() completed");
     Ok((partial, plugins))

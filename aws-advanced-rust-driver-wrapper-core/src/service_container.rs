@@ -22,7 +22,6 @@
 //! free functions. Driver-level clients call those directly, building a
 //! `PipelineContext` from this container's fields.
 
-use crate::configuration_profile::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
@@ -33,6 +32,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
 use crate::plugin_service_trait::PluginServiceTrait;
+use crate::profile::ConfigurationProfile;
 use crate::storage::StorageService;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
