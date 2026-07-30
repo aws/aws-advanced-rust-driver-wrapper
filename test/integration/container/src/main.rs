@@ -12,113 +12,66 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Walking-skeleton smoke test for the AWS Advanced Rust Driver Wrapper integration setup.
+//! Smoke-test binary for the AWS Advanced Rust Driver Wrapper integration setup.
 //!
-//! Run inside the container the Java host runner launches. It:
-//!   1. reads `TEST_ENV_INFO_JSON` (the host/container contract),
-//!   2. connects to the provisioned cluster endpoint through BOTH wrapper drivers
-//!      (aws-tokio-postgres and aws-sqlx-postgres) and runs `SELECT 1`,
-//!   3. exits 0 if both succeed, non-zero otherwise.
-//!
-//! Its only job is to prove the plumbing (Java host -> container -> JSON contract -> cluster).
-//! Real integration scenarios (failover, topology, IAM) are follow-on work.
+//! Proves the plumbing (Java host -> container -> `TEST_ENV_INFO_JSON` -> cluster)
+//! by connecting through the sqlx and tokio Postgres wrappers and running the
+//! deployment-appropriate connectivity query. The real per-scenario tests live in
+//! `tests/` and share the same harness (`src/lib.rs`); this binary is a thin,
+//! lib-backed entry point kept so the host can `cargo run` a quick check.
 
-use std::io::BufReader;
-
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_rust_integration_tests::{
+    DatabaseEngine, Target, TestEnvironmentInfo, instance_id_sql, rustls_config, sqlx_pg_url,
+    tokio_conn_str,
+};
 use aws_sqlx_postgres::AwsPgConnection;
 use aws_tokio_postgres::{AwsGenericClient, connect};
-use rustls::{ClientConfig, RootCertStore};
-use serde::Deserialize;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-/// RDS CA bundle baked into the container image (see Dockerfile.rust-test-container).
-/// Kept outside /app so the workspace bind-mount does not shadow it.
-const RDS_CA_BUNDLE: &str = "/certs/rds-ca-rsa2048-g1.pem";
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Subset of the Java host's `TEST_ENV_INFO_JSON` we need for the skeleton.
-/// Jackson serializes getters as camelCase, and unknown fields are ignored by default.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TestEnvironmentInfo {
-    database_info: TestDatabaseInfo,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TestDatabaseInfo {
-    username: String,
-    password: String,
-    default_db_name: String,
-    cluster_endpoint: String,
-    cluster_endpoint_port: u16,
-}
-
-/// The connection parameters the skeleton needs, derived from the env info.
-struct Target {
-    host: String,
-    port: u16,
-    user: String,
-    password: String,
-    dbname: String,
-}
-
-impl Target {
-    fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let raw = std::env::var("TEST_ENV_INFO_JSON")
-            .map_err(|_| "TEST_ENV_INFO_JSON environment variable is not set")?;
-        let info: TestEnvironmentInfo = serde_json::from_str(&raw)?;
-        let db = info.database_info;
-        Ok(Target {
-            host: db.cluster_endpoint,
-            port: db.cluster_endpoint_port,
-            user: db.username,
-            password: db.password,
-            dbname: db.default_db_name,
-        })
-    }
-}
-
-fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
-    let mut root_store = RootCertStore::empty();
-    let pem = std::fs::read(RDS_CA_BUNDLE)?;
-    let mut reader = BufReader::new(pem.as_slice());
-    for cert in rustls_pemfile::certs(&mut reader) {
-        let _ = root_store.add(cert?);
-    }
-    Ok(ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth())
-}
-
-/// Connect via aws-tokio-postgres and run `SELECT 1`.
-async fn check_tokio(target: &Target) -> Result<(), PluginError> {
-    let conn_str = format!(
-        "host={} port={} user={} password={} dbname={} sslmode=require",
-        target.host, target.port, target.user, target.password, target.dbname
-    );
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
-    let mut client = connect(&conn_str, tls).await?;
-    let row = client.query_one("SELECT 1", &[]).await?;
-    let value: i32 = row.get(0);
-    if value != 1 {
-        return Err(format!("tokio-postgres SELECT 1 returned {value}").into());
+/// Connect via aws-tokio-postgres and run the connectivity query.
+async fn check_tokio(info: &TestEnvironmentInfo, target: &Target) -> Result<(), BoxError> {
+    let tls = MakeRustlsConnect::new(rustls_config()?);
+    let mut client = connect(&tokio_conn_str(target), tls).await?;
+    match instance_id_sql(info.request.engine, info.request.deployment) {
+        Some(sql) => {
+            let row = client.query_one(sql, &[]).await?;
+            let id: String = row.get(0);
+            if id.is_empty() {
+                return Err("tokio-postgres instance-id query returned empty".into());
+            }
+        }
+        None => {
+            let row = client.query_one("SELECT 1", &[]).await?;
+            let value: i32 = row.get(0);
+            if value != 1 {
+                return Err(format!("tokio-postgres SELECT 1 returned {value}").into());
+            }
+        }
     }
     Ok(())
 }
 
-/// Connect via aws-sqlx-postgres and run `SELECT 1`.
-async fn check_sqlx(target: &Target) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// Connect via aws-sqlx-postgres and run the connectivity query.
+async fn check_sqlx(info: &TestEnvironmentInfo, target: &Target) -> Result<(), BoxError> {
     use sqlx::Row;
-    let url = format!(
-        "postgres://{}:{}@{}:{}/{}?sslmode=require",
-        target.user, target.password, target.host, target.port, target.dbname
-    );
-    let mut conn = AwsPgConnection::connect(&url).await?;
-    let row = sqlx::query("SELECT 1").fetch_one(&mut conn).await?;
-    let value: i32 = row.get(0);
-    if value != 1 {
-        return Err(format!("sqlx SELECT 1 returned {value}").into());
+    let mut conn = AwsPgConnection::connect(&sqlx_pg_url(target)).await?;
+    match instance_id_sql(info.request.engine, info.request.deployment) {
+        Some(sql) => {
+            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            let id: String = row.get(0);
+            if id.is_empty() {
+                return Err("sqlx instance-id query returned empty".into());
+            }
+        }
+        None => {
+            let row = sqlx::query("SELECT 1").fetch_one(&mut conn).await?;
+            let value: i32 = row.get(0);
+            if value != 1 {
+                return Err(format!("sqlx SELECT 1 returned {value}").into());
+            }
+        }
     }
     Ok(())
 }
@@ -129,30 +82,47 @@ async fn main() -> std::process::ExitCode {
         .filter_level(log::LevelFilter::Info)
         .init();
 
-    let target = match Target::from_env() {
-        Ok(t) => t,
+    let info = match TestEnvironmentInfo::from_env() {
+        Ok(i) => i,
         Err(e) => {
             eprintln!("[smoke-test] failed to read test environment: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
+
+    // Basic connectivity is Postgres-only in this container today.
+    if info.request.engine != DatabaseEngine::Pg {
+        eprintln!(
+            "[smoke-test] engine {:?} not supported by this smoke test (PG only)",
+            info.request.engine
+        );
+        return std::process::ExitCode::FAILURE;
+    }
+
+    let target = match Target::from_env_info(&info) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("[smoke-test] failed to resolve target: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     println!(
-        "[smoke-test] target cluster endpoint: {}:{}",
+        "[smoke-test] target endpoint: {}:{}",
         target.host, target.port
     );
 
     let mut ok = true;
 
-    match check_tokio(&target).await {
-        Ok(()) => println!("[smoke-test] aws-tokio-postgres: SELECT 1 OK"),
+    match check_tokio(&info, &target).await {
+        Ok(()) => println!("[smoke-test] aws-tokio-postgres: connectivity OK"),
         Err(e) => {
             eprintln!("[smoke-test] aws-tokio-postgres FAILED: {e}");
             ok = false;
         }
     }
 
-    match check_sqlx(&target).await {
-        Ok(()) => println!("[smoke-test] aws-sqlx-postgres: SELECT 1 OK"),
+    match check_sqlx(&info, &target).await {
+        Ok(()) => println!("[smoke-test] aws-sqlx-postgres: connectivity OK"),
         Err(e) => {
             eprintln!("[smoke-test] aws-sqlx-postgres FAILED: {e}");
             ok = false;
