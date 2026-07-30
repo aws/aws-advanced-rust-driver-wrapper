@@ -79,16 +79,24 @@ public class ContainerHelper {
     return exitCode;
   }
 
-  public void runTest(GenericContainer<?> container, String task, String engineDeployment)
+  public void runTest(GenericContainer<?> container)
       throws IOException, InterruptedException {
-    runTest(container, task, engineDeployment, null, null);
+    runTest(container, null, null);
   }
 
   // Cargo manifest of the integration-test crate, as seen inside the container
   // (the workspace root is mounted at /app).
   private static final String CONTAINER_TEST_MANIFEST = "/app/test/integration/container/Cargo.toml";
 
-  public void runTest(GenericContainer<?> container, String task, String engineDeployment, String includeTags, String excludeTags)
+  // Note: engine/deployment are intentionally NOT parameters here. Unlike the .NET
+  // host (which builds a `dotnet test --filter "Engine=...&Database=..."` string),
+  // the Rust container runs its entire `cargo test` suite for every provisioned
+  // cell and each test self-gates at runtime from TEST_ENV_INFO_JSON. Which cells
+  // exist is decided upstream by the Gradle tasks' `test-no-*` flags.
+  //
+  // includeTags/excludeTags are accepted for parity with the sibling host runners;
+  // they are not consumed yet (Rust tests self-gate rather than filter by tag).
+  public void runTest(GenericContainer<?> container, String includeTags, String excludeTags)
       throws IOException, InterruptedException {
     System.out.println("==== Container console feed ==== >>>>");
     Consumer<OutputFrame> consumer = new ConsoleConsumer(true);
@@ -129,12 +137,12 @@ public class ContainerHelper {
     assertEquals(0, exitCode, "Some tests failed.");
   }
 
-  public void debugTest(GenericContainer<?> container, String task)
+  public void debugTest(GenericContainer<?> container)
       throws IOException, InterruptedException {
-    debugTest(container, task, null, null);
+    debugTest(container, null, null);
   }
 
-  public void debugTest(GenericContainer<?> container, String task, String includeTags, String excludeTags)
+  public void debugTest(GenericContainer<?> container, String includeTags, String excludeTags)
       throws IOException, InterruptedException {
     System.out.println("==== Container console feed ==== >>>>");
     Consumer<OutputFrame> consumer = new ConsoleConsumer();
