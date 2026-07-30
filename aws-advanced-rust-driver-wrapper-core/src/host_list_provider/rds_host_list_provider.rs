@@ -152,10 +152,6 @@ impl RdsHostListProvider {
         &self.instance_template
     }
 
-    pub fn initial_host_spec(&self) -> &HostSpec {
-        &self.initial_host_spec
-    }
-
     async fn get_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
         if let Some(topology) = self.get_stored_topology() {
             return Ok(topology);
@@ -352,6 +348,10 @@ impl HostListProvider for RdsHostListProvider {
 
     fn cluster_id(&self) -> &str {
         &self.cluster_id
+    }
+
+    fn initial_host_spec(&self) -> &HostSpec {
+        &self.initial_host_spec
     }
 
     async fn get_current_topology(

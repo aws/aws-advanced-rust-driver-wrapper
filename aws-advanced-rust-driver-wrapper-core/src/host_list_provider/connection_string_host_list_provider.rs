@@ -84,6 +84,10 @@ impl HostListProvider for ConnectionStringHostListProvider {
         &self.cluster_id
     }
 
+    fn initial_host_spec(&self) -> &HostSpec {
+        &self.hosts[0]
+    }
+
     async fn get_current_topology(
         &self,
         _executor: &mut dyn QueryExecutor,

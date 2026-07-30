@@ -50,6 +50,11 @@ pub trait HostListProvider: Send + Sync {
     /// Get the cluster identifier for this provider.
     fn cluster_id(&self) -> &str;
 
+    /// The initial connection host spec: the first host parsed from the
+    /// connection URL. This is the raw user-supplied endpoint, independent of
+    /// any topology discovery.
+    fn initial_host_spec(&self) -> &HostSpec;
+
     /// Query topology using an existing connection's executor.
     ///
     /// Used by failover handlers to refresh topology without opening a new connection.

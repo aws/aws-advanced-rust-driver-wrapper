@@ -27,7 +27,6 @@ use crate::core_services_container::get_core_services;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
 use crate::partial_plugin_service::PartialPluginService;
 use crate::pipeline_context::PipelineContext;
@@ -69,32 +68,30 @@ where
     log::debug!("[ServiceUtility] building plugin chain");
     let plugins = build_plugin_chain(&props)?;
 
-    // Set up the host list provider.
+    // Creates the provider, registers it on the service, and sets the initial
+    // connection host spec (the first host parsed from the connection URL).
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
-    let provider = host_list_provider::create_host_list_provider(
+    host_list_provider::init_host_list_provider(
+        &plugin_service,
         dialect_enum,
         &props,
         conn_str,
         plugin_service.dialect_confirmed_flag(),
     )?;
-    plugin_service.set_host_list_provider(provider);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     plugin_service.refresh_host_list(&plugins, &props).await?;
 
-    // Resolve the initial host to connect to: prefer writer from topology,
-    // fall back to HOST/PORT from the original connection string.
+    // The initial host to connect to is the initial connection host spec.
     let initial_host = plugin_service
-        .writer()
-        .or_else(|| plugin_service.hosts().into_iter().next())
-        .unwrap_or_else(|| HostSpecBuilder::from_properties(&props).build().unwrap());
+        .initial_connection_host_spec()
+        .expect("initial connection host spec set by init_host_list_provider");
     log::debug!(
-        "[ServiceUtility] resolved initial host: {}:{} role={:?}",
+        "[ServiceUtility] initial connection host spec: {}:{} role={:?}",
         initial_host.host,
         initial_host.port,
         initial_host.role
     );
-    plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     let connection_provider_manager = match connection_provider {
         Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
@@ -151,13 +148,13 @@ pub fn create_monitor_plugin_service(
     let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
 
     let dialect_confirmed = Arc::new(AtomicBool::new(true));
-    let provider = host_list_provider::create_host_list_provider(
+    host_list_provider::init_host_list_provider(
+        &partial,
         dialect,
         &props,
         original_url,
         dialect_confirmed,
     )?;
-    partial.set_host_list_provider(provider);
 
     let plugins = build_plugin_chain(&props)?;
 

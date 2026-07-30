@@ -37,25 +37,27 @@ use crate::properties::Properties;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// Create the host list provider based on the dialect's declared type.
-pub fn create_host_list_provider(
+/// Create the host list provider based on the dialect's declared type, register
+/// it on the service, and set the initial connection host spec.
+pub fn init_host_list_provider(
+    service: &impl HostListProviderService,
     dialect: DatabaseDialect,
     props: &Properties,
     original_url: &str,
     dialect_confirmed: Arc<AtomicBool>,
-) -> Result<Arc<dyn HostListProvider>, PluginError> {
-    match dialect.host_list_provider_type() {
+) -> Result<(), PluginError> {
+    let provider: Arc<dyn HostListProvider> = match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
             let topology_query = dialect.topology_query().ok_or_else(|| {
                 PluginError::configuration("Rds provider type requires a topology query")
             })?;
 
-            Ok(Arc::new(RdsHostListProvider::new(
+            Arc::new(RdsHostListProvider::new(
                 topology_query.to_string(),
                 props.clone(),
                 original_url,
                 dialect_confirmed,
-            )?))
+            )?)
         }
         HostListProviderType::ConnectionString => {
             let single_writer =
@@ -64,7 +66,7 @@ pub fn create_host_list_provider(
             // Prefer parsing the (possibly multi-host) connection URL. Fall back
             // to the host/port from properties when the URL yields no hosts.
             match ConnectionStringHostListProvider::from_url(original_url, single_writer) {
-                Ok(provider) => Ok(Arc::new(provider)),
+                Ok(provider) => Arc::new(provider),
                 Err(_) => {
                     let host = props.get("host").ok_or_else(|| {
                         PluginError::configuration(format!(
@@ -75,12 +77,16 @@ pub fn create_host_list_provider(
                         .get("port")
                         .and_then(|p| p.parse::<u16>().ok())
                         .unwrap_or_else(|| dialect.default_port());
-                    Ok(Arc::new(ConnectionStringHostListProvider::from_host_port(
+                    Arc::new(ConnectionStringHostListProvider::from_host_port(
                         host.to_string(),
                         port,
-                    )))
+                    ))
                 }
             }
         }
-    }
+    };
+
+    service.set_initial_connection_host_spec(provider.initial_host_spec().clone());
+    service.set_host_list_provider(provider);
+    Ok(())
 }
