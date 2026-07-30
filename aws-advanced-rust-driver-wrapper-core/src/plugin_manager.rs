@@ -76,15 +76,17 @@ pub fn build_plugin_chain(
 ) -> Result<PluginChain, PluginError> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
-    let props = if let Some(profile) = configuration_profile
-        && let Some(presets) = &profile.property_presets
+    let plugins = if let Some(profile) = configuration_profile
+        && let Some(factories) = &profile.plugin_factories
     {
-        presets
+        factories
+            .iter()
+            .map(|factory| factory())
+            .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()
     } else {
-        props
-    };
+        builder.get_plugins(props)
+    }?;
 
-    let plugins = builder.get_plugins(props)?;
     log::debug!(
         "[plugin_manager] plugin chain built with {} plugin(s)",
         plugins.len()
