@@ -49,7 +49,6 @@ use std::sync::{Arc, Mutex};
 /// Default timeout for topology queries during a force refresh (5 seconds).
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 
-<<<<<<< HEAD
 /// Outcome of [`PluginService::set_current_connection`].
 ///
 /// `changes` is the set of [`NodeChangeOptions`] that plugins were notified
@@ -73,8 +72,6 @@ fn should_dispose_old_connection(
         && !opinions.contains(OldConnectionSuggestedAction::Preserve)
 }
 
-=======
->>>>>>> main
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
     pub(crate) client_wrapper: Option<D::Wrapper>,
@@ -563,7 +560,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-<<<<<<< HEAD
     async fn connect<P>(
         &self,
         plugins: &plugin_manager::PluginChain,
@@ -612,8 +608,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.set_current_connection_impl(plugins, new_wrapper, new_host, skip)
     }
 
-=======
->>>>>>> main
     fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
     }
