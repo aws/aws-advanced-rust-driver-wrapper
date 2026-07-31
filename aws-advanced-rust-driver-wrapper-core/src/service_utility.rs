@@ -103,21 +103,41 @@ where
     )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain(&props, configuration_profile.as_deref())?;
+    let plugins = build_plugin_chain(
+        &props,
+        configuration_profile.as_deref(),
+        driver_dialect.network_bound_methods(),
+    )?;
 
     // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
     let dialect_arc = Arc::new(driver_dialect.clone());
     let parser_arc = Arc::new(parser.clone());
     let connect_fn = host_list_provider::build_monitoring_connect_fn(
-        dialect_arc,
-        parser_arc,
+        Arc::clone(&dialect_arc),
+        Arc::clone(&parser_arc),
         conn_str.to_string(),
         dialect_enum,
         configuration_profile.clone(),
         Arc::clone(&core_services),
         #[cfg(feature = "iam")]
         credentials_handler.clone(),
+    );
+
+    // The blue/green monitors open their own connections and need the same auth as
+    // user connections. Built here because this is where the owned handles a plugin
+    // chain requires exist; the plugin only ever borrows them.
+    plugin_service.set_bg_connect_factory(
+        crate::monitoring::blue_green::MonitorConnectContext::new(
+            Arc::clone(&dialect_arc),
+            Arc::clone(&parser_arc),
+            conn_str.to_string(),
+            configuration_profile.clone(),
+            Arc::clone(&core_services),
+            #[cfg(feature = "iam")]
+            credentials_handler.clone(),
+        )
+        .into_factory(),
     );
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
@@ -130,7 +150,18 @@ where
     plugin_service.set_monitoring_connect_fn(connect_fn);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
-    plugin_service.refresh_host_list(&plugins, &props).await?;
+    // Kept non-fatal: topology is not reachable until a connection exists, and the
+    // connection string host is a usable starting point. Reported at warning level
+    // because the consequences are not obvious — without topology there is one known
+    // host, so reader routing, failover, and blue/green host discovery all degrade to
+    // that single endpoint.
+    if let Err(e) = plugin_service.refresh_host_list(&plugins, &props).await {
+        log::warn!(
+            "[ServiceUtility] initial topology refresh failed; continuing with the \
+             connection string host only, so features that depend on topology \
+             (reader routing, failover, blue/green discovery) will be limited: {e}"
+        );
+    }
 
     // Resolve the initial host to connect to: prefer writer from topology,
     // fall back to HOST/PORT from the original connection string.
@@ -224,7 +255,11 @@ where
     );
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props, configuration_profile.as_deref())?;
+    let plugins = build_plugin_chain(
+        &props,
+        configuration_profile.as_deref(),
+        driver_dialect.network_bound_methods(),
+    )?;
 
     let connection_provider_manager =
         resolve_connection_provider_manager(connection_provider, configuration_profile.as_deref());

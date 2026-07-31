@@ -15,6 +15,7 @@
 use crate::allowed_blocked_hosts::AllowedAndBlockedHosts;
 use crate::events::{DataClass, EventPublisher};
 use crate::host_list_provider::cluster_topology_monitor::ClusterTopology;
+use crate::monitoring::blue_green::BlueGreenStatusProvider;
 
 // These imports will be needed as item types are implemented and the
 // `define_cache_ops!` macro invocations are uncommented.
@@ -109,7 +110,9 @@ pub struct StorageService {
     cluster_topology: CacheMap<String, ClusterTopology>,
     allowed_and_blocked_hosts: CacheMap<String, AllowedAndBlockedHosts>,
     token_info: CacheMap<String, TokenInfo>,
-    // blue_green_status: CacheMap<String, BlueGreenStatus>,
+    blue_green_providers: parking_lot::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<BlueGreenStatusProvider>>,
+    >,
     // secrets: CacheMap<String, Secret>,
     // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
@@ -123,7 +126,7 @@ impl StorageService {
             cluster_topology: CacheMap::new(),
             allowed_and_blocked_hosts: CacheMap::new(),
             token_info: CacheMap::new(),
-            // blue_green_status: CacheMap::new(),
+            blue_green_providers: parking_lot::Mutex::new(std::collections::HashMap::new()),
             // secrets: CacheMap::new(),
             // limitless_routers: SlidingExpirationCache::new(),
             // response_times: SlidingExpirationCache::new(),
@@ -133,17 +136,39 @@ impl StorageService {
 
     define_cache_ops!(map: cluster_topology, ClusterTopology, DataClass::ClusterTopology);
     define_cache_ops!(map: allowed_and_blocked_hosts, AllowedAndBlockedHosts, DataClass::AllowedAndBlockedHosts);
-    // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
+    // Blue/Green routing status is deliberately not a cache class. The plugin must
+    // observe both the status and the fact that it changed, so the provider
+    // publishes it on a watch channel where the value and its change notification
+    // are one primitive. A TTL cache cannot serve as that notification channel,
+    // because reads return clones with no identity to wait on.
     // define_cache_ops!(map: secrets, Secret, DataClass::Secret);
     define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
     // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
     // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
+    /// Get or create a BlueGreenStatusProvider for the given bgd_id.
+    pub fn get_or_create_blue_green_provider(
+        &self,
+        bgd_id: &str,
+        create: impl FnOnce() -> std::sync::Arc<BlueGreenStatusProvider>,
+    ) -> std::sync::Arc<BlueGreenStatusProvider> {
+        let mut map = self.blue_green_providers.lock();
+        map.entry(bgd_id.to_string()).or_insert_with(create).clone()
+    }
+
+    /// Get an existing BlueGreenStatusProvider by bgd_id.
+    pub fn get_blue_green_provider(
+        &self,
+        bgd_id: &str,
+    ) -> Option<std::sync::Arc<BlueGreenStatusProvider>> {
+        self.blue_green_providers.lock().get(bgd_id).cloned()
+    }
+
     /// Remove all items from all classes.
     pub fn clear_all(&self) {
         self.cluster_topology.clear();
         self.allowed_and_blocked_hosts.clear();
-        // self.blue_green_status.clear();
+        self.blue_green_providers.lock().clear();
         // self.secrets.clear();
         self.token_info.clear();
         // self.limitless_routers.clear();
@@ -176,6 +201,15 @@ impl StorageService {
             state.push((DataClass::TokenInfo, key, format!("{:?}", value)));
         }
 
+        for (bgd_id, provider) in self.blue_green_providers.lock().iter() {
+            let status = provider.status_receiver().borrow().clone();
+            state.push((
+                DataClass::BlueGreenStatus,
+                bgd_id.clone(),
+                format!("{status:?}"),
+            ));
+        }
+
         state
     }
 }
@@ -183,5 +217,99 @@ impl StorageService {
 impl Default for StorageService {
     fn default() -> Self {
         Self::new(EventPublisher::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_services_container::CoreServicesContainer;
+    use crate::database_dialect::DatabaseDialect;
+    use crate::host_info::HostSpecBuilder;
+    use crate::monitoring::blue_green::get_or_create_provider;
+    use crate::monitoring::blue_green::tests::{noop_connect_fn, noop_monitoring_connect_fn};
+    use crate::properties::Properties;
+    use std::sync::Arc;
+
+    fn register_provider(storage: &StorageService, bgd_id: &str) {
+        let initial_host = HostSpecBuilder::new()
+            .host("bg.cluster-cx422ywmsto6.us-east-2.rds.amazonaws.com")
+            .port(5432)
+            .build()
+            .unwrap();
+
+        get_or_create_provider(
+            storage,
+            bgd_id,
+            initial_host,
+            Properties::new(),
+            noop_connect_fn(),
+            noop_monitoring_connect_fn(),
+            DatabaseDialect::Unknown,
+            Arc::new(CoreServicesContainer::new()),
+        );
+    }
+
+    fn blue_green_entries(storage: &StorageService) -> Vec<(String, String)> {
+        storage
+            .snapshot_state()
+            .into_iter()
+            .filter(|(class, _, _)| *class == DataClass::BlueGreenStatus)
+            .map(|(_, key, value)| (key, value))
+            .collect()
+    }
+
+    // Blue/Green routing status is not a cache class, so `snapshot_state` has to reach
+    // for it explicitly. Nothing in the type system ties the two together, which is
+    // what this asserts.
+    #[tokio::test]
+    async fn snapshot_state_reports_registered_blue_green_providers() {
+        let storage = StorageService::default();
+        register_provider(&storage, "bgd-1");
+
+        let entries = blue_green_entries(&storage);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "bgd-1");
+    }
+
+    // A provider that exists but has not published yet is the interesting case: the
+    // monitors are up and no status has landed. That must still produce an entry.
+    #[tokio::test]
+    async fn snapshot_state_reports_a_provider_that_has_not_published() {
+        let storage = StorageService::default();
+        register_provider(&storage, "bgd-1");
+
+        let entries = blue_green_entries(&storage);
+        assert_eq!(entries[0].1, "None");
+    }
+
+    #[tokio::test]
+    async fn snapshot_state_keys_each_provider_by_its_bgd_id() {
+        let storage = StorageService::default();
+        register_provider(&storage, "bgd-1");
+        register_provider(&storage, "bgd-2");
+
+        let mut keys: Vec<String> = blue_green_entries(&storage)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec!["bgd-1", "bgd-2"]);
+    }
+
+    #[tokio::test]
+    async fn snapshot_state_omits_blue_green_when_no_provider_is_registered() {
+        let storage = StorageService::default();
+        assert!(blue_green_entries(&storage).is_empty());
+    }
+
+    #[tokio::test]
+    async fn clear_all_removes_providers_from_the_snapshot() {
+        let storage = StorageService::default();
+        register_provider(&storage, "bgd-1");
+        assert_eq!(blue_green_entries(&storage).len(), 1);
+
+        storage.clear_all();
+        assert!(blue_green_entries(&storage).is_empty());
     }
 }

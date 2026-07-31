@@ -25,6 +25,13 @@ use crate::host_selector::round_robin::{
     ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
 };
 use crate::host_selector::weighted_random::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS;
+use crate::monitoring::blue_green::{
+    BG_DROP_BLUE_CONNECTIONS, BG_INTERVAL_BASELINE_MS, BG_INTERVAL_HIGH_MS,
+    BG_INTERVAL_INCREASED_MS, BG_SWITCHOVER_TIMEOUT_MS,
+};
+use crate::plugins::blue_green_plugin::{
+    BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
+};
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
@@ -171,6 +178,16 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     DEFAULT_HOST_AVAILABILITY_STRATEGY.name,
     HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name,
     HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name,
+    // Blue/Green Deployment config (defined in plugins/ and monitoring/blue_green/).
+    BGD_ID.name,
+    BG_CONNECT_TIMEOUT_MS.name,
+    BG_INTERVAL_BASELINE_MS.name,
+    BG_INTERVAL_INCREASED_MS.name,
+    BG_INTERVAL_HIGH_MS.name,
+    BG_SWITCHOVER_TIMEOUT_MS.name,
+    BG_DROP_BLUE_CONNECTIONS.name,
+    // Internal routing-bypass signal set on monitor connections; never a driver param.
+    BG_SKIP_ROUTING_IN_FORCE_CONNECT,
 ];
 
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped
@@ -179,7 +196,9 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
 /// See [`ALL_WRAPPER_PROPERTIES`] for the full set and the rationale for what is
 /// included and excluded.
 pub fn is_wrapper_only(name: &str) -> bool {
-    ALL_WRAPPER_PROPERTIES.contains(&name) || name.starts_with("topology-monitoring-")
+    ALL_WRAPPER_PROPERTIES.contains(&name)
+        || name.starts_with("topology-monitoring-")
+        || name.starts_with("blue-green-monitoring-")
 }
 
 #[cfg(test)]

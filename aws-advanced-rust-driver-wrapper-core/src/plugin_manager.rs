@@ -75,6 +75,7 @@ pub type PluginChain = Vec<ConnectionPlugin>;
 pub fn build_plugin_chain<D>(
     props: &Properties,
     configuration_profile: Option<&ConfigurationProfile<D>>,
+    network_bound_methods: &[&'static str],
 ) -> Result<PluginChain, PluginError> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
@@ -83,7 +84,7 @@ pub fn build_plugin_chain<D>(
     {
         let mut plugins = factories
             .iter()
-            .map(|factory| factory())
+            .map(|factory| factory(network_bound_methods))
             .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()?;
         if crate::property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             plugins = builder.sort_plugins(plugins);
@@ -93,7 +94,7 @@ pub fn build_plugin_chain<D>(
         ));
         plugins
     } else {
-        builder.get_plugins(props)?
+        builder.get_plugins(props, network_bound_methods)?
     };
 
     log::debug!(
@@ -210,11 +211,16 @@ where
 
     let result = match outcome {
         Some(result) => result,
-        None => {
-            return Err(PluginError::configuration(
-                "connection not established; call open first",
-            ));
-        }
+        // No wrapper. Either the connection was never opened, or a plugin disposed
+        // of it — the latter carries a reason worth surfacing instead.
+        None => match ctx.plugin_service.dispose_reason() {
+            Some(reason) => return Err(PluginError::configuration(reason)),
+            None => {
+                return Err(PluginError::configuration(
+                    "connection not established; call open first",
+                ));
+            }
+        },
     };
 
     match &result {
@@ -613,7 +619,7 @@ mod tests {
             .unwrap();
 
         let props = Properties::new();
-        let chain = build_plugin_chain(&props, Some(&profile)).unwrap();
+        let chain = build_plugin_chain(&props, Some(&profile), &[]).unwrap();
 
         assert_eq!(
             chain.len(),
@@ -634,18 +640,18 @@ mod tests {
         let profile = Builder::<MockDialect, _>::new()
             .name("explicit".to_string())
             .plugin_factories(vec![
-                Box::new(|| {
+                Box::new(|_| {
                     Ok(ConnectionPlugin::InitialConnectionPlugin(
                         InitialConnectionPlugin::new(),
                     ))
                 }),
-                Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+                Box::new(|_| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
             ])
             .build()
             .unwrap();
 
         let props = Properties::new();
-        let chain = build_plugin_chain(&props, Some(&profile)).unwrap();
+        let chain = build_plugin_chain(&props, Some(&profile), &[]).unwrap();
 
         // 2 configured plugins + terminal DefaultConnectionPlugin.
         assert_eq!(chain.len(), 3);
@@ -671,7 +677,7 @@ mod tests {
             .unwrap();
 
         let props = Properties::new();
-        let chain = build_plugin_chain(&props, Some(&profile)).unwrap();
+        let chain = build_plugin_chain(&props, Some(&profile), &[]).unwrap();
 
         // Default set (initialConnection, failover) + terminal DefaultConnectionPlugin.
         assert_eq!(chain.len(), 3);

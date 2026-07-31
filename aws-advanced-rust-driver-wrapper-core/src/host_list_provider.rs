@@ -94,7 +94,11 @@ where
             let partial = PartialPluginService::new(props.clone(), original_url, db_dialect);
             let holder = PluginServiceHolder::<D>::Partial(partial);
 
-            let plugins = build_plugin_chain(&props, config_profile.as_deref())?;
+            let plugins = build_plugin_chain(
+                &props,
+                config_profile.as_deref(),
+                dialect.network_bound_methods(),
+            )?;
             let cpm = ConnectionProviderManager::<D>::new();
 
             let ctx = PipelineContext::new(

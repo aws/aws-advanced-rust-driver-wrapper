@@ -23,7 +23,9 @@
 
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
-use crate::database_dialect::dialect_trait::{Dialect, HostListProviderType, TopologyInfo};
+use crate::database_dialect::dialect_trait::{
+    BlueGreenInfo, Dialect, HostListProviderType, TopologyInfo,
+};
 use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
@@ -210,6 +212,16 @@ impl DatabaseDialect {
         delegate!(self, host_list_provider_type)
     }
 
+    /// Get Blue/Green deployment info if this dialect supports it.
+    /// Returns `None` for dialects that don't support Blue/Green deployments
+    /// (Pg, Mysql, Unknown).
+    pub fn blue_green_info(&self) -> Option<BlueGreenInfo> {
+        if matches!(self, Self::Unknown) {
+            return None;
+        }
+        delegate!(self, blue_green_info)
+    }
+
     /// Mutate connection properties with dialect-specific settings before connecting.
     pub fn prepare_connect_properties(&self, properties: &mut Properties, host_spec: &HostSpec) {
         if matches!(self, Self::Unknown) {
@@ -331,6 +343,43 @@ mod tests {
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
     fn test_pg_dialects_use_port_5432(#[case] dialect: DatabaseDialect) {
         assert_eq!(dialect.default_port(), 5432);
+    }
+
+    /// A cluster host and an instance host of the same Aurora cluster guess different
+    /// dialects, and those dialects probe for different objects. Acting on the guess before
+    /// it is confirmed can therefore bind blue/green monitoring to an object that does not
+    /// exist on the deployment, which presents as "no deployment" rather than as an error.
+    #[test]
+    fn guess_from_host_differs_between_cluster_and_instance_endpoints() {
+        let (cluster_dialect, cluster_can_update) = DatabaseDialect::guess_from_host(
+            "cl-pg-bg-1.cluster-cx422ywmsto6.us-east-2.rds.amazonaws.com",
+            true,
+        );
+        let (instance_dialect, instance_can_update) = DatabaseDialect::guess_from_host(
+            "cl-pg-bg-1-instance-1.cx422ywmsto6.us-east-2.rds.amazonaws.com",
+            true,
+        );
+
+        assert_eq!(cluster_dialect, DatabaseDialect::AuroraPg(AuroraPgDialect));
+        assert_eq!(instance_dialect, DatabaseDialect::RdsPg(RdsPgDialect));
+
+        // Both are guesses, so neither may be treated as authoritative.
+        assert!(cluster_can_update);
+        assert!(instance_can_update);
+
+        let cluster_probe = cluster_dialect
+            .blue_green_info()
+            .expect("aurora pg supports blue/green")
+            .status_exists_query;
+        let instance_probe = instance_dialect
+            .blue_green_info()
+            .expect("rds pg supports blue/green")
+            .status_exists_query;
+
+        assert_ne!(
+            cluster_probe, instance_probe,
+            "the guessed dialect changes which object blue/green monitoring probes for"
+        );
     }
 
     #[rstest]

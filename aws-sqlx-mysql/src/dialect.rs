@@ -18,11 +18,25 @@ use crate::client_wrapper::SqlxMySqlConnectionWrapper;
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::query_executor::{SqlxMySqlQueryExecutor, sqlx_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
     driver_dialect::DriverDialect, properties::Properties, property_definition,
 };
+
+/// Methods on this driver that require a round trip to the server.
+///
+/// sqlx's `execute`, `execute_many`, `fetch`, `fetch_all`, `fetch_one`, and
+/// `prepare` are provided `Executor` methods that funnel through `fetch_many`
+/// and `fetch_optional`, so those two cover the whole query surface.
+const NETWORK_BOUND_METHODS: &[&str] = &[
+    db_method::EXECUTE,
+    db_method::FETCH_MANY,
+    db_method::FETCH_OPTIONAL,
+    db_method::BEGIN,
+    db_method::COMMIT,
+    db_method::ROLLBACK,
+];
 
 /// sqlx Aurora MySql driver dialect. Implements DriverDialect; create_client_wrapper
 /// opens the connection inside SqlxMySqlConnectionWrapper::connect.
@@ -59,25 +73,29 @@ impl DriverDialect for SqlxMySqlDriverDialect {
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {
         vec![
-            DBMethod::new("fetch_many", false, false, false, false),
-            DBMethod::new("fetch_optional", false, false, false, false),
-            DBMethod::new("execute", false, false, false, false),
+            DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
+            DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
+            DBMethod::new(db_method::EXECUTE, false, false, false, false),
         ]
     }
 
     fn open_transaction_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new("begin", false, false, false, false)]
+        vec![DBMethod::new(db_method::BEGIN, false, false, false, false)]
     }
 
     fn close_transaction_methods(&self) -> Vec<DBMethod> {
         vec![
-            DBMethod::new("commit", false, false, false, false),
-            DBMethod::new("rollback", false, false, false, false),
+            DBMethod::new(db_method::COMMIT, false, false, false, false),
+            DBMethod::new(db_method::ROLLBACK, false, false, false, false),
         ]
     }
 
     fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new("close", false, false, false, false)]
+        vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
+    }
+
+    fn network_bound_methods(&self) -> &'static [&'static str] {
+        NETWORK_BOUND_METHODS
     }
 }
 

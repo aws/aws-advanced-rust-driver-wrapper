@@ -84,6 +84,10 @@ pub use failover_error::FailoverError;
 pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
 };
+pub use monitoring::blue_green::{
+    BlueGreenMonitorConfig, BlueGreenMonitorError, BlueGreenStatusMonitor, DnsResolver,
+    StatusProvider, TokioDnsResolver,
+};
 pub use monitoring::{MonitorService, MonitorServiceError};
 pub use pipeline_context::PipelineContext;
 pub use plugins::{

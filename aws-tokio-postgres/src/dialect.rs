@@ -22,12 +22,28 @@ use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::query_executor::{TokioPgQueryExecutor, pg_driver_error};
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
     driver_dialect::DriverDialect, properties::Properties, property_definition,
 };
 use tokio_postgres::Socket;
+
+/// Methods on this driver that require a round trip to the server.
+const NETWORK_BOUND_METHODS: &[&str] = &[
+    db_method::EXECUTE,
+    db_method::EXECUTE_WITH,
+    db_method::QUERY,
+    db_method::QUERY_ONE,
+    db_method::QUERY_OPT,
+    db_method::PREPARE,
+    db_method::PREPARE_TYPED,
+    db_method::BATCH_EXECUTE,
+    db_method::SIMPLE_QUERY,
+    db_method::BEGIN,
+    db_method::COMMIT,
+    db_method::ROLLBACK,
+];
 
 /// tokio-postgres Aurora PostgreSQL driver dialect. Holds TLS configuration;
 /// `create_client_wrapper` opens the connection via TokioPgClientWrapper::connect.
@@ -83,28 +99,32 @@ where
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {
         vec![
-            DBMethod::new("execute", false, false, false, false),
-            DBMethod::new("query", false, false, false, false),
-            DBMethod::new("query_one", false, false, false, false),
-            DBMethod::new("query_opt", false, false, false, false),
-            DBMethod::new("batch_execute", false, false, false, false),
-            DBMethod::new("simple_query", false, false, false, false),
+            DBMethod::new(db_method::EXECUTE, false, false, false, false),
+            DBMethod::new(db_method::QUERY, false, false, false, false),
+            DBMethod::new(db_method::QUERY_ONE, false, false, false, false),
+            DBMethod::new(db_method::QUERY_OPT, false, false, false, false),
+            DBMethod::new(db_method::BATCH_EXECUTE, false, false, false, false),
+            DBMethod::new(db_method::SIMPLE_QUERY, false, false, false, false),
         ]
     }
 
     fn open_transaction_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new("begin", false, false, false, false)]
+        vec![DBMethod::new(db_method::BEGIN, false, false, false, false)]
     }
 
     fn close_transaction_methods(&self) -> Vec<DBMethod> {
         vec![
-            DBMethod::new("commit", false, false, false, false),
-            DBMethod::new("rollback", false, false, false, false),
+            DBMethod::new(db_method::COMMIT, false, false, false, false),
+            DBMethod::new(db_method::ROLLBACK, false, false, false, false),
         ]
     }
 
     fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new("close", false, false, false, false)]
+        vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
+    }
+
+    fn network_bound_methods(&self) -> &'static [&'static str] {
+        NETWORK_BOUND_METHODS
     }
 }
 

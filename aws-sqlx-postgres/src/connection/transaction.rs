@@ -20,7 +20,7 @@ use crate::connection::plugin_error_to_sqlx;
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
 };
@@ -55,7 +55,7 @@ impl<'a> AwsPgTransaction<'a> {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("commit", false, false, false, false),
+                &DBMethod::new(db_method::COMMIT, false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));
@@ -80,7 +80,7 @@ impl<'a> AwsPgTransaction<'a> {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("rollback", false, false, false, false),
+                &DBMethod::new(db_method::ROLLBACK, false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));
@@ -135,7 +135,7 @@ where
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
-                    &DBMethod::new("fetch_many", false, false, false, false),
+                    &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
                         if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
                         if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
@@ -168,7 +168,7 @@ where
             run_execute(
                 this.container.plugins(),
                 &ctx,
-                &DBMethod::new("fetch_optional", false, false, false, false),
+                &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));

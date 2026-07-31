@@ -26,7 +26,13 @@ use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
-pub type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
+/// Constructs a plugin, given the target driver's network-bound method names.
+///
+/// The names are supplied here so a plugin that must observe every network call
+/// is fully subscribed the moment it exists. Plugins with a fixed subscription
+/// ignore the argument.
+pub type PluginFactory =
+    Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]
@@ -42,7 +48,7 @@ impl PluginRegistry {
         };
         registry.register(
             ConnectionPlugin::INITIAL_CONNECTION_CODE,
-            Box::new(|| {
+            Box::new(|_| {
                 Ok(ConnectionPlugin::InitialConnectionPlugin(
                     InitialConnectionPlugin::new(),
                 ))
@@ -50,12 +56,22 @@ impl PluginRegistry {
         );
         registry.register(
             ConnectionPlugin::FAILOVER_CODE,
-            Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+            Box::new(|_| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+        );
+        registry.register(
+            ConnectionPlugin::BLUE_GREEN_CODE,
+            Box::new(|network_bound_methods| {
+                Ok(ConnectionPlugin::BlueGreenPlugin(
+                    crate::plugins::blue_green_plugin::BlueGreenPlugin::new_uninitialized(
+                        network_bound_methods,
+                    ),
+                ))
+            }),
         );
         #[cfg(feature = "iam")]
         registry.register(
             ConnectionPlugin::IAM_CODE,
-            Box::new(|| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
+            Box::new(|_| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
         );
         registry
     }
@@ -85,6 +101,7 @@ mod tests {
         let registry = PluginRegistry::new();
         assert!(registry.get("initialConnection").is_some());
         assert!(registry.get("failover").is_some());
+        assert!(registry.get("bg").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
     }
@@ -104,7 +121,7 @@ mod tests {
         let mut registry = PluginRegistry::new();
         registry.register(
             "default",
-            Box::new(|| {
+            Box::new(|_| {
                 Ok(ConnectionPlugin::DefaultConnectionPlugin(
                     DefaultConnectionPlugin::new(),
                 ))
@@ -119,8 +136,8 @@ mod tests {
         let mut codes = registry.codes();
         codes.sort();
         #[cfg(feature = "iam")]
-        assert_eq!(codes, vec!["failover", "iam", "initialConnection"]);
+        assert_eq!(codes, vec!["bg", "failover", "iam", "initialConnection"]);
         #[cfg(not(feature = "iam"))]
-        assert_eq!(codes, vec!["failover", "initialConnection"]);
+        assert_eq!(codes, vec!["bg", "failover", "initialConnection"]);
     }
 }

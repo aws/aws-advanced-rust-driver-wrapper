@@ -36,6 +36,7 @@ use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
@@ -95,6 +96,7 @@ macro_rules! delegate {
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*),
         }
     };
 }
@@ -108,6 +110,7 @@ macro_rules! delegate_async {
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*).await,
         }
     };
 }
@@ -121,6 +124,25 @@ pub enum ConnectionPlugin {
     #[cfg(feature = "iam")]
     IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
+    BlueGreenPlugin(BlueGreenPlugin),
+}
+
+/// Whether the IAM authentication plugin is present in this chain.
+///
+/// Reports false when the `iam` feature is disabled, since the variant does not
+/// exist then. Callers therefore need no conditional compilation of their own.
+pub(crate) fn chain_has_iam_auth(plugins: &[ConnectionPlugin]) -> bool {
+    #[cfg(feature = "iam")]
+    {
+        plugins
+            .iter()
+            .any(|p| matches!(p, ConnectionPlugin::IamAuthPlugin(_)))
+    }
+    #[cfg(not(feature = "iam"))]
+    {
+        let _ = plugins;
+        false
+    }
 }
 
 impl ConnectionPlugin {
@@ -128,6 +150,7 @@ impl ConnectionPlugin {
     /// string codes, shared by the registry, weight map, and `plugin_code()`.
     pub const INITIAL_CONNECTION_CODE: &'static str = "initialConnection";
     pub const FAILOVER_CODE: &'static str = "failover";
+    pub const BLUE_GREEN_CODE: &'static str = "bg";
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
 
@@ -146,6 +169,7 @@ impl ConnectionPlugin {
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
             ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
+            ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
         }
     }
 
@@ -263,5 +287,36 @@ impl ConnectionPlugin {
         changes: &HashMap<String, EnumSet<NodeChangeOptions>>,
     ) {
         delegate!(self, notify_node_list_changed, changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_plugin() -> ConnectionPlugin {
+        ConnectionPlugin::DefaultConnectionPlugin(DefaultConnectionPlugin::new())
+    }
+
+    #[test]
+    fn an_empty_chain_has_no_iam_auth() {
+        assert!(!chain_has_iam_auth(&[]));
+    }
+
+    #[test]
+    fn a_chain_without_the_iam_plugin_reports_false() {
+        assert!(!chain_has_iam_auth(&[default_plugin()]));
+    }
+
+    // With the `iam` feature off the variant does not exist, so the predicate has
+    // nothing to find and the two cases above are the whole of its behaviour.
+    #[cfg(feature = "iam")]
+    #[test]
+    fn a_chain_containing_the_iam_plugin_reports_true() {
+        let chain = vec![
+            default_plugin(),
+            ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()),
+        ];
+        assert!(chain_has_iam_auth(&chain));
     }
 }
