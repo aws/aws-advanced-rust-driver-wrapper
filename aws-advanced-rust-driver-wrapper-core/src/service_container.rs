@@ -23,6 +23,7 @@
 //! `PipelineContext` from this container's fields.
 
 use crate::configuration_profile::ConfigurationProfile;
+use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
@@ -31,9 +32,6 @@ use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
-use crate::plugin_service::PluginService;
-use crate::plugin_service_ref::AsPluginServiceRef;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::storage::StorageService;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
@@ -45,15 +43,10 @@ use crate::storage::StorageService;
 ///
 /// Use [`pipeline_context()`](Self::pipeline_context) to build a `PipelineContext`
 /// for pipeline invocations.
-///
-/// Generic over the plugin service type `S`, defaulting to the full
-/// [`PluginService`]. Monitors use `S = PartialPluginService`, mirroring JDBC's
-/// `createMinimalServiceContainer`, where the monitor reuses the same container
-/// type with a partial plugin service in the plugin-service slot.
-pub struct FullServiceContainer<D: DriverDialect, P, S = PluginService<D>> {
+pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
     plugins: PluginChain,
-    plugin_service: S,
+    plugin_service: PluginServiceHolder<D>,
     driver_dialect: D,
     parser: P,
 
@@ -65,11 +58,10 @@ pub struct FullServiceContainer<D: DriverDialect, P, S = PluginService<D>> {
     connection_provider_manager: ConnectionProviderManager<D>,
 }
 
-impl<D, P, S> std::fmt::Debug for FullServiceContainer<D, P, S>
+impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
-    S: std::fmt::Debug,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FullServiceContainer")
@@ -83,19 +75,19 @@ where
     }
 }
 
-impl<D, P, S> FullServiceContainer<D, P, S>
+impl<D, P> FullServiceContainer<D, P>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
-    S: PluginServiceTrait<D> + AsPluginServiceRef<D>,
 {
     /// Create a service container with all services provided.
     ///
     /// The plugin service may be the full [`PluginService`] (standard
-    /// connections) or a `PartialPluginService` (monitors).
+    /// connections) or a `PartialPluginService` (monitors), wrapped in a
+    /// [`PluginServiceHolder`].
     pub fn new(
         plugins: PluginChain,
-        plugin_service: S,
+        plugin_service: PluginServiceHolder<D>,
         driver_dialect: D,
         parser: P,
         core_services: &'static CoreServicesContainer,
@@ -124,7 +116,7 @@ where
             self.plugin_service.props(),
             &self.driver_dialect,
             &self.parser,
-            self.plugin_service.as_plugin_service_ref(),
+            &self.plugin_service,
             self.core_services,
             &self.connection_provider_manager,
         )
@@ -142,7 +134,7 @@ where
         &self.plugins
     }
 
-    pub fn plugin_service(&self) -> &S {
+    pub fn plugin_service(&self) -> &PluginServiceHolder<D> {
         &self.plugin_service
     }
 

@@ -19,6 +19,7 @@
 
 use crate::ConnectionPlugin;
 use crate::HostAvailability;
+use crate::connection_plugin_service::ConnectionSwitchResult;
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
@@ -29,7 +30,6 @@ use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBui
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
-use crate::plugin_service::ConnectionSwitchResult;
 use crate::properties::Properties;
 use std::sync::Arc;
 
