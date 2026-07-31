@@ -28,28 +28,52 @@ use crate::host_info::HostSpec;
 #[cfg(test)]
 use mockall::automock;
 
+/// A single column value read from a query result row.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum SqlValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+}
+
+impl SqlValue {
+    /// Interpret this value as a boolean.
+    ///
+    /// Accepts a native `Bool`, or an `Int` where non-zero is `true` (covers engines
+    /// like MySQL that return `0`/`1` for boolean-style columns such as `@@read_only`).
+    /// Returns `None` for `Null` or non-coercible types.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            SqlValue::Bool(b) => Some(*b),
+            SqlValue::Int(i) => Some(*i != 0),
+            _ => None,
+        }
+    }
+
+    /// Interpret this value as an integer. Returns `None` for `Null` or non-integer types.
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            SqlValue::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// Interpret this value as a string slice. Returns `None` for `Null` or non-text types.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            SqlValue::Text(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
 /// Object-safe async query executor.
 ///
 /// The single interface for all query execution — scalar primitives and domain-specific queries.
 /// Implemented per driver crate as a struct wrapping a mutable reference to the driver's
 /// native client/connection (e.g., `&mut tokio_postgres::Client`).
-///
-/// # Design
-///
-/// - **Object-safe**: usable as `&mut dyn QueryExecutor` in Dialect methods.
-/// - **Zero-cost creation**: implementations are just reference wrappers, no heap allocation.
-/// - **Driver-specific parsing**: each implementation knows how to parse its native row types
-///   into the generic return types.
-///
-/// # Scalar Methods
-///
-/// The 5 scalar methods cover all query patterns used by dialect probing, host role detection,
-/// and host ID retrieval across all supported database engines.
-///
-/// # Domain Methods
-///
-/// `query_topology` handles multi-row topology queries that return `Vec<HostSpec>`.
-/// Future domain methods (e.g., blue/green status, limitless endpoints) will be added here.
 #[cfg_attr(test, automock)]
 #[async_trait]
 pub trait QueryExecutor: Send {
@@ -68,12 +92,19 @@ pub trait QueryExecutor: Send {
     /// Returns `Ok(None)` if the query returns no rows or the value is NULL.
     async fn query_string(&mut self, sql: &str) -> Result<Option<String>, DriverError>;
 
+    // TODO: remove `query_string_pair` and read `(host, host_id)` via `query_rows` instead.
+    // It returns two columns, so it belongs with the multi-column `query_rows` path rather than
+    // the scalar methods. Kept for now to keep the current change small.
     /// Execute a query and return the first two string columns from the first row.
     /// Returns `Ok(None)` if the query returns no rows.
     async fn query_string_pair(
         &mut self,
         sql: &str,
     ) -> Result<Option<(String, String)>, DriverError>;
+
+    /// Execute a query and return all rows, each as a vector of typed column values.
+    /// Returns an empty vector if the query returns no rows.
+    async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError>;
 
     /// Execute a topology query and parse results into HostSpec entries.
     ///
