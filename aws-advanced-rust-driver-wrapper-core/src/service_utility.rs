@@ -146,13 +146,7 @@ where
 }
 
 /// Create a minimal service container for monitors.
-///
-/// Mirrors JDBC's `ServiceUtility.createMinimalServiceContainer`: monitors reuse
-/// the same [`FullServiceContainer`] type as standard connections, but its
-/// plugin-service slot holds a [`PartialPluginService`] instead of the full
-/// [`PluginService`]. The partial service provides topology, availability, and
-/// error classification without access to the user's connection.
-///
+/// 
 /// Unlike [`create_standard_service_container`], this does not run the open
 /// pipeline — monitors open their own connections on demand via `force_connect`.
 pub fn create_monitor_service_container<D, P>(
