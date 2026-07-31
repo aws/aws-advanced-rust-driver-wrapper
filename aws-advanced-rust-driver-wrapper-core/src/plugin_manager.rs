@@ -193,7 +193,7 @@ where
 
     // Borrow the wrapper through the combinator.
     // TODO: Investigate how to add drop guard to `with_client_wrapper_async`
-    let outcome: Option<Result<R, PluginError>> = ctx
+    let outcome = ctx
         .plugin_service
         .with_client_wrapper_async(|wrapper| async move {
             execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await
