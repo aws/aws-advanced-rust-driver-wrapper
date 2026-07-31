@@ -146,7 +146,7 @@ where
 }
 
 /// Create a minimal service container for monitors.
-/// 
+///
 /// Unlike [`create_standard_service_container`], this does not run the open
 /// pipeline — monitors open their own connections on demand via `force_connect`.
 pub fn create_monitor_service_container<D, P>(
