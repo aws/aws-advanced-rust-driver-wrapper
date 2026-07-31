@@ -78,7 +78,7 @@ pub use host_info::{
 pub use monitoring::{MonitorService, MonitorServiceError};
 pub use partial_plugin_service::PartialPluginService;
 pub use pipeline_context::PipelineContext;
-pub use plugin_service_ref::PluginServiceRef;
+pub use plugin_service_ref::{AsPluginServiceRef, PluginServiceRef};
 pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
@@ -91,7 +91,7 @@ pub use rds_utils::{
     get_rds_region, identify_rds_type,
 };
 pub use service_container::FullServiceContainer;
-pub use service_utility::create_monitor_plugin_service;
+pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,

@@ -31,7 +31,7 @@ use crate::monitoring::MonitorService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
-use crate::plugin_service_ref::PluginServiceRef;
+use crate::plugin_service_ref::AsPluginServiceRef;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::profile::ConfigurationProfile;
 use crate::storage::StorageService;
@@ -45,10 +45,15 @@ use crate::storage::StorageService;
 ///
 /// Use [`pipeline_context()`](Self::pipeline_context) to build a `PipelineContext`
 /// for pipeline invocations.
-pub struct FullServiceContainer<D: DriverDialect, P> {
+///
+/// Generic over the plugin service type `S`, defaulting to the full
+/// [`PluginService`]. Monitors use `S = PartialPluginService`, mirroring JDBC's
+/// `createMinimalServiceContainer`, where the monitor reuses the same container
+/// type with a partial plugin service in the plugin-service slot.
+pub struct FullServiceContainer<D: DriverDialect, P, S = PluginService<D>> {
     // -- Per-connection --
     plugins: PluginChain,
-    plugin_service: PluginService<D>,
+    plugin_service: S,
     driver_dialect: D,
     parser: P,
 
@@ -60,10 +65,11 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     connection_provider_manager: ConnectionProviderManager<D>,
 }
 
-impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
+impl<D, P, S> std::fmt::Debug for FullServiceContainer<D, P, S>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
+    S: std::fmt::Debug,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FullServiceContainer")
@@ -77,15 +83,19 @@ where
     }
 }
 
-impl<D, P> FullServiceContainer<D, P>
+impl<D, P, S> FullServiceContainer<D, P, S>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
+    S: PluginServiceTrait<D> + AsPluginServiceRef<D>,
 {
-    /// Create a full service container with all services provided.
+    /// Create a service container with all services provided.
+    ///
+    /// The plugin service may be the full [`PluginService`] (standard
+    /// connections) or a `PartialPluginService` (monitors).
     pub fn new(
         plugins: PluginChain,
-        plugin_service: PluginService<D>,
+        plugin_service: S,
         driver_dialect: D,
         parser: P,
         core_services: &'static CoreServicesContainer,
@@ -114,7 +124,7 @@ where
             self.plugin_service.props(),
             &self.driver_dialect,
             &self.parser,
-            PluginServiceRef::Full(&self.plugin_service),
+            self.plugin_service.as_plugin_service_ref(),
             self.core_services,
             &self.connection_provider_manager,
         )
@@ -132,7 +142,7 @@ where
         &self.plugins
     }
 
-    pub fn plugin_service(&self) -> &PluginService<D> {
+    pub fn plugin_service(&self) -> &S {
         &self.plugin_service
     }
 

@@ -30,7 +30,7 @@ use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
 use crate::partial_plugin_service::PartialPluginService;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::{PluginChain, build_plugin_chain, run_open};
+use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
 use crate::plugin_service_ref::PluginServiceRef;
 use crate::plugin_service_trait::PluginServiceTrait;
@@ -141,19 +141,31 @@ where
     ))
 }
 
-/// Create a PartialPluginService and independent plugin chain for monitors.
+/// Create a minimal service container for monitors.
 ///
-/// Monitors hold these directly — no container wrapper needed.
-/// The PartialPluginService provides topology, availability, and error
-/// classification without access to the user's connection.
+/// Mirrors JDBC's `ServiceUtility.createMinimalServiceContainer`: monitors reuse
+/// the same [`FullServiceContainer`] type as standard connections, but its
+/// plugin-service slot holds a [`PartialPluginService`] instead of the full
+/// [`PluginService`]. The partial service provides topology, availability, and
+/// error classification without access to the user's connection.
 ///
-/// Returns `(PartialPluginService, PluginChain)` — the monitor owns both.
-pub fn create_monitor_plugin_service(
+/// Unlike [`create_standard_service_container`], this does not run the open
+/// pipeline — monitors open their own connections on demand via `force_connect`.
+pub fn create_monitor_service_container<D, P>(
+    driver_dialect: D,
+    parser: P,
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
-) -> Result<(PartialPluginService, PluginChain), PluginError> {
-    log::debug!("[ServiceUtility] create_monitor_plugin_service() called");
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    configuration_profile: Option<ConfigurationProfile>,
+) -> Result<FullServiceContainer<D, P, PartialPluginService>, PluginError>
+where
+    D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    log::debug!("[ServiceUtility] create_monitor_service_container() called");
+    let core_services = get_core_services();
 
     let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
 
@@ -164,6 +176,19 @@ pub fn create_monitor_plugin_service(
 
     let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile>)?;
 
-    log::debug!("[ServiceUtility] create_monitor_plugin_service() completed");
-    Ok((partial, plugins))
+    let connection_provider_manager = match connection_provider {
+        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
+        None => ConnectionProviderManager::<D>::new(),
+    };
+
+    log::debug!("[ServiceUtility] create_monitor_service_container() completed");
+    Ok(FullServiceContainer::new(
+        plugins,
+        partial,
+        driver_dialect,
+        parser,
+        core_services,
+        configuration_profile,
+        connection_provider_manager,
+    ))
 }
