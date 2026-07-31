@@ -20,11 +20,11 @@
 //! invocation. This keeps plugins lightweight and stateless while giving them
 //! access to everything they need at call time.
 
+use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
-use crate::plugin_service_ref::PluginServiceRef;
 use crate::properties::Properties;
 
 /// Runtime context threaded through the plugin pipeline.
@@ -46,9 +46,8 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Connection string parser for building URLs from properties.
     pub parser: &'a P,
 
-    /// Plugin service view (full per-connection service or a monitor's partial
-    /// service). Held as a `Copy` borrowing enum so the context stays concrete.
-    pub plugin_service: PluginServiceRef<'a, D>,
+    /// Plugin service (full per-connection service or a monitor's partial service).
+    pub plugin_service: &'a PluginServiceHolder<D>,
 
     /// Global services container (storage, monitor, event publisher).
     pub core_services: &'a CoreServicesContainer,
@@ -69,7 +68,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         props: Properties,
         driver_dialect: &'a D,
         parser: &'a P,
-        plugin_service: PluginServiceRef<'a, D>,
+        plugin_service: &'a PluginServiceHolder<D>,
         core_services: &'a CoreServicesContainer,
         connection_provider_manager: &'a ConnectionProviderManager<D>,
     ) -> Self {
