@@ -260,18 +260,6 @@ pub fn rustls_config() -> Result<ClientConfig, BoxError> {
 }
 
 // ===== Connection-string builders =====
-//
-// NOTE ON THE tokio/sqlx ASYMMETRY (deliberate, documented):
-// The reference wrappers (Go, .NET) disable plugins for basic connectivity
-// (`plugins=none` / `Plugins=""`). We do the same for the sqlx paths. The
-// tokio path does NOT set the plugins key, because `aws-tokio-postgres::parse`
-// runs `tokio_postgres::Config::parse` first, which rejects unknown keys like
-// `wrapperPlugins` ("invalid connection string"). Connecting plain works
-// (proven by the smoke test against Aurora), and disabling plugins is not
-// required here (the failover plugin is a stub and the execute path does not
-// reroute). A proper fix — pre-extracting wrapper keys in the tokio parser — is
-// a separate follow-up. The divergence lives ONLY in these builders; the test
-// bodies are identical across drivers.
 
 /// libpq key=value connection string for the tokio-postgres wrapper.
 /// Connects plain (no wrapper keys — see the module note above); TLS is supplied
@@ -283,19 +271,20 @@ pub fn tokio_conn_str(target: &Target) -> String {
     )
 }
 
-/// `postgres://` URL for the sqlx-postgres wrapper, with plugins disabled
-/// (`plugins=none`), mirroring the reference wrappers.
+/// `postgres://` URL for the sqlx-postgres wrapper, with plugins disabled via
+/// an empty `wrapperPlugins=` (see the module note above).
 pub fn sqlx_pg_url(target: &Target) -> String {
     format!(
-        "postgres://{}:{}@{}:{}/{}?sslmode=require&plugins=none",
+        "postgres://{}:{}@{}:{}/{}?sslmode=require&wrapperPlugins=",
         target.user, target.password, target.host, target.port, target.dbname
     )
 }
 
-/// `mysql://` URL for the sqlx-mysql wrapper, with plugins disabled.
+/// `mysql://` URL for the sqlx-mysql wrapper, with plugins disabled via an empty
+/// `wrapperPlugins=`.
 pub fn sqlx_mysql_url(target: &Target) -> String {
     format!(
-        "mysql://{}:{}@{}:{}/{}?plugins=none",
+        "mysql://{}:{}@{}:{}/{}?wrapperPlugins=",
         target.user, target.password, target.host, target.port, target.dbname
     )
 }
@@ -468,10 +457,12 @@ mod tests {
             password: "p".into(),
             dbname: "d".into(),
         };
-        // sqlx disables plugins; tokio connects plain (see module note).
-        assert!(sqlx_pg_url(&target).contains("plugins=none"));
-        assert!(sqlx_mysql_url(&target).contains("plugins=none"));
-        assert!(!tokio_conn_str(&target).contains("plugins"));
+        // sqlx disables plugins via the wrapper's own key `wrapperPlugins=`
+        // (empty = no plugins).
+        assert!(sqlx_pg_url(&target).contains("wrapperPlugins="));
+        assert!(!sqlx_pg_url(&target).contains("plugins=none"));
+        assert!(sqlx_mysql_url(&target).contains("wrapperPlugins="));
+        assert!(!tokio_conn_str(&target).contains("wrapperPlugins"));
         assert!(tokio_conn_str(&target).contains("sslmode=require"));
     }
 
