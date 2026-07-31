@@ -35,6 +35,27 @@ use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use std::future::Future;
 
+/// Produce a [`PluginServiceRef`] borrowing `self`.
+///
+/// Implemented by both plugin service kinds so a container generic over the
+/// service type can build a pipeline context without knowing which concrete
+/// service it holds.
+pub trait AsPluginServiceRef<D: DriverDialect> {
+    fn as_plugin_service_ref(&self) -> PluginServiceRef<'_, D>;
+}
+
+impl<D: DriverDialect> AsPluginServiceRef<D> for PluginService<D> {
+    fn as_plugin_service_ref(&self) -> PluginServiceRef<'_, D> {
+        PluginServiceRef::Full(self)
+    }
+}
+
+impl<D: DriverDialect> AsPluginServiceRef<D> for PartialPluginService {
+    fn as_plugin_service_ref(&self) -> PluginServiceRef<'_, D> {
+        PluginServiceRef::Partial(self)
+    }
+}
+
 /// A borrowed plugin service usable inside `PipelineContext`: either the full
 /// per-connection service or a monitor's partial service.
 ///
