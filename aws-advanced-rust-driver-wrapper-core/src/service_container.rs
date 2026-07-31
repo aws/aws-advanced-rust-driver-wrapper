@@ -32,6 +32,7 @@ use crate::monitoring::MonitorService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
 use crate::plugin_service::PluginService;
+use crate::plugin_service_ref::PluginServiceRef;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::storage::StorageService;
 
@@ -113,7 +114,7 @@ where
             self.plugin_service.props(),
             &self.driver_dialect,
             &self.parser,
-            &self.plugin_service,
+            PluginServiceRef::Full(&self.plugin_service),
             self.core_services,
             &self.connection_provider_manager,
         )
