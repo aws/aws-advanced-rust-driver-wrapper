@@ -32,6 +32,7 @@ use crate::partial_plugin_service::PartialPluginService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{PluginChain, build_plugin_chain, run_open};
 use crate::plugin_service::PluginService;
+use crate::plugin_service_ref::PluginServiceRef;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
@@ -114,7 +115,7 @@ where
         props.clone(),
         &driver_dialect,
         &parser,
-        &plugin_service,
+        PluginServiceRef::Full(&plugin_service),
         core_services,
         &connection_provider_manager,
     );

@@ -48,6 +48,7 @@ pub mod partial_plugin_service;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugin_service;
+pub mod plugin_service_ref;
 pub mod plugin_service_trait;
 pub mod plugins;
 pub mod properties;
@@ -77,6 +78,7 @@ pub use host_info::{
 pub use monitoring::{MonitorService, MonitorServiceError};
 pub use partial_plugin_service::PartialPluginService;
 pub use pipeline_context::PipelineContext;
+pub use plugin_service_ref::PluginServiceRef;
 pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
