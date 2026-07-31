@@ -49,7 +49,7 @@ pub enum HostListProviderType {
 /// Each dialect struct implements this; the `DatabaseDialect` enum delegates to them.
 pub(crate) trait Dialect {
     /// Probe whether this dialect matches the connection.
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError>;
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError>;
 
     /// Determine the role of the connected host (Writer or Reader).
     async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError>;

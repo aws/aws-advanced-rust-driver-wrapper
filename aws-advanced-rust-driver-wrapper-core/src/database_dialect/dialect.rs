@@ -97,7 +97,7 @@ impl DatabaseDialect {
     // ─── Async methods (use QueryExecutor) ───
 
     /// Probe whether this dialect matches the connection.
-    pub async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    pub async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         if matches!(self, Self::Unknown) {
             return Ok(false);
         }

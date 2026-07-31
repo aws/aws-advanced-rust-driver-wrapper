@@ -237,47 +237,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     // -- Connect pipelines (use free functions from plugin_manager) --
 
-    /// Establish a new connection to the given host through the plugin chain.
-    ///
-    /// `skip` names a plugin to bypass in the open chain (typically the plugin
-    /// initiating the reconnection, so it isn't re-entered).
-    pub async fn connect<P: ConnectionStringParser + 'static>(
-        &self,
-        plugins: &plugin_manager::PluginChain,
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError> {
-        log::debug!(
-            "[PluginService] connect() - running open pipeline for {}:{}",
-            host_spec.host,
-            host_spec.port
-        );
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
-    }
-
-    /// Establish a new connection bypassing custom connection providers.
-    ///
-    /// `skip` names a plugin to bypass in the open chain (typically the plugin
-    /// initiating the reconnection, so it isn't re-entered).
-    pub async fn force_connect<P: ConnectionStringParser + 'static>(
-        &self,
-        plugins: &plugin_manager::PluginChain,
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError> {
-        log::debug!(
-            "[PluginService] force_connect() - running force_open pipeline for {}:{}",
-            host_spec.host,
-            host_spec.port
-        );
-        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
-    }
-
-    /// Swap the current physical connection for a new one, notifying plugins of
-    /// the change and deciding the fate of the old connection.
-    pub fn set_current_connection(
+    /// Implementation shared by the [`PluginServiceTrait::set_current_connection`]
+    /// method; kept as an inherent helper so it can borrow `&self` without the
+    /// trait's generic `D` bounds getting in the way.
+    fn set_current_connection_impl(
         &self,
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
@@ -595,6 +558,54 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
     fn set_current_host(&self, host: HostSpec) {
         self.state.lock().unwrap().current_host = Some(host);
+    }
+
+    async fn connect<P>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::debug!(
+            "[PluginService] connect() - running open pipeline for {}:{}",
+            host_spec.host,
+            host_spec.port
+        );
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+    }
+
+    async fn force_connect<P>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::debug!(
+            "[PluginService] force_connect() - running force_open pipeline for {}:{}",
+            host_spec.host,
+            host_spec.port
+        );
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
+    }
+
+    fn set_current_connection(
+        &self,
+        plugins: &[ConnectionPlugin],
+        new_wrapper: D::Wrapper,
+        new_host: HostSpec,
+        skip: Option<&ConnectionPlugin>,
+    ) -> ConnectionSwitchResult<D> {
+        self.set_current_connection_impl(plugins, new_wrapper, new_host, skip)
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {

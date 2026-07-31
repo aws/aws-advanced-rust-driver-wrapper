@@ -28,6 +28,8 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager::PluginChain;
+use crate::plugin_service::ConnectionSwitchResult;
 use crate::properties::Properties;
 use std::sync::Arc;
 
@@ -41,9 +43,43 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn current_host(&self) -> Option<HostSpec>;
     fn set_current_host(&self, host: HostSpec);
 
-    // TODO: fn set_current_connection(...) — notify plugins of connection change
-    // TODO: fn connect(host, props) -> Result<...> — establish connection via plugin chain
-    // TODO: fn force_connect(host, props) -> Result<...> — bypass custom connection providers
+    /// Establish a new connection to the given host through the plugin chain.
+    #[allow(async_fn_in_trait)]
+    async fn connect<P>(
+        &self,
+        plugins: &PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
+    /// Establish a new connection bypassing custom connection providers.
+    #[allow(async_fn_in_trait)]
+    async fn force_connect<P>(
+        &self,
+        plugins: &PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
+    /// Swap the current physical connection for a new one, notifying plugins of
+    /// the change and deciding the fate of the old connection.
+    fn set_current_connection(
+        &self,
+        plugins: &[ConnectionPlugin],
+        new_wrapper: D::Wrapper,
+        new_host: HostSpec,
+        skip: Option<&ConnectionPlugin>,
+    ) -> ConnectionSwitchResult<D>
+    where
+        D: DriverDialect + 'static;
 
     // -- Host topology --
 
