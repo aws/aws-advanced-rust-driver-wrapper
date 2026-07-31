@@ -26,33 +26,33 @@ pub(crate) const PG_HOST_ID_QUERY: &str = "SELECT pg_catalog.inet_server_addr() 
 
 // ─── Aurora PostgreSQL ───────────────────────────────────────────────────────
 
-pub(crate) const AURORA_UTILS_EXIST_QUERY: &str = "SELECT (setting LIKE '%aurora_stat_utils%') AS aurora_stat_utils \
+pub(crate) const AURORA_UTILS_EXIST_QUERY: &str = "SELECT (setting OPERATOR(pg_catalog.~~) '%aurora_stat_utils%') AS aurora_stat_utils \
      FROM pg_catalog.pg_settings \
-     WHERE name = 'rds.extensions'";
+     WHERE name OPERATOR(pg_catalog.=) 'rds.extensions'";
 pub(crate) const AURORA_TOPOLOGY_EXISTS_QUERY: &str =
     "SELECT 1 FROM pg_catalog.aurora_replica_status() LIMIT 1";
 pub(crate) const AURORA_PG_HOST_ID_QUERY: &str = "SELECT pg_catalog.aurora_db_instance_identifier(), \
      pg_catalog.aurora_db_instance_identifier()";
 pub(crate) const AURORA_PG_TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
-     CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
+     CASE WHEN SESSION_ID OPERATOR(pg_catalog.=) 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
      CPU, COALESCE(REPLICA_LAG_IN_MSEC, 0), LAST_UPDATE_TIMESTAMP \
      FROM pg_catalog.aurora_replica_status() \
-     WHERE EXTRACT(EPOCH FROM (pg_catalog.NOW() - LAST_UPDATE_TIMESTAMP)) <= 300 \
-        OR SESSION_ID = 'MASTER_SESSION_ID' \
+     WHERE EXTRACT(EPOCH FROM (pg_catalog.NOW() OPERATOR(pg_catalog.-) LAST_UPDATE_TIMESTAMP)) OPERATOR(pg_catalog.<=) 300 \
+        OR SESSION_ID OPERATOR(pg_catalog.=) 'MASTER_SESSION_ID' \
         OR LAST_UPDATE_TIMESTAMP IS NULL";
 pub(crate) const AURORA_PG_WRITER_ID_QUERY: &str = "SELECT SERVER_ID FROM pg_catalog.aurora_replica_status() \
-     WHERE SESSION_ID = 'MASTER_SESSION_ID' \
-     AND SERVER_ID = pg_catalog.aurora_db_instance_identifier()";
+     WHERE SESSION_ID OPERATOR(pg_catalog.=) 'MASTER_SESSION_ID' \
+     AND SERVER_ID OPERATOR(pg_catalog.=) pg_catalog.aurora_db_instance_identifier()";
 
 // ─── RDS PostgreSQL ──────────────────────────────────────────────────────────
 
-pub(crate) const RDS_PG_EXTENSIONS_EXIST_QUERY: &str = "SELECT 1 FROM pg_catalog.pg_settings \
-     WHERE name = 'rds.extensions' \
-     AND setting LIKE '%rds_tools%' \
-     AND setting NOT LIKE '%aurora_stat_utils%'";
+pub(crate) const RDS_PG_EXTENSIONS_EXIST_QUERY: &str = "SELECT (setting OPERATOR(pg_catalog.~~) '%rds_tools%') AS rds_tools, \
+     (setting OPERATOR(pg_catalog.~~) '%aurora_stat_utils%') AS aurora_stat_utils \
+     FROM pg_catalog.pg_settings \
+     WHERE name OPERATOR(pg_catalog.=) 'rds.extensions'";
 pub(crate) const RDS_PG_HOST_ID_QUERY: &str = "SELECT id, SUBSTRING(endpoint FROM 0 FOR POSITION('.' IN endpoint)) \
      FROM rds_tools.show_topology() \
-     WHERE id = rds_tools.dbi_resource_id()";
+     WHERE id OPERATOR(pg_catalog.=) rds_tools.dbi_resource_id()";
 
 // ─── MySQL ───────────────────────────────────────────────────────────────────
 
@@ -66,13 +66,15 @@ pub(crate) const MYSQL_IS_READER_QUERY: &str = "SELECT @@read_only";
 // ─── Aurora MySQL ────────────────────────────────────────────────────────────
 
 pub(crate) const AURORA_MYSQL_VERSION_EXISTS_QUERY: &str = "SHOW VARIABLES LIKE 'aurora_version'";
+pub(crate) const AURORA_MYSQL_IS_READER_QUERY: &str = "SELECT @@innodb_read_only";
 pub(crate) const AURORA_MYSQL_HOST_ID_QUERY: &str = "SELECT @@aurora_server_id, @@aurora_server_id";
 pub(crate) const AURORA_MYSQL_TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
      CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
-     CPU, COALESCE(REPLICA_LAG_IN_MILLISECONDS, 0), LAST_UPDATE_TIMESTAMP \
-     FROM information_schema.replica_host_status";
+     CPU, REPLICA_LAG_IN_MILLISECONDS, LAST_UPDATE_TIMESTAMP \
+     FROM information_schema.replica_host_status \
+     WHERE time_to_sec(timediff(now(), LAST_UPDATE_TIMESTAMP)) <= 300 OR SESSION_ID = 'MASTER_SESSION_ID' ";
 pub(crate) const AURORA_MYSQL_WRITER_ID_QUERY: &str = "SELECT SERVER_ID FROM information_schema.replica_host_status \
-     WHERE SESSION_ID = 'MASTER_SESSION_ID'";
+     WHERE SESSION_ID = 'MASTER_SESSION_ID' AND SERVER_ID = @@aurora_server_id";
 
 // ─── RDS MySQL ───────────────────────────────────────────────────────────────
 

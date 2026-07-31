@@ -19,10 +19,32 @@
 //! Converts `tokio_postgres::Error` to `DriverError` internally via `pg_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
+    QueryExecutor, SqlValue,
+};
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
 use jiff::Timestamp;
+use tokio_postgres::Row;
+
+/// Decode a single column into a `SqlValue` by attempting typed decodes in order.
+/// Postgres is strongly typed, so we try bool, then integer widths, then text,
+/// falling back to `Null` for SQL NULL or any type we don't model.
+fn decode_column(row: &Row, i: usize) -> SqlValue {
+    if let Ok(v) = row.try_get::<_, Option<bool>>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Bool);
+    }
+    if let Ok(v) = row.try_get::<_, Option<i64>>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Int);
+    }
+    if let Ok(v) = row.try_get::<_, Option<i32>>(i) {
+        return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
+    }
+    if let Ok(v) = row.try_get::<_, Option<String>>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Text);
+    }
+    SqlValue::Null
+}
 
 /// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
 pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
@@ -104,6 +126,14 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
             }
             None => Ok(None),
         }
+    }
+
+    async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| (0..row.len()).map(|i| decode_column(row, i)).collect())
+            .collect())
     }
 
     async fn query_topology(
