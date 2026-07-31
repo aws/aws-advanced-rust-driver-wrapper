@@ -191,10 +191,9 @@ where
         plugins.len()
     );
 
-    // Borrow the wrapper through the combinator, which guarantees the same
-    // wrapper is restored afterwards (even on panic) via its drop guard. This
-    // keeps the raw take/restore primitives private to PluginService.
-    let outcome = ctx
+    // Borrow the wrapper through the combinator.
+    // TODO: Investigate how to add drop guard to `with_client_wrapper_async`
+    let outcome: Option<Result<R, PluginError>> = ctx
         .plugin_service
         .with_client_wrapper_async(|wrapper| async move {
             execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await
