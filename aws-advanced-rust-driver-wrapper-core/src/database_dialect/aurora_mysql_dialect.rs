@@ -25,7 +25,7 @@ use crate::host_info::HostRole;
 pub struct AuroraMysqlDialect;
 
 impl Dialect for AuroraMysqlDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         Ok(executor
             .check_exists(AURORA_MYSQL_VERSION_EXISTS_QUERY)
             .await?)

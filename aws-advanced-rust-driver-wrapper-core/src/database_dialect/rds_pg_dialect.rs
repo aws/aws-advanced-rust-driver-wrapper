@@ -26,7 +26,7 @@ use crate::host_info::HostRole;
 pub struct RdsPgDialect;
 
 impl Dialect for RdsPgDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         // Step 1: Check it's PostgreSQL
         if !executor.check_exists(PG_PROC_EXISTS_QUERY).await? {
             return Ok(false);

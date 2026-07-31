@@ -27,7 +27,7 @@ use crate::host_info::HostRole;
 pub struct PgDialect;
 
 impl Dialect for PgDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         Ok(executor.check_exists(PG_PROC_EXISTS_QUERY).await?)
     }
 

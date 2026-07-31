@@ -27,7 +27,7 @@ use crate::host_info::HostRole;
 pub struct MysqlDialect;
 
 impl Dialect for MysqlDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         match executor.query_string(MYSQL_VERSION_QUERY).await? {
             Some(version) => Ok(version.to_lowercase().contains("mysql")),
             None => Ok(false),

@@ -265,6 +265,50 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.state.lock().unwrap().current_host = Some(host);
     }
 
+    async fn connect<P>(
+        &self,
+        _plugins: &plugin_manager::PluginChain,
+        _host_spec: &HostSpec,
+        _ctx: &PipelineContext<'_, D, P>,
+        _skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        // Monitors must bypass custom connection providers; use force_connect.
+        panic!(
+            "PartialPluginService: connect() is not supported for monitors; use force_connect()"
+        );
+    }
+
+    async fn force_connect<P>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.force_connect(plugins, host_spec, ctx, skip).await
+    }
+
+    fn set_current_connection(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _new_wrapper: D::Wrapper,
+        _new_host: HostSpec,
+        _skip: Option<&ConnectionPlugin>,
+    ) -> crate::plugin_service::ConnectionSwitchResult<D>
+    where
+        D: DriverDialect + 'static,
+    {
+        panic!("PartialPluginService: set_current_connection() is not supported for monitors");
+    }
+
     fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
     }

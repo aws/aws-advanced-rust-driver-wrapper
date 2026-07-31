@@ -10,7 +10,7 @@ use crate::host_info::HostRole;
 pub struct RdsMysqlDialect;
 
 impl Dialect for RdsMysqlDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         match executor.query_string(RDS_MYSQL_VERSION_CHECK_QUERY).await? {
             Some(version) => {
                 if !version.eq_ignore_ascii_case("Source distribution") {
