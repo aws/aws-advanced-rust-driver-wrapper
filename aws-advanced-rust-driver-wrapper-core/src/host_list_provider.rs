@@ -40,7 +40,6 @@ use std::sync::atomic::AtomicBool;
 pub fn create_host_list_provider(
     dialect: DatabaseDialect,
     props: &Properties,
-    original_url: &str,
     dialect_confirmed: Arc<AtomicBool>,
 ) -> Arc<dyn HostListProvider> {
     match dialect.host_list_provider_type() {
@@ -53,7 +52,6 @@ pub fn create_host_list_provider(
                 RdsHostListProvider::new(
                     topology_query.to_string(),
                     props.clone(),
-                    original_url,
                     dialect_confirmed,
                 )
                 .expect("Failed to create RdsHostListProvider"),
