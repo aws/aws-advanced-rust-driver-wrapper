@@ -83,7 +83,6 @@ where
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
         &props,
-        conn_str,
         plugin_service.dialect_confirmed_flag(),
     );
     plugin_service.set_host_list_provider(provider);
@@ -160,12 +159,8 @@ pub fn create_monitor_plugin_service(
     let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
 
     let dialect_confirmed = Arc::new(AtomicBool::new(true));
-    let provider = host_list_provider::create_host_list_provider(
-        dialect,
-        &props,
-        original_url,
-        dialect_confirmed,
-    );
+    let provider =
+        host_list_provider::create_host_list_provider(dialect, &props, dialect_confirmed);
     partial.set_host_list_provider(provider);
 
     let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile>)?;
