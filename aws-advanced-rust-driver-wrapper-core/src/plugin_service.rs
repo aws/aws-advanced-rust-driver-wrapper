@@ -252,19 +252,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
     ) -> Result<(), PluginError> {
-        let (db_dialect, props, original_url) = {
+        let (db_dialect, props) = {
             let state = self.state.lock().unwrap();
-            (
-                state.dialect,
-                state.props.clone(),
-                self.original_url.clone(),
-            )
+            (state.dialect, state.props.clone())
         };
 
         let provider = crate::host_list_provider::create_host_list_provider(
             db_dialect,
             &props,
-            &original_url,
             self.dialect_confirmed_flag.clone(),
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);

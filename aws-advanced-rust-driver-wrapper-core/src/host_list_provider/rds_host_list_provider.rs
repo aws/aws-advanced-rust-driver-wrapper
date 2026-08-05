@@ -26,7 +26,7 @@ use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::events::DataClass;
 use crate::events::MonitorStopEvent;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec, NO_PORT};
 use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
 use crate::monitoring::{
@@ -63,19 +63,32 @@ impl RdsHostListProvider {
     pub fn new(
         topology_query: String,
         props: Properties,
-        original_url: &str,
         dialect_confirmed: Arc<AtomicBool>,
     ) -> Result<Self, PluginError> {
-        // 1. Parse initial host list from connection URL.
-        let initial_host_list =
-            connection_url_parser::get_hosts_from_connection_url(original_url, false);
-        if initial_host_list.is_empty() {
-            return Err(PluginError::configuration(format!(
-                "The initial host list parsed from '{}' is empty",
-                original_url
-            )));
-        }
-        let initial_host_spec = initial_host_list[0].clone();
+        // 1. Resolve the initial host from the already-parsed connection
+        //    properties.
+        let host = property_definition::HOST
+            .get_string(&props)
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| {
+                PluginError::configuration(
+                    "Connection properties are missing the 'host' property required for the RDS host list provider",
+                )
+            })?
+            .to_string();
+        let port = property_definition::PORT
+            .get_string(&props)
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(NO_PORT);
+
+        let role = if rds_utils::identify_rds_type(&host) == RdsUrlType::RdsReaderCluster {
+            HostRole::Reader
+        } else {
+            HostRole::Writer
+        };
+        let host_id = rds_utils::get_rds_instance_id(&host).unwrap_or_default();
+        let initial_host_spec = HostSpec::new(host_id, host, port, role, 0);
+        let initial_host_list = vec![initial_host_spec.clone()];
 
         // 2. Resolve instance template.
         let instance_template =
@@ -377,8 +390,11 @@ mod tests {
     use crate::host_list_provider::cluster_topology_monitor::MockClusterTopologyMonitor;
     use std::sync::atomic::AtomicU64;
 
-    const CLUSTER_URL: &str =
-        "mysql://my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com:3306/mydb";
+    // The initial host is now sourced from `props` (as populated by the driver's
+    // ConnectionStringParser), not re-parsed from a connection string. Tests set
+    // host/port directly on `props`.
+    const CLUSTER_HOST: &str = "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com";
+    const CLUSTER_PORT: u16 = 3306;
 
     /// Generate a unique cluster ID for test isolation.
     /// Tests run concurrently and share the global StorageService singleton,
@@ -388,25 +404,40 @@ mod tests {
         format!("test-cluster-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Helper: construct an RdsHostListProvider with a unique cluster ID and dialect_confirmed = false.
-    fn make_provider(url: &str) -> RdsHostListProvider {
+    /// Build a `Properties` bag with host/port set (mirroring the driver parser)
+    /// plus a unique cluster ID for test isolation.
+    fn props_for(host: &str, port: u16) -> Properties {
         let mut props = Properties::new();
+        props.set("host", host);
+        props.set("port", port.to_string());
         props.set("clusterId", unique_cluster_id());
+        props
+    }
+
+    /// Helper: construct an RdsHostListProvider with a unique cluster ID and dialect_confirmed = false.
+    fn make_provider(host: &str, port: u16) -> RdsHostListProvider {
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
-        RdsHostListProvider::new("SELECT ...".to_string(), props, url, dialect_confirmed).unwrap()
+        RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            props_for(host, port),
+            dialect_confirmed,
+        )
+        .unwrap()
     }
 
     /// Helper: construct a provider with dialect_confirmed = true and a mock monitor injected.
     fn make_provider_with_mock_monitor(
-        url: &str,
+        host: &str,
+        port: u16,
         mock: MockClusterTopologyMonitor,
     ) -> RdsHostListProvider {
-        let mut props = Properties::new();
-        props.set("clusterId", unique_cluster_id());
         let dialect_confirmed = Arc::new(AtomicBool::new(true));
-        let provider =
-            RdsHostListProvider::new("SELECT ...".to_string(), props, url, dialect_confirmed)
-                .unwrap();
+        let provider = RdsHostListProvider::new(
+            "SELECT ...".to_string(),
+            props_for(host, port),
+            dialect_confirmed,
+        )
+        .unwrap();
 
         let arc_monitor: Arc<dyn ClusterTopologyMonitor> = Arc::new(mock);
         assert!(
@@ -419,19 +450,19 @@ mod tests {
     // ─── Construction tests ─────────────────────────────────────────────────────
 
     #[test]
-    fn test_new_valid_cluster_url() {
-        let provider = make_provider(CLUSTER_URL);
+    fn test_new_valid_cluster_host() {
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
         assert_eq!(provider.rds_url_type(), RdsUrlType::RdsWriterCluster);
         assert!(!provider.cluster_id.is_empty());
-        assert_eq!(provider.initial_host_spec.port, 3306);
+        assert_eq!(provider.initial_host_spec.port, CLUSTER_PORT);
     }
 
     #[test]
-    fn test_new_empty_host_list_returns_error() {
+    fn test_new_missing_host_returns_error() {
+        // No `host` in props (the driver parser would normally populate it) → error.
         let result = RdsHostListProvider::new(
             "SELECT ...".to_string(),
             Properties::new(),
-            "not-a-valid-url",
             Arc::new(AtomicBool::new(false)),
         );
         assert!(result.is_err());
@@ -439,7 +470,7 @@ mod tests {
 
     #[test]
     fn test_new_rejects_invalid_host_pattern_without_placeholder() {
-        let mut props = Properties::new();
+        let mut props = props_for(CLUSTER_HOST, CLUSTER_PORT);
         props.set(
             "clusterInstanceHostPattern",
             "no-placeholder.us-east-1.rds.amazonaws.com",
@@ -447,7 +478,6 @@ mod tests {
         let result = RdsHostListProvider::new(
             "SELECT ...".to_string(),
             props,
-            CLUSTER_URL,
             Arc::new(AtomicBool::new(false)),
         );
         assert!(result.is_err());
@@ -455,20 +485,14 @@ mod tests {
 
     #[test]
     fn test_new_with_custom_cluster_instance_host_pattern() {
-        let mut props = Properties::new();
+        let mut props = props_for(CLUSTER_HOST, CLUSTER_PORT);
         props.set(
             "clusterInstanceHostPattern",
             "?.custom-xyz.us-east-1.rds.amazonaws.com",
         );
-        props.set("clusterId", unique_cluster_id());
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
-        let provider = RdsHostListProvider::new(
-            "SELECT ...".to_string(),
-            props,
-            CLUSTER_URL,
-            dialect_confirmed,
-        )
-        .unwrap();
+        let provider =
+            RdsHostListProvider::new("SELECT ...".to_string(), props, dialect_confirmed).unwrap();
 
         assert_eq!(
             provider.instance_template().host,
@@ -479,11 +503,12 @@ mod tests {
     #[test]
     fn test_cluster_id_uses_property_when_set() {
         let mut props = Properties::new();
+        props.set("host", CLUSTER_HOST);
+        props.set("port", CLUSTER_PORT.to_string());
         props.set("clusterId", "my-explicit-cluster");
         let provider = RdsHostListProvider::new(
             "SELECT ...".to_string(),
             props,
-            CLUSTER_URL,
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
@@ -492,10 +517,13 @@ mod tests {
 
     #[test]
     fn test_cluster_id_derived_when_no_property() {
+        // Host set, but no clusterId property → cluster_id is derived from the host.
+        let mut props = Properties::new();
+        props.set("host", CLUSTER_HOST);
+        props.set("port", CLUSTER_PORT.to_string());
         let provider = RdsHostListProvider::new(
             "SELECT ...".to_string(),
-            Properties::new(),
-            CLUSTER_URL,
+            props,
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
@@ -507,31 +535,28 @@ mod tests {
 
     #[test]
     fn test_instance_template_contains_placeholder() {
-        let provider = make_provider(CLUSTER_URL);
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
         assert!(provider.instance_template().host.contains('?'));
     }
 
     #[test]
-    fn test_initial_host_spec_matches_url() {
-        let provider = make_provider(CLUSTER_URL);
-        assert_eq!(
-            provider.initial_host_spec().host,
-            "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com"
-        );
-        assert_eq!(provider.initial_host_spec().port, 3306);
+    fn test_initial_host_spec_from_props() {
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        assert_eq!(provider.initial_host_spec().host, CLUSTER_HOST);
+        assert_eq!(provider.initial_host_spec().port, CLUSTER_PORT);
     }
 
     // ─── Topology caching tests ─────────────────────────────────────────────────
 
     #[test]
     fn test_get_stored_topology_returns_none_when_empty() {
-        let provider = make_provider(CLUSTER_URL);
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
         assert!(provider.get_stored_topology().is_none());
     }
 
     #[test]
     fn test_get_stored_topology_returns_cached_topology() {
-        let provider = make_provider(CLUSTER_URL);
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
         let hosts = vec![
             HostSpec::new(
                 "host1".into(),
@@ -558,7 +583,7 @@ mod tests {
 
     #[test]
     fn test_clear_removes_cached_topology() {
-        let provider = make_provider(CLUSTER_URL);
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
         let hosts = vec![HostSpec::new(
             "host1".into(),
             "host1.com".into(),
@@ -577,7 +602,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_topology_returns_cached_topology() {
-        let provider = make_provider(CLUSTER_URL);
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
         let hosts = vec![
             HostSpec::new(
                 "host1".into(),
@@ -604,7 +629,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_topology_returns_initial_host_list_when_dialect_not_confirmed() {
-        let provider = make_provider(CLUSTER_URL);
+        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
 
         let result = provider.get_topology().await.unwrap();
         assert_eq!(result.len(), 1);
@@ -633,7 +658,7 @@ mod tests {
         mock.expect_can_dispose().return_const(true);
         mock.expect_stop().return_const(());
 
-        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
 
         let result = provider.get_topology().await.unwrap();
         assert_eq!(result.len(), 1);
@@ -648,7 +673,7 @@ mod tests {
         mock.expect_can_dispose().return_const(true);
         mock.expect_stop().return_const(());
 
-        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
 
         let result = provider.get_topology().await.unwrap();
         assert_eq!(result.len(), 1);
@@ -682,7 +707,7 @@ mod tests {
         mock.expect_can_dispose().return_const(true);
         mock.expect_stop().return_const(());
 
-        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
         provider.store_topology(&cached_hosts);
 
         let result = provider.get_topology().await.unwrap();
@@ -705,7 +730,7 @@ mod tests {
         mock.expect_can_dispose().return_const(true);
         mock.expect_stop().return_const(());
 
-        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
 
         let result = provider.force_refresh_monitor(true, 10_000).await;
         assert_eq!(result, Some(expected));
@@ -719,7 +744,7 @@ mod tests {
         mock.expect_can_dispose().return_const(true);
         mock.expect_stop().return_const(());
 
-        let provider = make_provider_with_mock_monitor(CLUSTER_URL, mock);
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
 
         let result = provider.force_refresh_monitor(false, 5000).await;
         assert_eq!(result, None);
