@@ -67,9 +67,6 @@ impl RdsHostListProvider {
     ) -> Result<Self, PluginError> {
         // 1. Resolve the initial host from the already-parsed connection
         //    properties.
-        //
-        //    NOTE: multi-host connection strings (`host1,host2,...`) are not
-        //    supported here; `props["host"]` holds a single host.
         let host = property_definition::HOST
             .get_string(&props)
             .filter(|h| !h.is_empty())
