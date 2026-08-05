@@ -71,7 +71,9 @@ impl RdsHostListProvider {
             .get_string(&props)
             .filter(|h| !h.is_empty())
             .ok_or_else(|| {
-                PluginError::configuration("no host in connection properties for RDS host list")
+                PluginError::configuration(
+                    "Connection properties are missing the 'host' property required for the RDS host list provider",
+                )
             })?
             .to_string();
         let port = property_definition::PORT
