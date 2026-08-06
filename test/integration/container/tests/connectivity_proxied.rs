@@ -72,9 +72,7 @@ async fn run_liveness(conn: &mut AwsPgConnection, sql: &str) -> Result<(), sqlx:
 
 #[tokio::test]
 async fn pg_proxied_connection_outage() {
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if info.request.engine != DatabaseEngine::Pg {
         eprintln!(
             "[skip] engine {:?} is not PG; skipping",

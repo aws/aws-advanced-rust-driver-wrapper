@@ -26,8 +26,6 @@ import com.github.dockerjava.api.exception.DockerException;
 import eu.rekawek.toxiproxy.ToxiproxyClient;
 import integration.host.TestInstanceInfo;
 import java.io.IOException;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.testcontainers.DockerClientFactory;
@@ -212,10 +210,13 @@ public class ContainerHelper {
   // (test/integration/host). Three levels up lands at the repository root.
   private static final String WORKSPACE_ROOT = "../../../";
 
-  // Directory holding the checked-in Dockerfile.rust-test-container and the RDS CA bundle,
-  // relative to the host runner directory. This is used as the Docker build context.
-  private static final String CONTAINER_DIR = "../container";
-  private static final String RUST_TEST_DOCKERFILE = "Dockerfile.rust-test-container";
+  // RDS CA bundle used by the tests to verify TLS connections to the cluster, relative to the
+  // host runner directory. Bind-mounted into the container at CONTAINER_CA_BUNDLE_PATH.
+  private static final String HOST_CA_BUNDLE_PATH = "../container/rds-ca-rsa2048-g1.pem";
+  // Where the CA bundle lands inside the container. MUST match RDS_CA_BUNDLE in the Rust
+  // harness (test/integration/container/src/lib.rs). Kept outside /app so the workspace
+  // bind-mount does not shadow it.
+  private static final String CONTAINER_CA_BUNDLE_PATH = "/certs/rds-ca-rsa2048-g1.pem";
 
   public GenericContainer<?> createTestContainer(
       String dockerImageName,
@@ -239,17 +240,26 @@ public class ContainerHelper {
     // is built and run at exec time (see runTest). The entrypoint just idles so the host can
     // docker-exec build/run commands into a long-lived container.
     //
-    // The image is built from the checked-in Dockerfile.rust-test-container (per the ticket)
-    // rather than a programmatic DockerfileBuilder. testcontainers' withDockerfile(Path) does
-    // not auto-populate the build context, so we set the context to the container/ directory
-    // (withFileFromPath ".") and then select the Dockerfile within it (withDockerfilePath).
-    // That makes the Dockerfile's `COPY rds-ca-rsa2048-g1.pem` resolve against the context.
-    final Path contextDir = Paths.get(CONTAINER_DIR);
+    // The image is built programmatically via DockerfileBuilder (like the JDBC/Go/.NET hosts),
+    // not from a checked-in Dockerfile. A programmatic build has no build context, so files
+    // cannot be COPYied in; everything is delivered at run time via bind-mounts below.
+    // CARGO_TARGET_DIR keeps cargo's build output off the mounted host workspace so host and
+    // container build artifacts never clash.
     return new FixedExposedPortContainer<>(
         new ImageFromDockerfile(dockerImageName, true)
-            .withFileFromPath(".", contextDir)
-            .withDockerfilePath(RUST_TEST_DOCKERFILE))
+            .withDockerfileFromBuilder(
+                builder -> appendExtraCommandsToBuilder.apply(
+                    builder
+                        .from(testContainerImageName)
+                        .env("CARGO_TARGET_DIR", "/tmp/rust-target")
+                        .run("mkdir", "-p", "/app")
+                        .workDir("/app")
+                        .entryPoint("/bin/sh", "-c", "while true; do sleep 30; done;"))
+                    .build()))
         .withFileSystemBind(WORKSPACE_ROOT, "/app", BindMode.READ_WRITE)
+        // RDS CA bundle, delivered at run time (no build context). Read from /certs by the
+        // Rust harness; kept outside /app so the workspace mount above does not shadow it.
+        .withFileSystemBind(HOST_CA_BUNDLE_PATH, CONTAINER_CA_BUNDLE_PATH, BindMode.READ_ONLY)
         .withPrivilegedMode(true); // it's needed to control Linux core settings like TcpKeepAlive
   }
 

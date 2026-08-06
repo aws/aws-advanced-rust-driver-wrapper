@@ -19,22 +19,16 @@ edition = "2024"
 publish = false
 description = "Integration test container binary for the AWS Advanced Rust Driver Wrapper"
 
-# Deliberately its own workspace root (empty members) so this crate is NOT swept into the
-# main workspace's CI (clippy/coverage) or published library. It is test tooling, run inside
-# the Java-host-launched container, analogous to the Java host runner living off to the side.
+# Deliberately made its own workspace root (empty members) so this crate is NOT automatically absorbed into the
+# main workspace, as it's a test tooling.
 [workspace]
 
 # Shared harness (env-contract structs, Target, TLS, conn-string builders, SELECT helpers).
 # Integration tests in `tests/` are separate crates and can only `use` the public API of a
-# LIBRARY crate — a binary-only crate cannot host integration tests.
-# Hence lib + thin bin.
+# LIBRARY crate.
 [lib]
 name = "aws_rust_integration_tests"
 path = "src/lib.rs"
-
-[[bin]]
-name = "smoke-test"
-path = "src/main.rs"
 
 [dependencies]
 # The wrapper crates under test, by path (relative to this manifest).

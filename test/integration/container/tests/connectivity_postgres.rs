@@ -106,9 +106,7 @@ async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
 
 #[tokio::test]
 async fn tokio_postgres_connectivity() {
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if !require_pg(&info) {
         return;
     }
@@ -118,9 +116,7 @@ async fn tokio_postgres_connectivity() {
 
 #[tokio::test]
 async fn sqlx_postgres_connectivity() {
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if !require_pg(&info) {
         return;
     }
@@ -131,9 +127,7 @@ async fn sqlx_postgres_connectivity() {
 /// Parameterized query via tokio-postgres
 #[tokio::test]
 async fn tokio_postgres_parameterized_query() {
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if !require_pg(&info) {
         return;
     }
@@ -155,9 +149,7 @@ async fn tokio_postgres_parameterized_query() {
 #[tokio::test]
 async fn sqlx_postgres_parameterized_query() {
     use sqlx::Row;
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if !require_pg(&info) {
         return;
     }

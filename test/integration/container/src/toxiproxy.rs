@@ -260,28 +260,28 @@ impl ProxyRegistry {
 
         // --- Cluster (writer) endpoint proxy ---
         // Present only when both the proxied and real cluster endpoints exist
-        // (Aurora / multi-az-cluster; not a single RDS instance).
-        let cluster = if !proxied.cluster_endpoint.is_empty() && !real.cluster_endpoint.is_empty() {
-            Some(ProxyEntry {
-                client: ToxiproxyClient::new(&proxied.cluster_endpoint, control_port),
-                upstream_host: real.cluster_endpoint.clone(),
-                upstream_port: real.cluster_endpoint_port,
-            })
-        } else {
-            None
+        // and are non-empty (Aurora / multi-az-cluster; not a single RDS instance).
+        let cluster = match (&proxied.cluster_endpoint, &real.cluster_endpoint) {
+            (Some(proxied_ep), Some(real_ep)) if !proxied_ep.is_empty() && !real_ep.is_empty() => {
+                Some(ProxyEntry {
+                    client: ToxiproxyClient::new(proxied_ep, control_port),
+                    upstream_host: real_ep.clone(),
+                    upstream_port: real.cluster_endpoint_port,
+                })
+            }
+            _ => None,
         };
 
         // --- Cluster read-only (reader) endpoint proxy ---
-        let cluster_read_only = if !proxied.cluster_read_only_endpoint.is_empty()
-            && !real.cluster_read_only_endpoint.is_empty()
-        {
-            Some(ProxyEntry {
-                client: ToxiproxyClient::new(&proxied.cluster_read_only_endpoint, control_port),
-                upstream_host: real.cluster_read_only_endpoint.clone(),
-                upstream_port: real.cluster_endpoint_port,
-            })
-        } else {
-            None
+        let cluster_read_only = match (&proxied.cluster_read_only_endpoint, &real.cluster_read_only_endpoint) {
+            (Some(proxied_ep), Some(real_ep)) if !proxied_ep.is_empty() && !real_ep.is_empty() => {
+                Some(ProxyEntry {
+                    client: ToxiproxyClient::new(proxied_ep, control_port),
+                    upstream_host: real_ep.clone(),
+                    upstream_port: real.cluster_endpoint_port,
+                })
+            }
+            _ => None,
         };
 
         Ok(Self {

@@ -53,9 +53,7 @@ fn require_mysql(info: &TestEnvironmentInfo) -> bool {
 #[tokio::test]
 async fn sqlx_mysql_connectivity() {
     use sqlx::Row;
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if !require_mysql(&info) {
         return;
     }
@@ -89,9 +87,7 @@ async fn sqlx_mysql_connectivity() {
 #[tokio::test]
 async fn sqlx_mysql_parameterized_query() {
     use sqlx::Row;
-    let Some(info) = common::env_info_or_skip() else {
-        return;
-    };
+    let info = common::env_info();
     if !require_mysql(&info) {
         return;
     }

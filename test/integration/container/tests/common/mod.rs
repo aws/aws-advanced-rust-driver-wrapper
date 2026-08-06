@@ -20,11 +20,13 @@
 //! (Rust Book ch. 11.3).
 //!
 //! Each integration test file pulls this in with `mod common;` and calls
-//! `common::init()` to set up logging and load the host/container contract.
+//! `common::env_info()` to load the host/container contract. If the env var is
+//! absent or malformed the test **panics** (= test failure in libtest), matching
+//! the reference wrappers (Go/Python) — see design doc.
 
 use std::sync::Once;
 
-use aws_rust_integration_tests::{BoxError, TestEnvironmentInfo};
+use aws_rust_integration_tests::TestEnvironmentInfo;
 
 static INIT_LOGGER: Once = Once::new();
 
@@ -40,28 +42,23 @@ pub fn init_logging() {
 }
 
 /// Load the test environment info from `TEST_ENV_INFO_JSON`, initializing
-/// logging as a side effect. Returns an error if the variable is missing or
-/// malformed — tests should treat that as a setup failure.
-pub fn env_info() -> Result<TestEnvironmentInfo, BoxError> {
-    init_logging();
-    TestEnvironmentInfo::from_env()
-}
-
-/// Load the test environment info, or return `None` (with a logged reason) when
-/// `TEST_ENV_INFO_JSON` is absent/unparseable.
+/// logging as a side effect.
 ///
-/// These integration tests are host/container-driven: they only run meaningfully
-/// when the Java host provisions a database and injects the contract. Locally
-/// (plain `cargo test`, no host) the variable is missing, so the test cannot
-/// run. Rust's built-in harness has no native "skip", so the idiom is a runtime
-/// soft-skip: the test early-returns `Ok(())` and logs why. In CI the host
-/// always sets the variable, so the tests run for real there.
-pub fn env_info_or_skip() -> Option<TestEnvironmentInfo> {
-    match env_info() {
-        Ok(info) => Some(info),
-        Err(e) => {
-            eprintln!("[skip] no usable TEST_ENV_INFO_JSON ({e}); skipping host-driven test");
-            None
-        }
-    }
+/// **Panics** (→ test goes RED in libtest) if the variable is absent or
+/// malformed. This matches the reference wrappers (Go: `assert.Nil(t, err)`;
+/// Python: `raise Exception(...)`) — integration tests MUST run under the Java
+/// host, and an absent/broken contract is always a real failure, never a skip.
+///
+/// Engine/feature mismatch (test doesn't apply to this environment) is a
+/// different concern and remains a *legitimate* skip via `require_pg` /
+/// `require_feature` — those early-return without panicking.
+pub fn env_info() -> TestEnvironmentInfo {
+    init_logging();
+    TestEnvironmentInfo::from_env().unwrap_or_else(|e| {
+        panic!(
+            "TEST_ENV_INFO_JSON is absent or failed to parse — \
+             integration tests require the Java host to provision a database \
+             and inject this variable. Error: {e}"
+        )
+    })
 }

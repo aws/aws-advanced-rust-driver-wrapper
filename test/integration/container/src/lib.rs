@@ -118,10 +118,16 @@ pub struct TestDatabaseInfo {
     pub username: String,
     pub password: String,
     pub default_db_name: String,
-    pub cluster_endpoint: String,
-    pub cluster_endpoint_port: u16,
+    /// Cluster (writer) endpoint. `None` for deployments without a cluster
+    /// endpoint (e.g. `RDS_MULTI_AZ_INSTANCE`); the host emits JSON `null`.
     #[serde(default)]
-    pub cluster_read_only_endpoint: String,
+    pub cluster_endpoint: Option<String>,
+    #[serde(default)]
+    pub cluster_endpoint_port: u16,
+    /// Cluster read-only (reader) endpoint. `None` when the deployment has no
+    /// reader endpoint (same deployments as above).
+    #[serde(default)]
+    pub cluster_read_only_endpoint: Option<String>,
     #[serde(default)]
     pub cluster_read_only_endpoint_port: u16,
     /// Per-instance endpoints (writer first after topology resolution).
@@ -170,8 +176,9 @@ impl TestEnvironmentInfo {
 /// Convenience error alias for harness helpers.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// RDS CA bundle baked into the container image (see Dockerfile.rust-test-container).
-/// Kept outside /app so the workspace bind-mount does not shadow it.
+/// RDS CA bundle, bind-mounted into the container at run time by the Java host
+/// runner (see `ContainerHelper.createTestContainer`). Kept outside /app so the
+/// workspace bind-mount does not shadow it.
 pub const RDS_CA_BUNDLE: &str = "/certs/rds-ca-rsa2048-g1.pem";
 
 /// The connection parameters a test needs to reach one database endpoint.
@@ -197,7 +204,10 @@ impl Target {
         let db = &info.database_info;
         let (host, port) = match info.request.deployment {
             DatabaseEngineDeployment::Aurora | DatabaseEngineDeployment::RdsMultiAzCluster => {
-                (db.cluster_endpoint.clone(), db.cluster_endpoint_port)
+                let ep = db.cluster_endpoint.as_ref().ok_or(
+                    "cluster endpoint required for AURORA/RDS_MULTI_AZ_CLUSTER but is null",
+                )?;
+                (ep.clone(), db.cluster_endpoint_port)
             }
             DatabaseEngineDeployment::RdsMultiAzInstance => {
                 let instance = db.instances.first().ok_or(
@@ -412,9 +422,76 @@ mod tests {
         assert_eq!(info.request.num_of_instances, 1);
         assert!(info.has_feature(TestEnvironmentFeatures::NetworkOutagesEnabled));
         assert_eq!(info.database_info.username, "test_user");
+        assert_eq!(
+            info.database_info.cluster_endpoint.as_deref(),
+            Some("cluster.cluster-xyz.us-east-2.rds.amazonaws.com")
+        );
         assert_eq!(info.database_info.cluster_endpoint_port, 5432);
         assert_eq!(info.database_info.instances.len(), 1);
         assert_eq!(info.database_info.instances[0].instance_id, "instance-1");
+    }
+
+    /// Multi-AZ instance payload: `clusterEndpoint` and `clusterReadOnlyEndpoint`
+    /// are explicitly `null` (the host never sets them for this deployment).
+    /// Verifies the `Option<String>` fields deserialize correctly.
+    fn multi_az_instance_json() -> &'static str {
+        r#"{
+            "request": {
+                "engine": "PG",
+                "deployment": "RDS_MULTI_AZ_INSTANCE",
+                "features": ["NETWORK_OUTAGES_ENABLED"],
+                "numOfInstances": 1
+            },
+            "databaseInfo": {
+                "username": "admin",
+                "password": "secret",
+                "defaultDbName": "test",
+                "clusterEndpoint": null,
+                "clusterEndpointPort": 0,
+                "clusterReadOnlyEndpoint": null,
+                "clusterReadOnlyEndpointPort": 0,
+                "instanceEndpointSuffix": "xyz.us-east-2.rds.amazonaws.com",
+                "instanceEndpointPort": 5432,
+                "instances": [
+                    {"instanceId": "rds-instance-1", "host": "rds-instance-1.xyz.us-east-2.rds.amazonaws.com", "port": 5432}
+                ]
+            }
+        }"#
+    }
+
+    #[test]
+    fn deserializes_multi_az_instance_with_null_cluster_endpoint() {
+        let info: TestEnvironmentInfo = serde_json::from_str(multi_az_instance_json()).unwrap();
+        assert_eq!(info.request.deployment, DatabaseEngineDeployment::RdsMultiAzInstance);
+        assert_eq!(info.database_info.cluster_endpoint, None);
+        assert_eq!(info.database_info.cluster_read_only_endpoint, None);
+        assert_eq!(info.database_info.cluster_endpoint_port, 0);
+        assert_eq!(info.database_info.instances.len(), 1);
+        assert_eq!(info.database_info.instances[0].instance_id, "rds-instance-1");
+    }
+
+    #[test]
+    fn resolves_multi_az_instance_target_from_instances() {
+        let info: TestEnvironmentInfo = serde_json::from_str(multi_az_instance_json()).unwrap();
+        let target = Target::from_env_info(&info).unwrap();
+        assert_eq!(target.host, "rds-instance-1.xyz.us-east-2.rds.amazonaws.com");
+        assert_eq!(target.port, 5432);
+    }
+
+    #[test]
+    fn rejects_missing_required_field() {
+        // Missing `username` — a truly required field — must fail to parse.
+        let json = r#"{
+            "request": {"engine": "PG", "deployment": "AURORA", "features": [], "numOfInstances": 1},
+            "databaseInfo": {
+                "password": "secret",
+                "defaultDbName": "test",
+                "clusterEndpoint": "c.rds.amazonaws.com",
+                "clusterEndpointPort": 5432,
+                "instances": []
+            }
+        }"#;
+        assert!(serde_json::from_str::<TestEnvironmentInfo>(json).is_err());
     }
 
     #[test]
