@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
 pub type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
@@ -49,6 +50,14 @@ impl PluginRegistry {
         registry.register(
             "failover",
             Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+        );
+        registry.register(
+            "iam",
+            Box::new(|| {
+                Ok(ConnectionPlugin::IamAuthPlugin(
+                    IamAuthPlugin::new(),
+                ))
+            }),
         );
         registry
     }
@@ -78,6 +87,7 @@ mod tests {
         let registry = PluginRegistry::new();
         assert!(registry.get("initialConnection").is_some());
         assert!(registry.get("failover").is_some());
+        assert!(registry.get("iam").is_some());
     }
 
     #[test]
@@ -85,7 +95,6 @@ mod tests {
         let registry = PluginRegistry::new();
         assert!(registry.get("nonexistent").is_none());
         assert!(registry.get("").is_none());
-        assert!(registry.get("iam").is_none());
     }
 
     #[test]
@@ -110,6 +119,6 @@ mod tests {
         let registry = PluginRegistry::new();
         let mut codes = registry.codes();
         codes.sort();
-        assert_eq!(codes, vec!["failover", "initialConnection"]);
+        assert_eq!(codes, vec!["failover", "iam", "initialConnection"]);
     }
 }

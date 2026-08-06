@@ -59,6 +59,7 @@ pub mod storage;
 
 #[cfg(test)]
 mod tests;
+pub mod authentication;
 
 pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
