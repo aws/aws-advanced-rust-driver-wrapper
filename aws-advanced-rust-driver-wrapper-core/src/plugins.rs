@@ -19,6 +19,8 @@ pub mod connection_plugin_chain_builder;
 pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover_plugin;
+
+pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;

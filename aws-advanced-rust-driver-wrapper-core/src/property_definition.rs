@@ -55,6 +55,8 @@ pub const HOST: WrapperProperty = WrapperProperty::new("host", None, "Database h
 
 pub const PORT: WrapperProperty = WrapperProperty::new("port", None, "Database port");
 
+pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new("awsProfile", None, "Name of the AWS Profile to use for IAM/SecretsManager auth.");
+
 pub const LOGIN_TIMEOUT: WrapperProperty =
     WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
 

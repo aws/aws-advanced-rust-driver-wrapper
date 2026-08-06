@@ -47,6 +47,7 @@ impl PluginWeightMap {
         let mut weights = HashMap::new();
         weights.insert("initialConnection", 500);
         weights.insert("failover", 900);
+        weights.insert("iam", 1800);
         Self { weights }
     }
 
@@ -70,9 +71,9 @@ mod tests {
     #[rstest]
     #[case::initial_connection("initialConnection", Some(500))]
     #[case::failover("failover", Some(900))]
+    #[case::iam("iam", Some(1800))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
-    #[case::iam("iam", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(code), expected);
