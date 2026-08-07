@@ -37,3 +37,4 @@ url = "2"
 
 [dev-dependencies]
 dotenvy = "0.15"
+rstest = "0.26"

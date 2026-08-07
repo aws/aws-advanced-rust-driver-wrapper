@@ -79,7 +79,7 @@ pub enum ConnectionUrlParseError {
     /// An AWS region could not be determined from the URL segment.
     #[error("cannot determine AWS region from: {0}")]
     MissingRegion(String),
-    /// No protocol prefix (e.g., `jdbc:postgresql://`) was found.
+    /// No protocol prefix (e.g., `postgresql://`) was found.
     #[error("protocol not found in URL: {0}")]
     MissingProtocol(String),
 }
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn single_host_url() {
-        let url = "jdbc:postgresql://instance-1.abc123.us-east-1.rds.amazonaws.com:5432/mydb";
+        let url = "postgresql://instance-1.abc123.us-east-1.rds.amazonaws.com:5432/mydb";
         let hosts = get_hosts_from_connection_url(url, false);
         assert_eq!(hosts.len(), 1);
         assert_eq!(
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn multi_host_url_inferred_roles() {
-        let url = "jdbc:postgresql://writer.cluster-abc.us-east-1.rds.amazonaws.com:5432,reader.cluster-ro-abc.us-east-1.rds.amazonaws.com:5432/mydb";
+        let url = "postgresql://writer.cluster-abc.us-east-1.rds.amazonaws.com:5432,reader.cluster-ro-abc.us-east-1.rds.amazonaws.com:5432/mydb";
         let hosts = get_hosts_from_connection_url(url, false);
         assert_eq!(hosts.len(), 2);
         assert_eq!(hosts[0].role, HostRole::Writer);
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn multi_host_url_single_writer_mode() {
-        let url = "jdbc:postgresql://instance-1:5432,instance-2:5432,instance-3:5432/mydb";
+        let url = "postgresql://instance-1:5432,instance-2:5432,instance-3:5432/mydb";
         let hosts = get_hosts_from_connection_url(url, true);
         assert_eq!(hosts.len(), 3);
         assert_eq!(hosts[0].role, HostRole::Writer);
@@ -393,14 +393,14 @@ mod tests {
 
     #[test]
     fn url_without_port() {
-        let url = "jdbc:postgresql://my-host.abc123.us-east-1.rds.amazonaws.com/mydb";
+        let url = "postgresql://my-host.abc123.us-east-1.rds.amazonaws.com/mydb";
         let hosts = get_hosts_from_connection_url(url, false);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].port, NO_PORT);
     }
 
     #[rstest]
-    #[case("jdbc:postgresql:///mydb")]
+    #[case("postgresql:///mydb")]
     #[case("not a url at all")]
     fn url_returns_empty_hosts(#[case] url: &str) {
         let hosts = get_hosts_from_connection_url(url, false);
@@ -409,8 +409,7 @@ mod tests {
 
     #[test]
     fn reader_cluster_url_gets_reader_role() {
-        let url =
-            "jdbc:postgresql://my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com:5432/db";
+        let url = "postgresql://my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com:5432/db";
         let hosts = get_hosts_from_connection_url(url, false);
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].role, HostRole::Reader);
@@ -516,9 +515,9 @@ mod tests {
     // -- parse_database_from_url --
 
     #[rstest]
-    #[case("jdbc:postgresql://host:5432/mydb?param=val", Some("mydb".to_string()))]
-    #[case("jdbc:postgresql://host:5432?param=val", None)]
-    #[case("jdbc:postgresql://host:5432/", None)]
+    #[case("postgresql://host:5432/mydb?param=val", Some("mydb".to_string()))]
+    #[case("postgresql://host:5432?param=val", None)]
+    #[case("postgresql://host:5432/", None)]
     #[case("proto://host", None)]
     #[case("proto://host/", None)]
     #[case("proto:///db", Some("db".to_string()))]
@@ -571,8 +570,8 @@ mod tests {
     // -- get_protocol --
 
     #[rstest]
-    #[case("jdbc:postgresql://host:5432/db", "jdbc:postgresql://")]
-    #[case("jdbc://", "jdbc://")]
+    #[case("postgresql://host:5432/db", "postgresql://")]
+    #[case("//", "//")]
     fn get_protocol_valid(#[case] url: &str, #[case] expected: &str) {
         assert_eq!(get_protocol(url).unwrap(), expected);
     }

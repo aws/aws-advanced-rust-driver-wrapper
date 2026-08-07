@@ -79,3 +79,70 @@ impl DriverDialect for SqlxPgDriverDialect {
         vec![DBMethod::new("close", false, false, false, false)]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+
+    #[fixture]
+    fn dialect() -> SqlxPgDriverDialect {
+        SqlxPgDriverDialect
+    }
+
+    // =========================================================================
+    // database_family
+    // =========================================================================
+
+    #[rstest]
+    fn database_family_is_postgres(dialect: SqlxPgDriverDialect) {
+        assert_eq!(dialect.database_family(), DatabaseFamily::Postgres);
+    }
+
+    // =========================================================================
+    // execute_sql_methods
+    // =========================================================================
+
+    #[rstest]
+    fn execute_sql_methods_contains_expected_names(dialect: SqlxPgDriverDialect) {
+        let methods = dialect.execute_sql_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(names.contains(&"fetch_many"));
+        assert!(names.contains(&"fetch_optional"));
+        assert!(names.contains(&"execute"));
+    }
+
+    // =========================================================================
+    // open_transaction_methods
+    // =========================================================================
+
+    #[rstest]
+    fn open_transaction_methods_contains_begin(dialect: SqlxPgDriverDialect) {
+        let methods = dialect.open_transaction_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["begin"]);
+    }
+
+    // =========================================================================
+    // close_transaction_methods
+    // =========================================================================
+
+    #[rstest]
+    fn close_transaction_methods_contains_commit_and_rollback(dialect: SqlxPgDriverDialect) {
+        let methods = dialect.close_transaction_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(names.contains(&"commit"));
+        assert!(names.contains(&"rollback"));
+    }
+
+    // =========================================================================
+    // closing_sql_object_methods
+    // =========================================================================
+
+    #[rstest]
+    fn closing_sql_object_methods_contains_close(dialect: SqlxPgDriverDialect) {
+        let methods = dialect.closing_sql_object_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["close"]);
+    }
+}

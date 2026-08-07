@@ -286,6 +286,25 @@ mod tests {
     }
 
     #[rstest]
+    fn clone_has_copied_fields() {
+        let original = HostSpec::new(
+            "orig-id".into(),
+            "orig.com".into(),
+            5432,
+            HostRole::Writer,
+            42,
+        );
+        let clone = original.clone();
+
+        assert_eq!(clone.host_id, "orig-id");
+        assert_eq!(clone.host, "orig.com");
+        assert_eq!(clone.port, 5432);
+        assert_eq!(clone.role, HostRole::Writer);
+        assert_eq!(clone.weight, 42);
+        assert_eq!(clone.last_update_time, original.last_update_time);
+    }
+
+    #[rstest]
     fn set_availability_visible_to_clones(writer_spec: HostSpec) {
         let clone = writer_spec.clone();
 
@@ -391,5 +410,125 @@ mod tests {
         writer_spec.set_availability(HostAvailability::NotAvailable);
         // Backoff hasn't elapsed, so still NotAvailable
         assert_eq!(writer_spec.availability(), HostAvailability::NotAvailable);
+    }
+
+    // -- Display and Debug coverage --
+
+    #[rstest]
+    fn display_includes_all_fields(writer_spec: HostSpec) {
+        let display = format!("{}", writer_spec);
+        assert!(display.contains("hostId=id"));
+        assert!(display.contains("host=host.com"));
+        assert!(display.contains("port=5432"));
+        assert!(display.contains("writer"));
+        assert!(display.contains("Available"));
+        assert!(display.contains("weight=0"));
+    }
+
+    #[rstest]
+    fn display_shows_not_available(writer_spec: HostSpec) {
+        writer_spec.set_availability(HostAvailability::NotAvailable);
+        let display = format!("{}", writer_spec);
+        assert!(display.contains("NotAvailable"));
+    }
+
+    #[rstest]
+    fn debug_includes_all_fields(writer_spec: HostSpec) {
+        let debug = format!("{:?}", writer_spec);
+        assert!(debug.contains("HostSpec"));
+        assert!(debug.contains("host_id"));
+        assert!(debug.contains("host"));
+        assert!(debug.contains("port"));
+        assert!(debug.contains("role"));
+        assert!(debug.contains("availability"));
+        assert!(debug.contains("weight"));
+        assert!(debug.contains("last_update_time"));
+    }
+
+    #[rstest]
+    fn debug_shows_locked_when_mutex_held(writer_spec: HostSpec) {
+        // Hold the lock while formatting to exercise the "<locked>" path
+        let _guard = writer_spec.availability_state.lock().unwrap();
+        let debug = format!("{:?}", writer_spec);
+        assert!(debug.contains("<locked>"));
+    }
+
+    #[rstest]
+    fn display_shows_locked_when_mutex_held(writer_spec: HostSpec) {
+        let _guard = writer_spec.availability_state.lock().unwrap();
+        let display = format!("{}", writer_spec);
+        assert!(display.contains("<locked>"));
+    }
+
+    // -- url() without port --
+
+    #[rstest]
+    fn url_without_port_has_no_colon() {
+        let spec = HostSpec::new("id".into(), "host.com".into(), NO_PORT, HostRole::Reader, 0);
+        assert_eq!(spec.url(), "host.com/");
+    }
+
+    // -- Equality edge cases --
+
+    #[rstest]
+    fn equality_different_host_not_equal() {
+        let a = HostSpec::new("id".into(), "a.com".into(), 5432, HostRole::Writer, 0);
+        let b = HostSpec::new("id".into(), "b.com".into(), 5432, HostRole::Writer, 0);
+        assert_ne!(a, b);
+    }
+
+    #[rstest]
+    fn equality_different_port_not_equal() {
+        let a = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0);
+        let b = HostSpec::new("id".into(), "host.com".into(), 3306, HostRole::Writer, 0);
+        assert_ne!(a, b);
+    }
+
+    #[rstest]
+    fn hash_different_role_produces_different_hash() {
+        use std::collections::hash_map::DefaultHasher;
+
+        let a = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Writer, 0);
+        let b = HostSpec::new("id".into(), "host.com".into(), 5432, HostRole::Reader, 0);
+
+        let hash_a = {
+            let mut h = DefaultHasher::new();
+            a.hash(&mut h);
+            h.finish()
+        };
+        let hash_b = {
+            let mut h = DefaultHasher::new();
+            b.hash(&mut h);
+            h.finish()
+        };
+        assert_ne!(hash_a, hash_b);
+    }
+
+    // -- HostSpec can be used in a HashSet --
+
+    #[rstest]
+    fn host_spec_works_in_hashset() {
+        use std::collections::HashSet;
+
+        let a = HostSpec::new("id-a".into(), "host.com".into(), 5432, HostRole::Writer, 0);
+        let b = HostSpec::new("id-b".into(), "host.com".into(), 5432, HostRole::Writer, 50);
+        let c = HostSpec::new("id-c".into(), "other.com".into(), 5432, HostRole::Writer, 0);
+
+        #[allow(clippy::mutable_key_type)]
+        let mut set = HashSet::new();
+        set.insert(a);
+        set.insert(b); // same host/port/role as a — should not increase size
+        set.insert(c);
+
+        assert_eq!(set.len(), 2);
+    }
+
+    #[rstest]
+    #[case::empty_string("", None)]
+    #[case::whitespace(" ", None)]
+    #[case::reader_mixed("ReAdEr", Some(HostRole::Reader))]
+    #[case::writer_upper("WRITER", Some(HostRole::Writer))]
+    fn host_role_from_str_edge_cases(#[case] input: &str, #[case] expected: Option<HostRole>) {
+        assert_eq!(HostRole::from_str_opt(input), expected);
     }
 }
