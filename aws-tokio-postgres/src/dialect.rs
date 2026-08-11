@@ -20,12 +20,12 @@
 
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
-use crate::query_executor::{TokioPgQueryExecutor, pg_driver_error};
+use crate::query_executor::pg_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
-    driver_dialect::DriverDialect, properties::Properties, property_definition,
+    CreateWrapperFuture, driver_dialect::DatabaseFamily, driver_dialect::DriverDialect,
+    properties::Properties, property_definition,
 };
 use tokio_postgres::Socket;
 
@@ -57,7 +57,6 @@ where
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
     type Wrapper = TokioPgClientWrapper;
-    type Executor<'a> = TokioPgQueryExecutor<'a>;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
@@ -75,10 +74,6 @@ where
                 .await
                 .map_err(pg_driver_error)
         })
-    }
-
-    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-        TokioPgQueryExecutor::new(wrapper.inner_mut())
     }
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {

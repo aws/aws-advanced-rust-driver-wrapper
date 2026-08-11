@@ -16,12 +16,12 @@
 
 use crate::client_wrapper::SqlxMySqlConnectionWrapper;
 use crate::connection_props::SqlxMySqlConnectionStringParser;
-use crate::query_executor::{SqlxMySqlQueryExecutor, sqlx_driver_error};
+use crate::query_executor::sqlx_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
-    driver_dialect::DriverDialect, properties::Properties, property_definition,
+    CreateWrapperFuture, driver_dialect::DatabaseFamily, driver_dialect::DriverDialect,
+    properties::Properties, property_definition,
 };
 
 /// sqlx Aurora MySql driver dialect. Implements DriverDialect; create_client_wrapper
@@ -32,7 +32,6 @@ pub struct SqlxMySqlDriverDialect;
 
 impl DriverDialect for SqlxMySqlDriverDialect {
     type Wrapper = SqlxMySqlConnectionWrapper;
-    type Executor<'a> = SqlxMySqlQueryExecutor<'a>;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Mysql
@@ -50,10 +49,6 @@ impl DriverDialect for SqlxMySqlDriverDialect {
                 .await
                 .map_err(sqlx_driver_error)
         })
-    }
-
-    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-        SqlxMySqlQueryExecutor::new(wrapper.inner_mut())
     }
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {

@@ -42,19 +42,13 @@ pub enum DatabaseFamily {
     Mysql,
 }
 
-/// Connection factory and QueryExecutor provider.
-/// Creates ClientWrapper instances from properties and provides QueryExecutor
-/// instances for executing queries against those connections.
+/// Connection factory for a specific driver.
+/// Creates ClientWrapper instances from connection properties.
 /// `create_client_wrapper` returns `Result<_, DriverError>` — the core auto-converts
 /// via `From<DriverError> for PluginError` at the plugin chain boundary.
 pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver.
     type Wrapper: ClientWrapper + Send;
-
-    /// The QueryExecutor type for this driver, parameterized by lifetime.
-    type Executor<'a>: QueryExecutor + 'a
-    where
-        Self: 'a + Sized;
 
     /// The database family this driver targets (Postgres, MySQL, etc.).
     /// Used during Phase 1 dialect resolution to choose the right dialect family.
@@ -63,12 +57,6 @@ pub trait DriverDialect: Send + Sync {
     /// Create the ClientWrapper from connection properties.
     /// Each driver converts native errors to `DriverError` internally.
     fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper>;
-
-    /// Create a QueryExecutor wrapping the given ClientWrapper's inner connection.
-    /// The returned executor borrows the wrapper for its lifetime.
-    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a>
-    where
-        Self: Sized;
 
     /// Method names that execute SQL statements (e.g., "execute", "query", "fetch_many").
     /// Used by `sql_method_analyzer` to detect transaction-opening calls.

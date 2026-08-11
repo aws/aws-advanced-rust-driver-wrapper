@@ -90,7 +90,7 @@ mod tests {
     use crate::host_selector::{
         STRATEGY_HIGHEST_WEIGHT, STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN, STRATEGY_WEIGHTED_RANDOM,
     };
-    use crate::tests::mock::{MockDialect, MockExecutor, MockWrapper};
+    use crate::tests::mock::{MockDialect, MockWrapper};
     use proptest::prelude::*;
     use rstest::*;
 
@@ -100,7 +100,6 @@ mod tests {
 
     impl DriverDialect for FailingDialect {
         type Wrapper = MockWrapper;
-        type Executor<'a> = MockExecutor;
 
         fn database_family(&self) -> DatabaseFamily {
             DatabaseFamily::Postgres
@@ -115,10 +114,6 @@ mod tests {
                     "connection refused",
                 )))
             })
-        }
-
-        fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-            MockExecutor
         }
 
         fn execute_sql_methods(&self) -> Vec<DBMethod> {

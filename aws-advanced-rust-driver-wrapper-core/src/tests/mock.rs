@@ -97,7 +97,6 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
 
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
-    type Executor<'a> = MockExecutor;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
@@ -105,10 +104,6 @@ impl DriverDialect for MockDialect {
 
     fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
         Box::pin(async { Ok(MockWrapper::new()) })
-    }
-
-    fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-        MockExecutor
     }
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {

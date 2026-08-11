@@ -16,12 +16,12 @@
 
 use crate::client_wrapper::SqlxPgConnectionWrapper;
 use crate::connection_props::SqlxPgConnectionStringParser;
-use crate::query_executor::{SqlxPgQueryExecutor, sqlx_driver_error};
+use crate::query_executor::sqlx_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
-    driver_dialect::DriverDialect, properties::Properties, property_definition,
+    CreateWrapperFuture, driver_dialect::DatabaseFamily, driver_dialect::DriverDialect,
+    properties::Properties, property_definition,
 };
 
 /// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
@@ -32,7 +32,6 @@ pub struct SqlxPgDriverDialect;
 
 impl DriverDialect for SqlxPgDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
-    type Executor<'a> = SqlxPgQueryExecutor<'a>;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
@@ -50,10 +49,6 @@ impl DriverDialect for SqlxPgDriverDialect {
                 .await
                 .map_err(sqlx_driver_error)
         })
-    }
-
-    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-        SqlxPgQueryExecutor::new(wrapper.inner_mut())
     }
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {
