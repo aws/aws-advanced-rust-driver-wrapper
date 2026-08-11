@@ -29,6 +29,7 @@ pub use full::{ConnectionSwitchResult, PluginService};
 pub use partial::PartialPluginService;
 pub use traits::PluginServiceTrait;
 
+use crate::client_wrapper::ClientWrapper;
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
@@ -150,7 +151,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -164,7 +165,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -176,10 +177,10 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     pub fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
-        new_wrapper: D::Wrapper,
+        new_wrapper: Box<dyn ClientWrapper>,
         new_host: HostSpec,
         skip: Option<&ConnectionPlugin>,
-    ) -> ConnectionSwitchResult<D> {
+    ) -> ConnectionSwitchResult {
         delegate_trait!(
             self,
             set_current_connection,
@@ -390,10 +391,10 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         full_only_async!(self, update_dialect, plugins, executor)
     }
 
-    /// Run a closure with `&mut D::Wrapper` for sync-only paths (e.g. `Drop`).
+    /// Run a closure with `&mut Box<dyn ClientWrapper>` for sync-only paths (e.g. `Drop`).
     pub fn with_client_wrapper_mut<F, R>(&self, f: F) -> Option<R>
     where
-        F: FnOnce(&mut D::Wrapper) -> R,
+        F: FnOnce(&mut Box<dyn ClientWrapper>) -> R,
     {
         full_only!(self, with_client_wrapper_mut, f)
     }
@@ -402,8 +403,8 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// out of the service and restoring it afterwards.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
-        F: FnOnce(D::Wrapper) -> Fut,
-        Fut: Future<Output = (D::Wrapper, R)>,
+        F: FnOnce(Box<dyn ClientWrapper>) -> Fut,
+        Fut: Future<Output = (Box<dyn ClientWrapper>, R)>,
     {
         full_only_async!(self, with_client_wrapper_async, f)
     }

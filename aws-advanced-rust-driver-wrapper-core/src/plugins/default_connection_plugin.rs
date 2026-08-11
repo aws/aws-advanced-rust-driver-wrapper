@@ -24,7 +24,7 @@
 use std::collections::HashSet;
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
-use crate::client_wrapper::{ClientWrapper as ClientWrapperTrait, TransactionState};
+use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
@@ -59,8 +59,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+        open_func: &OpenFunc<'_>,
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -73,15 +73,14 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     /// tracks transaction state via sql_method_analyzer.
     async fn execute<'a, D, P>(
         &'a self,
-        wrapper: D::Wrapper,
+        wrapper: Box<dyn ClientWrapper>,
         method_name: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
-        execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+        execute_func: ExecuteFunc<'a>,
+    ) -> (Box<dyn ClientWrapper>, Result<AnyResult, PluginError>)
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
-        D::Wrapper: 'a,
     {
         log::debug!(
             "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
@@ -139,8 +138,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+        force_open_func: &OpenFunc<'_>,
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -227,9 +226,9 @@ impl DefaultConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        _open_func: &OpenFunc<'_, D>,
+        _open_func: &OpenFunc<'_>,
         force: bool,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -287,6 +286,6 @@ impl DefaultConnectionPlugin {
         ctx.plugin_service
             .set_availability(plugins, host_spec, HostAvailability::Available);
 
-        Ok(wrapper)
+        Ok(Box::new(wrapper))
     }
 }

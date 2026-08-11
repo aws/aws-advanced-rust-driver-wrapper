@@ -19,6 +19,7 @@
 
 use crate::ConnectionPlugin;
 use crate::HostAvailability;
+use crate::client_wrapper::ClientWrapper;
 use crate::connection_plugin_service::ConnectionSwitchResult;
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::DatabaseDialect;
@@ -51,7 +52,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -64,7 +65,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -74,10 +75,10 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
-        new_wrapper: D::Wrapper,
+        new_wrapper: Box<dyn ClientWrapper>,
         new_host: HostSpec,
         skip: Option<&ConnectionPlugin>,
-    ) -> ConnectionSwitchResult<D>
+    ) -> ConnectionSwitchResult
     where
         D: DriverDialect + 'static;
 

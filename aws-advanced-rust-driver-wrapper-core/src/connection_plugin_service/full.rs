@@ -56,9 +56,9 @@ const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 /// it must **not** be disposed (a plugin voted `Preserve`, or there was nothing
 /// to change); it is `None` when the old connection was disposed (dropped/closed)
 /// or on an initial connection.
-pub struct ConnectionSwitchResult<D: DriverDialect> {
+pub struct ConnectionSwitchResult {
     pub changes: EnumSet<NodeChangeOptions>,
-    pub old_connection: Option<D::Wrapper>,
+    pub old_connection: Option<Box<dyn ClientWrapper>>,
 }
 
 /// Decide whether the old connection should be disposed after a switch.
@@ -72,23 +72,11 @@ fn should_dispose_old_connection(
         && !opinions.contains(OldConnectionSuggestedAction::Preserve)
 }
 
-/// Recover the concrete `D::Wrapper` from the driver-agnostic boxed storage.
-///
-/// The connection is always stored by a `PluginService<D>` that created it via
-/// `D`'s own factory, so the boxed `dyn ClientWrapper` is always a `D::Wrapper`.
-/// A mismatch is an internal invariant violation, hence `expect`.
-fn downcast_wrapper<D: DriverDialect>(boxed: Box<dyn ClientWrapper>) -> D::Wrapper {
-    *boxed
-        .into_any()
-        .downcast::<D::Wrapper>()
-        .expect("stored client wrapper is always this driver's D::Wrapper")
-}
-
 /// Inner mutable state, behind Mutex in the pipeline.
 ///
-/// The wrapper is stored driver-agnostically as `Box<dyn ClientWrapper>`; the
-/// concrete `D::Wrapper` is recovered via [`downcast_wrapper`] only on the
-/// customer execute path, which needs native driver methods.
+/// The wrapper is stored driver-agnostically as `Box<dyn ClientWrapper>`. The
+/// concrete driver connection is recovered (via `Any` downcast) only in the
+/// driver crate's execute closures, which need native driver methods.
 pub struct PipelineState<D: DriverDialect> {
     pub(crate) client_wrapper: Option<Box<dyn ClientWrapper>>,
     #[allow(dead_code)]
@@ -210,19 +198,19 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Take the wrapper out of state so it can be moved through the execute
     /// plugin chain without holding the Mutex across `.await`.
-    fn take_client_wrapper(&self) -> Option<D::Wrapper> {
+    fn take_client_wrapper(&self) -> Option<Box<dyn ClientWrapper>> {
         let result = self.state.lock().unwrap().client_wrapper.take();
         log::trace!(
             "PluginService::take_client_wrapper() → {}",
             if result.is_some() { "Some" } else { "None" }
         );
-        result.map(downcast_wrapper::<D>)
+        result
     }
 
     /// Restore the wrapper previously removed by [`take_client_wrapper`].
-    fn set_client_wrapper(&self, wrapper: D::Wrapper) {
+    fn set_client_wrapper(&self, wrapper: Box<dyn ClientWrapper>) {
         log::trace!("PluginService::set_client_wrapper() — restoring wrapper");
-        self.state.lock().unwrap().client_wrapper = Some(Box::new(wrapper));
+        self.state.lock().unwrap().client_wrapper = Some(wrapper);
     }
 
     /// Check if a wrapper is present.
@@ -235,7 +223,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Uses a drop guard so the wrapper is restored even if `f` panics.
     pub fn with_client_wrapper_mut<F, R>(&self, f: F) -> Option<R>
     where
-        F: FnOnce(&mut D::Wrapper) -> R,
+        F: FnOnce(&mut Box<dyn ClientWrapper>) -> R,
     {
         let wrapper = self.take_client_wrapper()?;
         let mut guard = WrapperGuard {
@@ -248,12 +236,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         Some(result)
     }
 
-    /// Run an async closure with owned D::Wrapper.
+    /// Run an async closure with the owned boxed wrapper.
     /// Takes the wrapper out, passes ownership to the closure, puts it back.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
-        F: FnOnce(D::Wrapper) -> Fut,
-        Fut: Future<Output = (D::Wrapper, R)>,
+        F: FnOnce(Box<dyn ClientWrapper>) -> Fut,
+        Fut: Future<Output = (Box<dyn ClientWrapper>, R)>,
     {
         let wrapper = self.take_client_wrapper()?;
         let (wrapper, result) = f(wrapper).await;
@@ -275,10 +263,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     fn set_current_connection_impl(
         &self,
         plugins: &[ConnectionPlugin],
-        new_wrapper: D::Wrapper,
+        new_wrapper: Box<dyn ClientWrapper>,
         new_host: HostSpec,
         skip: Option<&ConnectionPlugin>,
-    ) -> ConnectionSwitchResult<D> {
+    ) -> ConnectionSwitchResult {
         let (had_connection, old_host) = {
             let state = self.state.lock().unwrap();
             (state.client_wrapper.is_some(), state.current_host.clone())
@@ -288,7 +276,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         if !had_connection {
             {
                 let mut state = self.state.lock().unwrap();
-                state.client_wrapper = Some(Box::new(new_wrapper));
+                state.client_wrapper = Some(new_wrapper);
                 state.current_host = Some(new_host);
             }
             // TODO: session_state_service.reset()
@@ -317,9 +305,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // Swap in the new connection and host; take out the old wrapper.
         let old_wrapper = {
             let mut state = self.state.lock().unwrap();
-            let old = state.client_wrapper.replace(Box::new(new_wrapper));
+            let old = state.client_wrapper.replace(new_wrapper);
             state.current_host = Some(new_host);
-            old.map(downcast_wrapper::<D>)
+            old
         };
 
         // TODO: session_state_service.begin() + apply current session state to
@@ -547,7 +535,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 /// taken back yet (e.g. due to a panic in the closure).
 struct WrapperGuard<'a, D: DriverDialect + 'static> {
     service: &'a PluginService<D>,
-    wrapper: Option<D::Wrapper>,
+    wrapper: Option<Box<dyn ClientWrapper>>,
 }
 
 impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
@@ -600,7 +588,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -619,7 +607,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -635,10 +623,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
-        new_wrapper: D::Wrapper,
+        new_wrapper: Box<dyn ClientWrapper>,
         new_host: HostSpec,
         skip: Option<&ConnectionPlugin>,
-    ) -> ConnectionSwitchResult<D> {
+    ) -> ConnectionSwitchResult {
         self.set_current_connection_impl(plugins, new_wrapper, new_host, skip)
     }
 

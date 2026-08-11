@@ -72,3 +72,12 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
         self.tx_state = state;
     }
 }
+
+/// Recover the native `PgConnection` from the core's driver-agnostic
+/// `Box<dyn ClientWrapper>` on the execute path.
+pub(crate) fn pg_conn(w: &mut Box<dyn ClientWrapper>) -> &mut PgConnection {
+    w.as_any_mut()
+        .downcast_mut::<SqlxPgConnectionWrapper>()
+        .expect("execute-path wrapper is always SqlxPgConnectionWrapper")
+        .inner_mut()
+}

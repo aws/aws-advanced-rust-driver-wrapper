@@ -28,6 +28,7 @@
 //! even on error, so the connection is never lost.
 
 use crate::DefaultConnectionPlugin;
+use crate::client_wrapper::ClientWrapper;
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
@@ -55,27 +56,25 @@ pub type AnyResult = Box<dyn Any + Send>;
 /// Next-callable for the open pipeline.
 /// Receives the target host; plugins call this to delegate downstream.
 /// The `PipelineContext` is captured in the closure's environment.
-pub type OpenFunc<'a, D> = dyn Fn(
+///
+/// The connection flows as a driver-agnostic `Box<dyn ClientWrapper>`.
+pub type OpenFunc<'a> = dyn Fn(
         &HostSpec,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>,
-    > + Send
+    )
+        -> Pin<Box<dyn Future<Output = Result<Box<dyn ClientWrapper>, PluginError>> + Send + 'a>>
+    + Send
     + Sync
     + 'a;
 
-/// Owned next-callable for the execute pipeline. Takes owned Wrapper, returns
-/// (Wrapper, Result) — the wrapper is always returned so the connection is never lost.
-pub type ExecuteFunc<'a, D> = Box<
+/// Owned next-callable for the execute pipeline. Takes the owned wrapper, returns
+/// (wrapper, result) — the wrapper is always returned so the connection is never lost.
+pub type ExecuteFunc<'a> = Box<
     dyn FnOnce(
-            <D as DriverDialect>::Wrapper,
+            Box<dyn ClientWrapper>,
         ) -> Pin<
             Box<
-                dyn Future<
-                        Output = (
-                            <D as DriverDialect>::Wrapper,
-                            Result<AnyResult, PluginError>,
-                        ),
-                    > + Send
+                dyn Future<Output = (Box<dyn ClientWrapper>, Result<AnyResult, PluginError>)>
+                    + Send
                     + 'a,
             >,
         > + Send
@@ -128,8 +127,8 @@ impl ConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+        open_func: &OpenFunc<'_>,
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -143,14 +142,13 @@ impl ConnectionPlugin {
     /// Default: delegate to the next plugin via `execute_func`.
     pub(crate) async fn execute<'a, D, P>(
         &'a self,
-        wrapper: D::Wrapper,
+        wrapper: Box<dyn ClientWrapper>,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
-        execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+        execute_func: ExecuteFunc<'a>,
+    ) -> (Box<dyn ClientWrapper>, Result<AnyResult, PluginError>)
     where
         D: DriverDialect + 'static,
-        D::Wrapper: 'a,
         P: ConnectionStringParser + 'static,
     {
         delegate_async!(self, execute, wrapper, method, ctx, execute_func)
@@ -161,8 +159,8 @@ impl ConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+        force_open_func: &OpenFunc<'_>,
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

@@ -23,6 +23,7 @@
 //!
 //! Panics: is_in_transaction, accepts_strategy, get_host_spec_by_strategy.
 
+use crate::client_wrapper::ClientWrapper;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
@@ -112,7 +113,7 @@ impl PartialPluginService {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<Box<dyn ClientWrapper>, PluginError> {
         log::debug!(
             "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
             host_spec.host,
@@ -271,7 +272,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
         _skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -288,7 +289,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -299,10 +300,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     fn set_current_connection(
         &self,
         _plugins: &[ConnectionPlugin],
-        _new_wrapper: D::Wrapper,
+        _new_wrapper: Box<dyn ClientWrapper>,
         _new_host: HostSpec,
         _skip: Option<&ConnectionPlugin>,
-    ) -> crate::connection_plugin_service::full::ConnectionSwitchResult<D>
+    ) -> crate::connection_plugin_service::full::ConnectionSwitchResult
     where
         D: DriverDialect + 'static,
     {

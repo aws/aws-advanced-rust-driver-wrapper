@@ -16,6 +16,7 @@
 //!
 //! Uses run_execute from plugin_manager for pipeline execution.
 
+use crate::client_wrapper::pg_client;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
@@ -93,8 +94,7 @@ where
                 if state != TransactionState::Active {
                     return (w, Ok(()));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .batch_execute("COMMIT")
                     .await
                     .map_err(pg_plugin_error);
@@ -123,8 +123,7 @@ where
                 if state != TransactionState::Active {
                     return (w, Ok(()));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .batch_execute("ROLLBACK")
                     .await
                     .map_err(pg_plugin_error);
@@ -161,8 +160,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .execute(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -189,8 +187,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .query(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -217,8 +214,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .query_one(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -245,8 +241,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .query_opt(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -266,7 +261,10 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w.inner_mut().prepare(query).await.map_err(pg_plugin_error);
+                let r = pg_client(&mut w)
+                    .prepare(query)
+                    .await
+                    .map_err(pg_plugin_error);
                 (w, r)
             },
         )
@@ -287,8 +285,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .prepare_typed(query, parameter_types)
                     .await
                     .map_err(pg_plugin_error);
@@ -308,8 +305,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .batch_execute(query)
                     .await
                     .map_err(pg_plugin_error);
@@ -329,8 +325,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .simple_query(query)
                     .await
                     .map_err(pg_plugin_error);

@@ -71,3 +71,12 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
         self.tx_state = state;
     }
 }
+
+/// Recover the native `MySqlConnection` from the core's driver-agnostic
+/// `Box<dyn ClientWrapper>` on the execute path.
+pub(crate) fn mysql_conn(w: &mut Box<dyn ClientWrapper>) -> &mut MySqlConnection {
+    w.as_any_mut()
+        .downcast_mut::<SqlxMySqlConnectionWrapper>()
+        .expect("execute-path wrapper is always SqlxMySqlConnectionWrapper")
+        .inner_mut()
+}

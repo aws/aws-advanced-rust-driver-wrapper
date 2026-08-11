@@ -16,6 +16,7 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
+use crate::client_wrapper::mysql_conn;
 use crate::connection::plugin_error_to_sqlx;
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
@@ -65,7 +66,7 @@ impl<'a> AwsMySqlTransaction<'a> {
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Ok(()));
                     }
-                    let r = MySqlTransactionManager::commit(w.inner_mut())
+                    let r = MySqlTransactionManager::commit(mysql_conn(&mut w))
                         .await
                         .map_err(sqlx_plugin_error);
                     (w, r)
@@ -90,7 +91,7 @@ impl<'a> AwsMySqlTransaction<'a> {
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Ok(()));
                     }
-                    let r = MySqlTransactionManager::rollback(w.inner_mut())
+                    let r = MySqlTransactionManager::rollback(mysql_conn(&mut w))
                         .await
                         .map_err(sqlx_plugin_error);
                     (w, r)
@@ -108,7 +109,7 @@ impl<'a> Drop for AwsMySqlTransaction<'a> {
             .plugin_service()
             .with_client_wrapper_mut(|w| {
                 if w.transaction_state() == TransactionState::Active {
-                    MySqlTransactionManager::start_rollback(w.inner_mut());
+                    MySqlTransactionManager::start_rollback(mysql_conn(w));
                     w.set_transaction_state(TransactionState::None);
                 }
             });
@@ -143,7 +144,7 @@ where
                         if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
                         let r = {
                             use futures_util::TryStreamExt;
-                            w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
+                            mysql_conn(&mut w).fetch_many(query).try_collect::<Vec<_>>().await
                                 .map_err(sqlx_plugin_error)
                         };
                         (w, r)
@@ -178,8 +179,7 @@ where
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Err(tx_not_active_error()));
                     }
-                    let r = w
-                        .inner_mut()
+                    let r = mysql_conn(&mut w)
                         .fetch_optional(query)
                         .await
                         .map_err(sqlx_plugin_error);
@@ -211,7 +211,7 @@ where
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Err(Error::Protocol("transaction not active".into())));
                     }
-                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    let r = mysql_conn(&mut w).prepare_with(sql, parameters).await;
                     (w, r)
                 })
                 .await
@@ -235,7 +235,7 @@ where
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Err(Error::Protocol("transaction not active".into())));
                     }
-                    let r = w.inner_mut().describe(sql).await;
+                    let r = mysql_conn(&mut w).describe(sql).await;
                     (w, r)
                 })
                 .await

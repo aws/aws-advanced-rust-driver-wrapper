@@ -35,6 +35,7 @@ use enumset::EnumSet;
 use crate::{
     AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
     PluginError, Properties,
+    client_wrapper::ClientWrapper,
     db_method::DBMethod,
     host_list_provider::HostListProviderService,
     node_change_options::NodeChangeOptions,
@@ -62,8 +63,8 @@ pub trait ConnectionPlugin: Send + Sync {
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
-        open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+        open_func: &OpenFunc<'_>,
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -77,15 +78,14 @@ pub trait ConnectionPlugin: Send + Sync {
     /// Default: delegate to the next plugin via `execute_func`.
     async fn execute<'a, D, P>(
         &'a self,
-        wrapper: D::Wrapper,
+        wrapper: Box<dyn ClientWrapper>,
         _method: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,
-        execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+        execute_func: ExecuteFunc<'a>,
+    ) -> (Box<dyn ClientWrapper>, Result<AnyResult, PluginError>)
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
-        D::Wrapper: 'a,
     {
         execute_func(wrapper).await
     }
@@ -95,8 +95,8 @@ pub trait ConnectionPlugin: Send + Sync {
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
-        force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+        force_open_func: &OpenFunc<'_>,
+    ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

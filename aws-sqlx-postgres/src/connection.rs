@@ -17,6 +17,7 @@
 //! AwsPgConnection only calls the open pipeline; the dialect's `create_client_wrapper`
 //! opens the underlying connection during wrapper construction.
 
+use crate::client_wrapper::pg_conn;
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
@@ -103,7 +104,7 @@ impl AwsPgConnection {
                 &ctx,
                 &DBMethod::new("begin", false, false, false, false),
                 |mut w| async move {
-                    let r = PgTransactionManager::begin(w.inner_mut(), None)
+                    let r = PgTransactionManager::begin(pg_conn(&mut w), None)
                         .await
                         .map_err(sqlx_plugin_error);
                     (w, r)
@@ -141,7 +142,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                     &DBMethod::new("fetch_many", false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
-                        let stream = w.inner_mut().fetch_many(query);
+                        let stream = pg_conn(&mut w).fetch_many(query);
                         let r = stream.try_collect::<Vec<_>>().await
                             .map_err(sqlx_plugin_error);
                         (w, r)
@@ -174,8 +175,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                 &ctx,
                 &DBMethod::new("fetch_optional", false, false, false, false),
                 |mut w| async move {
-                    let r = w
-                        .inner_mut()
+                    let r = pg_conn(&mut w)
                         .fetch_optional(query)
                         .await
                         .map_err(sqlx_plugin_error);
@@ -200,7 +200,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
             self.container
                 .plugin_service()
                 .with_client_wrapper_async(|mut w| async move {
-                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    let r = pg_conn(&mut w).prepare_with(sql, parameters).await;
                     (w, r)
                 })
                 .await
@@ -217,7 +217,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
             self.container
                 .plugin_service()
                 .with_client_wrapper_async(|mut w| async move {
-                    let r = w.inner_mut().describe(sql).await;
+                    let r = pg_conn(&mut w).describe(sql).await;
                     (w, r)
                 })
                 .await

@@ -97,7 +97,7 @@ where
             let wrapper = run_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
 
             let conn: Box<dyn MonitoringConnection> =
-                Box::new(MonitoringConnectionAdapter::<D>::new(wrapper));
+                Box::new(MonitoringConnectionAdapter::new(wrapper));
             Ok(conn)
         })
             as Pin<

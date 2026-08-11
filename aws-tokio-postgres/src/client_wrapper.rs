@@ -79,6 +79,15 @@ impl ClientWrapper for TokioPgClientWrapper {
     }
 }
 
+/// Recover the native `tokio_postgres::Client` from the core's driver-agnostic
+/// `Box<dyn ClientWrapper>` on the execute path.
+pub(crate) fn pg_client(w: &mut Box<dyn ClientWrapper>) -> &mut tokio_postgres::Client {
+    w.as_any_mut()
+        .downcast_mut::<TokioPgClientWrapper>()
+        .expect("execute-path wrapper is always TokioPgClientWrapper")
+        .inner_mut()
+}
+
 impl std::fmt::Debug for TokioPgClientWrapper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokioPgClientWrapper")

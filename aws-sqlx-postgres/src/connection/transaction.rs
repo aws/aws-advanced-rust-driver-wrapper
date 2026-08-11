@@ -16,6 +16,7 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
+use crate::client_wrapper::pg_conn;
 use crate::connection::plugin_error_to_sqlx;
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
@@ -63,7 +64,7 @@ impl<'a> AwsPgTransaction<'a> {
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Ok(()));
                     }
-                    let r = PgTransactionManager::commit(w.inner_mut())
+                    let r = PgTransactionManager::commit(pg_conn(&mut w))
                         .await
                         .map_err(sqlx_plugin_error);
                     (w, r)
@@ -88,7 +89,7 @@ impl<'a> AwsPgTransaction<'a> {
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Ok(()));
                     }
-                    let r = PgTransactionManager::rollback(w.inner_mut())
+                    let r = PgTransactionManager::rollback(pg_conn(&mut w))
                         .await
                         .map_err(sqlx_plugin_error);
                     (w, r)
@@ -106,7 +107,7 @@ impl<'a> Drop for AwsPgTransaction<'a> {
             .plugin_service()
             .with_client_wrapper_mut(|w| {
                 if w.transaction_state() == TransactionState::Active {
-                    PgTransactionManager::start_rollback(w.inner_mut());
+                    PgTransactionManager::start_rollback(pg_conn(w));
                     w.set_transaction_state(TransactionState::None);
                 }
             });
@@ -141,7 +142,7 @@ where
                         if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
                         let r = {
                             use futures_util::TryStreamExt;
-                            w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
+                            pg_conn(&mut w).fetch_many(query).try_collect::<Vec<_>>().await
                                 .map_err(sqlx_plugin_error)
                         };
                         (w, r)
@@ -176,8 +177,7 @@ where
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Err(tx_not_active_error()));
                     }
-                    let r = w
-                        .inner_mut()
+                    let r = pg_conn(&mut w)
                         .fetch_optional(query)
                         .await
                         .map_err(sqlx_plugin_error);
@@ -209,7 +209,7 @@ where
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Err(Error::Protocol("transaction not active".into())));
                     }
-                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    let r = pg_conn(&mut w).prepare_with(sql, parameters).await;
                     (w, r)
                 })
                 .await
@@ -233,7 +233,7 @@ where
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Err(Error::Protocol("transaction not active".into())));
                     }
-                    let r = w.inner_mut().describe(sql).await;
+                    let r = pg_conn(&mut w).describe(sql).await;
                     (w, r)
                 })
                 .await

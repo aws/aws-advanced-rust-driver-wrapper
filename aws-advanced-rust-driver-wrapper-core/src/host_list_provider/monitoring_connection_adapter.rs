@@ -23,29 +23,29 @@ use async_trait::async_trait;
 
 use crate::client_wrapper::ClientWrapper;
 use crate::database_dialect::DatabaseDialect;
-use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::topology_utils::TopologyUtils;
 
 use super::cluster_topology_monitor_impl::MonitoringConnection;
 
-/// Bridges a concrete `D::Wrapper` to the type-erased `MonitoringConnection` trait.
+/// Bridges a boxed `dyn ClientWrapper` to the type-erased `MonitoringConnection`
+/// trait.
 ///
 /// Holds the wrapper and builds a driver-agnostic `QueryExecutor` on demand for
 /// each method call via `ClientWrapper::query_executor`.
-pub struct MonitoringConnectionAdapter<D: DriverDialect + 'static> {
-    wrapper: D::Wrapper,
+pub struct MonitoringConnectionAdapter {
+    wrapper: Box<dyn ClientWrapper>,
 }
 
-impl<D: DriverDialect + 'static> MonitoringConnectionAdapter<D> {
-    pub fn new(wrapper: D::Wrapper) -> Self {
+impl MonitoringConnectionAdapter {
+    pub fn new(wrapper: Box<dyn ClientWrapper>) -> Self {
         Self { wrapper }
     }
 }
 
 #[async_trait]
-impl<D: DriverDialect + 'static> MonitoringConnection for MonitoringConnectionAdapter<D> {
+impl MonitoringConnection for MonitoringConnectionAdapter {
     async fn query_for_topology(
         &mut self,
         topology_utils: &dyn TopologyUtils,

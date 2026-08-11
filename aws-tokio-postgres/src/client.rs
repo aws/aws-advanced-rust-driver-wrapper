@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // Licensed under the Apache License, Version 2.0 (the "License").
 
+use crate::client_wrapper::pg_client;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
@@ -53,8 +54,7 @@ where
             &ctx,
             &DBMethod::new("begin", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .batch_execute("BEGIN")
                     .await
                     .map_err(pg_plugin_error);
@@ -87,7 +87,7 @@ where
             &ctx,
             &DBMethod::new("execute_with", false, false, false, false),
             |mut w| async move {
-                let r = f(w.inner_mut()).await;
+                let r = f(pg_client(&mut w)).await;
                 (w, r)
             },
         )
@@ -118,8 +118,7 @@ where
             &ctx,
             &DBMethod::new("execute", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .execute(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -142,8 +141,7 @@ where
             &ctx,
             &DBMethod::new("query", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .query(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -166,8 +164,7 @@ where
             &ctx,
             &DBMethod::new("query_one", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .query_one(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -190,8 +187,7 @@ where
             &ctx,
             &DBMethod::new("query_opt", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .query_opt(statement, params)
                     .await
                     .map_err(pg_plugin_error);
@@ -207,7 +203,10 @@ where
             &ctx,
             &DBMethod::new("prepare", false, false, false, false),
             |mut w| async move {
-                let r = w.inner_mut().prepare(query).await.map_err(pg_plugin_error);
+                let r = pg_client(&mut w)
+                    .prepare(query)
+                    .await
+                    .map_err(pg_plugin_error);
                 (w, r)
             },
         )
@@ -224,8 +223,7 @@ where
             &ctx,
             &DBMethod::new("prepare_typed", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .prepare_typed(query, parameter_types)
                     .await
                     .map_err(pg_plugin_error);
@@ -241,8 +239,7 @@ where
             &ctx,
             &DBMethod::new("batch_execute", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .batch_execute(query)
                     .await
                     .map_err(pg_plugin_error);
@@ -258,8 +255,7 @@ where
             &ctx,
             &DBMethod::new("simple_query", false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
+                let r = pg_client(&mut w)
                     .simple_query(query)
                     .await
                     .map_err(pg_plugin_error);
