@@ -16,6 +16,8 @@
 //!
 //! The connection is opened during construction via `connect(url)`.
 
+use crate::query_executor::SqlxPgQueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::Connection;
@@ -48,6 +50,10 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
 
     fn inner_mut(&mut self) -> &mut Self::Inner {
         &mut self.conn
+    }
+
+    fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_> {
+        Box::new(SqlxPgQueryExecutor::new(&mut self.conn))
     }
 
     fn transaction_state(&self) -> TransactionState {

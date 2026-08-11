@@ -17,6 +17,8 @@
 //! The connection is opened during construction via `connect(conn_str, tls)`.
 //! Holds both Client and Connection; spawns the Connection so the Client remains usable.
 
+use crate::query_executor::TokioPgQueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
@@ -54,6 +56,10 @@ impl ClientWrapper for TokioPgClientWrapper {
 
     fn inner_mut(&mut self) -> &mut Self::Inner {
         &mut self.client
+    }
+
+    fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_> {
+        Box::new(TokioPgQueryExecutor::new(&mut self.client))
     }
 
     fn transaction_state(&self) -> TransactionState {

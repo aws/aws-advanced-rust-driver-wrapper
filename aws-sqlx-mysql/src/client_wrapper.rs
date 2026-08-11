@@ -16,6 +16,8 @@
 //!
 //! The connection is opened during construction via `connect(url)`.
 
+use crate::query_executor::SqlxMySqlQueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::Connection;
@@ -47,6 +49,10 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
     type Inner = MySqlConnection;
     fn inner_mut(&mut self) -> &mut Self::Inner {
         &mut self.conn
+    }
+
+    fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_> {
+        Box::new(SqlxMySqlQueryExecutor::new(&mut self.conn))
     }
 
     fn transaction_state(&self) -> TransactionState {

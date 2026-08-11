@@ -49,6 +49,9 @@ impl ClientWrapper for MockWrapper {
     fn inner_mut(&mut self) -> &mut Self::Inner {
         &mut self.inner
     }
+    fn query_executor(&mut self) -> Box<dyn crate::driver_dialect::QueryExecutor + '_> {
+        Box::new(MockExecutor)
+    }
     fn transaction_state(&self) -> TransactionState {
         TransactionState::None
     }
