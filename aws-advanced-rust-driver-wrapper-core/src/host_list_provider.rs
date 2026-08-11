@@ -84,32 +84,25 @@ where
             props.set("host", &host_spec.host);
             props.set("port", &host_spec.port.to_string());
 
-            let partial = PartialPluginService::new(
-                props.clone(),
-                original_url,
-                db_dialect,
-            );
+            let partial = PartialPluginService::new(props.clone(), original_url, db_dialect);
             let holder = PluginServiceHolder::<D>::Partial(partial);
 
             let plugins = build_plugin_chain(&props, config_profile.as_deref())?;
             let cpm = ConnectionProviderManager::<D>::new();
             let core_services = get_core_services();
 
-            let ctx = PipelineContext::new(
-                props,
-                &*dialect,
-                &*parser,
-                &holder,
-                core_services,
-                &cpm,
-            );
+            let ctx =
+                PipelineContext::new(props, &*dialect, &*parser, &holder, core_services, &cpm);
 
             let wrapper = run_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
 
             let conn: Box<dyn MonitoringConnection> =
-                Box::new(MonitoringConnectionAdapter::new(wrapper, dialect));
+                Box::new(MonitoringConnectionAdapter::<D>::new(wrapper));
             Ok(conn)
-        }) as Pin<Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, PluginError>> + Send>>
+        })
+            as Pin<
+                Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, PluginError>> + Send>,
+            >
     })
 }
 
@@ -127,13 +120,9 @@ pub fn create_host_list_provider(
 ) -> Arc<dyn HostListProvider> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
-            let provider = RdsHostListProvider::new(
-                props.clone(),
-                original_url,
-                dialect_confirmed,
-                dialect,
-            )
-            .expect("Failed to create RdsHostListProvider");
+            let provider =
+                RdsHostListProvider::new(props.clone(), original_url, dialect_confirmed, dialect)
+                    .expect("Failed to create RdsHostListProvider");
 
             if let Some(connect_fn) = connect_fn {
                 provider.set_connect_fn(connect_fn);

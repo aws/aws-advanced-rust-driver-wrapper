@@ -292,10 +292,7 @@ impl DatabaseDialect {
     }
 
     /// Try to upgrade to a more specific dialect by probing the connection.
-    pub async fn try_upgrade(
-        &self,
-        executor: &mut impl QueryExecutor,
-    ) -> Result<Self, PluginError> {
+    pub async fn try_upgrade(&self, executor: &mut dyn QueryExecutor) -> Result<Self, PluginError> {
         let mut current = *self;
         loop {
             let candidates = current.dialect_update_candidates();

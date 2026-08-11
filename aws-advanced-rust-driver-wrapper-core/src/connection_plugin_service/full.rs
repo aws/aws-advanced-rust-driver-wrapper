@@ -180,7 +180,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     }
 
     /// Store the monitoring connection factory for use during dialect upgrades.
-    pub fn set_monitoring_connect_fn(&self, connect_fn: crate::host_list_provider::MonitoringConnectFn) {
+    pub fn set_monitoring_connect_fn(
+        &self,
+        connect_fn: crate::host_list_provider::MonitoringConnectFn,
+    ) {
         *self.monitoring_connect_fn.lock().unwrap() = Some(connect_fn);
     }
 
@@ -369,7 +372,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn update_dialect(
         &self,
         plugins: &[ConnectionPlugin],
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<(), PluginError> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {

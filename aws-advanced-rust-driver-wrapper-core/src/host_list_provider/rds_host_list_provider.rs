@@ -417,13 +417,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("clusterId", unique_cluster_id());
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
-        RdsHostListProvider::new(
-            props,
-            url,
-            dialect_confirmed,
-            test_dialect(),
-        )
-        .unwrap()
+        RdsHostListProvider::new(props, url, dialect_confirmed, test_dialect()).unwrap()
     }
 
     /// Helper: construct a provider with dialect_confirmed = true and a mock monitor injected.
@@ -434,13 +428,8 @@ mod tests {
         let mut props = Properties::new();
         props.set("clusterId", unique_cluster_id());
         let dialect_confirmed = Arc::new(AtomicBool::new(true));
-        let provider = RdsHostListProvider::new(
-            props,
-            url,
-            dialect_confirmed,
-            test_dialect(),
-        )
-        .unwrap();
+        let provider =
+            RdsHostListProvider::new(props, url, dialect_confirmed, test_dialect()).unwrap();
 
         let arc_monitor: Arc<dyn ClusterTopologyMonitor> = Arc::new(mock);
         assert!(
@@ -496,13 +485,9 @@ mod tests {
         );
         props.set("clusterId", unique_cluster_id());
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
-        let provider = RdsHostListProvider::new(
-            props,
-            CLUSTER_URL,
-            dialect_confirmed,
-            test_dialect(),
-        )
-        .unwrap();
+        let provider =
+            RdsHostListProvider::new(props, CLUSTER_URL, dialect_confirmed, test_dialect())
+                .unwrap();
 
         assert_eq!(
             provider.instance_template().host,

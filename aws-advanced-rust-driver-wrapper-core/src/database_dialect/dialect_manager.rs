@@ -101,7 +101,7 @@ pub async fn get_dialect_on_connect(
     can_update: bool,
     original_url: &str,
     host_url: &str,
-    executor: &mut impl QueryExecutor,
+    executor: &mut dyn QueryExecutor,
 ) -> Result<DatabaseDialect, PluginError> {
     if !can_update {
         return Ok(dialect);

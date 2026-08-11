@@ -385,7 +385,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     pub async fn update_dialect(
         &self,
         plugins: &[ConnectionPlugin],
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<(), PluginError> {
         full_only_async!(self, update_dialect, plugins, executor)
     }

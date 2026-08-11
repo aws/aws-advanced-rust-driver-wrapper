@@ -19,10 +19,9 @@
 //! (`DriverDialect<Wrapper, Executor>`) and the non-generic monitoring
 //! infrastructure (`ClusterTopologyMonitorImpl`, `RdsHostListProvider`).
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 
+use crate::client_wrapper::ClientWrapper;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -33,20 +32,15 @@ use super::cluster_topology_monitor_impl::MonitoringConnection;
 
 /// Bridges a concrete `D::Wrapper` to the type-erased `MonitoringConnection` trait.
 ///
-/// Holds both the wrapper and an `Arc<D>` so it can create a `QueryExecutor`
-/// on demand for each method call. The `Arc<D>` is shared with the
-/// `MonitoringConnectFn` closure that created this adapter.
+/// Holds the wrapper and builds a driver-agnostic `QueryExecutor` on demand for
+/// each method call via `ClientWrapper::query_executor`.
 pub struct MonitoringConnectionAdapter<D: DriverDialect + 'static> {
     wrapper: D::Wrapper,
-    driver_dialect: Arc<D>,
 }
 
 impl<D: DriverDialect + 'static> MonitoringConnectionAdapter<D> {
-    pub fn new(wrapper: D::Wrapper, driver_dialect: Arc<D>) -> Self {
-        Self {
-            wrapper,
-            driver_dialect,
-        }
+    pub fn new(wrapper: D::Wrapper) -> Self {
+        Self { wrapper }
     }
 }
 
@@ -58,9 +52,9 @@ impl<D: DriverDialect + 'static> MonitoringConnection for MonitoringConnectionAd
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
     ) -> Result<Option<Vec<HostSpec>>, PluginError> {
-        let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
+        let mut executor = self.wrapper.query_executor();
         topology_utils
-            .query_for_topology(&mut executor, initial_host_spec, instance_template)
+            .query_for_topology(&mut *executor, initial_host_spec, instance_template)
             .await
     }
 
@@ -68,20 +62,20 @@ impl<D: DriverDialect + 'static> MonitoringConnection for MonitoringConnectionAd
         &mut self,
         topology_utils: &dyn TopologyUtils,
     ) -> Result<bool, PluginError> {
-        let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
-        topology_utils.is_writer_instance(&mut executor).await
+        let mut executor = self.wrapper.query_executor();
+        topology_utils.is_writer_instance(&mut *executor).await
     }
 
     async fn host_role(&mut self, dialect: DatabaseDialect) -> Result<HostRole, PluginError> {
-        let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
-        dialect.host_role(&mut executor).await
+        let mut executor = self.wrapper.query_executor();
+        dialect.host_role(&mut *executor).await
     }
 
     async fn host_id(
         &mut self,
         dialect: DatabaseDialect,
     ) -> Result<Option<(String, String)>, PluginError> {
-        let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
-        dialect.host_id(&mut executor).await
+        let mut executor = self.wrapper.query_executor();
+        dialect.host_id(&mut *executor).await
     }
 }

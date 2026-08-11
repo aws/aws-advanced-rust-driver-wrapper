@@ -757,11 +757,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
             }
 
             let conn = monitoring_conn.as_mut().unwrap();
-            let fetch_result = fetch_topology_and_update_cache(
-                conn.as_mut(),
-                &topo_ctx,
-            )
-            .await;
+            let fetch_result = fetch_topology_and_update_cache(conn.as_mut(), &topo_ctx).await;
 
             match fetch_result {
                 Some(hosts) => {
@@ -781,7 +777,8 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                                 let writer_clone = writer.clone();
                                 let props_clone = ctx.props.clone();
                                 upgrade_handle = Some(tokio::spawn(async move {
-                                    connect_with_timeout(&connect_fn, writer_clone, &props_clone).await
+                                    connect_with_timeout(&connect_fn, writer_clone, &props_clone)
+                                        .await
                                 }));
                             }
                         }
@@ -877,10 +874,11 @@ async fn open_any_connection_and_update_topology(
     topo_ctx: &TopologyRefreshContext<'_>,
     shared: &MonitorSharedState,
 ) -> Option<(Box<dyn MonitoringConnection>, Option<Vec<HostSpec>>)> {
-    let mut conn = match connect_with_timeout(connect_fn, topo_ctx.initial_host_spec.clone(), props).await {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
+    let mut conn =
+        match connect_with_timeout(connect_fn, topo_ctx.initial_host_spec.clone(), props).await {
+            Ok(c) => c,
+            Err(_) => return None,
+        };
 
     log::debug!(
         "[ClusterTopologyMonitor] opened connection to {}",
@@ -959,9 +957,7 @@ async fn open_any_connection_and_update_topology(
                 ttl,
             );
             topo_ctx.topology_generation.fetch_add(1, Ordering::SeqCst);
-            topo_ctx
-                .request_to_update
-                .store(false, Ordering::SeqCst);
+            topo_ctx.request_to_update.store(false, Ordering::SeqCst);
             topo_ctx.topology_updated_notify.notify_waiters();
             Some(hosts)
         }
@@ -1033,9 +1029,7 @@ async fn fetch_topology_and_update_cache(
                 ttl,
             );
             topo_ctx.topology_generation.fetch_add(1, Ordering::SeqCst);
-            topo_ctx
-                .request_to_update
-                .store(false, Ordering::SeqCst);
+            topo_ctx.request_to_update.store(false, Ordering::SeqCst);
             topo_ctx.topology_updated_notify.notify_waiters();
             Some(hosts)
         }
@@ -1262,7 +1256,13 @@ impl NodeMonitoringWorker {
             }
 
             if conn.is_none() {
-                conn = match connect_with_timeout(&self.connect_fn, self.host_spec.clone(), &self.props).await {
+                conn = match connect_with_timeout(
+                    &self.connect_fn,
+                    self.host_spec.clone(),
+                    &self.props,
+                )
+                .await
+                {
                     Ok(c) => {
                         connection_attempts = 0;
                         Some(c)
