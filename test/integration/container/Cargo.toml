@@ -17,30 +17,25 @@ name = "aws-rust-integration-tests"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Integration test container binary for the AWS Advanced Rust Driver Wrapper"
+description = "Integration test package for the AWS Advanced Rust Driver Wrapper"
 
 # Deliberately made its own workspace root (empty members) so this crate is NOT automatically absorbed into the
 # main workspace, as it's a test tooling.
 [workspace]
 
-# Shared harness (env-contract structs, Target, TLS, conn-string builders, SELECT helpers).
-# Integration tests in `tests/` are separate crates and can only `use` the public API of a
-# LIBRARY crate.
+# Shared harness for integration tests.
 [lib]
 name = "aws_rust_integration_tests"
 path = "src/lib.rs"
 
 [dependencies]
-# The wrapper crates under test, by path (relative to this manifest).
+# The wrapper crates under test.
 aws-tokio-postgres = { path = "../../../aws-tokio-postgres" }
 aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres" }
 aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql" }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core" }
 
 # sqlx is used directly for the sqlx driver paths (query builder + Row).
-# Features must match the sqlx wrapper crates so the same connection types flow through:
-# aws-sqlx-postgres uses ["runtime-tokio", "postgres", "tls-rustls", "time"] and
-# aws-sqlx-mysql uses ["runtime-tokio", "mysql", "tls-rustls", "time"].
 sqlx = { version = "0.8", features = [
     "runtime-tokio",
     "postgres",
