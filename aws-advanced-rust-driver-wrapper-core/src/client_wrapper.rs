@@ -14,10 +14,13 @@
 
 //! ClientWrapper trait — driver-specific wrapper implemented by each driver.
 //!
-//! Access to the underlying driver connection is via `inner_mut()`, `with_inner()`,
-//! or `with_inner_async()` for both normal and transaction paths.
+//! Access to the underlying driver connection is via `inner_mut()`.
+//! Query execution goes through the driver-agnostic `query_executor()`, which
+//! returns a boxed [`QueryExecutor`] — the concrete connection is never exposed.
 
 use std::fmt;
+
+use crate::driver_dialect::query_executor::QueryExecutor;
 
 /// Transaction lifecycle state tracked by driver wrappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,13 +36,32 @@ pub enum TransactionState {
 
 /// Driver-specific connection wrapper. Implemented by each driver (sqlx, tokio-postgres).
 /// The inner connection is created when the wrapper is instantiated; access is
-/// via `inner_mut()`, `with_inner()`, or `with_inner_async()`.
+/// via `inner_mut()`.
 pub trait ClientWrapper: Send + fmt::Debug {
     /// The underlying connection/client type (e.g. `PgConnection`, `tokio_postgres::Client`).
-    type Inner: Send + fmt::Debug;
+    ///
+    /// Gated on `Self: Sized` so it is excluded from the vtable, keeping
+    /// `dyn ClientWrapper` object-safe. Driver-specific access still works on
+    /// concrete wrapper types.
+    type Inner: Send + fmt::Debug
+    where
+        Self: Sized;
 
     /// Mutable reference to the inner connection. Use for driver-specific access.
-    fn inner_mut(&mut self) -> &mut Self::Inner;
+    ///
+    /// Gated on `Self: Sized` so it is excluded from the vtable, keeping
+    /// `dyn ClientWrapper` object-safe.
+    fn inner_mut(&mut self) -> &mut Self::Inner
+    where
+        Self: Sized;
+
+    /// Build a driver-agnostic [`QueryExecutor`] over the inner connection.
+    ///
+    /// This is the object-safe query path: the returned executor borrows the
+    /// wrapper and translates results to common types, so callers never touch
+    /// the concrete driver connection. Kept in the vtable (no `Self: Sized`
+    /// gate) so it is callable on `dyn ClientWrapper`.
+    fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_>;
 
     /// Full transaction lifecycle state.
     fn transaction_state(&self) -> TransactionState {
@@ -48,21 +70,17 @@ pub trait ClientWrapper: Send + fmt::Debug {
 
     /// Update transaction lifecycle state for this wrapper.
     fn set_transaction_state(&mut self, _state: TransactionState) {}
+}
 
-    /// Run a sync closure with the inner connection.
-    fn with_inner<F, R>(&mut self, f: F) -> R
-    where
-        F: FnOnce(&mut Self::Inner) -> R,
-    {
-        f(self.inner_mut())
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    /// Run an async closure with the inner connection. Returns the future for the caller to await.
-    fn with_inner_async<'s, F, Fut, R>(&'s mut self, f: F) -> Fut
-    where
-        F: FnOnce(&'s mut Self::Inner) -> Fut,
-        Fut: std::future::Future<Output = R> + 's,
-    {
-        f(self.inner_mut())
+    /// Compile-time assertion that `ClientWrapper` is object-safe (dyn-compatible).
+    /// If a non-`Sized`-gated generic method or associated-type reference is added
+    /// to the vtable surface, this will fail to compile.
+    #[test]
+    fn client_wrapper_is_object_safe() {
+        fn _assert(_w: &dyn ClientWrapper) {}
     }
 }
