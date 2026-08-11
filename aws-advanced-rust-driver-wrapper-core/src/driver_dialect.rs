@@ -48,7 +48,10 @@ pub enum DatabaseFamily {
 /// via `From<DriverError> for PluginError` at the plugin chain boundary.
 pub trait DriverDialect: Send + Sync {
     /// The ClientWrapper type for this driver.
-    type Wrapper: ClientWrapper + Send;
+    ///
+    /// `'static` is required so the core can recover the concrete wrapper from
+    /// its boxed `dyn ClientWrapper` storage via `Any` downcast on the execute path.
+    type Wrapper: ClientWrapper + Send + 'static;
 
     /// The database family this driver targets (Postgres, MySQL, etc.).
     /// Used during Phase 1 dialect resolution to choose the right dialect family.

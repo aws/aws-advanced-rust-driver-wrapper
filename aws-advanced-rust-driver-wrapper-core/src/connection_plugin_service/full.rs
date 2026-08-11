@@ -72,9 +72,27 @@ fn should_dispose_old_connection(
         && !opinions.contains(OldConnectionSuggestedAction::Preserve)
 }
 
+/// Recover the concrete `D::Wrapper` from the driver-agnostic boxed storage.
+///
+/// The connection is always stored by a `PluginService<D>` that created it via
+/// `D`'s own factory, so the boxed `dyn ClientWrapper` is always a `D::Wrapper`.
+/// A mismatch is an internal invariant violation, hence `expect`.
+fn downcast_wrapper<D: DriverDialect>(boxed: Box<dyn ClientWrapper>) -> D::Wrapper {
+    *boxed
+        .into_any()
+        .downcast::<D::Wrapper>()
+        .expect("stored client wrapper is always this driver's D::Wrapper")
+}
+
 /// Inner mutable state, behind Mutex in the pipeline.
+///
+/// The wrapper is stored driver-agnostically as `Box<dyn ClientWrapper>`; the
+/// concrete `D::Wrapper` is recovered via [`downcast_wrapper`] only on the
+/// customer execute path, which needs native driver methods.
 pub struct PipelineState<D: DriverDialect> {
-    pub(crate) client_wrapper: Option<D::Wrapper>,
+    pub(crate) client_wrapper: Option<Box<dyn ClientWrapper>>,
+    #[allow(dead_code)]
+    pub(crate) _driver: std::marker::PhantomData<D>,
     pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
@@ -149,6 +167,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         Ok(Self {
             state: Mutex::new(PipelineState {
                 client_wrapper: None,
+                _driver: std::marker::PhantomData,
                 props,
                 current_host: None,
                 hosts: Vec::new(),
@@ -197,13 +216,13 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             "PluginService::take_client_wrapper() → {}",
             if result.is_some() { "Some" } else { "None" }
         );
-        result
+        result.map(downcast_wrapper::<D>)
     }
 
     /// Restore the wrapper previously removed by [`take_client_wrapper`].
     fn set_client_wrapper(&self, wrapper: D::Wrapper) {
         log::trace!("PluginService::set_client_wrapper() — restoring wrapper");
-        self.state.lock().unwrap().client_wrapper = Some(wrapper);
+        self.state.lock().unwrap().client_wrapper = Some(Box::new(wrapper));
     }
 
     /// Check if a wrapper is present.
@@ -269,7 +288,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         if !had_connection {
             {
                 let mut state = self.state.lock().unwrap();
-                state.client_wrapper = Some(new_wrapper);
+                state.client_wrapper = Some(Box::new(new_wrapper));
                 state.current_host = Some(new_host);
             }
             // TODO: session_state_service.reset()
@@ -298,9 +317,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // Swap in the new connection and host; take out the old wrapper.
         let old_wrapper = {
             let mut state = self.state.lock().unwrap();
-            let old = state.client_wrapper.replace(new_wrapper);
+            let old = state.client_wrapper.replace(Box::new(new_wrapper));
             state.current_host = Some(new_host);
-            old
+            old.map(downcast_wrapper::<D>)
         };
 
         // TODO: session_state_service.begin() + apply current session state to

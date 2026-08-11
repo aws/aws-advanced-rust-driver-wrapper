@@ -18,6 +18,7 @@
 //! Query execution goes through the driver-agnostic `query_executor()`, which
 //! returns a boxed [`QueryExecutor`] — the concrete connection is never exposed.
 
+use std::any::Any;
 use std::fmt;
 
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -62,6 +63,26 @@ pub trait ClientWrapper: Send + fmt::Debug {
     /// the concrete driver connection. Kept in the vtable (no `Self: Sized`
     /// gate) so it is callable on `dyn ClientWrapper`.
     fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_>;
+
+    /// Downcast support for the customer-facing native execute path.
+    ///
+    /// The core stores connections as `Box<dyn ClientWrapper>` so it stays
+    /// driver-agnostic. The customer execute pipeline, however, must recover the
+    /// concrete wrapper to call native driver methods that return native result
+    /// types (e.g. `tokio_postgres::Client::query -> Vec<Row>`). These result
+    /// types cannot be modeled by the agnostic [`QueryExecutor`], so a narrow,
+    /// deliberate downcast is required here.
+    ///
+    /// This is the single sanctioned use of `Any` in the wrapper: it is confined
+    /// to the execute boundary in the driver crates. All agnostic operations
+    /// (queries, transaction state) go through the trait's own methods and never
+    /// touch this. Implementors return `self`.
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    /// Owned downcast counterpart to [`as_any_mut`], for paths that take the
+    /// wrapper by value (e.g. `with_client_wrapper_async`). Implementors return
+    /// `self`.
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
 
     /// Full transaction lifecycle state.
     fn transaction_state(&self) -> TransactionState {

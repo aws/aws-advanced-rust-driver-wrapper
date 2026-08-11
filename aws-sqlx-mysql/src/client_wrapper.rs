@@ -55,6 +55,14 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
         Box::new(SqlxMySqlQueryExecutor::new(&mut self.conn))
     }
 
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+
     fn transaction_state(&self) -> TransactionState {
         self.tx_state
     }

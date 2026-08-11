@@ -62,6 +62,14 @@ impl ClientWrapper for TokioPgClientWrapper {
         Box::new(TokioPgQueryExecutor::new(&mut self.client))
     }
 
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+
     fn transaction_state(&self) -> TransactionState {
         self.tx_state
     }
