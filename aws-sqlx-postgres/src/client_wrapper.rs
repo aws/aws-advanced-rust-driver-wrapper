@@ -46,21 +46,11 @@ impl SqlxPgConnectionWrapper {
 }
 
 impl ClientWrapper for SqlxPgConnectionWrapper {
-    type Inner = PgConnection;
-
-    fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.conn
-    }
-
     fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_> {
         Box::new(SqlxPgQueryExecutor::new(&mut self.conn))
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
 
@@ -76,8 +66,9 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
 /// Recover the native `PgConnection` from the core's driver-agnostic
 /// `Box<dyn ClientWrapper>` on the execute path.
 pub(crate) fn pg_conn(w: &mut Box<dyn ClientWrapper>) -> &mut PgConnection {
-    w.as_any_mut()
+    &mut w
+        .as_any_mut()
         .downcast_mut::<SqlxPgConnectionWrapper>()
         .expect("execute-path wrapper is always SqlxPgConnectionWrapper")
-        .inner_mut()
+        .conn
 }

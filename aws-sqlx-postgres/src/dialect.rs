@@ -20,8 +20,8 @@ use crate::query_executor::sqlx_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    CreateWrapperFuture, driver_dialect::DatabaseFamily, driver_dialect::DriverDialect,
-    properties::Properties, property_definition,
+    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
+    driver_dialect::DriverDialect, properties::Properties, property_definition,
 };
 
 /// sqlx Aurora PostgreSQL driver dialect. Implements DriverDialect; create_client_wrapper
@@ -31,13 +31,14 @@ use aws_advanced_rust_driver_wrapper_core::{
 pub struct SqlxPgDriverDialect;
 
 impl DriverDialect for SqlxPgDriverDialect {
-    type Wrapper = SqlxPgConnectionWrapper;
-
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
     }
 
-    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
+    fn create_client_wrapper(
+        &self,
+        props: &Properties,
+    ) -> CreateWrapperFuture<'_, Box<dyn ClientWrapper>> {
         let parser = SqlxPgConnectionStringParser;
         let host = property_definition::HOST
             .get_string(props)
@@ -47,6 +48,7 @@ impl DriverDialect for SqlxPgDriverDialect {
         Box::pin(async move {
             SqlxPgConnectionWrapper::connect(&url)
                 .await
+                .map(|w| Box::new(w) as Box<dyn ClientWrapper>)
                 .map_err(sqlx_driver_error)
         })
     }

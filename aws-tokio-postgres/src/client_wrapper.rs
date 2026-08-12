@@ -52,21 +52,11 @@ impl TokioPgClientWrapper {
 }
 
 impl ClientWrapper for TokioPgClientWrapper {
-    type Inner = tokio_postgres::Client;
-
-    fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.client
-    }
-
     fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_> {
         Box::new(TokioPgQueryExecutor::new(&mut self.client))
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
 
@@ -82,10 +72,11 @@ impl ClientWrapper for TokioPgClientWrapper {
 /// Recover the native `tokio_postgres::Client` from the core's driver-agnostic
 /// `Box<dyn ClientWrapper>` on the execute path.
 pub(crate) fn pg_client(w: &mut Box<dyn ClientWrapper>) -> &mut tokio_postgres::Client {
-    w.as_any_mut()
+    &mut w
+        .as_any_mut()
         .downcast_mut::<TokioPgClientWrapper>()
         .expect("execute-path wrapper is always TokioPgClientWrapper")
-        .inner_mut()
+        .client
 }
 
 impl std::fmt::Debug for TokioPgClientWrapper {

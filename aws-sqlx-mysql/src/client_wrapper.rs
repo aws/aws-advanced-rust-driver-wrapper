@@ -46,20 +46,11 @@ impl SqlxMySqlConnectionWrapper {
 }
 
 impl ClientWrapper for SqlxMySqlConnectionWrapper {
-    type Inner = MySqlConnection;
-    fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.conn
-    }
-
     fn query_executor(&mut self) -> Box<dyn QueryExecutor + '_> {
         Box::new(SqlxMySqlQueryExecutor::new(&mut self.conn))
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
 
@@ -75,8 +66,9 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
 /// Recover the native `MySqlConnection` from the core's driver-agnostic
 /// `Box<dyn ClientWrapper>` on the execute path.
 pub(crate) fn mysql_conn(w: &mut Box<dyn ClientWrapper>) -> &mut MySqlConnection {
-    w.as_any_mut()
+    &mut w
+        .as_any_mut()
         .downcast_mut::<SqlxMySqlConnectionWrapper>()
         .expect("execute-path wrapper is always SqlxMySqlConnectionWrapper")
-        .inner_mut()
+        .conn
 }

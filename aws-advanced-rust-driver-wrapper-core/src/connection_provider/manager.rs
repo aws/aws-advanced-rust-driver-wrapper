@@ -24,6 +24,7 @@
 //! borrows the dialect, so it is constructed transiently at connect time — the
 //! manager receives the dialect by reference on each call.
 
+use crate::client_wrapper::ClientWrapper;
 use crate::connection_provider::{ConnectionProvider, DriverConnectionProvider};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -68,7 +69,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
         protocol: &str,
         host_spec: &HostSpec,
         props: &Properties,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<Box<dyn ClientWrapper>, PluginError> {
         if let Some(provider) = &self.connection_provider
             && provider.accepts_url(protocol, host_spec, props)
         {
@@ -86,7 +87,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
         dialect: &D,
         host_spec: &HostSpec,
         props: &Properties,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<Box<dyn ClientWrapper>, PluginError> {
         DriverConnectionProvider::new(dialect)
             .connect(host_spec, props)
             .await

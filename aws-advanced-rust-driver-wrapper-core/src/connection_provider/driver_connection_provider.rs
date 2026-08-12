@@ -15,6 +15,7 @@
 //! Default connection provider that delegates connection creation to the
 //! `DriverDialect` and host selection to `HostSelector`.
 
+use crate::client_wrapper::ClientWrapper;
 use crate::connection_provider::{ConnectFuture, ConnectionProvider};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -66,7 +67,7 @@ impl<'d, D: DriverDialect + 'd> ConnectionProvider<D> for DriverConnectionProvid
         &'a self,
         _host_spec: &'a HostSpec,
         props: &'a Properties,
-    ) -> ConnectFuture<'a, D::Wrapper> {
+    ) -> ConnectFuture<'a, Box<dyn ClientWrapper>> {
         Box::pin(async move {
             self.dialect
                 .create_client_wrapper(props)
@@ -90,7 +91,7 @@ mod tests {
     use crate::host_selector::{
         STRATEGY_HIGHEST_WEIGHT, STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN, STRATEGY_WEIGHTED_RANDOM,
     };
-    use crate::tests::mock::{MockDialect, MockWrapper};
+    use crate::tests::mock::MockDialect;
     use proptest::prelude::*;
     use rstest::*;
 
@@ -99,8 +100,6 @@ mod tests {
     struct FailingDialect;
 
     impl DriverDialect for FailingDialect {
-        type Wrapper = MockWrapper;
-
         fn database_family(&self) -> DatabaseFamily {
             DatabaseFamily::Postgres
         }
@@ -108,7 +107,7 @@ mod tests {
         fn create_client_wrapper(
             &self,
             _props: &Properties,
-        ) -> CreateWrapperFuture<'_, Self::Wrapper> {
+        ) -> CreateWrapperFuture<'_, Box<dyn ClientWrapper>> {
             Box::pin(async {
                 Err(DriverError::without_info(std::io::Error::other(
                     "connection refused",

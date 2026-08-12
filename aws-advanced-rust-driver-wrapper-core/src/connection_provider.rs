@@ -30,6 +30,7 @@ pub mod manager;
 use std::future::Future;
 use std::pin::Pin;
 
+use crate::client_wrapper::ClientWrapper;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
@@ -49,8 +50,9 @@ pub type ConnectFuture<'a, W> = Pin<Box<dyn Future<Output = Result<W, PluginErro
 /// Implementations handle how connections are obtained — directly from the driver,
 /// from an internal connection pool, or from a user-supplied external pool.
 ///
-/// Generic over `D: DriverDialect` so that `connect` returns the concrete
-/// `D::Wrapper` type without boxing.
+/// Generic over `D: DriverDialect` so the default provider can reach the dialect's
+/// connection factory; connections themselves are returned as a driver-agnostic
+/// `Box<dyn ClientWrapper>`.
 pub trait ConnectionProvider<D: DriverDialect>: Send + Sync {
     /// Whether this provider can handle connections to the given host.
     ///
@@ -75,12 +77,12 @@ pub trait ConnectionProvider<D: DriverDialect>: Send + Sync {
 
     /// Create a connection to the specified host.
     ///
-    /// Returns a boxed future resolving to `Result<D::Wrapper, PluginError>`.
+    /// Returns a boxed future resolving to `Result<Box<dyn ClientWrapper>, PluginError>`.
     fn connect<'a>(
         &'a self,
         host_spec: &'a HostSpec,
         props: &'a Properties,
-    ) -> ConnectFuture<'a, D::Wrapper>;
+    ) -> ConnectFuture<'a, Box<dyn ClientWrapper>>;
 
     /// A human-readable name identifying this provider (for logging/diagnostics).
     fn target_name(&self) -> &str;

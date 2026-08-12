@@ -33,29 +33,20 @@ use crate::properties::Properties;
 
 // ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
 
-#[derive(Debug)]
-pub struct MockWrapper {
-    inner: Vec<u8>,
-}
+#[derive(Debug, Default)]
+pub struct MockWrapper;
 
 impl MockWrapper {
     pub fn new() -> Self {
-        Self { inner: Vec::new() }
+        Self
     }
 }
 
 impl ClientWrapper for MockWrapper {
-    type Inner = Vec<u8>;
-    fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.inner
-    }
     fn query_executor(&mut self) -> Box<dyn crate::driver_dialect::QueryExecutor + '_> {
         Box::new(MockExecutor)
     }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
     fn transaction_state(&self) -> TransactionState {
@@ -102,14 +93,15 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
 }
 
 impl DriverDialect for MockDialect {
-    type Wrapper = MockWrapper;
-
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
     }
 
-    fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
-        Box::pin(async { Ok(MockWrapper::new()) })
+    fn create_client_wrapper(
+        &self,
+        _props: &Properties,
+    ) -> CreateWrapperFuture<'_, Box<dyn ClientWrapper>> {
+        Box::pin(async { Ok(Box::new(MockWrapper::new()) as Box<dyn ClientWrapper>) })
     }
 
     fn execute_sql_methods(&self) -> Vec<DBMethod> {

@@ -24,8 +24,8 @@ use crate::query_executor::pg_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
-    CreateWrapperFuture, driver_dialect::DatabaseFamily, driver_dialect::DriverDialect,
-    properties::Properties, property_definition,
+    ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
+    driver_dialect::DriverDialect, properties::Properties, property_definition,
 };
 use tokio_postgres::Socket;
 
@@ -56,13 +56,14 @@ where
     T::TlsConnect: Send,
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
-    type Wrapper = TokioPgClientWrapper;
-
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
     }
 
-    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
+    fn create_client_wrapper(
+        &self,
+        props: &Properties,
+    ) -> CreateWrapperFuture<'_, Box<dyn ClientWrapper>> {
         let host = property_definition::HOST
             .get_string(props)
             .unwrap_or("localhost");
@@ -72,6 +73,7 @@ where
         Box::pin(async move {
             TokioPgClientWrapper::connect(&conn_str, tls)
                 .await
+                .map(|w| Box::new(w) as Box<dyn ClientWrapper>)
                 .map_err(pg_driver_error)
         })
     }

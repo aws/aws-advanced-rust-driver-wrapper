@@ -286,6 +286,6 @@ impl DefaultConnectionPlugin {
         ctx.plugin_service
             .set_availability(plugins, host_spec, HostAvailability::Available);
 
-        Ok(Box::new(wrapper))
+        Ok(wrapper)
     }
 }

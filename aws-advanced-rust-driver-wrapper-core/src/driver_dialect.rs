@@ -15,8 +15,8 @@
 //! Driver dialect — driver-specific connection creation and query execution.
 //!
 //! Each Rust database driver (tokio-postgres, sqlx, etc.) implements DriverDialect
-//! to create ClientWrapper instances. Both `create_client_wrapper` and `QueryExecutor`
-//! return `DriverError` directly — each driver impl converts native errors internally.
+//! to create `Box<dyn ClientWrapper>` instances. `create_client_wrapper` returns
+//! `DriverError` directly — each driver impl converts native errors internally.
 //! The core converts `DriverError → PluginError::Driver` at the plugin chain boundary.
 
 pub mod query_executor;
@@ -47,19 +47,18 @@ pub enum DatabaseFamily {
 /// `create_client_wrapper` returns `Result<_, DriverError>` — the core auto-converts
 /// via `From<DriverError> for PluginError` at the plugin chain boundary.
 pub trait DriverDialect: Send + Sync {
-    /// The ClientWrapper type for this driver.
-    ///
-    /// `'static` is required so the core can recover the concrete wrapper from
-    /// its boxed `dyn ClientWrapper` storage via `Any` downcast on the execute path.
-    type Wrapper: ClientWrapper + Send + 'static;
-
     /// The database family this driver targets (Postgres, MySQL, etc.).
     /// Used during Phase 1 dialect resolution to choose the right dialect family.
     fn database_family(&self) -> DatabaseFamily;
 
-    /// Create the ClientWrapper from connection properties.
-    /// Each driver converts native errors to `DriverError` internally.
-    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper>;
+    /// Create a driver-agnostic `ClientWrapper` from connection properties.
+    /// Each driver opens its native connection, wraps it, and boxes it as
+    /// `dyn ClientWrapper`. Native errors are converted to `DriverError`
+    /// internally; the core converts to `PluginError` at the chain boundary.
+    fn create_client_wrapper(
+        &self,
+        props: &Properties,
+    ) -> CreateWrapperFuture<'_, Box<dyn ClientWrapper>>;
 
     /// Method names that execute SQL statements (e.g., "execute", "query", "fetch_many").
     /// Used by `sql_method_analyzer` to detect transaction-opening calls.

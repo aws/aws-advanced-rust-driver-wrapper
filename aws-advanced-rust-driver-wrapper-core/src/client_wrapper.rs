@@ -36,26 +36,10 @@ pub enum TransactionState {
 }
 
 /// Driver-specific connection wrapper. Implemented by each driver (sqlx, tokio-postgres).
-/// The inner connection is created when the wrapper is instantiated; access is
-/// via `inner_mut()`.
+/// The inner connection is created when the wrapper is instantiated. The core
+/// interacts with it only through the driver-agnostic methods below; driver
+/// crates recover the concrete connection via [`ClientWrapper::as_any_mut`].
 pub trait ClientWrapper: Send + fmt::Debug {
-    /// The underlying connection/client type (e.g. `PgConnection`, `tokio_postgres::Client`).
-    ///
-    /// Gated on `Self: Sized` so it is excluded from the vtable, keeping
-    /// `dyn ClientWrapper` object-safe. Driver-specific access still works on
-    /// concrete wrapper types.
-    type Inner: Send + fmt::Debug
-    where
-        Self: Sized;
-
-    /// Mutable reference to the inner connection. Use for driver-specific access.
-    ///
-    /// Gated on `Self: Sized` so it is excluded from the vtable, keeping
-    /// `dyn ClientWrapper` object-safe.
-    fn inner_mut(&mut self) -> &mut Self::Inner
-    where
-        Self: Sized;
-
     /// Build a driver-agnostic [`QueryExecutor`] over the inner connection.
     ///
     /// This is the object-safe query path: the returned executor borrows the
@@ -74,15 +58,11 @@ pub trait ClientWrapper: Send + fmt::Debug {
     /// deliberate downcast is required here.
     ///
     /// This is the single sanctioned use of `Any` in the wrapper: it is confined
-    /// to the execute boundary in the driver crates. All agnostic operations
+    /// to the execute boundary in the driver crates, where native driver methods
+    /// must be called on the concrete connection. All agnostic operations
     /// (queries, transaction state) go through the trait's own methods and never
     /// touch this. Implementors return `self`.
     fn as_any_mut(&mut self) -> &mut dyn Any;
-
-    /// Owned downcast counterpart to [`as_any_mut`], for paths that take the
-    /// wrapper by value (e.g. `with_client_wrapper_async`). Implementors return
-    /// `self`.
-    fn into_any(self: Box<Self>) -> Box<dyn Any>;
 
     /// Full transaction lifecycle state.
     fn transaction_state(&self) -> TransactionState {
