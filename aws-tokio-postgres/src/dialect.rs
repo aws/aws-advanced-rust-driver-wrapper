@@ -106,3 +106,94 @@ where
         vec![DBMethod::new("close", false, false, false, false)]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+    use tokio_postgres::NoTls;
+
+    #[fixture]
+    fn dialect() -> TokioDriverDialect<NoTls> {
+        TokioDriverDialect::new(NoTls)
+    }
+
+    // =========================================================================
+    // database_family
+    // =========================================================================
+
+    #[rstest]
+    fn database_family_is_postgres(dialect: TokioDriverDialect<NoTls>) {
+        assert_eq!(dialect.database_family(), DatabaseFamily::Postgres);
+    }
+
+    // =========================================================================
+    // execute_sql_methods
+    // =========================================================================
+
+    #[rstest]
+    fn execute_sql_methods_contains_expected_names(dialect: TokioDriverDialect<NoTls>) {
+        let methods = dialect.execute_sql_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(names.contains(&"execute"));
+        assert!(names.contains(&"query"));
+        assert!(names.contains(&"query_one"));
+        assert!(names.contains(&"query_opt"));
+        assert!(names.contains(&"batch_execute"));
+        assert!(names.contains(&"simple_query"));
+    }
+
+    #[rstest]
+    fn execute_sql_methods_count(dialect: TokioDriverDialect<NoTls>) {
+        assert_eq!(dialect.execute_sql_methods().len(), 6);
+    }
+
+    // =========================================================================
+    // open_transaction_methods
+    // =========================================================================
+
+    #[rstest]
+    fn open_transaction_methods_contains_begin(dialect: TokioDriverDialect<NoTls>) {
+        let methods = dialect.open_transaction_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["begin"]);
+    }
+
+    // =========================================================================
+    // close_transaction_methods
+    // =========================================================================
+
+    #[rstest]
+    fn close_transaction_methods_contains_commit_and_rollback(dialect: TokioDriverDialect<NoTls>) {
+        let methods = dialect.close_transaction_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(names.contains(&"commit"));
+        assert!(names.contains(&"rollback"));
+    }
+
+    #[rstest]
+    fn close_transaction_methods_count(dialect: TokioDriverDialect<NoTls>) {
+        assert_eq!(dialect.close_transaction_methods().len(), 2);
+    }
+
+    // =========================================================================
+    // closing_sql_object_methods
+    // =========================================================================
+
+    #[rstest]
+    fn closing_sql_object_methods_contains_close(dialect: TokioDriverDialect<NoTls>) {
+        let methods = dialect.closing_sql_object_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["close"]);
+    }
+
+    // =========================================================================
+    // Debug impl
+    // =========================================================================
+
+    #[rstest]
+    fn debug_format_shows_struct_name(dialect: TokioDriverDialect<NoTls>) {
+        let debug = format!("{:?}", dialect);
+        assert!(debug.contains("TokioDriverDialect"));
+    }
+}

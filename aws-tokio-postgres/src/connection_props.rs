@@ -120,6 +120,8 @@ fn host_to_string(h: &tokio_postgres::config::Host) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_advanced_rust_driver_wrapper_core::ConnectionStringParser;
+    use rstest::*;
 
     fn base_props() -> Properties {
         let mut props = Properties::new();
@@ -155,5 +157,212 @@ mod tests {
             url.contains("application_name=my_app"),
             "url dropped a real driver param: {url}"
         );
+    }
+
+    // =========================================================================
+    // parse() — URL format
+    // =========================================================================
+
+    #[rstest]
+    fn parse_full_url() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("postgres://admin:secret@myhost.com:5433/mydb?sslmode=require")
+            .unwrap();
+        assert_eq!(props.get("host"), Some("myhost.com"));
+        assert_eq!(props.get("port"), Some("5433"));
+        assert_eq!(props.get("user"), Some("admin"));
+        assert_eq!(props.get("password"), Some("secret"));
+        assert_eq!(props.get("database"), Some("mydb"));
+        assert_eq!(props.get("sslmode"), Some("require"));
+    }
+
+    #[rstest]
+    fn parse_url_minimal() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser.parse("postgres://localhost/testdb").unwrap();
+        assert_eq!(props.get("host"), Some("localhost"));
+        assert_eq!(props.get("database"), Some("testdb"));
+    }
+
+    #[rstest]
+    fn parse_url_with_port_no_user() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser.parse("postgres://localhost:5433/testdb").unwrap();
+        assert_eq!(props.get("host"), Some("localhost"));
+        assert_eq!(props.get("port"), Some("5433"));
+        assert_eq!(props.get("database"), Some("testdb"));
+    }
+
+    // =========================================================================
+    // parse() — key=value format
+    // =========================================================================
+
+    #[rstest]
+    fn parse_keyvalue_full() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("host=myhost.com port=5433 user=admin password=secret dbname=mydb")
+            .unwrap();
+        assert_eq!(props.get("host"), Some("myhost.com"));
+        assert_eq!(props.get("port"), Some("5433"));
+        assert_eq!(props.get("user"), Some("admin"));
+        assert_eq!(props.get("password"), Some("secret"));
+        assert_eq!(props.get("database"), Some("mydb"));
+    }
+
+    #[rstest]
+    fn parse_keyvalue_minimal() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser.parse("host=localhost dbname=testdb").unwrap();
+        assert_eq!(props.get("host"), Some("localhost"));
+        assert_eq!(props.get("database"), Some("testdb"));
+    }
+
+    // =========================================================================
+    // parse() — error cases
+    // =========================================================================
+
+    #[rstest]
+    fn parse_invalid_input_returns_error() {
+        let parser = TokioPgConnectionStringParser;
+        let result = parser.parse("not a valid connection string at all ===");
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // build_url() — key=value output
+    // =========================================================================
+
+    #[rstest]
+    fn build_url_basic() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("password", "secret");
+        props.set("database", "mydb");
+
+        let url = parser.build_url(&props, "newhost.com", 5433);
+        assert!(url.contains("host=newhost.com"));
+        assert!(url.contains("port=5433"));
+        assert!(url.contains("user=admin"));
+        assert!(url.contains("password=secret"));
+        assert!(url.contains("dbname=mydb"));
+    }
+
+    #[rstest]
+    fn build_url_defaults_user_to_postgres() {
+        let parser = TokioPgConnectionStringParser;
+        let props = Properties::new();
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        assert!(url.contains("user=postgres"));
+    }
+
+    #[rstest]
+    fn build_url_no_password_omits_field() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        assert!(!url.contains("password"));
+    }
+
+    #[rstest]
+    fn build_url_quotes_password_with_spaces() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("password", "my secret");
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        assert!(url.contains("password='my secret'"));
+    }
+
+    #[rstest]
+    fn build_url_escapes_password_with_quotes() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("password", "it's a \\test");
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        // Single quotes doubled, backslashes escaped
+        assert!(url.contains("password='it''s a \\\\test'"));
+    }
+
+    #[rstest]
+    fn build_url_includes_extra_params() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("database", "mydb");
+        props.set("sslmode", "require");
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        assert!(url.contains("sslmode=require"));
+    }
+
+    #[rstest]
+    fn build_url_adds_sslmode_for_rds_host() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("database", "mydb");
+
+        let url = parser.build_url(
+            &props,
+            "mydb.cluster-abc123.us-east-1.rds.amazonaws.com",
+            5432,
+        );
+        assert!(url.contains("sslmode=require"));
+    }
+
+    #[rstest]
+    fn build_url_does_not_add_sslmode_for_non_rds_host() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("database", "mydb");
+
+        let url = parser.build_url(&props, "localhost", 5432);
+        assert!(!url.contains("sslmode"));
+    }
+
+    #[rstest]
+    fn build_url_does_not_duplicate_sslmode_for_rds() {
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("database", "mydb");
+        props.set("sslmode", "verify-full");
+
+        let url = parser.build_url(
+            &props,
+            "mydb.cluster-abc123.us-east-1.rds.amazonaws.com",
+            5432,
+        );
+        // Should use the explicitly set sslmode, not add a second one
+        assert!(url.contains("sslmode=verify-full"));
+        assert!(!url.contains("sslmode=require"));
+    }
+
+    // =========================================================================
+    // roundtrip — parse then build_url
+    // =========================================================================
+
+    #[rstest]
+    fn roundtrip_preserves_properties() {
+        let parser = TokioPgConnectionStringParser;
+        let original = "postgres://admin:pass@host.example.com:5433/production";
+        let props = parser.parse(original).unwrap();
+
+        let rebuilt = parser.build_url(&props, "host.example.com", 5433);
+        assert!(rebuilt.contains("user=admin"));
+        assert!(rebuilt.contains("password=pass"));
+        assert!(rebuilt.contains("host=host.example.com"));
+        assert!(rebuilt.contains("port=5433"));
+        assert!(rebuilt.contains("dbname=production"));
     }
 }

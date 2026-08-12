@@ -79,3 +79,70 @@ impl DriverDialect for SqlxMySqlDriverDialect {
         vec![DBMethod::new("close", false, false, false, false)]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+
+    #[fixture]
+    fn dialect() -> SqlxMySqlDriverDialect {
+        SqlxMySqlDriverDialect
+    }
+
+    // =========================================================================
+    // database_family
+    // =========================================================================
+
+    #[rstest]
+    fn database_family_is_mysql(dialect: SqlxMySqlDriverDialect) {
+        assert_eq!(dialect.database_family(), DatabaseFamily::Mysql);
+    }
+
+    // =========================================================================
+    // execute_sql_methods
+    // =========================================================================
+
+    #[rstest]
+    fn execute_sql_methods_contains_expected_names(dialect: SqlxMySqlDriverDialect) {
+        let methods = dialect.execute_sql_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(names.contains(&"fetch_many"));
+        assert!(names.contains(&"fetch_optional"));
+        assert!(names.contains(&"execute"));
+    }
+
+    // =========================================================================
+    // open_transaction_methods
+    // =========================================================================
+
+    #[rstest]
+    fn open_transaction_methods_contains_begin(dialect: SqlxMySqlDriverDialect) {
+        let methods = dialect.open_transaction_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["begin"]);
+    }
+
+    // =========================================================================
+    // close_transaction_methods
+    // =========================================================================
+
+    #[rstest]
+    fn close_transaction_methods_contains_commit_and_rollback(dialect: SqlxMySqlDriverDialect) {
+        let methods = dialect.close_transaction_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(names.contains(&"commit"));
+        assert!(names.contains(&"rollback"));
+    }
+
+    // =========================================================================
+    // closing_sql_object_methods
+    // =========================================================================
+
+    #[rstest]
+    fn closing_sql_object_methods_contains_close(dialect: SqlxMySqlDriverDialect) {
+        let methods = dialect.closing_sql_object_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["close"]);
+    }
+}

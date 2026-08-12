@@ -216,3 +216,76 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         Ok(hosts)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+
+    // =========================================================================
+    // sqlx_driver_error — ErrorInfo extraction
+    // =========================================================================
+
+    #[rstest]
+    fn sqlx_driver_error_no_database_error_returns_default_info() {
+        // RowNotFound has no database error, so ErrorInfo should be default
+        let err = sqlx::Error::RowNotFound;
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    #[rstest]
+    fn sqlx_driver_error_preserves_source_error() {
+        let err = sqlx::Error::RowNotFound;
+        let driver_err = sqlx_driver_error(err);
+        // The source should be a sqlx::Error that we can downcast back
+        let source = driver_err.source.downcast::<sqlx::Error>().unwrap();
+        assert!(matches!(*source, sqlx::Error::RowNotFound));
+    }
+
+    #[rstest]
+    fn sqlx_driver_error_pool_timed_out_returns_default_info() {
+        let err = sqlx::Error::PoolTimedOut;
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info.sql_state, None);
+        assert_eq!(driver_err.info.error_code, None);
+    }
+
+    #[rstest]
+    fn sqlx_driver_error_configuration_returns_default_info() {
+        let err = sqlx::Error::Configuration("bad config".into());
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    // =========================================================================
+    // sqlx_plugin_error — wraps into PluginError::Driver
+    // =========================================================================
+
+    #[rstest]
+    fn sqlx_plugin_error_returns_driver_variant() {
+        let err = sqlx::Error::RowNotFound;
+        let plugin_err = sqlx_plugin_error(err);
+        assert!(matches!(plugin_err, PluginError::Driver(_)));
+    }
+
+    #[rstest]
+    fn sqlx_plugin_error_preserves_source() {
+        let err = sqlx::Error::PoolTimedOut;
+        let plugin_err = sqlx_plugin_error(err);
+        match plugin_err {
+            PluginError::Driver(de) => {
+                let source = de.source.downcast::<sqlx::Error>().unwrap();
+                assert!(matches!(*source, sqlx::Error::PoolTimedOut));
+            }
+            other => panic!("expected Driver, got: {:?}", other),
+        }
+    }
+
+    #[rstest]
+    fn sqlx_plugin_error_default_error_info_for_non_db_error() {
+        let err = sqlx::Error::RowNotFound;
+        let plugin_err = sqlx_plugin_error(err);
+        assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
+    }
+}
