@@ -181,9 +181,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::connection_provider::manager::ConnectionProviderManager;
     use crate::core_services_container::get_core_services;
-    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::plugin_manager::PluginChain;
     use crate::profile::builder::Builder;
     use crate::profile::configuration_profile::ConfigurationProfile;
