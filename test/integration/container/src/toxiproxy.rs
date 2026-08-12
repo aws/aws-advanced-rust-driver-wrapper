@@ -273,7 +273,10 @@ impl ProxyRegistry {
         };
 
         // --- Cluster read-only (reader) endpoint proxy ---
-        let cluster_read_only = match (&proxied.cluster_read_only_endpoint, &real.cluster_read_only_endpoint) {
+        let cluster_read_only = match (
+            &proxied.cluster_read_only_endpoint,
+            &real.cluster_read_only_endpoint,
+        ) {
             (Some(proxied_ep), Some(real_ep)) if !proxied_ep.is_empty() && !real_ep.is_empty() => {
                 Some(ProxyEntry {
                     client: ToxiproxyClient::new(proxied_ep, control_port),

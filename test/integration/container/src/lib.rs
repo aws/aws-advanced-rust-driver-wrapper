@@ -462,19 +462,28 @@ mod tests {
     #[test]
     fn deserializes_multi_az_instance_with_null_cluster_endpoint() {
         let info: TestEnvironmentInfo = serde_json::from_str(multi_az_instance_json()).unwrap();
-        assert_eq!(info.request.deployment, DatabaseEngineDeployment::RdsMultiAzInstance);
+        assert_eq!(
+            info.request.deployment,
+            DatabaseEngineDeployment::RdsMultiAzInstance
+        );
         assert_eq!(info.database_info.cluster_endpoint, None);
         assert_eq!(info.database_info.cluster_read_only_endpoint, None);
         assert_eq!(info.database_info.cluster_endpoint_port, 0);
         assert_eq!(info.database_info.instances.len(), 1);
-        assert_eq!(info.database_info.instances[0].instance_id, "rds-instance-1");
+        assert_eq!(
+            info.database_info.instances[0].instance_id,
+            "rds-instance-1"
+        );
     }
 
     #[test]
     fn resolves_multi_az_instance_target_from_instances() {
         let info: TestEnvironmentInfo = serde_json::from_str(multi_az_instance_json()).unwrap();
         let target = Target::from_env_info(&info).unwrap();
-        assert_eq!(target.host, "rds-instance-1.xyz.us-east-2.rds.amazonaws.com");
+        assert_eq!(
+            target.host,
+            "rds-instance-1.xyz.us-east-2.rds.amazonaws.com"
+        );
         assert_eq!(target.port, 5432);
     }
 

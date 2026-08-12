@@ -107,7 +107,10 @@ fn assert_outage(outcome: Result<Result<(), sqlx::Error>, tokio::time::error::El
 async fn pg_proxied_connection_outage() {
     let info = common::env_info();
     if info.request.engine != DatabaseEngine::Pg {
-        eprintln!("[skip] engine {:?} is not PG; skipping", info.request.engine);
+        eprintln!(
+            "[skip] engine {:?} is not PG; skipping",
+            info.request.engine
+        );
         return;
     }
     let Some((registry, target, instance_id)) = proxy_setup(&info) else {
@@ -143,8 +146,7 @@ async fn pg_proxied_connection_outage() {
     // 3. The query should now fail (hang -> timeout, or driver error). Capture
     //    the outcome but DO NOT assert yet — restore connectivity first so a
     //    failed assertion can't leave the proxy poisoned.
-    let poisoned_outcome =
-        tokio::time::timeout(POISONED_QUERY_TIMEOUT, run(&mut conn, sql)).await;
+    let poisoned_outcome = tokio::time::timeout(POISONED_QUERY_TIMEOUT, run(&mut conn, sql)).await;
 
     // 4. Restore connectivity (idempotent) BEFORE asserting.
     registry
@@ -198,8 +200,7 @@ async fn mysql_proxied_connection_outage() {
         .expect("disable connectivity");
 
     // 3. Poisoned query should fail (timeout or driver error); capture, don't assert yet.
-    let poisoned_outcome =
-        tokio::time::timeout(POISONED_QUERY_TIMEOUT, run(&mut conn, sql)).await;
+    let poisoned_outcome = tokio::time::timeout(POISONED_QUERY_TIMEOUT, run(&mut conn, sql)).await;
 
     // 4. Restore connectivity (idempotent) BEFORE asserting.
     registry
