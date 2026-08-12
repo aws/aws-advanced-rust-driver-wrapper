@@ -15,9 +15,14 @@
 //! Configuration profile — named bundles of plugin factories and property presets.
 
 use crate::{
-    DatabaseDialect, error_handler::ErrorHandler, plugins::plugin_registry::PluginFactory,
+    DatabaseDialect, connection_provider::ConnectionProvider, error_handler::ErrorHandler,
+    errors::plugin_error::PluginError, plugins::plugin_registry::PluginFactory,
     properties::Properties,
 };
+
+/// Factory that builds a fresh non-default [`ConnectionProvider`] on demand.
+pub type ConnectionProviderFactory =
+    Box<dyn Fn() -> Result<Box<dyn ConnectionProvider>, PluginError> + Send + Sync>;
 
 /// A named configuration profile that bundles plugin factories and property presets.
 #[allow(dead_code)]
@@ -33,4 +38,7 @@ pub struct ConfigurationProfile {
     pub(crate) dialect: Option<DatabaseDialect>,
 
     pub(crate) error_handler: Option<Box<dyn ErrorHandler>>,
+
+
+    pub(crate) connection_provider_factory: Option<ConnectionProviderFactory>,
 }

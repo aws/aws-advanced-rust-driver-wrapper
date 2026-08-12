@@ -13,8 +13,10 @@
 // limitations under the License.
 
 use crate::{
-    ConfigurationProfile, DatabaseDialect, PluginError, Properties, error_handler::ErrorHandler,
-    plugins::plugin_registry::PluginFactory, profile::preset_codes,
+    ConfigurationProfile, DatabaseDialect, PluginError, Properties,
+    error_handler::ErrorHandler,
+    plugins::plugin_registry::PluginFactory,
+    profile::{configuration_profile::ConnectionProviderFactory, preset_codes},
 };
 
 struct ProfileState {
@@ -22,6 +24,7 @@ struct ProfileState {
     plugin_factories: Option<Vec<PluginFactory>>,
     dialect: Option<DatabaseDialect>,
     error_handler: Option<Box<dyn ErrorHandler>>,
+    connection_provider_factory: Option<ConnectionProviderFactory>,
 }
 
 pub struct Builder<S: State> {
@@ -43,6 +46,7 @@ impl Builder<Unnamed> {
                 plugin_factories: None,
                 dialect: None,
                 error_handler: None,
+                connection_provider_factory: None,
             },
             state: Unnamed,
         }
@@ -76,6 +80,14 @@ impl<S: State> Builder<S> {
         self.profile_state.error_handler = Some(error_handler);
         self
     }
+
+    pub fn connection_provider_factory(
+        mut self,
+        connection_provider_factory: ConnectionProviderFactory,
+    ) -> Self {
+        self.profile_state.connection_provider_factory = Some(connection_provider_factory);
+        self
+    }
 }
 
 impl Builder<Named> {
@@ -91,6 +103,7 @@ impl Builder<Named> {
             plugin_factories: self.profile_state.plugin_factories,
             dialect: self.profile_state.dialect,
             error_handler: self.profile_state.error_handler,
+            connection_provider_factory: self.profile_state.connection_provider_factory,
         })
     }
 }

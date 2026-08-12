@@ -69,6 +69,7 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             ])),
             dialect: None,
             error_handler: None,
+            connection_provider_factory: None,
         },
     );
 
@@ -85,6 +86,7 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             ])),
             dialect: None,
             error_handler: None,
+            connection_provider_factory: None,
         },
     );
 
@@ -101,6 +103,7 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             ])),
             dialect: None,
             error_handler: None,
+            connection_provider_factory: None,
         },
     );
 
@@ -117,6 +120,7 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             ])),
             dialect: None,
             error_handler: None,
+            connection_provider_factory: None,
         },
     );
 
@@ -158,6 +162,7 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             ])),
             dialect: None,
             error_handler: None,
+            connection_provider_factory: None,
         },
     );
 

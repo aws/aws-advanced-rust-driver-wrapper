@@ -81,6 +81,23 @@ where
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
     let dialect_arc = Arc::new(driver_dialect.clone());
     let parser_arc = Arc::new(parser.clone());
+
+    // An explicit provider wins; otherwise build one from the profile's factory
+    // (invoked per connection, so stateful providers stay isolated per scope).
+    let connection_provider = match connection_provider {
+        Some(provider) => Some(provider),
+        None => match configuration_profile
+            .as_ref()
+            .and_then(|p| p.connection_provider_factory.as_ref())
+        {
+            Some(factory) => Some(factory()?),
+            None => None,
+        },
+    };
+    let connection_provider_manager = match connection_provider {
+        Some(provider) => ConnectionProviderManager::with_connection_provider(provider),
+        None => ConnectionProviderManager::new(),
+    };
     let config_profile_arc = configuration_profile.map(Arc::new);
     let connect_fn = host_list_provider::build_monitoring_connect_fn(
         dialect_arc,
@@ -115,11 +132,6 @@ where
         initial_host.role
     );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
-
-    let connection_provider_manager = match connection_provider {
-        Some(provider) => ConnectionProviderManager::with_connection_provider(provider),
-        None => ConnectionProviderManager::new(),
-    };
 
     // Wrap the full service in a holder so it can be borrowed by the pipeline
     // context and later moved into the container.
@@ -192,6 +204,17 @@ where
 
     let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
+    // An explicit provider wins; otherwise build one from the profile's factory.
+    let connection_provider = match connection_provider {
+        Some(provider) => Some(provider),
+        None => match configuration_profile
+            .as_ref()
+            .and_then(|p| p.connection_provider_factory.as_ref())
+        {
+            Some(factory) => Some(factory()?),
+            None => None,
+        },
+    };
     let connection_provider_manager = match connection_provider {
         Some(provider) => ConnectionProviderManager::with_connection_provider(provider),
         None => ConnectionProviderManager::new(),
