@@ -92,8 +92,12 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
             }
         }
         for (k, v) in props.iter() {
+            // Skip the driver keys handled explicitly above, and skip
+            // wrapper-owned props (e.g. wrapperPlugins, clusterId) so they never
+            // reach tokio_postgres::connect.
             match k {
                 "host" | "port" | "user" | "password" | "database" => {}
+                _ if property_definition::is_wrapper_only(k) => {}
                 _ => parts.push(format!("{}={}", k, v)),
             }
         }
@@ -118,6 +122,42 @@ mod tests {
     use super::*;
     use aws_advanced_rust_driver_wrapper_core::ConnectionStringParser;
     use rstest::*;
+
+    fn base_props() -> Properties {
+        let mut props = Properties::new();
+        property_definition::USER.set(&mut props, "test_user");
+        property_definition::PASSWORD.set(&mut props, "secret");
+        property_definition::DATABASE.set(&mut props, "test_db");
+        props
+    }
+
+    #[test]
+    fn build_url_strips_wrapper_only_props() {
+        let mut props = base_props();
+        property_definition::PLUGINS.set(&mut props, "");
+        property_definition::CLUSTER_ID.set(&mut props, "my-cluster");
+
+        let url = TokioPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
+
+        assert!(
+            !url.contains("wrapperPlugins"),
+            "url leaked wrapperPlugins: {url}"
+        );
+        assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+    }
+
+    #[test]
+    fn build_url_preserves_real_driver_params() {
+        let mut props = base_props();
+        props.set("application_name", "my_app");
+
+        let url = TokioPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
+
+        assert!(
+            url.contains("application_name=my_app"),
+            "url dropped a real driver param: {url}"
+        );
+    }
 
     // =========================================================================
     // parse() — URL format

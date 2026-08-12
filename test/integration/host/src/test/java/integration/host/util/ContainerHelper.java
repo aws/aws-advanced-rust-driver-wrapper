@@ -26,8 +26,6 @@ import com.github.dockerjava.api.exception.DockerException;
 import eu.rekawek.toxiproxy.ToxiproxyClient;
 import integration.host.TestInstanceInfo;
 import java.io.IOException;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.testcontainers.DockerClientFactory;
@@ -79,47 +77,80 @@ public class ContainerHelper {
     return exitCode;
   }
 
-  public void runTest(GenericContainer<?> container, String task, String engineDeployment)
+  public void runTest(GenericContainer<?> container)
       throws IOException, InterruptedException {
-    runTest(container, task, engineDeployment, null, null);
+    runTest(container, null, null);
   }
 
   // Cargo manifest of the integration-test crate, as seen inside the container
   // (the workspace root is mounted at /app).
   private static final String CONTAINER_TEST_MANIFEST = "/app/test/integration/container/Cargo.toml";
 
-  public void runTest(GenericContainer<?> container, String task, String engineDeployment, String includeTags, String excludeTags)
+  // Note: engine/deployment are intentionally NOT parameters here. Unlike the .NET
+  // host (which builds a `dotnet test --filter "Engine=...&Database=..."` string),
+  // the Rust container runs its entire `cargo test` suite for every provisioned
+  // cell and each test self-gates at runtime from TEST_ENV_INFO_JSON. Which cells
+  // exist is decided upstream by the Gradle tasks' `test-no-*` flags.
+  //
+  // includeTags/excludeTags are accepted for parity with the sibling host runners;
+  // they are not consumed yet (Rust tests self-gate rather than filter by tag).
+  public void runTest(GenericContainer<?> container, String includeTags, String excludeTags)
       throws IOException, InterruptedException {
     System.out.println("==== Container console feed ==== >>>>");
     Consumer<OutputFrame> consumer = new ConsoleConsumer(true);
     execInContainer(container, consumer, "printenv", "TEST_ENV_DESCRIPTION");
 
-    // Compile the integration test binary inside the container.
+    // Compile the integration tests inside the container (build first so the run
+    // step's timing reflects test execution, not compilation).
     Long exitCode = execInContainer(container, consumer,
-        "cargo", "build", "--manifest-path", CONTAINER_TEST_MANIFEST);
-    assertEquals(0, exitCode, "cargo build failed.");
+        "cargo", "build", "--tests", "--manifest-path", CONTAINER_TEST_MANIFEST);
+    assertEquals(0, exitCode, "cargo build --tests failed.");
 
-    // Run it. The binary reads TEST_ENV_INFO_JSON from the environment, connects to the
-    // provisioned cluster, and exits 0 on success / non-zero on failure.
-    exitCode = execInContainer(container, consumer,
-        "cargo", "run", "--manifest-path", CONTAINER_TEST_MANIFEST);
+    // Run the integration tests via `cargo test`. Each test reads TEST_ENV_INFO_JSON
+    // and connects to the provisioned cluster; the exit code is 0 only if all
+    // (non-ignored) tests pass.
+    //
+    // Flags:
+    //   --nocapture       stream test stdout/stderr to the ConsoleConsumer for CI logs.
+    //   --test-threads=1  run serially: readable interleaved logs, and (critically for
+    //                     the proxied tests) no races on shared Toxiproxy state.
+    //
+    // An optional FILTER env var narrows which tests run (name substring), mirroring
+    // the Go/Python host runners. When unset, all non-ignored tests run.
+    final String filter = System.getenv("FILTER");
+
+    final java.util.List<String> command = new java.util.ArrayList<>(java.util.List.of(
+        "cargo", "test", "--manifest-path", CONTAINER_TEST_MANIFEST));
+    if (!StringUtils.isNullOrEmpty(filter)) {
+      command.add(filter);
+    }
+    // Everything after `--` is passed to the libtest harness.
+    command.add("--");
+    command.add("--nocapture");
+    command.add("--test-threads=1");
+
+    exitCode = execInContainer(container, consumer, command.toArray(new String[0]));
 
     System.out.println("==== Container console feed ==== <<<<");
     assertEquals(0, exitCode, "Some tests failed.");
   }
 
-  public void debugTest(GenericContainer<?> container, String task)
+  public void debugTest(GenericContainer<?> container)
       throws IOException, InterruptedException {
-    debugTest(container, task, null, null);
+    debugTest(container, null, null);
   }
 
-  public void debugTest(GenericContainer<?> container, String task, String includeTags, String excludeTags)
+  public void debugTest(GenericContainer<?> container, String includeTags, String excludeTags)
       throws IOException, InterruptedException {
     System.out.println("==== Container console feed ==== >>>>");
     Consumer<OutputFrame> consumer = new ConsoleConsumer();
     execInContainer(container, consumer, "printenv", "TEST_ENV_DESCRIPTION");
 
-    Long exitCode = execInContainer(container, consumer, "dotnet", "test", "--filter", "Category!=Integration");
+    // Run the crate's inline unit tests (fast, no cluster needed) as a debug/plumbing
+    // check. Full integration tests run via runTest(). (Replaces a `dotnet test` call
+    // left over from the .NET fork this host was adapted from.)
+    Long exitCode = execInContainer(container, consumer,
+        "cargo", "test", "--lib", "--manifest-path", CONTAINER_TEST_MANIFEST);
     System.out.println("==== Container console feed ==== <<<<");
     assertEquals(0, exitCode, "Some tests failed.");
   }
@@ -179,10 +210,13 @@ public class ContainerHelper {
   // (test/integration/host). Three levels up lands at the repository root.
   private static final String WORKSPACE_ROOT = "../../../";
 
-  // Directory holding the checked-in Dockerfile.rust-test-container and the RDS CA bundle,
-  // relative to the host runner directory. This is used as the Docker build context.
-  private static final String CONTAINER_DIR = "../container";
-  private static final String RUST_TEST_DOCKERFILE = "Dockerfile.rust-test-container";
+  // RDS CA bundle used by the tests to verify TLS connections to the cluster, relative to the
+  // host runner directory. Bind-mounted into the container at CONTAINER_CA_BUNDLE_PATH.
+  private static final String HOST_CA_BUNDLE_PATH = "../container/rds-ca-rsa2048-g1.pem";
+  // Where the CA bundle lands inside the container. MUST match RDS_CA_BUNDLE in the Rust
+  // harness (test/integration/container/src/lib.rs). Kept outside /app so the workspace
+  // bind-mount does not shadow it.
+  private static final String CONTAINER_CA_BUNDLE_PATH = "/certs/rds-ca-rsa2048-g1.pem";
 
   public GenericContainer<?> createTestContainer(
       String dockerImageName,
@@ -206,17 +240,30 @@ public class ContainerHelper {
     // is built and run at exec time (see runTest). The entrypoint just idles so the host can
     // docker-exec build/run commands into a long-lived container.
     //
-    // The image is built from the checked-in Dockerfile.rust-test-container (per the ticket)
-    // rather than a programmatic DockerfileBuilder. testcontainers' withDockerfile(Path) does
-    // not auto-populate the build context, so we set the context to the container/ directory
-    // (withFileFromPath ".") and then select the Dockerfile within it (withDockerfilePath).
-    // That makes the Dockerfile's `COPY rds-ca-rsa2048-g1.pem` resolve against the context.
-    final Path contextDir = Paths.get(CONTAINER_DIR);
+    // The image is built programmatically via DockerfileBuilder (like the JDBC/Go/.NET hosts),
+    // not from a checked-in Dockerfile. A programmatic build has no build context, so files
+    // cannot be COPYied in; everything is delivered at run time via bind-mounts below.
+    // CARGO_TARGET_DIR keeps cargo's build output off the mounted host workspace so host and
+    // container build artifacts never clash.
     return new FixedExposedPortContainer<>(
         new ImageFromDockerfile(dockerImageName, true)
-            .withFileFromPath(".", contextDir)
-            .withDockerfilePath(RUST_TEST_DOCKERFILE))
+            .withDockerfileFromBuilder(
+                builder -> appendExtraCommandsToBuilder.apply(
+                    builder
+                        .from(testContainerImageName)
+                        .env("CARGO_TARGET_DIR", "/tmp/rust-target")
+                        // Create both mount points up front. /app is the workspace mount;
+                        // /certs holds the RDS CA bundle (bind-mounted below). Docker usually
+                        // auto-creates missing bind-mount parents, but creating /certs
+                        // explicitly avoids relying on that behavior.
+                        .run("mkdir", "-p", "/app", "/certs")
+                        .workDir("/app")
+                        .entryPoint("/bin/sh", "-c", "while true; do sleep 30; done;"))
+                    .build()))
         .withFileSystemBind(WORKSPACE_ROOT, "/app", BindMode.READ_WRITE)
+        // RDS CA bundle, delivered at run time (no build context). Read from /certs by the
+        // Rust harness; kept outside /app so the workspace mount above does not shadow it.
+        .withFileSystemBind(HOST_CA_BUNDLE_PATH, CONTAINER_CA_BUNDLE_PATH, BindMode.READ_ONLY)
         .withPrivilegedMode(true); // it's needed to control Linux core settings like TcpKeepAlive
   }
 

@@ -107,3 +107,68 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
     Some("100"),
     "Cluster topology high refresh rate in milliseconds.",
 );
+
+/// Every property that is owned by the wrapper and must NOT be forwarded to the
+/// underlying driver when building its connection string.
+///
+/// ⚠️ MAINTENANCE / CODEGEN: this list must stay in sync with the wrapper-owned
+/// `WrapperProperty` constants defined above. Whenever a new wrapper-owned
+/// property is added (here or by code generation), it MUST also be added to this
+/// array — otherwise it will leak into the underlying driver's connection string.
+/// Do not remove this note; it is the guard against that omission.
+pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
+    PLUGINS.name,
+    AUTO_SORT_PLUGIN_ORDER.name,
+    PROFILE_NAME.name,
+    LOGIN_TIMEOUT.name,
+    CONNECT_TIMEOUT.name,
+    SOCKET_TIMEOUT.name,
+    TCP_KEEP_ALIVE.name,
+    TRANSFER_SESSION_STATE_ON_SWITCH.name,
+    RESET_SESSION_STATE_ON_CLOSE.name,
+    ROLLBACK_ON_SWITCH.name,
+    CLUSTER_ID.name,
+    CLUSTER_INSTANCE_HOST_PATTERN.name,
+    CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
+    CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
+];
+
+/// Returns `true` if `name` is a wrapper-owned property that must be stripped
+/// before building the underlying driver's connection string.
+///
+/// See [`ALL_WRAPPER_PROPERTIES`] for the full set and the rationale for what is
+/// included and excluded.
+pub fn is_wrapper_only(name: &str) -> bool {
+    ALL_WRAPPER_PROPERTIES.contains(&name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_wrapper_only_matches_wrapper_props() {
+        assert!(is_wrapper_only(PLUGINS.name));
+        assert!(is_wrapper_only("wrapperPlugins"));
+        assert!(is_wrapper_only("clusterId"));
+        assert!(is_wrapper_only("connectTimeout"));
+    }
+
+    #[test]
+    fn is_wrapper_only_excludes_driver_keys() {
+        // Driver keys handled explicitly by build_url must reach the driver.
+        assert!(!is_wrapper_only("host"));
+        assert!(!is_wrapper_only("port"));
+        assert!(!is_wrapper_only("user"));
+        assert!(!is_wrapper_only("password"));
+        assert!(!is_wrapper_only("database"));
+    }
+
+    #[test]
+    fn is_wrapper_only_excludes_real_driver_params() {
+        // A legitimate driver parameter must not be misclassified as wrapper-only.
+        assert!(!is_wrapper_only("application_name"));
+        assert!(!is_wrapper_only("sslmode"));
+        assert!(!is_wrapper_only("connect_timeout"));
+    }
+}
