@@ -10,7 +10,7 @@ use crate::host_info::HostRole;
 pub struct RdsMysqlDialect;
 
 impl Dialect for RdsMysqlDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         match executor.query_string(RDS_MYSQL_VERSION_CHECK_QUERY).await? {
             Some(version) => {
                 if !version.eq_ignore_ascii_case("Source distribution") {
@@ -25,7 +25,7 @@ impl Dialect for RdsMysqlDialect {
         }
     }
 
-    async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
         match executor.query_bool(MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),

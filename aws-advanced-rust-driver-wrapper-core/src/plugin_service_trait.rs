@@ -25,9 +25,13 @@ use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::{HostRole, HostSpec};
+use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
+use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager::PluginChain;
+use crate::plugin_service::ConnectionSwitchResult;
 use crate::properties::Properties;
+use std::sync::Arc;
 
 /// Interface for plugins to access shared connection state.
 ///
@@ -39,9 +43,43 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn current_host(&self) -> Option<HostSpec>;
     fn set_current_host(&self, host: HostSpec);
 
-    // TODO: fn set_current_connection(...) — notify plugins of connection change
-    // TODO: fn connect(host, props) -> Result<...> — establish connection via plugin chain
-    // TODO: fn force_connect(host, props) -> Result<...> — bypass custom connection providers
+    /// Establish a new connection to the given host through the plugin chain.
+    #[allow(async_fn_in_trait)]
+    async fn connect<P>(
+        &self,
+        plugins: &PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
+    /// Establish a new connection bypassing custom connection providers.
+    #[allow(async_fn_in_trait)]
+    async fn force_connect<P>(
+        &self,
+        plugins: &PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
+
+    /// Swap the current physical connection for a new one, notifying plugins of
+    /// the change and deciding the fate of the old connection.
+    fn set_current_connection(
+        &self,
+        plugins: &[ConnectionPlugin],
+        new_wrapper: D::Wrapper,
+        new_host: HostSpec,
+        skip: Option<&ConnectionPlugin>,
+    ) -> ConnectionSwitchResult<D>
+    where
+        D: DriverDialect + 'static;
 
     // -- Host topology --
 
@@ -55,6 +93,17 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn set_hosts(&self, hosts: Vec<HostSpec>);
     fn writer(&self) -> Option<HostSpec>;
     fn readers(&self) -> Vec<HostSpec>;
+
+    /// The host list provider currently in use, if one has been set.
+    fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>>;
+
+    /// Construct a [`HostSpecBuilder`] pre-configured with the host availability
+    /// strategy derived from the connection properties.
+    fn host_spec_builder(&self) -> HostSpecBuilder {
+        let strategy = HostAvailabilityStrategy::from_properties(&self.props())
+            .unwrap_or(HostAvailabilityStrategy::Simple);
+        HostSpecBuilder::new().availability_strategy(strategy)
+    }
 
     // -- Host selection by strategy --
 
@@ -115,7 +164,9 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     fn is_in_transaction(&self) -> bool;
 
-    // TODO: fn set_in_transaction(bool)
+    /// Explicitly set the in-transaction flag. Driven by SQL analysis of
+    /// statements that begin or end a transaction.
+    fn set_in_transaction(&self, in_transaction: bool);
 
     // -- Error classification --
 
@@ -128,6 +179,14 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory;
 
     // -- Connection identification --
+
+    /// Determine the role (Writer or Reader) of the host backing the given
+    /// connection by running the dialect's host-role query.
+    #[allow(async_fn_in_trait)]
+    async fn get_host_role(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<HostRole, PluginError>;
 
     /// Identify which host in the topology the given connection is connected to.
     ///

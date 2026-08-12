@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[derive(Debug)]
+use enumset::EnumSetType;
+
+#[derive(EnumSetType, Debug)]
 pub enum OldConnectionSuggestedAction {
     NoOpinion, // no strong suggestion about connection object
     Dispose,   // suggestion to dispose a connection object; it may be overridden by "Preserve"
