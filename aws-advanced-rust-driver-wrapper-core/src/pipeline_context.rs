@@ -47,7 +47,7 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     pub parser: &'a P,
 
     /// Plugin service (full per-connection service or a monitor's partial service).
-    pub plugin_service: &'a PluginServiceHolder<D>,
+    pub plugin_service: &'a PluginServiceHolder,
 
     /// Global services container (storage, monitor, event publisher).
     pub core_services: &'a CoreServicesContainer,
@@ -68,7 +68,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         props: Properties,
         driver_dialect: &'a D,
         parser: &'a P,
-        plugin_service: &'a PluginServiceHolder<D>,
+        plugin_service: &'a PluginServiceHolder,
         core_services: &'a CoreServicesContainer,
         connection_provider_manager: &'a ConnectionProviderManager,
     ) -> Self {

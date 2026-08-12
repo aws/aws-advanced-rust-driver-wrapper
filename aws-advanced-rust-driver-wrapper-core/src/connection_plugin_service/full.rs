@@ -98,7 +98,7 @@ impl std::fmt::Debug for PipelineState {
 /// Shared state store for the plugin chain, wrapped in Mutex.
 /// All methods take &self — locks are acquired briefly and released
 /// before returning, never held across plugin calls or .await points.
-pub struct PluginService<D: DriverDialect> {
+pub struct PluginService {
     state: Mutex<PipelineState>,
     original_url: String,
     host_url: String,
@@ -110,10 +110,9 @@ pub struct PluginService<D: DriverDialect> {
     /// Set once during container initialization; used when re-creating the host
     /// list provider after dialect upgrades.
     monitoring_connect_fn: Mutex<Option<crate::host_list_provider::MonitoringConnectFn>>,
-    _driver: std::marker::PhantomData<D>,
 }
 
-impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
+impl std::fmt::Debug for PluginService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Ok(state) = self.state.try_lock() {
             f.debug_struct("PluginService")
@@ -129,7 +128,7 @@ impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
     }
 }
 
-impl<D: DriverDialect + 'static> PluginService<D> {
+impl PluginService {
     pub fn new(
         props: Properties,
         original_url: String,
@@ -164,7 +163,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             dialect_confirmed_flag,
             family,
             monitoring_connect_fn: Mutex::new(None),
-            _driver: std::marker::PhantomData,
         })
     }
 
@@ -528,12 +526,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
 /// Drop guard that restores the wrapper to PluginService if it hasn't been
 /// taken back yet (e.g. due to a panic in the closure).
-struct WrapperGuard<'a, D: DriverDialect + 'static> {
-    service: &'a PluginService<D>,
+struct WrapperGuard<'a> {
+    service: &'a PluginService,
     wrapper: Option<Box<dyn ClientWrapper>>,
 }
 
-impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
+impl Drop for WrapperGuard<'_> {
     fn drop(&mut self) {
         if let Some(wrapper) = self.wrapper.take() {
             self.service.set_client_wrapper(wrapper);
@@ -541,7 +539,7 @@ impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
     }
 }
 
-impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
+impl HostListProviderService for PluginService {
     fn is_static_host_list_provider(&self) -> bool {
         // TODO: implement once StaticHostListProvider has concrete implementations
         false
@@ -568,7 +566,7 @@ impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
     }
 }
 
-impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
+impl PluginServiceTrait for PluginService {
     fn current_host(&self) -> Option<HostSpec> {
         self.state.lock().unwrap().current_host.clone()
     }
@@ -577,7 +575,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    async fn connect<P>(
+    async fn connect<D, P>(
         &self,
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
@@ -596,7 +594,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
     }
 
-    async fn force_connect<P>(
+    async fn force_connect<D, P>(
         &self,
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
@@ -676,7 +674,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.state.lock().unwrap().host_list_provider.clone()
     }
 
-    fn accepts_strategy<P>(
+    fn accepts_strategy<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -690,7 +688,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         plugin_manager::accepts_strategy(plugins, role, strategy, ctx)
     }
 
-    fn get_host_spec_by_strategy<P>(
+    fn get_host_spec_by_strategy<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -705,7 +703,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         plugin_manager::get_host_spec_by_strategy_from_hosts(plugins, &hosts, role, strategy, ctx)
     }
 
-    fn get_host_spec_by_strategy_from_hosts<P>(
+    fn get_host_spec_by_strategy_from_hosts<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         hosts: &[HostSpec],

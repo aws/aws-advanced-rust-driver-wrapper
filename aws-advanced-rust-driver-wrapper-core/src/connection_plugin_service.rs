@@ -47,20 +47,20 @@ use std::sync::Arc;
 
 /// An owned plugin service: either the full per-connection service or a
 /// monitor's partial service.
-pub enum PluginServiceHolder<D: DriverDialect> {
+pub enum PluginServiceHolder {
     /// Full per-connection service; owns the client wrapper.
-    Full(PluginService<D>),
+    Full(PluginService),
     /// Stripped-down service for monitors; no client wrapper or execute pipeline.
     Partial(PartialPluginService),
 }
 
-impl<D: DriverDialect> PluginServiceHolder<D> {
+impl PluginServiceHolder {
     /// Borrow the inner full [`PluginService`].
     ///
     /// Only valid on the `Full` variant. Used by the standard-connection builder,
     /// which owns a `Full` holder and needs the full service's inherent setup
     /// methods (topology refresh, connection registration) that monitors lack.
-    pub(crate) fn expect_full(&self) -> &PluginService<D> {
+    pub(crate) fn expect_full(&self) -> &PluginService {
         match self {
             Self::Full(p) => p,
             Self::Partial(_) => {
@@ -70,7 +70,7 @@ impl<D: DriverDialect> PluginServiceHolder<D> {
     }
 }
 
-impl<D: DriverDialect> std::fmt::Debug for PluginServiceHolder<D> {
+impl std::fmt::Debug for PluginServiceHolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Full(p) => p.fmt(f),
@@ -81,13 +81,13 @@ impl<D: DriverDialect> std::fmt::Debug for PluginServiceHolder<D> {
 
 // ─── Delegation macros ───────────────────────────────────────────────────────
 
-/// Delegate a [`PluginServiceTrait<D>`] method to whichever service the holder
+/// Delegate a [`PluginServiceTrait`] method to whichever service the holder
 /// carries. Both variants implement the trait, so both arms are identical calls.
 macro_rules! delegate_trait {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
-            Self::Full(p) => PluginServiceTrait::<D>::$method(p $(, $arg)*),
-            Self::Partial(p) => PluginServiceTrait::<D>::$method(p $(, $arg)*),
+            Self::Full(p) => PluginServiceTrait::$method(p $(, $arg)*),
+            Self::Partial(p) => PluginServiceTrait::$method(p $(, $arg)*),
         }
     };
 }
@@ -96,8 +96,8 @@ macro_rules! delegate_trait {
 macro_rules! delegate_trait_async {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
-            Self::Full(p) => PluginServiceTrait::<D>::$method(p $(, $arg)*).await,
-            Self::Partial(p) => PluginServiceTrait::<D>::$method(p $(, $arg)*).await,
+            Self::Full(p) => PluginServiceTrait::$method(p $(, $arg)*).await,
+            Self::Partial(p) => PluginServiceTrait::$method(p $(, $arg)*).await,
         }
     };
 }
@@ -131,7 +131,7 @@ macro_rules! full_only_async {
     };
 }
 
-impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
+impl PluginServiceHolder {
     // ─── Connection state (PluginServiceTrait) ───
 
     /// The current host the connection is attached to.
@@ -145,7 +145,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Establish a new connection to the given host through the plugin chain.
-    pub async fn connect<P>(
+    pub async fn connect<D, P>(
         &self,
         plugins: &PluginChain,
         host_spec: &HostSpec,
@@ -153,13 +153,14 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         skip: Option<&ConnectionPlugin>,
     ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
+        D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         delegate_trait_async!(self, connect, plugins, host_spec, ctx, skip)
     }
 
     /// Establish a new connection bypassing custom connection providers.
-    pub async fn force_connect<P>(
+    pub async fn force_connect<D, P>(
         &self,
         plugins: &PluginChain,
         host_spec: &HostSpec,
@@ -167,6 +168,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         skip: Option<&ConnectionPlugin>,
     ) -> Result<Box<dyn ClientWrapper>, PluginError>
     where
+        D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         delegate_trait_async!(self, force_connect, plugins, host_spec, ctx, skip)
@@ -231,7 +233,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     // ─── Host selection by strategy (PluginServiceTrait) ───
 
     /// Whether the given role/strategy pair is supported for host selection.
-    pub fn accepts_strategy<P>(
+    pub fn accepts_strategy<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -239,13 +241,14 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         ctx: &PipelineContext<'_, D, P>,
     ) -> bool
     where
+        D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         delegate_trait!(self, accepts_strategy, plugins, role, strategy, ctx)
     }
 
     /// Select a host with the given role using the given strategy.
-    pub fn get_host_spec_by_strategy<P>(
+    pub fn get_host_spec_by_strategy<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -253,6 +256,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<HostSpec, PluginError>
     where
+        D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         delegate_trait!(
@@ -266,7 +270,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Select a host with the given role from an explicit host list.
-    pub fn get_host_spec_by_strategy_from_hosts<P>(
+    pub fn get_host_spec_by_strategy_from_hosts<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         hosts: &[HostSpec],
@@ -275,6 +279,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<HostSpec, PluginError>
     where
+        D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         delegate_trait!(

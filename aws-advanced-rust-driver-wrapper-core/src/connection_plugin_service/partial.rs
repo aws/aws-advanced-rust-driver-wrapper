@@ -257,7 +257,7 @@ impl HostListProviderService for PartialPluginService {
 
 // ─── PluginServiceTrait ──────────────────────────────────────────────────────
 
-impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService {
+impl PluginServiceTrait for PartialPluginService {
     fn current_host(&self) -> Option<HostSpec> {
         self.state.lock().unwrap().current_host.clone()
     }
@@ -266,7 +266,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    async fn connect<P>(
+    async fn connect<D, P>(
         &self,
         _plugins: &plugin_manager::PluginChain,
         _host_spec: &HostSpec,
@@ -283,7 +283,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         );
     }
 
-    async fn force_connect<P>(
+    async fn force_connect<D, P>(
         &self,
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
@@ -303,10 +303,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _new_wrapper: Box<dyn ClientWrapper>,
         _new_host: HostSpec,
         _skip: Option<&ConnectionPlugin>,
-    ) -> crate::connection_plugin_service::full::ConnectionSwitchResult
-    where
-        D: DriverDialect + 'static,
-    {
+    ) -> crate::connection_plugin_service::full::ConnectionSwitchResult {
         panic!("PartialPluginService: set_current_connection() is not supported for monitors");
     }
 
@@ -362,7 +359,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.state.lock().unwrap().host_list_provider.clone()
     }
 
-    fn accepts_strategy<P>(
+    fn accepts_strategy<D, P>(
         &self,
         _plugins: &[ConnectionPlugin],
         _role: Option<&HostRole>,
@@ -376,7 +373,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         panic!("PartialPluginService: accepts_strategy() is not supported for monitors");
     }
 
-    fn get_host_spec_by_strategy<P>(
+    fn get_host_spec_by_strategy<D, P>(
         &self,
         _plugins: &[ConnectionPlugin],
         _role: Option<&HostRole>,
@@ -390,7 +387,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         panic!("PartialPluginService: get_host_spec_by_strategy() is not supported for monitors");
     }
 
-    fn get_host_spec_by_strategy_from_hosts<P>(
+    fn get_host_spec_by_strategy_from_hosts<D, P>(
         &self,
         _plugins: &[ConnectionPlugin],
         _hosts: &[HostSpec],

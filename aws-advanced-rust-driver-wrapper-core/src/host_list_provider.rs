@@ -85,7 +85,7 @@ where
             props.set("port", &host_spec.port.to_string());
 
             let partial = PartialPluginService::new(props.clone(), original_url, db_dialect);
-            let holder = PluginServiceHolder::<D>::Partial(partial);
+            let holder = PluginServiceHolder::Partial(partial);
 
             let plugins = build_plugin_chain(&props, config_profile.as_deref())?;
             let cpm = ConnectionProviderManager::new();

@@ -68,7 +68,7 @@ where
         }
     }
 
-    let plugin_service = PluginService::<D>::new(
+    let plugin_service = PluginService::new(
         props.clone(),
         conn_str.to_string(),
         driver_dialect.database_family(),

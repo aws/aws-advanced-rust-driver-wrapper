@@ -38,7 +38,7 @@ use std::sync::Arc;
 ///
 /// Methods take `&self` — the implementor uses interior mutability (Mutex)
 /// for mutable state.
-pub trait PluginServiceTrait<D>: Send + Sync {
+pub trait PluginServiceTrait: Send + Sync {
     // -- Connection state --
 
     fn current_host(&self) -> Option<HostSpec>;
@@ -46,7 +46,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     /// Establish a new connection to the given host through the plugin chain.
     #[allow(async_fn_in_trait)]
-    async fn connect<P>(
+    async fn connect<D, P>(
         &self,
         plugins: &PluginChain,
         host_spec: &HostSpec,
@@ -59,7 +59,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     /// Establish a new connection bypassing custom connection providers.
     #[allow(async_fn_in_trait)]
-    async fn force_connect<P>(
+    async fn force_connect<D, P>(
         &self,
         plugins: &PluginChain,
         host_spec: &HostSpec,
@@ -78,9 +78,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         new_wrapper: Box<dyn ClientWrapper>,
         new_host: HostSpec,
         skip: Option<&ConnectionPlugin>,
-    ) -> ConnectionSwitchResult
-    where
-        D: DriverDialect + 'static;
+    ) -> ConnectionSwitchResult;
 
     // -- Host topology --
 
@@ -108,7 +106,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     // -- Host selection by strategy --
 
-    fn accepts_strategy<P>(
+    fn accepts_strategy<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -119,7 +117,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
 
-    fn get_host_spec_by_strategy<P>(
+    fn get_host_spec_by_strategy<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -130,7 +128,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
 
-    fn get_host_spec_by_strategy_from_hosts<P>(
+    fn get_host_spec_by_strategy_from_hosts<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         hosts: &[HostSpec],

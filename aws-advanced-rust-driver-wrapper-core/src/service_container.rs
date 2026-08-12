@@ -48,7 +48,7 @@ use crate::storage::StorageService;
 pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
     plugins: PluginChain,
-    plugin_service: PluginServiceHolder<D>,
+    plugin_service: PluginServiceHolder,
     driver_dialect: D,
     parser: P,
 
@@ -89,7 +89,7 @@ where
     /// [`PluginServiceHolder`].
     pub fn new(
         plugins: PluginChain,
-        plugin_service: PluginServiceHolder<D>,
+        plugin_service: PluginServiceHolder,
         driver_dialect: D,
         parser: P,
         core_services: &'static CoreServicesContainer,
@@ -136,7 +136,7 @@ where
         &self.plugins
     }
 
-    pub fn plugin_service(&self) -> &PluginServiceHolder<D> {
+    pub fn plugin_service(&self) -> &PluginServiceHolder {
         &self.plugin_service
     }
 
