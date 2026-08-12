@@ -26,20 +26,20 @@ use crate::properties::Properties;
 /// Default connection provider: delegates connection creation to the `DriverDialect`
 /// and host selection to `HostSelector`. Accepts any URL.
 ///
-/// Holds a reference to the `DriverDialect` (borrowed from the service container),
-/// avoiding a clone of the dialect.
-pub struct DriverConnectionProvider<'d, D> {
-    dialect: &'d D,
+/// Holds a `&dyn DriverDialect` (borrowed from the service container), avoiding a
+/// clone of the dialect and keeping the provider itself driver-agnostic.
+pub struct DriverConnectionProvider<'d> {
+    dialect: &'d dyn DriverDialect,
 }
 
-impl<'d, D> DriverConnectionProvider<'d, D> {
+impl<'d> DriverConnectionProvider<'d> {
     /// Create a provider that borrows the given dialect for connection creation.
-    pub fn new(dialect: &'d D) -> Self {
+    pub fn new(dialect: &'d dyn DriverDialect) -> Self {
         Self { dialect }
     }
 }
 
-impl<'d, D: DriverDialect + 'd> ConnectionProvider<D> for DriverConnectionProvider<'d, D> {
+impl ConnectionProvider for DriverConnectionProvider<'_> {
     fn accepts_url(&self, _protocol: &str, _host_spec: &HostSpec, _props: &Properties) -> bool {
         true
     }

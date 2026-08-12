@@ -88,7 +88,7 @@ where
             let holder = PluginServiceHolder::<D>::Partial(partial);
 
             let plugins = build_plugin_chain(&props, config_profile.as_deref())?;
-            let cpm = ConnectionProviderManager::<D>::new();
+            let cpm = ConnectionProviderManager::new();
             let core_services = get_core_services();
 
             let ctx =

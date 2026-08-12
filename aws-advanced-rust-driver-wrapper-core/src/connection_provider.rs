@@ -31,7 +31,6 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::client_wrapper::ClientWrapper;
-use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
@@ -50,10 +49,10 @@ pub type ConnectFuture<'a, W> = Pin<Box<dyn Future<Output = Result<W, PluginErro
 /// Implementations handle how connections are obtained — directly from the driver,
 /// from an internal connection pool, or from a user-supplied external pool.
 ///
-/// Generic over `D: DriverDialect` so the default provider can reach the dialect's
-/// connection factory; connections themselves are returned as a driver-agnostic
-/// `Box<dyn ClientWrapper>`.
-pub trait ConnectionProvider<D: DriverDialect>: Send + Sync {
+/// Driver-agnostic: connections are returned as `Box<dyn ClientWrapper>`. The
+/// default provider reaches the driver's connection factory through a
+/// `&dyn DriverDialect`.
+pub trait ConnectionProvider: Send + Sync {
     /// Whether this provider can handle connections to the given host.
     ///
     /// The default `DriverConnectionProvider` always returns true.

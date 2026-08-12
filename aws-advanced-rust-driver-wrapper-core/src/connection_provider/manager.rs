@@ -33,20 +33,15 @@ use crate::properties::Properties;
 
 /// Owns the optional non-default connection provider and resolves which provider
 /// to use when opening a connection.
-pub struct ConnectionProviderManager<D> {
+#[derive(Default)]
+pub struct ConnectionProviderManager {
     /// Optional non-default connection provider (e.g. an internal connection pool).
     // TODO: add a process-global "custom" provider slot (user-supplied) checked
     // ahead of this one, giving priority custom > non-default > default.
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    connection_provider: Option<Box<dyn ConnectionProvider>>,
 }
 
-impl<D: DriverDialect> Default for ConnectionProviderManager<D> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<D: DriverDialect> ConnectionProviderManager<D> {
+impl ConnectionProviderManager {
     /// Create a manager with no non-default provider. All connections use the
     /// default `DriverConnectionProvider`.
     pub fn new() -> Self {
@@ -56,7 +51,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
     }
 
     /// Create a manager with a non-default provider (e.g. a connection pool).
-    pub fn with_connection_provider(connection_provider: Box<dyn ConnectionProvider<D>>) -> Self {
+    pub fn with_connection_provider(connection_provider: Box<dyn ConnectionProvider>) -> Self {
         Self {
             connection_provider: Some(connection_provider),
         }
@@ -65,7 +60,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
     /// Open a connection to `host_spec`, resolving the provider.
     pub async fn connect(
         &self,
-        dialect: &D,
+        dialect: &dyn DriverDialect,
         protocol: &str,
         host_spec: &HostSpec,
         props: &Properties,
@@ -84,7 +79,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
     /// bypassing any configured non-default provider.
     pub async fn force_connect(
         &self,
-        dialect: &D,
+        dialect: &dyn DriverDialect,
         host_spec: &HostSpec,
         props: &Properties,
     ) -> Result<Box<dyn ClientWrapper>, PluginError> {

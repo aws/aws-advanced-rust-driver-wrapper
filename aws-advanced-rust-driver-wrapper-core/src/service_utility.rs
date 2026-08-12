@@ -48,7 +48,7 @@ pub async fn create_standard_service_container<D, P>(
     parser: P,
     conn_str: &str,
     configuration_profile: Option<ConfigurationProfile>,
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    connection_provider: Option<Box<dyn ConnectionProvider>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + Clone + 'static,
@@ -117,8 +117,8 @@ where
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     let connection_provider_manager = match connection_provider {
-        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
-        None => ConnectionProviderManager::<D>::new(),
+        Some(provider) => ConnectionProviderManager::with_connection_provider(provider),
+        None => ConnectionProviderManager::new(),
     };
 
     // Wrap the full service in a holder so it can be borrowed by the pipeline
@@ -168,7 +168,7 @@ pub fn create_monitor_service_container<D, P>(
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    connection_provider: Option<Box<dyn ConnectionProvider>>,
     configuration_profile: Option<ConfigurationProfile>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
@@ -193,8 +193,8 @@ where
     let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
     let connection_provider_manager = match connection_provider {
-        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
-        None => ConnectionProviderManager::<D>::new(),
+        Some(provider) => ConnectionProviderManager::with_connection_provider(provider),
+        None => ConnectionProviderManager::new(),
     };
 
     log::debug!("[ServiceUtility] create_monitor_service_container() completed");

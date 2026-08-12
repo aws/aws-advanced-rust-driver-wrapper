@@ -57,7 +57,7 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
 
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<Arc<ConfigurationProfile>>,
-    connection_provider_manager: ConnectionProviderManager<D>,
+    connection_provider_manager: ConnectionProviderManager,
 }
 
 impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
@@ -94,7 +94,7 @@ where
         parser: P,
         core_services: &'static CoreServicesContainer,
         configuration_profile: Option<Arc<ConfigurationProfile>>,
-        connection_provider_manager: ConnectionProviderManager<D>,
+        connection_provider_manager: ConnectionProviderManager,
     ) -> Self {
         Self {
             plugins,
@@ -125,7 +125,7 @@ where
     }
 
     /// Get the connection provider manager.
-    pub fn connection_provider_manager(&self) -> &ConnectionProviderManager<D> {
+    pub fn connection_provider_manager(&self) -> &ConnectionProviderManager {
         &self.connection_provider_manager
     }
 

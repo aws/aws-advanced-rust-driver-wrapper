@@ -53,7 +53,7 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     pub core_services: &'a CoreServicesContainer,
 
     /// Resolves and opens physical connections (non-default provider vs. default).
-    pub connection_provider_manager: &'a ConnectionProviderManager<D>,
+    pub connection_provider_manager: &'a ConnectionProviderManager,
 
     /// SQL statement being executed, if applicable.
     /// Set by the user-facing API when the pipeline call involves a SQL query.
@@ -70,7 +70,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         parser: &'a P,
         plugin_service: &'a PluginServiceHolder<D>,
         core_services: &'a CoreServicesContainer,
-        connection_provider_manager: &'a ConnectionProviderManager<D>,
+        connection_provider_manager: &'a ConnectionProviderManager,
     ) -> Self {
         Self {
             props,
