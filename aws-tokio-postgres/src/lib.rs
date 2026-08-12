@@ -28,9 +28,15 @@ mod dialect;
 mod generic_client;
 pub mod query_executor;
 mod transaction;
+pub mod builder;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
+pub use aws_advanced_rust_driver_wrapper_core::{
+    AwsCredentialsProviderHandler, ConnectionConfig, DefaultAwsCredentialsHandler,
+    FnCredentialsHandler,
+};
+pub use builder::AwsClientBuilder;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;

@@ -11,3 +11,17 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
+//! AWS credential management for IAM authentication.
+//!
+//! Provides the [`AwsCredentialsProviderHandler`] trait for custom credential
+//! resolution and a [`DefaultAwsCredentialsHandler`] that uses the standard
+//! AWS SDK credential chain.
+
+mod aws_credentials_provider_handler;
+mod connection_config;
+
+pub use aws_credentials_provider_handler::{
+    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+};
+pub use connection_config::ConnectionConfig;

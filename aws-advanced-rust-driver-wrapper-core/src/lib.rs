@@ -23,6 +23,7 @@
 
 pub mod allowed_blocked_hosts;
 pub mod app;
+pub mod authentication;
 pub mod client_wrapper;
 pub mod connection_props;
 pub mod connection_provider;
@@ -60,10 +61,13 @@ pub mod storage;
 
 #[cfg(test)]
 mod tests;
-pub mod authentication;
 
 pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
+pub use authentication::{
+    AwsCredentialsProviderHandler, ConnectionConfig, DefaultAwsCredentialsHandler,
+    FnCredentialsHandler,
+};
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
