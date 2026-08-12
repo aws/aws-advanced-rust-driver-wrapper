@@ -21,6 +21,7 @@ use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::App;
+use crate::builder::AwsPgConnectionBuilder;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
@@ -71,13 +72,13 @@ impl AwsPgConnection {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
             let core_services = app.core_services();
+            let config = aws_advanced_rust_driver_wrapper_core::ConnectionConfig::default();
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
                 url,
                 core_services,
-                None,
-                None,
+                config,
             )
             .await
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
@@ -95,6 +96,30 @@ impl AwsPgConnection {
             let url = options.to_url_lossy().to_string();
             Self::connect(app, &url).await
         })
+    }
+
+    /// Create a builder for configuring connection options before connecting.
+    ///
+    /// Use this when you need to set a custom credentials provider, configuration
+    /// profile, or connection provider.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let conn = AwsPgConnection::builder("postgres://localhost/mydb")
+    ///     .credentials_provider(my_handler)
+    ///     .build()
+    ///     .await?;
+    /// ```
+    pub fn builder(app: &App<SqlxPgDriverDialect>, url: &str) -> AwsPgConnectionBuilder {
+        AwsPgConnectionBuilder::new(url, app.core_services())
+    }
+
+    /// Create from a pre-built container (used by the builder).
+    pub(crate) fn from_container(
+        container: FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser>,
+    ) -> Self {
+        Self { container }
     }
 
     pub fn container(

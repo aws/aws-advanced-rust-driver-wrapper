@@ -24,13 +24,16 @@ pub mod connection;
 pub mod connection_props;
 pub mod dialect;
 pub mod query_executor;
+pub mod builder;
 
 pub use aws_advanced_rust_driver_wrapper_core::{
-    App, ClientWrapper, ConnectionStringParser, FullServiceContainer, HostAvailability,
+    App, AwsCredentialsProviderHandler, ClientWrapper, ConnectionConfig, ConnectionStringParser,
+    DefaultAwsCredentialsHandler, FnCredentialsHandler, FullServiceContainer, HostAvailability,
     HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder, PluginChain, Properties,
     build_plugin_chain, create_standard_service_container, database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect, run_execute, run_open,
 };
+pub use builder::AwsPgConnectionBuilder;
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;

@@ -27,6 +27,7 @@
 use std::sync::Arc;
 
 use crate::connection_plugin_service::PluginServiceHolder;
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
@@ -60,6 +61,7 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<Arc<ConfigurationProfile>>,
     connection_provider_manager: ConnectionProviderManager<D>,
+    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 }
 
 impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
@@ -97,6 +99,7 @@ where
         core_services: Arc<CoreServicesContainer>,
         configuration_profile: Option<Arc<ConfigurationProfile>>,
         connection_provider_manager: ConnectionProviderManager<D>,
+        credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     ) -> Self {
         Self {
             plugins,
@@ -106,6 +109,7 @@ where
             core_services,
             configuration_profile,
             connection_provider_manager,
+            credentials_handler,
         }
     }
 
@@ -123,6 +127,7 @@ where
             &self.plugin_service,
             Arc::clone(&self.core_services),
             &self.connection_provider_manager,
+            self.credentials_handler.as_deref(),
         )
     }
 
@@ -175,6 +180,11 @@ where
         self.configuration_profile.as_deref()
     }
 
+    /// Get the AWS credentials provider handler, if one was configured.
+    pub fn credentials_handler(&self) -> Option<&dyn AwsCredentialsProviderHandler> {
+        self.credentials_handler.as_deref()
+    }
+
     // -- Setters for late initialization --
 
     pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile>>) {
@@ -218,6 +228,7 @@ mod tests {
             core_services,
             profile.map(Arc::new),
             ConnectionProviderManager::new(),
+            None,
         )
     }
 

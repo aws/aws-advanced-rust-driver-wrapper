@@ -20,6 +20,7 @@ description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers
 
 [dependencies]
 async-trait = "0.1"
+aws-credential-types = { version = "1", features = ["hardcoded-credentials"] }
 jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 log = "0.4"

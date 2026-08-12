@@ -21,6 +21,7 @@
 //! access to everything they need at call time.
 
 use crate::connection_plugin_service::PluginServiceHolder;
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
@@ -56,6 +57,9 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Resolves and opens physical connections (non-default provider vs. default).
     pub connection_provider_manager: &'a ConnectionProviderManager<D>,
 
+    /// Optional AWS credentials provider handler for IAM authentication.
+    pub credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
+
     /// SQL statement being executed, if applicable.
     /// Set by the user-facing API when the pipeline call involves a SQL query.
     /// Used by `DefaultConnectionPlugin` for transaction state tracking via
@@ -72,6 +76,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         plugin_service: &'a PluginServiceHolder<D>,
         core_services: Arc<CoreServicesContainer>,
         connection_provider_manager: &'a ConnectionProviderManager<D>,
+        credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
     ) -> Self {
         Self {
             props,
@@ -80,6 +85,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             plugin_service,
             core_services,
             connection_provider_manager,
+            credentials_handler,
             sql: None,
         }
     }
@@ -102,6 +108,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             plugin_service: self.plugin_service,
             core_services: Arc::clone(&self.core_services),
             connection_provider_manager: self.connection_provider_manager,
+            credentials_handler: self.credentials_handler,
             sql: self.sql,
         }
     }
