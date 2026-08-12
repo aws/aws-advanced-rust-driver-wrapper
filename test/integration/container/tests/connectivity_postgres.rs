@@ -20,9 +20,11 @@
 //! wrapper and runs the deployment-appropriate connectivity query plus a
 //! parameterized query.
 //!
-//! Host/container-driven: these require `TEST_ENV_INFO_JSON` from the Java host
-//! and soft-skip when it is absent (plain local `cargo test`). They RUN in the
-//! PG integration CI cells against a real cluster.
+//! Host/container-driven: these require `TEST_ENV_INFO_JSON` from the Java host.
+//! Its absence (or a malformed value) is a HARD failure — `common::env_info()`
+//! panics — because these tests only ever run under the Java host, so a missing
+//! contract is always a real failure, never a skip. They RUN in the PG
+//! integration CI cells against a real cluster.
 //!
 //! Deployment-aware: one body serves AURORA / RDS_MULTI_AZ_CLUSTER /
 //! RDS_MULTI_AZ_INSTANCE — the harness resolves the right endpoint and query.

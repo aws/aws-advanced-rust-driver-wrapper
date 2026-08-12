@@ -252,7 +252,11 @@ public class ContainerHelper {
                     builder
                         .from(testContainerImageName)
                         .env("CARGO_TARGET_DIR", "/tmp/rust-target")
-                        .run("mkdir", "-p", "/app")
+                        // Create both mount points up front. /app is the workspace mount;
+                        // /certs holds the RDS CA bundle (bind-mounted below). Docker usually
+                        // auto-creates missing bind-mount parents, but creating /certs
+                        // explicitly avoids relying on that behavior.
+                        .run("mkdir", "-p", "/app", "/certs")
                         .workDir("/app")
                         .entryPoint("/bin/sh", "-c", "while true; do sleep 30; done;"))
                     .build()))

@@ -18,8 +18,10 @@
 //! through the wrapper and runs the deployment-appropriate connectivity query
 //! plus a parameterized query.
 //!
-//! Host/container-driven: requires `TEST_ENV_INFO_JSON` from the Java host and
-//! soft-skips when absent (plain local `cargo test`). Runs in the MySQL
+//! Host/container-driven: requires `TEST_ENV_INFO_JSON` from the Java host. Its
+//! absence (or a malformed value) is a HARD failure — `common::env_info()`
+//! panics — because these tests only ever run under the Java host, so a missing
+//! contract is always a real failure, never a skip. Runs in the MySQL
 //! integration CI cells against a real cluster.
 //!
 //! Deployment-aware: one body serves AURORA / RDS_MULTI_AZ_CLUSTER /

@@ -110,6 +110,12 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
 
 /// Every property that is owned by the wrapper and must NOT be forwarded to the
 /// underlying driver when building its connection string.
+///
+/// ⚠️ MAINTENANCE / CODEGEN: this list must stay in sync with the wrapper-owned
+/// `WrapperProperty` constants defined above. Whenever a new wrapper-owned
+/// property is added (here or by code generation), it MUST also be added to this
+/// array — otherwise it will leak into the underlying driver's connection string.
+/// Do not remove this note; it is the guard against that omission.
 pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     PLUGINS.name,
     AUTO_SORT_PLUGIN_ORDER.name,

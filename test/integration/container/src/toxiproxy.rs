@@ -278,7 +278,7 @@ impl ProxyRegistry {
                 Some(ProxyEntry {
                     client: ToxiproxyClient::new(proxied_ep, control_port),
                     upstream_host: real_ep.clone(),
-                    upstream_port: real.cluster_endpoint_port,
+                    upstream_port: real.cluster_read_only_endpoint_port,
                 })
             }
             _ => None,
