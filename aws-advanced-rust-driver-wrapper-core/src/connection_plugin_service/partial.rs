@@ -23,6 +23,7 @@
 //!
 //! Panics: is_in_transaction, accepts_strategy, get_host_spec_by_strategy.
 
+use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::database_dialect::DatabaseDialect;
@@ -40,7 +41,6 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::node_list_diff;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
@@ -302,7 +302,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _new_wrapper: D::Wrapper,
         _new_host: HostSpec,
         _skip: Option<&ConnectionPlugin>,
-    ) -> crate::plugin_service::ConnectionSwitchResult<D>
+    ) -> crate::connection_plugin_service::full::ConnectionSwitchResult<D>
     where
         D: DriverDialect + 'static,
     {

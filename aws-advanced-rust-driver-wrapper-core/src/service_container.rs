@@ -22,6 +22,7 @@
 //! free functions. Driver-level clients call those directly, building a
 //! `PipelineContext` from this container's fields.
 
+use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
@@ -30,8 +31,6 @@ use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
-use crate::plugin_service::PluginService;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::profile::ConfigurationProfile;
 use crate::storage::StorageService;
 
@@ -47,7 +46,7 @@ use crate::storage::StorageService;
 pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
     plugins: PluginChain,
-    plugin_service: PluginService<D>,
+    plugin_service: PluginServiceHolder<D>,
     driver_dialect: D,
     parser: P,
 
@@ -81,10 +80,14 @@ where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
 {
-    /// Create a full service container with all services provided.
+    /// Create a service container with all services provided.
+    ///
+    /// The plugin service may be the full [`PluginService`] (standard
+    /// connections) or a `PartialPluginService` (monitors), wrapped in a
+    /// [`PluginServiceHolder`].
     pub fn new(
         plugins: PluginChain,
-        plugin_service: PluginService<D>,
+        plugin_service: PluginServiceHolder<D>,
         driver_dialect: D,
         parser: P,
         core_services: &'static CoreServicesContainer,
@@ -131,7 +134,7 @@ where
         &self.plugins
     }
 
-    pub fn plugin_service(&self) -> &PluginService<D> {
+    pub fn plugin_service(&self) -> &PluginServiceHolder<D> {
         &self.plugin_service
     }
 
@@ -178,10 +181,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::connection_provider::manager::ConnectionProviderManager;
     use crate::core_services_container::get_core_services;
     use crate::plugin_manager::PluginChain;
-    use crate::plugin_service::PluginService;
     use crate::profile::builder::Builder;
     use crate::profile::configuration_profile::ConfigurationProfile;
     use crate::properties::Properties;
@@ -202,7 +205,7 @@ mod tests {
 
         FullServiceContainer::new(
             plugins,
-            plugin_service,
+            PluginServiceHolder::Full(plugin_service),
             MockDialect,
             MockParser,
             get_core_services(),

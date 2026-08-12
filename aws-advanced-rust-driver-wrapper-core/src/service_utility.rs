@@ -20,6 +20,8 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
+use crate::connection_plugin_service::traits::PluginServiceTrait;
+use crate::connection_plugin_service::{PartialPluginService, PluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
 use crate::core_services_container::get_core_services;
@@ -28,11 +30,8 @@ use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
-use crate::partial_plugin_service::PartialPluginService;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::{PluginChain, build_plugin_chain, run_open};
-use crate::plugin_service::PluginService;
-use crate::plugin_service_trait::PluginServiceTrait;
+use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
 use crate::service_container::FullServiceContainer;
@@ -109,20 +108,26 @@ where
         None => ConnectionProviderManager::<D>::new(),
     };
 
+    // Wrap the full service in a holder so it can be borrowed by the pipeline
+    // context and later moved into the container.
+    let holder = PluginServiceHolder::Full(plugin_service);
+
     // Build the pipeline context for the open call.
     let ctx = PipelineContext::new(
         props.clone(),
         &driver_dialect,
         &parser,
-        &plugin_service,
+        &holder,
         core_services,
         &connection_provider_manager,
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
     let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx, None).await?;
+    drop(ctx);
 
     log::debug!("[ServiceUtility] post-connect: registering initial connection");
+    let plugin_service = holder.expect_full();
     let _switch = plugin_service.set_current_connection(&plugins, wrapper, initial_host, None);
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
@@ -131,7 +136,7 @@ where
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
     Ok(FullServiceContainer::new(
         plugins,
-        plugin_service,
+        holder,
         driver_dialect,
         parser,
         core_services,
@@ -140,19 +145,25 @@ where
     ))
 }
 
-/// Create a PartialPluginService and independent plugin chain for monitors.
+/// Create a minimal service container for monitors.
 ///
-/// Monitors hold these directly — no container wrapper needed.
-/// The PartialPluginService provides topology, availability, and error
-/// classification without access to the user's connection.
-///
-/// Returns `(PartialPluginService, PluginChain)` — the monitor owns both.
-pub fn create_monitor_plugin_service(
+/// Unlike [`create_standard_service_container`], this does not run the open
+/// pipeline — monitors open their own connections on demand via `force_connect`.
+pub fn create_monitor_service_container<D, P>(
+    driver_dialect: D,
+    parser: P,
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
-) -> Result<(PartialPluginService, PluginChain), PluginError> {
-    log::debug!("[ServiceUtility] create_monitor_plugin_service() called");
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    configuration_profile: Option<ConfigurationProfile>,
+) -> Result<FullServiceContainer<D, P>, PluginError>
+where
+    D: DriverDialect + std::fmt::Debug + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    log::debug!("[ServiceUtility] create_monitor_service_container() called");
+    let core_services = get_core_services();
 
     let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
 
@@ -163,6 +174,19 @@ pub fn create_monitor_plugin_service(
 
     let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile>)?;
 
-    log::debug!("[ServiceUtility] create_monitor_plugin_service() completed");
-    Ok((partial, plugins))
+    let connection_provider_manager = match connection_provider {
+        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
+        None => ConnectionProviderManager::<D>::new(),
+    };
+
+    log::debug!("[ServiceUtility] create_monitor_service_container() completed");
+    Ok(FullServiceContainer::new(
+        plugins,
+        PluginServiceHolder::Partial(partial),
+        driver_dialect,
+        parser,
+        core_services,
+        configuration_profile,
+        connection_provider_manager,
+    ))
 }
