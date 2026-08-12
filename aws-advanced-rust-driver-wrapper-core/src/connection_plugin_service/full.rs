@@ -73,14 +73,8 @@ fn should_dispose_old_connection(
 }
 
 /// Inner mutable state, behind Mutex in the pipeline.
-///
-/// The wrapper is stored driver-agnostically as `Box<dyn ClientWrapper>`. The
-/// concrete driver connection is recovered (via `Any` downcast) only in the
-/// driver crate's execute closures, which need native driver methods.
-pub struct PipelineState<D: DriverDialect> {
+pub struct PipelineState {
     pub(crate) client_wrapper: Option<Box<dyn ClientWrapper>>,
-    #[allow(dead_code)]
-    pub(crate) _driver: std::marker::PhantomData<D>,
     pub(crate) props: Properties,
     pub(crate) current_host: Option<HostSpec>,
     pub(crate) hosts: Vec<HostSpec>,
@@ -91,7 +85,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) can_update_dialect: bool,
 }
 
-impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
+impl std::fmt::Debug for PipelineState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PipelineState")
             .field("has_wrapper", &self.client_wrapper.is_some())
@@ -105,7 +99,7 @@ impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
 /// All methods take &self — locks are acquired briefly and released
 /// before returning, never held across plugin calls or .await points.
 pub struct PluginService<D: DriverDialect> {
-    state: Mutex<PipelineState<D>>,
+    state: Mutex<PipelineState>,
     original_url: String,
     host_url: String,
     /// Shared flag for dialect confirmation, accessible without locking PipelineState.
@@ -116,6 +110,7 @@ pub struct PluginService<D: DriverDialect> {
     /// Set once during container initialization; used when re-creating the host
     /// list provider after dialect upgrades.
     monitoring_connect_fn: Mutex<Option<crate::host_list_provider::MonitoringConnectFn>>,
+    _driver: std::marker::PhantomData<D>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -155,7 +150,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         Ok(Self {
             state: Mutex::new(PipelineState {
                 client_wrapper: None,
-                _driver: std::marker::PhantomData,
                 props,
                 current_host: None,
                 hosts: Vec::new(),
@@ -170,6 +164,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             dialect_confirmed_flag,
             family,
             monitoring_connect_fn: Mutex::new(None),
+            _driver: std::marker::PhantomData,
         })
     }
 
