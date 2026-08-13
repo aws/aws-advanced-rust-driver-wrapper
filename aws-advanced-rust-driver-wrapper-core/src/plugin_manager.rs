@@ -73,7 +73,7 @@ pub type PluginChain = Vec<ConnectionPlugin>;
 /// `DefaultConnectionPlugin` as the terminal plugin.
 pub fn build_plugin_chain(
     props: &Properties,
-    configuration_profile: &Option<ConfigurationProfile>,
+    configuration_profile: Option<&ConfigurationProfile>,
 ) -> Result<PluginChain, PluginError> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();

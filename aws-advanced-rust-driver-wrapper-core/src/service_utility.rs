@@ -51,8 +51,8 @@ pub async fn create_standard_service_container<D, P>(
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
-    D: DriverDialect + std::fmt::Debug + 'static,
-    P: ConnectionStringParser + 'static,
+    D: DriverDialect + std::fmt::Debug + Clone + 'static,
+    P: ConnectionStringParser + Clone + 'static,
 {
     log::debug!("[ServiceUtility] create_standard_service_container() called");
     let core_services = get_core_services();
@@ -75,16 +75,28 @@ where
     )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
-    let plugins = build_plugin_chain(&props, &configuration_profile)?;
+    let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
     // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
+    let dialect_arc = Arc::new(driver_dialect.clone());
+    let parser_arc = Arc::new(parser.clone());
+    let config_profile_arc = configuration_profile.map(Arc::new);
+    let connect_fn = host_list_provider::build_monitoring_connect_fn(
+        dialect_arc,
+        parser_arc,
+        conn_str.to_string(),
+        dialect_enum,
+        config_profile_arc.clone(),
+    );
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
         &props,
         plugin_service.dialect_confirmed_flag(),
+        Some(connect_fn.clone()),
     );
     plugin_service.set_host_list_provider(provider);
+    plugin_service.set_monitoring_connect_fn(connect_fn);
 
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     plugin_service.refresh_host_list(&plugins, &props).await?;
@@ -140,7 +152,7 @@ where
         driver_dialect,
         parser,
         core_services,
-        configuration_profile,
+        config_profile_arc,
         connection_provider_manager,
     ))
 }
@@ -169,10 +181,10 @@ where
 
     let dialect_confirmed = Arc::new(AtomicBool::new(true));
     let provider =
-        host_list_provider::create_host_list_provider(dialect, &props, dialect_confirmed);
+        host_list_provider::create_host_list_provider(dialect, &props, dialect_confirmed, None);
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props, &None::<ConfigurationProfile>)?;
+    let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
     let connection_provider_manager = match connection_provider {
         Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
@@ -186,7 +198,7 @@ where
         driver_dialect,
         parser,
         core_services,
-        configuration_profile,
+        configuration_profile.map(Arc::new),
         connection_provider_manager,
     ))
 }

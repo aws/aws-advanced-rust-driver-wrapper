@@ -22,6 +22,8 @@
 //! free functions. Driver-level clients call those directly, building a
 //! `PipelineContext` from this container's fields.
 
+use std::sync::Arc;
+
 use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
@@ -54,7 +56,7 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     core_services: &'static CoreServicesContainer,
 
     // -- Per-connection (optional/configurable) --
-    configuration_profile: Option<ConfigurationProfile>,
+    configuration_profile: Option<Arc<ConfigurationProfile>>,
     connection_provider_manager: ConnectionProviderManager<D>,
 }
 
@@ -91,7 +93,7 @@ where
         driver_dialect: D,
         parser: P,
         core_services: &'static CoreServicesContainer,
-        configuration_profile: Option<ConfigurationProfile>,
+        configuration_profile: Option<Arc<ConfigurationProfile>>,
         connection_provider_manager: ConnectionProviderManager<D>,
     ) -> Self {
         Self {
@@ -168,12 +170,12 @@ where
     // -- Accessors: per-connection optional services --
 
     pub fn configuration_profile(&self) -> Option<&ConfigurationProfile> {
-        self.configuration_profile.as_ref()
+        self.configuration_profile.as_deref()
     }
 
     // -- Setters for late initialization --
 
-    pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile>) {
+    pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile>>) {
         self.configuration_profile = profile;
     }
 }
@@ -209,7 +211,7 @@ mod tests {
             MockDialect,
             MockParser,
             get_core_services(),
-            profile,
+            profile.map(Arc::new),
             ConnectionProviderManager::new(),
         )
     }
@@ -273,7 +275,7 @@ mod tests {
             .name("new-profile".to_string())
             .build()
             .unwrap();
-        container.set_configuration_profile(Some(profile));
+        container.set_configuration_profile(Some(Arc::new(profile)));
 
         let p = container.configuration_profile().unwrap();
         assert_eq!(p.name, "new-profile");
