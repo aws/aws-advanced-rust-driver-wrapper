@@ -17,3 +17,4 @@ use crate::db_method;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 
 pub mod iam_auth_plugin;
+pub mod iam_token_utility;
