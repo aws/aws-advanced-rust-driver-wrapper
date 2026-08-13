@@ -204,17 +204,6 @@ where
 
     let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
-    // An explicit provider wins; otherwise build one from the profile's factory.
-    let connection_provider = match connection_provider {
-        Some(provider) => Some(provider),
-        None => match configuration_profile
-            .as_ref()
-            .and_then(|p| p.connection_provider_factory.as_ref())
-        {
-            Some(factory) => Some(factory()?),
-            None => None,
-        },
-    };
     let connection_provider_manager = match connection_provider {
         Some(provider) => ConnectionProviderManager::with_connection_provider(provider),
         None => ConnectionProviderManager::new(),
