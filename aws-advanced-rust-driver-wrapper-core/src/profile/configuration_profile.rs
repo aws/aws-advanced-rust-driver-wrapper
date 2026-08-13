@@ -39,6 +39,5 @@ pub struct ConfigurationProfile {
 
     pub(crate) error_handler: Option<Box<dyn ErrorHandler>>,
 
-
     pub(crate) connection_provider_factory: Option<ConnectionProviderFactory>,
 }
