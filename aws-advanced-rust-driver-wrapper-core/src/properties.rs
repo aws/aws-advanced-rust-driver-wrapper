@@ -26,6 +26,10 @@ use std::fmt;
 ///
 /// Mirrors Java's `Properties` usage: a flat `HashMap<String, String>` that
 /// `WrapperProperty` constants read from with typed accessors.
+///
+/// Uses interior mutability so plugins in the pipeline can modify properties
+/// (e.g., the IAM plugin injecting a token as the password) through a shared
+/// reference. This mirrors Java's `Properties` (backed by `ConcurrentHashMap`).
 #[derive(Clone, Default)]
 pub struct Properties {
     inner: HashMap<String, String>,

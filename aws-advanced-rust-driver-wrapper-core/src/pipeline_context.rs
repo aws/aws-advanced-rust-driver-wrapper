@@ -29,18 +29,22 @@ use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 /// Runtime context threaded through the plugin pipeline.
 ///
 /// Owns a snapshot of `Properties` (cloned from `PluginService` at pipeline
 /// start) and borrows all other services. Plugins that need to modify
-/// properties for downstream plugins can use [`with_props`](Self::with_props)
-/// to create a new context with modified properties.
+/// properties for downstream plugins can use [`props()`](Self::props) and
+/// [`props_mut()`](Self::props_mut) for read/write access.
 ///
 /// Generic over `D` (driver dialect) and `P` (connection string parser),
 /// giving monomorphized access to both without dynamic dispatch.
 pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Connection properties (owned snapshot, cloned at pipeline start).
-    pub props: Properties,
+    /// Wrapped in a Mutex so plugins can modify properties (e.g., IAM plugin
+    /// injecting a token) while the context is shared by reference.
+    props_inner: Mutex<Properties>,
 
     /// Driver dialect for creating connections.
     pub driver_dialect: &'a D,
@@ -79,7 +83,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
     ) -> Self {
         Self {
-            props,
+            props_inner: Mutex::new(props),
             driver_dialect,
             parser,
             plugin_service,
@@ -102,7 +106,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
     /// (e.g., IAM plugin injecting a token as the password).
     pub fn with_props(&self, props: Properties) -> PipelineContext<'_, D, P> {
         PipelineContext {
-            props,
+            props_inner: Mutex::new(props),
             driver_dialect: self.driver_dialect,
             parser: self.parser,
             plugin_service: self.plugin_service,
@@ -111,5 +115,22 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             credentials_handler: self.credentials_handler,
             sql: self.sql,
         }
+    }
+
+    /// Get a clone of the current properties snapshot.
+    ///
+    /// Use this when you need to read multiple properties atomically or pass
+    /// properties to a function that requires owned `Properties`.
+    pub fn props(&self) -> Properties {
+        self.props_inner.lock().clone()
+    }
+
+    /// Execute a closure with mutable access to the properties.
+    ///
+    /// Used by plugins that need to modify properties in-place (e.g., IAM plugin
+    /// setting the password). The lock is held for the duration of the closure.
+    pub fn with_props_mut(&self, f: impl FnOnce(&mut Properties)) {
+        let mut guard = self.props_inner.lock();
+        f(&mut guard);
     }
 }
