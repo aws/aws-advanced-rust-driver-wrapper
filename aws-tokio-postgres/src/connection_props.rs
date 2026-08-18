@@ -32,9 +32,21 @@ pub struct TokioPgConnectionStringParser;
 
 impl ConnectionStringParser for TokioPgConnectionStringParser {
     fn parse(&self, input: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
-        // tokio_postgres::Config handles both URL and key=value formats
-        let config = input.parse::<Config>()?;
         let mut props = Properties::new();
+
+        // Wrapper-owned keys (e.g. wrapperPlugins, clusterId) are not valid libpq /
+        // URL parameters, so `tokio_postgres::Config` rejects the whole string if
+        // they are present. Pre-extract them ourselves — and preserve
+        // explicitly-supplied driver options — then hand a driver-only string to
+        // `Config` for validation and core-field normalization. This mirrors what
+        // `build_url` does on the way out.
+        let driver_only = if is_postgres_url(input) {
+            extract_wrapper_props_from_url(input, &mut props)?
+        } else {
+            extract_wrapper_props_from_kv(input, &mut props)?
+        };
+
+        let config = driver_only.parse::<Config>()?;
 
         if let Some(h) = config.get_hosts().first() {
             let host_str = host_to_string(h);
@@ -54,15 +66,6 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
         }
         if let Some(dbname) = config.get_dbname() {
             property_definition::DATABASE.set(&mut props, dbname);
-        }
-
-        // For URL format, also parse query parameters as extra properties
-        if let Ok(parsed) = url::Url::parse(input) {
-            for (k, v) in parsed.query_pairs() {
-                if !props.contains_key(&k) {
-                    props.set(k.to_string(), v.to_string());
-                }
-            }
         }
 
         Ok(props)
@@ -121,6 +124,184 @@ fn encode_libpq_value(value: &str) -> String {
     format!("'{escaped}'")
 }
 
+/// Whether `input` is a postgres connection URL (vs. libpq `key=value` form).
+fn is_postgres_url(input: &str) -> bool {
+    let lower = input.trim_start().to_ascii_lowercase();
+    lower.starts_with("postgres://") || lower.starts_with("postgresql://")
+}
+
+/// Keys that `Config` extracts and normalizes into canonical `props` fields
+/// (host/port/user/password/database) after parsing. The scanner must NOT record
+/// these under their libpq spelling, or `build_url` would emit them twice (e.g.
+/// both `dbname=` explicitly and `dbname=` again via the extra-params loop).
+fn is_config_normalized_key(key: &str) -> bool {
+    matches!(
+        key,
+        "host" | "hostaddr" | "port" | "user" | "password" | "dbname"
+    )
+}
+
+/// Extract wrapper-only query parameters from a postgres URL into `props`,
+/// returning a URL with those parameters removed for `Config` to validate.
+///
+/// Non-wrapper query pairs are preserved into `props` (so driver options like
+/// `sslmode` survive) AND kept in the returned URL so `Config` still validates
+/// them. Keys are percent-decoded before classification.
+fn extract_wrapper_props_from_url(
+    input: &str,
+    props: &mut Properties,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut parsed = url::Url::parse(input)?;
+
+    // Collect (decoded_key, decoded_value) for every query pair, splitting into
+    // wrapper-only (removed from the URL, kept in props) and driver (kept in both).
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+
+    let mut driver_pairs: Vec<(String, String)> = Vec::new();
+    for (k, v) in pairs {
+        if property_definition::is_wrapper_only(&k) {
+            props.set(k, v);
+        } else {
+            // Keep in the URL for Config to validate. Also record explicitly-
+            // supplied driver options into props (so KV and URL paths behave
+            // consistently), EXCEPT core fields Config normalizes, which are set
+            // from Config getters afterward to avoid duplicates.
+            if !is_config_normalized_key(&k) {
+                props.set(k.clone(), v.clone());
+            }
+            driver_pairs.push((k, v));
+        }
+    }
+
+    // Rebuild the query with only the driver pairs (or clear it entirely).
+    if driver_pairs.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut qs = parsed.query_pairs_mut();
+        qs.clear();
+        for (k, v) in &driver_pairs {
+            qs.append_pair(k, v);
+        }
+        drop(qs);
+    }
+
+    Ok(parsed.to_string())
+}
+
+/// Extract wrapper-only parameters from a libpq `key=value` string into `props`,
+/// returning a string containing only the driver tokens for `Config` to validate.
+///
+/// Uses a libpq-compatible scanner: values may be bare (terminated by
+/// whitespace) or single-quoted (`'...'` with `\'`/`\\` escapes). Because
+/// whitespace after `=` is skipped and the value runs to the next unquoted
+/// whitespace, we must identify each parameter's boundaries semantically before
+/// classifying — a naive whitespace split would mis-handle e.g.
+/// `password= wrapperPlugins=x`, where `wrapperPlugins=x` is the password value.
+///
+/// Driver tokens are copied to the output verbatim (original spans); only
+/// extracted wrapper values are decoded into `props`.
+fn extract_wrapper_props_from_kv(
+    input: &str,
+    props: &mut Properties,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut driver_tokens: Vec<String> = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    let n = chars.len();
+
+    while i < n {
+        // Skip inter-parameter whitespace.
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+
+        let param_start = i;
+
+        // --- key: up to '=' (keys are unquoted, no whitespace) ---
+        let key_start = i;
+        while i < n && chars[i] != '=' && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        let key: String = chars[key_start..i].iter().collect();
+
+        // A token with no '=' is malformed for libpq; let Config surface the error
+        // by keeping it verbatim.
+        if i >= n || chars[i].is_whitespace() {
+            driver_tokens.push(chars[param_start..i].iter().collect());
+            continue;
+        }
+
+        // consume '='
+        i += 1;
+        // libpq skips whitespace between '=' and the value.
+        while i < n && chars[i].is_whitespace() {
+            i += 1;
+        }
+
+        // --- value: quoted or bare ---
+        let mut value = String::new();
+        if i < n && chars[i] == '\'' {
+            // Quoted value: read until the matching unescaped quote.
+            i += 1; // opening quote
+            let mut closed = false;
+            while i < n {
+                let c = chars[i];
+                if c == '\\' && i + 1 < n {
+                    value.push(chars[i + 1]);
+                    i += 2;
+                } else if c == '\'' {
+                    i += 1; // closing quote
+                    closed = true;
+                    break;
+                } else {
+                    value.push(c);
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err(
+                    format!("unterminated quoted value in connection string: `{input}`").into(),
+                );
+            }
+        } else {
+            // Bare value: read until the next unescaped whitespace.
+            while i < n {
+                let c = chars[i];
+                if c == '\\' && i + 1 < n {
+                    value.push(chars[i + 1]);
+                    i += 2;
+                } else if c.is_whitespace() {
+                    break;
+                } else {
+                    value.push(c);
+                    i += 1;
+                }
+            }
+        }
+
+        if property_definition::is_wrapper_only(&key) {
+            // Extracted wrapper value is decoded; do NOT emit to the driver string.
+            props.set(key, value);
+        } else {
+            // Preserve driver token verbatim (original span) for Config.
+            let raw: String = chars[param_start..i].iter().collect();
+            driver_tokens.push(raw);
+            // Also record explicitly-supplied driver options in props, EXCEPT the
+            // core fields Config normalizes (host/port/user/password/dbname) —
+            // those are set from Config getters after parsing to avoid duplicates.
+            if !is_config_normalized_key(&key) {
+                props.set(key, value);
+            }
+        }
+    }
+
+    Ok(driver_tokens.join(" "))
+}
+
 fn host_to_string(h: &tokio_postgres::config::Host) -> String {
     use tokio_postgres::config::Host;
     match h {
@@ -170,6 +351,94 @@ mod tests {
             url.contains("application_name=my_app"),
             "url dropped a real driver param: {url}"
         );
+    }
+
+    // =========================================================================
+    // parse() — wrapper-property extraction (the core fix)
+    // =========================================================================
+
+    #[rstest]
+    fn parse_url_extracts_wrapper_plugins() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("postgres://u:p@h:5432/db?wrapperPlugins=&sslmode=require")
+            .expect("wrapper key in URL must not fail parsing");
+        // Wrapper key captured...
+        assert_eq!(props.get("wrapperPlugins"), Some(""));
+        // ...core fields intact...
+        assert_eq!(props.get("host"), Some("h"));
+        assert_eq!(props.get("database"), Some("db"));
+        // ...and the driver option preserved.
+        assert_eq!(props.get("sslmode"), Some("require"));
+    }
+
+    #[rstest]
+    fn parse_kv_extracts_wrapper_plugins() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("host=h port=5432 user=u dbname=db wrapperPlugins=failover clusterId=my-cluster")
+            .expect("wrapper keys in KV must not fail parsing");
+        assert_eq!(props.get("wrapperPlugins"), Some("failover"));
+        assert_eq!(props.get("clusterId"), Some("my-cluster"));
+        assert_eq!(props.get("host"), Some("h"));
+        assert_eq!(props.get("database"), Some("db"));
+    }
+
+    /// KV driver options (sslmode, application_name) must be preserved in props —
+    /// previously the KV path dropped everything except the Config core fields.
+    #[rstest]
+    fn parse_kv_preserves_driver_options() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("host=h user=u dbname=db sslmode=require application_name=myapp")
+            .unwrap();
+        assert_eq!(props.get("sslmode"), Some("require"));
+        assert_eq!(props.get("application_name"), Some("myapp"));
+    }
+
+    /// Regression: `password= wrapperPlugins=x` — libpq treats `wrapperPlugins=x`
+    /// as the PASSWORD value (whitespace after `=` is skipped, value runs to next
+    /// whitespace). The scanner must NOT extract `wrapperPlugins` as a wrapper key.
+    #[rstest]
+    fn parse_kv_password_swallows_next_token_not_extracted() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("host=h user=u password= wrapperPlugins=failover")
+            .unwrap();
+        assert_eq!(props.get("password"), Some("wrapperPlugins=failover"));
+        // wrapperPlugins must NOT have been extracted — it was the password value.
+        assert_eq!(props.get("wrapperPlugins"), None);
+    }
+
+    /// Regression: quoted value must not be mis-split. A wrapper key adjacent to a
+    /// quoted password with spaces is extracted correctly, password preserved.
+    #[rstest]
+    fn parse_kv_quoted_password_adjacent_to_wrapper_key() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("host=h user=u password='a b c' wrapperPlugins=failover")
+            .unwrap();
+        assert_eq!(props.get("password"), Some("a b c"));
+        assert_eq!(props.get("wrapperPlugins"), Some("failover"));
+    }
+
+    /// Unknown NON-wrapper keys must still fail (Config rejects them) — we only
+    /// pre-extract wrapper-owned keys, we don't silently swallow arbitrary junk.
+    #[rstest]
+    fn parse_unknown_non_wrapper_key_still_fails() {
+        let parser = TokioPgConnectionStringParser;
+        assert!(parser.parse("host=h user=u totallyBogusKey=x").is_err());
+    }
+
+    /// The six previously-missing wrapper props are now extractable, not rejected.
+    #[rstest]
+    fn parse_kv_extracts_newly_classified_wrapper_props() {
+        let parser = TokioPgConnectionStringParser;
+        let props = parser
+            .parse("host=h user=u roundRobinDefaultWeight=3 hostAvailabilityStrategyMaxRetries=7")
+            .unwrap();
+        assert_eq!(props.get("roundRobinDefaultWeight"), Some("3"));
+        assert_eq!(props.get("hostAvailabilityStrategyMaxRetries"), Some("7"));
     }
 
     // =========================================================================
