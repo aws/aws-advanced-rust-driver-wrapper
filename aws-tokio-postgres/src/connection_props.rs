@@ -73,23 +73,15 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
             .get_string(props)
             .unwrap_or("postgres");
         let mut parts = vec![
-            format!("host={}", host),
+            format!("host={}", encode_libpq_value(host)),
             format!("port={}", port),
-            format!("user={}", user),
+            format!("user={}", encode_libpq_value(user)),
         ];
         if let Some(db) = property_definition::DATABASE.get_string(props) {
-            parts.push(format!("dbname={}", db));
+            parts.push(format!("dbname={}", encode_libpq_value(db)));
         }
         if let Some(p) = property_definition::PASSWORD.get_string(props) {
-            let need_quotes = p.contains(' ') || p.contains('\'') || p.contains('\\');
-            if need_quotes {
-                parts.push(format!(
-                    "password='{}'",
-                    p.replace('\\', "\\\\").replace('\'', "''")
-                ));
-            } else {
-                parts.push(format!("password={}", p));
-            }
+            parts.push(format!("password={}", encode_libpq_value(p)));
         }
         for (k, v) in props.iter() {
             // Skip the driver keys handled explicitly above, and skip
@@ -98,7 +90,7 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
             match k {
                 "host" | "port" | "user" | "password" | "database" => {}
                 _ if property_definition::is_wrapper_only(k) => {}
-                _ => parts.push(format!("{}={}", k, v)),
+                _ => parts.push(format!("{}={}", k, encode_libpq_value(v))),
             }
         }
         if host.contains("rds.amazonaws.com") && !props.contains_key("sslmode") {
@@ -106,6 +98,27 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
         }
         parts.join(" ")
     }
+}
+
+/// Encode a value for a libpq `key=value` connection string.
+///
+/// tokio-postgres's `Config` parser reads a value as either a bare token
+/// (terminated by whitespace) or a single-quoted string. A value must be quoted
+/// when it is empty or contains whitespace, `'`, or `\`; otherwise it can be
+/// emitted bare. Inside quotes, `\` and `'` are backslash-escaped (`\\`, `\'`).
+///
+/// Note: libpq escapes `'` as `\'`, NOT by SQL-style doubling (`''`). Emitting
+/// `''` produces an "invalid connection string" error from `Config`.
+fn encode_libpq_value(value: &str) -> String {
+    let needs_quotes = value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c == '\'' || c == '\\');
+    if !needs_quotes {
+        return value.to_string();
+    }
+    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("'{escaped}'")
 }
 
 fn host_to_string(h: &tokio_postgres::config::Host) -> String {
@@ -157,6 +170,45 @@ mod tests {
             url.contains("application_name=my_app"),
             "url dropped a real driver param: {url}"
         );
+    }
+
+    // =========================================================================
+    // encode_libpq_value() — libpq value quoting/escaping
+    // =========================================================================
+
+    #[rstest]
+    #[case::plain("secret", "secret")]
+    #[case::empty("", "''")]
+    #[case::spaces("a b c", "'a b c'")]
+    #[case::apostrophe("a'b", "'a\\'b'")]
+    #[case::backslash("a\\b", "'a\\\\b'")]
+    #[case::mixed("it's a \\test", "'it\\'s a \\\\test'")]
+    fn encode_libpq_value_quotes_and_escapes(#[case] input: &str, #[case] expected: &str) {
+        assert_eq!(encode_libpq_value(input), expected);
+    }
+
+    /// A value encoded by `encode_libpq_value` must parse back to the original
+    /// through tokio-postgres's own `Config` parser. This guards against the
+    /// prior `''`-doubling bug, which produced an "invalid connection string".
+    #[rstest]
+    #[case("secret")]
+    #[case("a b c")]
+    #[case("a'b")]
+    #[case("a\\b")]
+    #[case("it's a \\test")]
+    #[case("")]
+    fn encoded_password_roundtrips_through_config(#[case] password: &str) {
+        let kv = format!(
+            "host=h user=u password={} dbname=db",
+            encode_libpq_value(password)
+        );
+        let config = kv
+            .parse::<Config>()
+            .unwrap_or_else(|e| panic!("Config rejected encoded value `{kv}`: {e}"));
+        let got = config
+            .get_password()
+            .map(|b| String::from_utf8_lossy(b).into_owned());
+        assert_eq!(got.as_deref(), Some(password));
     }
 
     // =========================================================================
@@ -288,8 +340,24 @@ mod tests {
         props.set("password", "it's a \\test");
 
         let url = parser.build_url(&props, "host.com", 5432);
-        // Single quotes doubled, backslashes escaped
-        assert!(url.contains("password='it''s a \\\\test'"));
+        // libpq escaping: `'` -> `\'` and `\` -> `\\` (NOT SQL-style `''` doubling,
+        // which tokio-postgres's Config would reject as an invalid connection string).
+        assert!(
+            url.contains("password='it\\'s a \\\\test'"),
+            "unexpected password encoding: {url}"
+        );
+        // And the generated string must actually parse back through Config with the
+        // original password intact.
+        let config = url
+            .parse::<Config>()
+            .expect("Config should accept build_url output");
+        assert_eq!(
+            config
+                .get_password()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .as_deref(),
+            Some("it's a \\test")
+        );
     }
 
     #[rstest]
