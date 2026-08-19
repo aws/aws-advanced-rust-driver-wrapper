@@ -175,7 +175,7 @@ impl MonitorSharedState {
 // ─── ClusterTopologyMonitorImpl ───────────────────────────────────────────────
 
 pub struct ClusterTopologyMonitorConfig {
-    pub core_services: &'static CoreServicesContainer,
+    pub core_services: Arc<CoreServicesContainer>,
     pub cluster_id: String,
     pub initial_host_spec: HostSpec,
     pub instance_template: HostSpec,
@@ -187,7 +187,7 @@ pub struct ClusterTopologyMonitorConfig {
 }
 
 pub struct ClusterTopologyMonitorImpl {
-    core_services: &'static CoreServicesContainer,
+    core_services: Arc<CoreServicesContainer>,
     cluster_id: String,
     initial_host_spec: HostSpec,
     instance_template: HostSpec,
@@ -287,7 +287,7 @@ impl Monitor for ClusterTopologyMonitorImpl {
         }
 
         let ctx = MonitorLoopContext {
-            core_services: self.core_services,
+            core_services: Arc::clone(&self.core_services),
             cluster_id: self.cluster_id.clone(),
             initial_host_spec: self.initial_host_spec.clone(),
             instance_template: self.instance_template.clone(),
@@ -428,7 +428,7 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
 // ─── Monitor loop context ─────────────────────────────────────────────────────
 
 struct MonitorLoopContext {
-    core_services: &'static CoreServicesContainer,
+    core_services: Arc<CoreServicesContainer>,
     cluster_id: String,
     initial_host_spec: HostSpec,
     instance_template: HostSpec,
@@ -481,7 +481,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
         topology_utils: &topology_utils,
         initial_host_spec: &ctx.initial_host_spec,
         instance_template: &ctx.instance_template,
-        core_services: ctx.core_services,
+        core_services: &ctx.core_services,
         cluster_id: &ctx.cluster_id,
         refresh_rate_ns: ctx.refresh_rate_ns,
         dialect: ctx.dialect,
@@ -544,7 +544,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                 *ctx.shared.node_threads_writer.lock() = None;
                 *ctx.shared.node_threads_latest_topology.lock() = None;
 
-                let mut hosts = get_stored_hosts_static(ctx.core_services, &ctx.cluster_id);
+                let mut hosts = get_stored_hosts_static(&ctx.core_services, &ctx.cluster_id);
 
                 if hosts.is_none() {
                     // No cached topology. Try connecting to initial host.
@@ -593,7 +593,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         connect_fn: ctx.connect_fn.clone(),
                         shared: Arc::clone(&ctx.shared),
                         topology_utils_info: topology_info,
-                        core_services: ctx.core_services,
+                        core_services: Arc::clone(&ctx.core_services),
                         cluster_id: ctx.cluster_id.clone(),
                         refresh_rate_ns: ctx.refresh_rate_ns,
                         topology_generation: Arc::clone(&ctx.topology_generation),
@@ -670,7 +670,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                             connect_fn: ctx.connect_fn.clone(),
                             shared: Arc::clone(&ctx.shared),
                             topology_utils_info: topology_info,
-                            core_services: ctx.core_services,
+                            core_services: Arc::clone(&ctx.core_services),
                             cluster_id: ctx.cluster_id.clone(),
                             refresh_rate_ns: ctx.refresh_rate_ns,
                             topology_generation: Arc::clone(&ctx.topology_generation),
@@ -1064,7 +1064,7 @@ fn check_stable_reader_topologies(
     ctx: &MonitorLoopContext,
     submitted_nodes: &HashSet<String>,
 ) -> bool {
-    let core_services = ctx.core_services;
+    let core_services = &ctx.core_services;
     let cluster_id = &ctx.cluster_id;
     let refresh_rate_ns = ctx.refresh_rate_ns;
     let shared = &ctx.shared;
@@ -1234,7 +1234,7 @@ struct NodeMonitoringWorker {
     connect_fn: MonitoringConnectFn,
     shared: Arc<MonitorSharedState>,
     topology_utils_info: Option<crate::database_dialect::TopologyInfo>,
-    core_services: &'static CoreServicesContainer,
+    core_services: Arc<CoreServicesContainer>,
     cluster_id: String,
     refresh_rate_ns: u64,
     topology_generation: Arc<AtomicU64>,
@@ -1625,7 +1625,6 @@ fn build_monitoring_properties(props: &Properties) -> Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core_services_container::get_core_services;
     use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
     use crate::events::monitor_reset_event::MonitorResetEvent;
     use crate::host_info::HostRole;
@@ -1683,7 +1682,7 @@ mod tests {
 
     fn make_monitor() -> ClusterTopologyMonitorImpl {
         ClusterTopologyMonitorImpl::new(ClusterTopologyMonitorConfig {
-            core_services: get_core_services(),
+            core_services: Arc::new(CoreServicesContainer::new()),
             cluster_id: unique_cluster_id(),
             initial_host_spec: test_host_spec(),
             instance_template: test_instance_template(),

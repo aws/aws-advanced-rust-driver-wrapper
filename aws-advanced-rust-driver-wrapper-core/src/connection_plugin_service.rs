@@ -30,6 +30,7 @@ pub use partial::PartialPluginService;
 pub use traits::PluginServiceTrait;
 
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -198,8 +199,8 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Allowed hosts in the cluster (disallowed hosts excluded).
-    pub fn hosts(&self) -> Vec<HostSpec> {
-        delegate_trait!(self, hosts)
+    pub fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
+        delegate_trait!(self, hosts, core_services)
     }
 
     /// Replace the cluster host list.
@@ -386,8 +387,9 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         &self,
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
+        core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), PluginError> {
-        full_only_async!(self, update_dialect, plugins, executor)
+        full_only_async!(self, update_dialect, plugins, executor, core_services)
     }
 
     /// Run a closure with `&mut D::Wrapper` for sync-only paths (e.g. `Drop`).

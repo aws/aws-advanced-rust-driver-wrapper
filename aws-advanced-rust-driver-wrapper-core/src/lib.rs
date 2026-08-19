@@ -22,6 +22,7 @@
 //! and user-facing API.
 
 pub mod allowed_blocked_hosts;
+pub mod app;
 pub mod client_wrapper;
 pub mod connection_props;
 pub mod connection_provider;
@@ -60,13 +61,14 @@ pub mod storage;
 mod tests;
 
 pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
+pub use app::App;
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
 };
 pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
-pub use core_services_container::{CoreServicesContainer, get_core_services};
+pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};

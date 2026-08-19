@@ -28,7 +28,7 @@
 //!   DB_PORT     – defaults to 5432
 //!   DB_NAME     – defaults to "postgres"
 
-use aws_sqlx_postgres::AwsPgConnection;
+use aws_sqlx_postgres::{App, AwsPgConnection};
 
 /// Extract SQLSTATE from a sqlx::Error using the DatabaseError trait.
 fn extract_sql_state(err: &sqlx::Error) -> Option<String> {
@@ -53,12 +53,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let url = format!("postgres://{user}:{password}@{host}:{port}/{dbname}?sslmode=require");
 
+    let app = App::new();
+
     println!("=== SQL State Extraction Validation (sqlx) ===\n");
 
     // --- Test 1: Query non-existent table → expect SQLSTATE 42P01 ---
     println!("Test 1: Query non-existent table → expect SQLSTATE 42P01");
     {
-        let mut conn = AwsPgConnection::connect(&url).await?;
+        let mut conn = AwsPgConnection::connect(&app, &url).await?;
         let result = sqlx::query("SELECT * FROM this_table_does_not_exist_12345")
             .fetch_all(&mut conn)
             .await;
@@ -84,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // --- Test 2: Syntax error → expect SQLSTATE 42601 ---
     println!("Test 2: Execute invalid SQL → expect SQLSTATE 42601");
     {
-        let mut conn = AwsPgConnection::connect(&url).await?;
+        let mut conn = AwsPgConnection::connect(&app, &url).await?;
         let result = sqlx::query("SELEC INVALID SYNTAX HERE")
             .fetch_all(&mut conn)
             .await;
@@ -113,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bad_url = format!(
             "postgres://{user}:definitely_wrong_password_xyz@{host}:{port}/{dbname}?sslmode=require"
         );
-        let result = AwsPgConnection::connect(&bad_url).await;
+        let result = AwsPgConnection::connect(&app, &bad_url).await;
 
         match &result {
             Err(err) => {
@@ -152,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Simulate what happens inside the pipeline: create a synthetic sqlx error
         // by triggering a real one and converting it
-        let mut conn = AwsPgConnection::connect(&url).await?;
+        let mut conn = AwsPgConnection::connect(&app, &url).await?;
         let result = sqlx::query("SELECT * FROM this_table_does_not_exist_12345")
             .fetch_all(&mut conn)
             .await;

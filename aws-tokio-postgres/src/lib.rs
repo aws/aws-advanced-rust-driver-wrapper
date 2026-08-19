@@ -29,6 +29,7 @@ mod generic_client;
 pub mod query_executor;
 mod transaction;
 
+pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
@@ -43,10 +44,15 @@ pub use tokio_postgres::NoTls;
 /// Connect using a libpq-style connection string and TLS connector.
 ///
 /// ```ignore
-/// let client = aws_tokio_postgres::connect("host=localhost user=postgres", NoTls).await?;
+/// let app = aws_tokio_postgres::App::new();
+/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
-pub async fn connect<Tls>(conn_str: &str, tls: Tls) -> Result<AwsClient<Tls>, PluginError>
+pub async fn connect<Tls>(
+    app: &App<TokioDriverDialect<Tls>>,
+    conn_str: &str,
+    tls: Tls,
+) -> Result<AwsClient<Tls>, PluginError>
 where
     Tls:
         tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
@@ -54,5 +60,5 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    AwsClient::connect(conn_str, tls).await
+    AwsClient::connect(app, conn_str, tls).await
 }

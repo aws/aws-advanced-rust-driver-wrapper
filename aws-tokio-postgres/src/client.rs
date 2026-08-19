@@ -7,6 +7,7 @@ use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
 use crate::transaction::AwsTransaction;
 use async_trait::async_trait;
+use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
@@ -36,11 +37,22 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    pub async fn connect(conn_str: &str, tls: Tls) -> Result<Self, PluginError> {
+    /// Open a connection using the shared [`App`] for cluster-scoped services.
+    pub async fn connect(
+        app: &App<TokioDriverDialect<Tls>>,
+        conn_str: &str,
+        tls: Tls,
+    ) -> Result<Self, PluginError> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
+        let core_services = app.core_services();
         let container = service_utility::create_standard_service_container(
-            dialect, parser, conn_str, None, None,
+            dialect,
+            parser,
+            conn_str,
+            core_services,
+            None,
+            None,
         )
         .await?;
         Ok(Self { container })

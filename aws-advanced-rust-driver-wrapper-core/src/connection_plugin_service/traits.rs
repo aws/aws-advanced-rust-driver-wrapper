@@ -21,6 +21,7 @@ use crate::ConnectionPlugin;
 use crate::HostAvailability;
 use crate::connection_plugin_service::ConnectionSwitchResult;
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -88,7 +89,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     /// Allowed hosts in the cluster. Certain hosts may be disallowed (e.g. hosts
     /// outside a custom endpoint) and are excluded here.
-    fn hosts(&self) -> Vec<HostSpec>;
+    fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec>;
 
     fn set_hosts(&self, hosts: Vec<HostSpec>);
     fn writer(&self) -> Option<HostSpec>;

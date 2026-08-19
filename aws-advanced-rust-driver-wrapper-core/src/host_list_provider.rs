@@ -36,7 +36,7 @@ pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvid
 use crate::connection_plugin_service::{PartialPluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
-use crate::core_services_container::get_core_services;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -68,6 +68,7 @@ pub fn build_monitoring_connect_fn<D, P>(
     original_url: String,
     db_dialect: DatabaseDialect,
     configuration_profile: Option<Arc<ConfigurationProfile>>,
+    core_services: Arc<CoreServicesContainer>,
 ) -> MonitoringConnectFn
 where
     D: DriverDialect + 'static,
@@ -79,6 +80,7 @@ where
         let original_url = original_url.clone();
         let db_dialect = db_dialect;
         let config_profile = configuration_profile.clone();
+        let core_services = Arc::clone(&core_services);
 
         Box::pin(async move {
             props.set("host", &host_spec.host);
@@ -89,10 +91,15 @@ where
 
             let plugins = build_plugin_chain(&props, config_profile.as_deref())?;
             let cpm = ConnectionProviderManager::<D>::new();
-            let core_services = get_core_services();
 
-            let ctx =
-                PipelineContext::new(props, &*dialect, &*parser, &holder, core_services, &cpm);
+            let ctx = PipelineContext::new(
+                props,
+                &*dialect,
+                &*parser,
+                &holder,
+                Arc::clone(&core_services),
+                &cpm,
+            );
 
             let wrapper = run_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
 
@@ -116,11 +123,13 @@ pub fn create_host_list_provider(
     props: &Properties,
     dialect_confirmed: Arc<AtomicBool>,
     connect_fn: Option<MonitoringConnectFn>,
+    core_services: Arc<CoreServicesContainer>,
 ) -> Arc<dyn HostListProvider> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
-            let provider = RdsHostListProvider::new(props.clone(), dialect_confirmed, dialect)
-                .expect("Failed to create RdsHostListProvider");
+            let provider =
+                RdsHostListProvider::new(props.clone(), dialect_confirmed, dialect, core_services)
+                    .expect("Failed to create RdsHostListProvider");
 
             if let Some(connect_fn) = connect_fn {
                 provider.set_connect_fn(connect_fn);
