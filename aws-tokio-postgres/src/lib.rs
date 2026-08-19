@@ -45,21 +45,20 @@ pub use transaction::AwsTransaction;
 
 pub use tokio_postgres::NoTls;
 
-/// Connect using a libpq-style connection string and TLS connector.
+/// Connect using a libpq-style connection string and TLS connector, applying
+/// the default configuration.
 ///
-/// Pass `Some(profile_name)` to apply a registered configuration profile, or
-/// `None` for the default configuration.
+/// To apply a registered configuration profile, use [`connect_with_profile`].
 ///
 /// ```ignore
 /// let app = aws_tokio_postgres::App::new();
-/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls, None).await?;
+/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
 pub async fn connect<Tls>(
     app: &App<TokioDriverDialect<Tls>>,
     conn_str: &str,
     tls: Tls,
-    profile_name: Option<&str>,
 ) -> Result<AwsClient<Tls>, PluginError>
 where
     Tls:
@@ -68,5 +67,25 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    AwsClient::connect(conn_str, tls, app, profile_name).await
+    AwsClient::connect(conn_str, tls, app).await
+}
+
+/// Connect using a libpq-style connection string and TLS connector, applying
+/// the registered configuration profile `profile_name`.
+///
+/// An unregistered profile name is a configuration error.
+pub async fn connect_with_profile<Tls>(
+    app: &App<TokioDriverDialect<Tls>>,
+    conn_str: &str,
+    tls: Tls,
+    profile_name: &str,
+) -> Result<AwsClient<Tls>, PluginError>
+where
+    Tls:
+        tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    Tls::Stream: Send + 'static,
+    Tls::TlsConnect: Send,
+    <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
+{
+    AwsClient::connect_with_profile(conn_str, tls, app, profile_name).await
 }

@@ -38,9 +38,28 @@ where
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// optionally applying a named configuration profile from the app's
-    /// registry. An unregistered profile name is a configuration error.
+    /// applying the default configuration (no named profile).
     pub async fn connect(
+        conn_str: &str,
+        tls: Tls,
+        app: &App<TokioDriverDialect<Tls>>,
+    ) -> Result<Self, PluginError> {
+        Self::open(conn_str, tls, app, None).await
+    }
+
+    /// Open a connection using the shared `App`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub async fn connect_with_profile(
+        conn_str: &str,
+        tls: Tls,
+        app: &App<TokioDriverDialect<Tls>>,
+        profile_name: &str,
+    ) -> Result<Self, PluginError> {
+        Self::open(conn_str, tls, app, Some(profile_name)).await
+    }
+
+    async fn open(
         conn_str: &str,
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,

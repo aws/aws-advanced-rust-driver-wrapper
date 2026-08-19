@@ -63,9 +63,26 @@ pub struct AwsPgConnection {
 
 impl AwsPgConnection {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// optionally applying a named configuration profile from the app's
-    /// registry. An unregistered profile name is a configuration error.
+    /// applying the default configuration (no named profile).
     pub fn connect<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, None)
+    }
+
+    /// Open a connection using the shared `App`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, Some(profile_name))
+    }
+
+    fn open<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         url: &'a str,
         profile_name: Option<&'a str>,
@@ -95,14 +112,29 @@ impl AwsPgConnection {
         })
     }
 
+    /// Open a connection from `PgConnectOptions`, applying the default
+    /// configuration (no named profile).
     pub fn connect_with<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         options: &'a PgConnectOptions,
-        profile_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
-            Self::connect(app, &url, profile_name).await
+            Self::open(app, &url, None).await
+        })
+    }
+
+    /// Open a connection from `PgConnectOptions`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile_options<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        options: &'a PgConnectOptions,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Box::pin(async move {
+            let url = options.to_url_lossy().to_string();
+            Self::open(app, &url, Some(profile_name)).await
         })
     }
 
