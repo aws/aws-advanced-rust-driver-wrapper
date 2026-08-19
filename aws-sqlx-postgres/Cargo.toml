@@ -23,6 +23,7 @@ async-stream = "0.3"
 async-trait = "0.1"
 aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core" }
 url = "2"
+percent-encoding = "2"
 futures-core = "0.3"
 futures-util = "0.3"
 env_logger = "0.11"

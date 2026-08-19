@@ -40,6 +40,7 @@ use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 use crate::properties::{Properties, WrapperProperty};
 use crate::rds_utils;
 use crate::storage::SlidingExpirationCache;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use aws_config::BehaviorVersion;
 use aws_credential_types::provider::SharedCredentialsProvider;
@@ -216,7 +217,7 @@ impl IamAuthPlugin {
                 port
             );
             let property_name = self.get_token_property_name(&props);
-            ctx.with_props_mut(|p| p.set(&property_name, &token_info.token));
+            ctx.with_props_mut(|p| p.set(&property_name, utf8_percent_encode(&token_info.token, NON_ALPHANUMERIC).to_string()));
             return Ok(());
         }
 
@@ -250,7 +251,7 @@ impl IamAuthPlugin {
         );
 
         let property_name = self.get_token_property_name(&props);
-        ctx.with_props_mut(|p| p.set(&property_name, &token));
+        ctx.with_props_mut(|p| p.set(&property_name, utf8_percent_encode(&token, NON_ALPHANUMERIC).to_string()));
         Ok(())
     }
 
