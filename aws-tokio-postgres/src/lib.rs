@@ -47,15 +47,19 @@ pub use tokio_postgres::NoTls;
 
 /// Connect using a libpq-style connection string and TLS connector.
 ///
+/// Pass `Some(profile_name)` to apply a registered configuration profile, or
+/// `None` for the default configuration.
+///
 /// ```ignore
 /// let app = aws_tokio_postgres::App::new();
-/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls).await?;
+/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls, None).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
 pub async fn connect<Tls>(
     app: &App<TokioDriverDialect<Tls>>,
     conn_str: &str,
     tls: Tls,
+    profile_name: Option<&str>,
 ) -> Result<AwsClient<Tls>, PluginError>
 where
     Tls:
@@ -64,5 +68,5 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    AwsClient::connect(app, conn_str, tls).await
+    AwsClient::connect(conn_str, tls, app, profile_name).await
 }

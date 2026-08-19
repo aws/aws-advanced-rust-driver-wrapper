@@ -14,14 +14,23 @@
 
 //! Configuration profile — named bundles of plugin factories and property presets.
 
+use std::sync::Arc;
+
 use crate::{
-    DatabaseDialect, error_handler::ErrorHandler, plugins::plugin_registry::PluginFactory,
-    properties::Properties,
+    DatabaseDialect, connection_provider::ConnectionProvider, error_handler::ErrorHandler,
+    plugins::plugin_registry::PluginFactory, properties::Properties,
 };
 
+/// Factory that produces a connection provider for this profile.
+pub type ConnectionProviderFactory<D> =
+    Arc<dyn Fn() -> Box<dyn ConnectionProvider<D>> + Send + Sync>;
+
 /// A named configuration profile that bundles plugin factories and property presets.
-#[allow(dead_code)]
-pub struct ConfigurationProfile {
+///
+/// Generic over `D: DriverDialect` because it holds a driver-specific
+/// connection provider factory. Trait bounds are kept off the struct definition
+/// (placed on impl blocks) per project conventions.
+pub struct ConfigurationProfile<D> {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").
     pub(crate) name: String,
 
@@ -32,5 +41,11 @@ pub struct ConfigurationProfile {
 
     pub(crate) dialect: Option<DatabaseDialect>,
 
+    // Stored by the profile builder but not yet consumed; the allow is scoped to
+    // this field so it still warns once a consumer is wired in.
+    #[allow(dead_code)]
     pub(crate) error_handler: Option<Box<dyn ErrorHandler>>,
+
+    /// Factory producing a driver-specific connection provider for this profile.
+    pub(crate) connection_provider_factory: Option<ConnectionProviderFactory<D>>,
 }

@@ -69,7 +69,7 @@ pub fn build_monitoring_connect_fn<D, P>(
     parser: Arc<P>,
     original_url: String,
     db_dialect: DatabaseDialect,
-    configuration_profile: Option<Arc<ConfigurationProfile>>,
+    configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
     core_services: Arc<CoreServicesContainer>,
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 ) -> MonitoringConnectFn

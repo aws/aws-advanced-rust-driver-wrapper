@@ -62,22 +62,29 @@ pub struct AwsPgConnection {
 }
 
 impl AwsPgConnection {
-    /// Open a connection using the shared `App` for cluster-scoped services.
+    /// Open a connection using the shared `App` for cluster-scoped services,
+    /// optionally applying a named configuration profile from the app's
+    /// registry. An unregistered profile name is a configuration error.
     pub fn connect<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         url: &'a str,
+        profile_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
+            let core_services = app.core_services();
+            let configuration_profile = app
+                .resolve_profile(profile_name)
+                .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
                 url,
-                app.core_services(),
+                core_services,
                 #[cfg(feature = "iam")]
                 app.credentials_handler(),
-                None,
+                configuration_profile,
                 None,
             )
             .await
@@ -91,10 +98,11 @@ impl AwsPgConnection {
     pub fn connect_with<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         options: &'a PgConnectOptions,
+        profile_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
-            Self::connect(app, &url).await
+            Self::connect(app, &url, profile_name).await
         })
     }
 
@@ -341,7 +349,7 @@ mod tests {
     #[tokio::test]
     async fn connect_rejects_invalid_url(#[case] url: &str) {
         let app = App::new();
-        let result = AwsPgConnection::connect(&app, url).await;
+        let result = AwsPgConnection::connect(&app, url, None).await;
         assert!(result.is_err());
     }
 
@@ -350,7 +358,8 @@ mod tests {
     async fn connect_fails_on_unreachable_host() {
         // RFC 5737 TEST-NET address — guaranteed non-routable, should fail quickly
         let app = App::new();
-        let result = AwsPgConnection::connect(&app, "postgres://user:pass@192.0.2.1:5432/db").await;
+        let result =
+            AwsPgConnection::connect(&app, "postgres://user:pass@192.0.2.1:5432/db", None).await;
         assert!(result.is_err());
     }
 
@@ -360,7 +369,7 @@ mod tests {
         // localhost on a port that almost certainly has nothing listening
         let app = App::new();
         let result =
-            AwsPgConnection::connect(&app, "postgres://user:pass@127.0.0.1:19999/db").await;
+            AwsPgConnection::connect(&app, "postgres://user:pass@127.0.0.1:19999/db", None).await;
         assert!(result.is_err());
     }
 
@@ -377,7 +386,7 @@ mod tests {
             .username("testuser")
             .database("testdb");
         let app = App::new();
-        let result = AwsPgConnection::connect_with(&app, &options).await;
+        let result = AwsPgConnection::connect_with(&app, &options, None).await;
         assert!(result.is_err());
     }
 }

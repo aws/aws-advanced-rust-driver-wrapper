@@ -71,9 +71,9 @@ pub type PluginChain = Vec<ConnectionPlugin>;
 /// Creates a `ConnectionPluginChainBuilder`, reads plugin codes from properties,
 /// resolves them against the registry, sorts by weight, and appends
 /// `DefaultConnectionPlugin` as the terminal plugin.
-pub fn build_plugin_chain(
+pub fn build_plugin_chain<D>(
     props: &Properties,
-    configuration_profile: Option<&ConfigurationProfile>,
+    configuration_profile: Option<&ConfigurationProfile<D>>,
 ) -> Result<PluginChain, PluginError> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();

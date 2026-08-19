@@ -60,7 +60,7 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     core_services: Arc<CoreServicesContainer>,
 
     // -- Per-connection (optional/configurable) --
-    configuration_profile: Option<Arc<ConfigurationProfile>>,
+    configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
     connection_provider_manager: ConnectionProviderManager<D>,
     #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
@@ -100,7 +100,7 @@ where
         driver_dialect: D,
         parser: P,
         core_services: Arc<CoreServicesContainer>,
-        configuration_profile: Option<Arc<ConfigurationProfile>>,
+        configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
         connection_provider_manager: ConnectionProviderManager<D>,
         #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     ) -> Self {
@@ -181,7 +181,7 @@ where
 
     // -- Accessors: per-connection optional services --
 
-    pub fn configuration_profile(&self) -> Option<&ConfigurationProfile> {
+    pub fn configuration_profile(&self) -> Option<&ConfigurationProfile<D>> {
         self.configuration_profile.as_deref()
     }
 
@@ -193,7 +193,7 @@ where
 
     // -- Setters for late initialization --
 
-    pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile>>) {
+    pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile<D>>>) {
         self.configuration_profile = profile;
     }
 }
@@ -215,13 +215,14 @@ mod tests {
 
     fn make_container(
         core_services: Arc<CoreServicesContainer>,
-        profile: Option<ConfigurationProfile>,
+        profile: Option<ConfigurationProfile<MockDialect>>,
     ) -> TestContainer {
         let props = Properties::new();
         let plugin_service = PluginService::<MockDialect>::new(
             props,
             "mock://somehost:5432".to_string(),
             crate::driver_dialect::DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let plugins: PluginChain = Vec::new();
@@ -251,7 +252,7 @@ mod tests {
 
     #[fixture]
     fn container_with_profile(core_services: Arc<CoreServicesContainer>) -> TestContainer {
-        let profile = Builder::new()
+        let profile = Builder::<MockDialect, _>::new()
             .name("test-profile".to_string())
             .build()
             .unwrap();
@@ -299,7 +300,7 @@ mod tests {
     fn set_configuration_profile_updates_value(mut container: TestContainer) {
         assert!(container.configuration_profile().is_none());
 
-        let profile = Builder::new()
+        let profile = Builder::<MockDialect, _>::new()
             .name("new-profile".to_string())
             .build()
             .unwrap();

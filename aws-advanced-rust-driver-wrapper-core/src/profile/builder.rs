@@ -13,29 +13,32 @@
 // limitations under the License.
 
 use crate::{
-    ConfigurationProfile, DatabaseDialect, PluginError, Properties, error_handler::ErrorHandler,
-    plugins::plugin_registry::PluginFactory, profile::preset_codes,
+    ConfigurationProfile, DatabaseDialect, PluginError, Properties,
+    error_handler::ErrorHandler,
+    plugins::plugin_registry::PluginFactory,
+    profile::{configuration_profile::ConnectionProviderFactory, preset_codes},
 };
 
-struct ProfileState {
+struct ProfileState<D> {
     property_presets: Option<Properties>,
     plugin_factories: Option<Vec<PluginFactory>>,
     dialect: Option<DatabaseDialect>,
     error_handler: Option<Box<dyn ErrorHandler>>,
+    connection_provider_factory: Option<ConnectionProviderFactory<D>>,
 }
 
-pub struct Builder<S: State> {
-    profile_state: ProfileState,
+pub struct Builder<D, S: State> {
+    profile_state: ProfileState<D>,
     state: S,
 }
 
-impl Default for Builder<Unnamed> {
+impl<D> Default for Builder<D, Unnamed> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Builder<Unnamed> {
+impl<D> Builder<D, Unnamed> {
     pub fn new() -> Self {
         Self {
             profile_state: ProfileState {
@@ -43,12 +46,13 @@ impl Builder<Unnamed> {
                 plugin_factories: None,
                 dialect: None,
                 error_handler: None,
+                connection_provider_factory: None,
             },
             state: Unnamed,
         }
     }
 
-    pub fn name(self, name: String) -> Builder<Named> {
+    pub fn name(self, name: String) -> Builder<D, Named> {
         Builder {
             profile_state: self.profile_state,
             state: Named { name },
@@ -56,7 +60,7 @@ impl Builder<Unnamed> {
     }
 }
 
-impl<S: State> Builder<S> {
+impl<D, S: State> Builder<D, S> {
     pub fn property_presets(mut self, property_presets: Properties) -> Self {
         self.profile_state.property_presets = Some(property_presets);
         self
@@ -76,10 +80,15 @@ impl<S: State> Builder<S> {
         self.profile_state.error_handler = Some(error_handler);
         self
     }
+
+    pub fn connection_provider(mut self, factory: ConnectionProviderFactory<D>) -> Self {
+        self.profile_state.connection_provider_factory = Some(factory);
+        self
+    }
 }
 
-impl Builder<Named> {
-    pub fn build(self) -> Result<ConfigurationProfile, PluginError> {
+impl<D> Builder<D, Named> {
+    pub fn build(self) -> Result<ConfigurationProfile<D>, PluginError> {
         if preset_codes::is_known_preset(&self.state.name) {
             return Err(PluginError::Configuration(
                 "Can't add or update a built-in preset configuration profile.".to_string(),
@@ -91,6 +100,7 @@ impl Builder<Named> {
             plugin_factories: self.profile_state.plugin_factories,
             dialect: self.profile_state.dialect,
             error_handler: self.profile_state.error_handler,
+            connection_provider_factory: self.profile_state.connection_provider_factory,
         })
     }
 }

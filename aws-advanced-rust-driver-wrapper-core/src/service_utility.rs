@@ -40,6 +40,28 @@ use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+/// Resolve the connection provider manager: an explicitly supplied provider
+/// takes precedence, otherwise fall back to the profile's provider factory.
+/// With neither, the default driver-backed provider is used.
+fn resolve_connection_provider_manager<D>(
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    configuration_profile: Option<&ConfigurationProfile<D>>,
+) -> ConnectionProviderManager<D>
+where
+    D: DriverDialect,
+{
+    let provider = connection_provider.or_else(|| {
+        configuration_profile
+            .and_then(|profile| profile.connection_provider_factory.as_ref())
+            .map(|factory| factory())
+    });
+
+    match provider {
+        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
+        None => ConnectionProviderManager::<D>::new(),
+    }
+}
+
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
@@ -53,7 +75,7 @@ pub async fn create_standard_service_container<D, P>(
     conn_str: &str,
     core_services: Arc<CoreServicesContainer>,
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
-    configuration_profile: Option<ConfigurationProfile>,
+    configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
@@ -77,23 +99,22 @@ where
         props.clone(),
         conn_str.to_string(),
         driver_dialect.database_family(),
+        configuration_profile.as_ref().and_then(|p| p.dialect),
     )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
-
-    let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
+    let plugins = build_plugin_chain(&props, configuration_profile.as_deref())?;
 
     // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
     let dialect_arc = Arc::new(driver_dialect.clone());
     let parser_arc = Arc::new(parser.clone());
-    let config_profile_arc = configuration_profile.map(Arc::new);
     let connect_fn = host_list_provider::build_monitoring_connect_fn(
         dialect_arc,
         parser_arc,
         conn_str.to_string(),
         dialect_enum,
-        config_profile_arc.clone(),
+        configuration_profile.clone(),
         Arc::clone(&core_services),
         #[cfg(feature = "iam")]
         credentials_handler.clone(),
@@ -125,10 +146,8 @@ where
     );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
-    let connection_provider_manager = match connection_provider {
-        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
-        None => ConnectionProviderManager::<D>::new(),
-    };
+    let connection_provider_manager =
+        resolve_connection_provider_manager(connection_provider, configuration_profile.as_deref());
 
     // Wrap the full service in a holder so it can be borrowed by the pipeline
     // context and later moved into the container.
@@ -164,7 +183,7 @@ where
         driver_dialect,
         parser,
         core_services,
-        config_profile_arc,
+        configuration_profile,
         connection_provider_manager,
         #[cfg(feature = "iam")]
         credentials_handler,
@@ -185,7 +204,7 @@ pub fn create_monitor_service_container<D, P>(
     core_services: Arc<CoreServicesContainer>,
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
-    configuration_profile: Option<ConfigurationProfile>,
+    configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
@@ -205,12 +224,10 @@ where
     );
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
+    let plugins = build_plugin_chain(&props, configuration_profile.as_deref())?;
 
-    let connection_provider_manager = match connection_provider {
-        Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
-        None => ConnectionProviderManager::<D>::new(),
-    };
+    let connection_provider_manager =
+        resolve_connection_provider_manager(connection_provider, configuration_profile.as_deref());
 
     log::debug!("[ServiceUtility] create_monitor_service_container() completed");
     Ok(FullServiceContainer::new(
@@ -219,7 +236,7 @@ where
         driver_dialect,
         parser,
         core_services,
-        configuration_profile.map(Arc::new),
+        configuration_profile,
         connection_provider_manager,
         #[cfg(feature = "iam")]
         credentials_handler,

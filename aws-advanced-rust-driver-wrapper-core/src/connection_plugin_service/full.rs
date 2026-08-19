@@ -140,6 +140,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         props: Properties,
         original_url: String,
         family: DatabaseFamily,
+        profile_dialect: Option<DatabaseDialect>,
     ) -> Result<Self, PluginError> {
         let host = props.get("host").unwrap_or("localhost");
         let host_url = host.to_string();
@@ -147,10 +148,18 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // TODO: initialize ErrorHandler from configuration profile if present
         let session_state_service = Box::new(SessionStateServiceImpl::new(props.clone()));
 
-        // Phase 1: resolve dialect from props/cache/host pattern (no live connection yet)
-        let info = dialect_manager::get_dialect(&original_url, &props, family)?;
+        // A profile-supplied dialect is treated as confirmed and overrides
+        // detection. Otherwise resolve from props/cache/host pattern (no live
+        // connection yet).
+        let (dialect, is_confirmed, can_update) = match profile_dialect {
+            Some(dialect) => (dialect, true, false),
+            None => {
+                let info = dialect_manager::get_dialect(&original_url, &props, family)?;
+                (info.dialect, info.confirmed, info.can_update)
+            }
+        };
 
-        let dialect_confirmed_flag = Arc::new(AtomicBool::new(info.confirmed));
+        let dialect_confirmed_flag = Arc::new(AtomicBool::new(is_confirmed));
 
         Ok(Self {
             state: Mutex::new(PipelineState {
@@ -160,9 +169,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 hosts: Vec::new(),
                 host_list_provider: None,
                 initial_connection_host: None,
-                dialect: info.dialect,
-                is_dialect_confirmed: info.confirmed,
-                can_update_dialect: info.can_update,
+                dialect,
+                is_dialect_confirmed: is_confirmed,
+                can_update_dialect: can_update,
                 _session_state_service: session_state_service,
             }),
             original_url,
