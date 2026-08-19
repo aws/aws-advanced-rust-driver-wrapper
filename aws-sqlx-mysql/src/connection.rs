@@ -64,12 +64,13 @@ pub struct AwsMySqlConnection {
 
 impl AwsMySqlConnection {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// applying the default configuration (no named profile).
+    /// optionally applying a named configuration profile from the app's
+    /// registry. An unregistered profile name is a configuration error.
     ///
     /// The `App` reference must outlive the returned future.
     pub fn connect<'a>(
         app: &'a App<SqlxMySqlDriverDialect>,
-        url: &'a str,
+        url: &'a str
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Self::open(app, url, None)
     }
@@ -122,6 +123,7 @@ impl AwsMySqlConnection {
     pub fn connect_with<'a>(
         app: &'a App<SqlxMySqlDriverDialect>,
         options: &'a MySqlConnectOptions,
+        profile_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
@@ -430,7 +432,7 @@ mod tests {
             .username("testuser")
             .database("testdb");
         let app = App::new();
-        let result = AwsMySqlConnection::connect_with(&app, &options).await;
+        let result = AwsMySqlConnection::connect_with(&app, &options, None).await;
         assert!(result.is_err());
     }
 }

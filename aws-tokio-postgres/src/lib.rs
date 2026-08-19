@@ -50,15 +50,19 @@ pub use tokio_postgres::NoTls;
 ///
 /// To apply a registered configuration profile, use [`connect_with_profile`].
 ///
+/// Pass `Some(profile_name)` to apply a registered configuration profile, or
+/// `None` for the default configuration.
+///
 /// ```ignore
 /// let app = aws_tokio_postgres::App::new();
-/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls).await?;
+/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls, None).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
 pub async fn connect<Tls>(
     app: &App<TokioDriverDialect<Tls>>,
     conn_str: &str,
     tls: Tls,
+    profile_name: Option<&str>,
 ) -> Result<AwsClient<Tls>, PluginError>
 where
     Tls:

@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Open pipeline: creates ClientWrapper holding MySqlConnection
     let app = App::new();
-    let mut conn = AwsMySqlConnection::connect(&app, &url).await?;
+    let mut conn = AwsMySqlConnection::connect(&app, &url, None).await?;
 
     // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
