@@ -116,6 +116,18 @@ pub fn get_hosts_from_connection_url(url: &str, single_writer: bool) -> Vec<Host
         return Vec::new();
     }
 
+    // Strip userinfo (user:password@) from the hosts string.
+    // The regex captures everything between :// and the first /,
+    // which may include user:password@ if present.
+    let hosts_str = match hosts_str.rfind('@') {
+        Some(pos) => &hosts_str[pos + 1..],
+        None => hosts_str,
+    };
+
+    if hosts_str.is_empty() {
+        return Vec::new();
+    }
+
     let host_array: Vec<&str> = hosts_str.split(HOSTS_SEPARATOR).collect();
     let mut host_list = Vec::with_capacity(host_array.len());
 
