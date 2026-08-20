@@ -18,8 +18,8 @@
 
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
 use futures_core::future::BoxFuture;
-use sqlx::Connection;
-use sqlx::mysql::MySqlConnection;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
+use sqlx::{ConnectOptions, Connection};
 
 /// sqlx MySQL connection wrapper. Holds the inner MySqlConnection.
 #[derive(Debug)]
@@ -31,10 +31,21 @@ pub struct SqlxMySqlConnectionWrapper {
 impl SqlxMySqlConnectionWrapper {
     /// Open a connection to the given URL and construct the wrapper.
     /// The connection is opened here (during construction).
-    pub fn connect(url: &str) -> BoxFuture<'_, Result<Self, sqlx::Error>> {
+    ///
+    /// When `enable_cleartext` is true, the `mysql_clear_password` authentication
+    /// plugin is enabled on the connection options. This is required for AWS IAM
+    /// authentication, which sends the IAM token as a cleartext password.
+    pub fn connect(url: &str, enable_cleartext: bool) -> BoxFuture<'_, Result<Self, sqlx::Error>> {
         let url = url.to_string();
         Box::pin(async move {
-            let conn = MySqlConnection::connect(&url).await?;
+            let conn = if enable_cleartext {
+                let options = url
+                    .parse::<MySqlConnectOptions>()?
+                    .enable_cleartext_plugin(true);
+                options.connect().await?
+            } else {
+                MySqlConnection::connect(&url).await?
+            };
             Ok(Self {
                 conn,
                 tx_state: TransactionState::None,
