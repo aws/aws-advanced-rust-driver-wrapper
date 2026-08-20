@@ -68,6 +68,10 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 
 #[tokio::main]
 async fn main() -> Result<(), PluginError> {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("Failed to install default CryptoProvider");
+    
     dotenvy::dotenv().ok();
 
     env_logger::Builder::from_default_env()
