@@ -262,10 +262,10 @@ impl IamAuthPlugin {
             return host_spec.port;
         }
 
-        if let Some(default_port) = IAM_DEFAULT_PORT.get_i64(props) {
-            if default_port > 0 && default_port <= u16::MAX as i64 {
-                return default_port as u16;
-            }
+        if let Some(default_port) = IAM_DEFAULT_PORT.get_i64(props)
+            && default_port > 0 && default_port <= u16::MAX as i64
+        {
+            return default_port as u16;
         }
 
         host_spec.port
@@ -274,10 +274,10 @@ impl IamAuthPlugin {
     /// Resolve the AWS region for token generation.
     /// Priority: iamRegion property > extracted from hostname.
     fn resolve_region(&self, host: &str, props: &Properties) -> Result<String, PluginError> {
-        if let Some(region) = IAM_REGION.get_string(props) {
-            if !region.is_empty() {
-                return Ok(region.to_string());
-            }
+        if let Some(region) = IAM_REGION.get_string(props)
+            && !region.is_empty()
+        {
+            return Ok(region.to_string());
         }
 
         rds_utils::get_rds_region(host).ok_or_else(|| {
@@ -301,10 +301,10 @@ impl IamAuthPlugin {
         credentials_handler: Option<&dyn AwsCredentialsProviderHandler>,
     ) -> Result<SharedCredentialsProvider, PluginError> {
         // Try the user-supplied handler first.
-        if let Some(handler) = credentials_handler {
-            if let Some(provider) = handler.get_aws_credentials_provider(host_spec, props) {
-                return Ok(provider);
-            }
+        if let Some(handler) = credentials_handler
+            && let Some(provider) = handler.get_aws_credentials_provider(host_spec, props)
+        {
+            return Ok(provider);
         }
 
         // Fall back to the default credential chain.

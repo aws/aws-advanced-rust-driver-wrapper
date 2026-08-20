@@ -93,7 +93,7 @@ pub async fn generate_rds_iam_token(
 
     let mut signed_url = url::Url::parse(&url)?;
     for (name, value) in signing_instructions.params() {
-        signed_url.query_pairs_mut().append_pair(name, &value);
+        signed_url.query_pairs_mut().append_pair(name, value);
     }
 
     // The token is the full URL with the "https://" scheme stripped.
