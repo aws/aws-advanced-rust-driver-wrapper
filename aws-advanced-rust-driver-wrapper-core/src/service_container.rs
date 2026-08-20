@@ -91,6 +91,7 @@ where
     /// The plugin service may be the full [`PluginService`] (standard
     /// connections) or a `PartialPluginService` (monitors), wrapped in a
     /// [`PluginServiceHolder`].
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plugins: PluginChain,
         plugin_service: PluginServiceHolder<D>,
