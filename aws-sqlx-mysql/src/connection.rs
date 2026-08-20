@@ -394,7 +394,7 @@ mod tests {
     #[tokio::test]
     async fn connect_rejects_invalid_url(#[case] url: &str) {
         let app = App::new();
-        let result = AwsMySqlConnection::connect(&app, url, None).await;
+        let result = AwsMySqlConnection::connect(&app, url).await;
         assert!(result.is_err());
     }
 
@@ -404,7 +404,7 @@ mod tests {
         // RFC 5737 TEST-NET address — guaranteed non-routable
         let app = App::new();
         let result =
-            AwsMySqlConnection::connect(&app, "mysql://user:pass@192.0.2.1:3306/db", None).await;
+            AwsMySqlConnection::connect(&app, "mysql://user:pass@192.0.2.1:3306/db").await;
         assert!(result.is_err());
     }
 
@@ -413,7 +413,7 @@ mod tests {
     async fn connect_fails_on_refused_port() {
         let app = App::new();
         let result =
-            AwsMySqlConnection::connect(&app, "mysql://user:pass@127.0.0.1:19999/db", None).await;
+            AwsMySqlConnection::connect(&app, "mysql://user:pass@127.0.0.1:19999/db").await;
         assert!(result.is_err());
     }
 
@@ -430,7 +430,7 @@ mod tests {
             .username("testuser")
             .database("testdb");
         let app = App::new();
-        let result = AwsMySqlConnection::connect_with(&app, &options, None).await;
+        let result = AwsMySqlConnection::connect_with(&app, &options).await;
         assert!(result.is_err());
     }
 }
