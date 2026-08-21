@@ -441,6 +441,54 @@ mod tests {
         assert_eq!(props.get("hostAvailabilityStrategyMaxRetries"), Some("7"));
     }
 
+    /// Drift guard for `is_config_normalized_key`.
+    ///
+    /// That function hard-codes the libpq keys `tokio_postgres::Config` extracts
+    /// into canonical fields. If a future `tokio-postgres` release renames or
+    /// removes one of those keys, our list would silently go stale and those
+    /// options would leak back into the extra-params loop. This test pins each
+    /// entry to the `Config` getter that recovers it, so upstream drift fails the
+    /// build here rather than manifesting as a subtle duplicate-parameter bug.
+    ///
+    /// Note: this can only detect changes to keys we already track — it cannot
+    /// discover a *newly* normalized key upstream. Keep it in sync with
+    /// `is_config_normalized_key` when adding entries.
+    #[rstest]
+    fn config_normalized_keys_are_still_recognized_by_config() {
+        let config = "host=h hostaddr=127.0.0.1 port=5433 user=u password=p dbname=db"
+            .parse::<Config>()
+            .expect("Config should parse all normalized keys");
+
+        // Every key that is_config_normalized_key() claims Config owns must still
+        // be recoverable through a Config getter.
+        assert!(is_config_normalized_key("host"));
+        assert_eq!(host_to_string(&config.get_hosts()[0]), "h");
+
+        assert!(is_config_normalized_key("hostaddr"));
+        assert!(
+            !config.get_hostaddrs().is_empty(),
+            "hostaddr no longer recognized by Config"
+        );
+
+        assert!(is_config_normalized_key("port"));
+        assert_eq!(config.get_ports(), [5433]);
+
+        assert!(is_config_normalized_key("user"));
+        assert_eq!(config.get_user(), Some("u"));
+
+        assert!(is_config_normalized_key("password"));
+        assert_eq!(
+            config
+                .get_password()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .as_deref(),
+            Some("p")
+        );
+
+        assert!(is_config_normalized_key("dbname"));
+        assert_eq!(config.get_dbname(), Some("db"));
+    }
+
     // =========================================================================
     // encode_libpq_value() — libpq value quoting/escaping
     // =========================================================================
