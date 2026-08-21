@@ -246,6 +246,7 @@ fn extract_wrapper_props_from_kv(
         let mut value = String::new();
         if i < n && chars[i] == '\'' {
             // Quoted value: read until the matching unescaped quote.
+            let value_start = i;
             i += 1; // opening quote
             let mut closed = false;
             while i < n {
@@ -263,9 +264,13 @@ fn extract_wrapper_props_from_kv(
                 }
             }
             if !closed {
-                return Err(
-                    format!("unterminated quoted value in connection string: `{input}`").into(),
-                );
+                // Report the position of the offending quote, NOT the connection
+                // string itself — it contains the password and would leak into
+                // logs / error reports.
+                return Err(format!(
+                    "unterminated quoted value in connection string (starting at position {value_start})"
+                )
+                .into());
             }
         } else {
             // Bare value: read until the next unescaped whitespace.
@@ -428,6 +433,26 @@ mod tests {
     fn parse_unknown_non_wrapper_key_still_fails() {
         let parser = TokioPgConnectionStringParser;
         assert!(parser.parse("host=h user=u totallyBogusKey=x").is_err());
+    }
+
+    /// An unterminated quoted value must error WITHOUT echoing the connection
+    /// string, which contains credentials. The error should be diagnostic (a
+    /// position) but must not leak the password.
+    #[rstest]
+    fn parse_unterminated_quote_error_does_not_leak_connection_string() {
+        let parser = TokioPgConnectionStringParser;
+        let err = parser
+            .parse("host=h user=u password='sup3r-s3cret")
+            .expect_err("unterminated quote should fail");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("sup3r-s3cret"),
+            "error leaked the password: {msg}"
+        );
+        assert!(
+            msg.contains("unterminated quoted value"),
+            "error should describe the failure: {msg}"
+        );
     }
 
     /// The six previously-missing wrapper props are now extractable, not rejected.
