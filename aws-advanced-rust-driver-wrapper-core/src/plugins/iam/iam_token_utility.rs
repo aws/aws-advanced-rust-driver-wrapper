@@ -18,9 +18,11 @@
 //! that RDS/Aurora accepts as a short-lived password for IAM-authenticated
 //! database connections. Tokens are valid for up to 15 minutes.
 
-use aws_credential_types::provider::SharedCredentialsProvider;
 use aws_credential_types::provider::ProvideCredentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SignatureLocation, SigningSettings};
+use aws_credential_types::provider::SharedCredentialsProvider;
+use aws_sigv4::http_request::{
+    SignableBody, SignableRequest, SignatureLocation, SigningSettings, sign,
+};
 use aws_sigv4::sign::v4;
 use std::time::{Duration, SystemTime};
 

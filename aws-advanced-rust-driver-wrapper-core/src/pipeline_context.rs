@@ -20,8 +20,8 @@
 //! invocation. This keeps plugins lightweight and stateless while giving them
 //! access to everything they need at call time.
 
-use crate::connection_plugin_service::PluginServiceHolder;
 use crate::authentication::AwsCredentialsProviderHandler;
+use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;

@@ -21,6 +21,7 @@
 //!
 //! Query methods on `AwsClient` return `Result<T, PluginError>`.
 
+pub mod builder;
 mod client;
 mod client_wrapper;
 mod connection_props;
@@ -28,7 +29,6 @@ mod dialect;
 mod generic_client;
 pub mod query_executor;
 mod transaction;
-pub mod builder;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;

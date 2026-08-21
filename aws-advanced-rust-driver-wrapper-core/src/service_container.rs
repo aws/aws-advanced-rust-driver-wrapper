@@ -26,8 +26,8 @@
 
 use std::sync::Arc;
 
-use crate::connection_plugin_service::PluginServiceHolder;
 use crate::authentication::AwsCredentialsProviderHandler;
+use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
