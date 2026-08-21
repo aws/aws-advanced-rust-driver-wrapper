@@ -20,7 +20,7 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
-use crate::authentication::ConnectionConfig;
+use crate::connection_config::ConnectionConfig;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_plugin_service::{PartialPluginService, PluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
