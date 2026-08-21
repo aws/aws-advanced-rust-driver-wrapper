@@ -53,11 +53,7 @@ impl PluginRegistry {
         );
         registry.register(
             "iam",
-            Box::new(|| {
-                Ok(ConnectionPlugin::IamAuthPlugin(
-                    IamAuthPlugin::new(),
-                ))
-            }),
+            Box::new(|| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
         );
         registry
     }

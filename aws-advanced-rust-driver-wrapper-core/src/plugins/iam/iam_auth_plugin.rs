@@ -202,12 +202,8 @@ impl IamAuthPlugin {
         let region = self.resolve_region(host, &props)?;
         let cache_key = Self::build_cache_key(host, port, &username, &region);
 
-        let cache_ttl = Duration::from_secs(
-            IAM_EXPIRATION
-                .get_i64(&props)
-                .unwrap_or(870)
-                .max(0) as u64,
-        );
+        let cache_ttl =
+            Duration::from_secs(IAM_EXPIRATION.get_i64(&props).unwrap_or(870).max(0) as u64);
 
         // Check cache first.
         if let Some(token_info) = TOKEN_CACHE.get(&cache_key, cache_ttl) {
@@ -217,14 +213,19 @@ impl IamAuthPlugin {
                 port
             );
             let property_name = self.get_token_property_name(&props);
-            ctx.with_props_mut(|p| p.set(&property_name, utf8_percent_encode(&token_info.token, NON_ALPHANUMERIC).to_string()));
+            ctx.with_props_mut(|p| {
+                p.set(
+                    &property_name,
+                    utf8_percent_encode(&token_info.token, NON_ALPHANUMERIC).to_string(),
+                )
+            });
             return Ok(());
         }
 
         // Resolve credentials provider.
-        let credentials_provider =
-            self.resolve_credentials_provider(host_spec, &props, ctx.credentials_handler)
-                .await?;
+        let credentials_provider = self
+            .resolve_credentials_provider(host_spec, &props, ctx.credentials_handler)
+            .await?;
 
         // Generate a fresh token.
         log::debug!(
@@ -251,7 +252,12 @@ impl IamAuthPlugin {
         );
 
         let property_name = self.get_token_property_name(&props);
-        ctx.with_props_mut(|p| p.set(&property_name, utf8_percent_encode(&token, NON_ALPHANUMERIC).to_string()));
+        ctx.with_props_mut(|p| {
+            p.set(
+                &property_name,
+                utf8_percent_encode(&token, NON_ALPHANUMERIC).to_string(),
+            )
+        });
         Ok(())
     }
 
@@ -263,7 +269,8 @@ impl IamAuthPlugin {
         }
 
         if let Some(default_port) = IAM_DEFAULT_PORT.get_i64(props)
-            && default_port > 0 && default_port <= u16::MAX as i64
+            && default_port > 0
+            && default_port <= u16::MAX as i64
         {
             return default_port as u16;
         }
@@ -338,7 +345,6 @@ impl IamAuthPlugin {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,8 +357,8 @@ mod tests {
     use crate::host_info::{HostRole, HostSpec, NO_PORT};
     use crate::pipeline_context::PipelineContext;
     use crate::tests::mock::{MockDialect, MockParser};
-    use aws_credential_types::provider::SharedCredentialsProvider;
     use aws_credential_types::Credentials;
+    use aws_credential_types::provider::SharedCredentialsProvider;
     use rstest::*;
     use std::time::Duration;
 
@@ -391,7 +397,15 @@ mod tests {
         credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
     ) -> PipelineContext<'a, MockDialect, MockParser> {
         let core_services = get_core_services();
-        PipelineContext::new(props, dialect, parser, holder, core_services, cpm, credentials_handler)
+        PipelineContext::new(
+            props,
+            dialect,
+            parser,
+            holder,
+            core_services,
+            cpm,
+            credentials_handler,
+        )
     }
 
     // ─── new() and subscribed_methods() ─────────────────────────────────────
@@ -491,10 +505,8 @@ mod tests {
     fn resolve_region_extracts_from_rds_hostname() {
         let plugin = make_plugin();
         let props = Properties::new();
-        let result = plugin.resolve_region(
-            "mydb.cluster-abc123.us-east-1.rds.amazonaws.com",
-            &props,
-        );
+        let result =
+            plugin.resolve_region("mydb.cluster-abc123.us-east-1.rds.amazonaws.com", &props);
         assert_eq!(result.unwrap(), "us-east-1");
     }
 
@@ -527,10 +539,8 @@ mod tests {
         let mut props = Properties::new();
         props.set("iamRegion", "us-west-2");
         // Even though hostname has us-east-1, the property wins
-        let result = plugin.resolve_region(
-            "mydb.cluster-abc123.us-east-1.rds.amazonaws.com",
-            &props,
-        );
+        let result =
+            plugin.resolve_region("mydb.cluster-abc123.us-east-1.rds.amazonaws.com", &props);
         assert_eq!(result.unwrap(), "us-west-2");
     }
 
@@ -538,7 +548,8 @@ mod tests {
 
     #[rstest]
     fn build_cache_key_format() {
-        let key = IamAuthPlugin::build_cache_key("myhost.rds.amazonaws.com", 5432, "admin", "us-east-1");
+        let key =
+            IamAuthPlugin::build_cache_key("myhost.rds.amazonaws.com", 5432, "admin", "us-east-1");
         assert_eq!(key, "myhost.rds.amazonaws.com:5432/admin/us-east-1");
     }
 
@@ -585,10 +596,18 @@ mod tests {
             },
             Duration::from_secs(60),
         );
-        assert!(TOKEN_CACHE.get(&"test-clear-key".to_string(), Duration::from_secs(60)).is_some());
+        assert!(
+            TOKEN_CACHE
+                .get(&"test-clear-key".to_string(), Duration::from_secs(60))
+                .is_some()
+        );
 
         IamAuthPlugin::clear_token_cache();
-        assert!(TOKEN_CACHE.get(&"test-clear-key".to_string(), Duration::from_secs(60)).is_none());
+        assert!(
+            TOKEN_CACHE
+                .get(&"test-clear-key".to_string(), Duration::from_secs(60))
+                .is_none()
+        );
     }
 
     // ─── resolve_credentials_provider ───────────────────────────────────────
@@ -689,9 +708,8 @@ mod tests {
         props.set("iamRegion", "us-east-1");
 
         let test_provider = make_test_credentials_provider();
-        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
-            Some(test_provider.clone())
-        });
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
 
         let dialect = MockDialect;
         let parser = MockParser;
@@ -716,8 +734,12 @@ mod tests {
         assert!(!password.is_empty());
 
         // Verify the token is cached.
-        let cache_key =
-            IamAuthPlugin::build_cache_key("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432, "iam_user", "us-east-1");
+        let cache_key = IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            "iam_user",
+            "us-east-1",
+        );
         let cached = TOKEN_CACHE.get(&cache_key, Duration::from_secs(870));
         assert!(cached.is_some());
     }
@@ -754,7 +776,14 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props.clone(), &dialect, &parser, &holder, &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props.clone(),
+            &dialect,
+            &parser,
+            &holder,
+            &cpm,
+            Some(&handler),
+        );
 
         // First call — generates a fresh token.
         let result = plugin.update_auth_token(&host_spec, &ctx).await;
@@ -781,9 +810,8 @@ mod tests {
         props.set("iamAccessTokenPropertyName", "authToken");
 
         let test_provider = make_test_credentials_provider();
-        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
-            Some(test_provider.clone())
-        });
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
 
         let dialect = MockDialect;
         let parser = MockParser;
@@ -841,9 +869,8 @@ mod tests {
     fn fn_credentials_handler_returns_custom_provider() {
         let expected = make_test_credentials_provider();
         let expected_clone = expected.clone();
-        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
-            Some(expected_clone.clone())
-        });
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(expected_clone.clone()));
 
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let props = Properties::new();

@@ -33,9 +33,9 @@
 //!   IAM_TOKEN_EXPIRATION           – defaults to "900"
 //!   IAM_ACCESS_TOKEN_PROPERTY_NAME – defaults to "password"
 
-use sqlx::mysql::MySqlConnectOptions;
 use aws_sqlx_mysql::AwsMySqlConnection;
 use sqlx::Row;
+use sqlx::mysql::MySqlConnectOptions;
 
 const TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
      CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
@@ -54,11 +54,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "mysql".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
     let iam_region = std::env::var("IAM_REGION").expect("IAM_REGION must be set");
-    let iam_expiration = std::env::var("IAM_EXPIRATION").unwrap_or_else(|_| "870".to_string());
-    let iam_token_expiration = std::env::var("IAM_TOKEN_EXPIRATION").unwrap_or_else(|_| "900".to_string());
-    let iam_access_token_property_name = std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
+    // let iam_expiration = std::env::var("IAM_EXPIRATION").unwrap_or_else(|_| "870".to_string());
+    // let iam_token_expiration =
+    //     std::env::var("IAM_TOKEN_EXPIRATION").unwrap_or_else(|_| "900".to_string());
+    // let iam_access_token_property_name =
+    //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
-    let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&allowsCleartextPassword=true");
+    let url = format!(
+        "mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&allowsCleartextPassword=true"
+    );
 
     // Alternatively URL using all IAM authentication plugin parameters
     // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamTokenExpiration={iam_token_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}");

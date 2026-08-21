@@ -19,12 +19,12 @@
 //! Provides `AwsMySqlConnection`, a wrapper for `MySqlConnection` that routes all
 //! operations through the plugin chain (topology, failover, auth, etc.).
 
+pub mod builder;
 pub mod client_wrapper;
 pub mod connection;
 pub mod connection_props;
 pub mod dialect;
 pub mod query_executor;
-pub mod builder;
 
 pub use aws_advanced_rust_driver_wrapper_core::{
     App, AwsCredentialsProviderHandler, ClientWrapper, ConnectionConfig, ConnectionStringParser,

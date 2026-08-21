@@ -71,7 +71,7 @@ async fn main() -> Result<(), PluginError> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install default CryptoProvider");
-    
+
     dotenvy::dotenv().ok();
 
     env_logger::Builder::from_default_env()
@@ -84,9 +84,11 @@ async fn main() -> Result<(), PluginError> {
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
     let iam_region = std::env::var("IAM_REGION").expect("IAM_REGION must be set");
-    let iam_expiration = std::env::var("IAM_EXPIRATION").unwrap_or_else(|_| "870".to_string());
-    let iam_token_expiration = std::env::var("IAM_TOKEN_EXPIRATION").unwrap_or_else(|_| "900".to_string());
-    let iam_access_token_property_name = std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
+    // let iam_expiration = std::env::var("IAM_EXPIRATION").unwrap_or_else(|_| "870".to_string());
+    // let iam_token_expiration =
+    //     std::env::var("IAM_TOKEN_EXPIRATION").unwrap_or_else(|_| "900".to_string());
+    // let iam_access_token_property_name =
+    //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
     let conn_str = format!(
         "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region}"
