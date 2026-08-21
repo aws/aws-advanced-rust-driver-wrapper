@@ -337,3 +337,559 @@ impl IamAuthPlugin {
         TOKEN_CACHE.clear();
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authentication::{AwsCredentialsProviderHandler, FnCredentialsHandler};
+    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
+    use crate::connection_provider::ConnectionProviderManager;
+    use crate::core_services_container::get_core_services;
+    use crate::db_method;
+    use crate::driver_dialect::DatabaseFamily;
+    use crate::host_info::{HostRole, HostSpec, NO_PORT};
+    use crate::pipeline_context::PipelineContext;
+    use crate::tests::mock::{MockDialect, MockParser};
+    use aws_credential_types::provider::SharedCredentialsProvider;
+    use aws_credential_types::Credentials;
+    use rstest::*;
+    use std::time::Duration;
+
+    // ─── Helpers ────────────────────────────────────────────────────────────
+
+    fn make_host_spec(host: &str, port: u16) -> HostSpec {
+        HostSpec::new(
+            "instance-1".to_string(),
+            host.to_string(),
+            port,
+            HostRole::Writer,
+            100,
+        )
+    }
+
+    fn make_plugin() -> IamAuthPlugin {
+        IamAuthPlugin::new()
+    }
+
+    fn make_test_credentials_provider() -> SharedCredentialsProvider {
+        SharedCredentialsProvider::new(Credentials::new(
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            None,
+            None,
+            "test-provider",
+        ))
+    }
+
+    fn make_pipeline_context<'a>(
+        props: Properties,
+        dialect: &'a MockDialect,
+        parser: &'a MockParser,
+        holder: &'a PluginServiceHolder<MockDialect>,
+        cpm: &'a ConnectionProviderManager<MockDialect>,
+        credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
+    ) -> PipelineContext<'a, MockDialect, MockParser> {
+        let core_services = get_core_services();
+        PipelineContext::new(props, dialect, parser, holder, core_services, cpm, credentials_handler)
+    }
+
+    // ─── new() and subscribed_methods() ─────────────────────────────────────
+
+    #[rstest]
+    fn new_returns_default_plugin() {
+        let plugin = make_plugin();
+        assert_eq!(plugin, IamAuthPlugin::default());
+    }
+
+    #[rstest]
+    fn subscribed_methods_contains_open_and_force_open() {
+        let plugin = make_plugin();
+        let methods = plugin.subscribed_methods();
+        assert!(methods.contains(db_method::OPEN));
+        assert!(methods.contains(db_method::FORCE_OPEN));
+        assert_eq!(methods.len(), 2);
+    }
+
+    // ─── resolve_port ───────────────────────────────────────────────────────
+
+    #[rstest]
+    fn resolve_port_uses_host_spec_when_port_specified() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 3306);
+        let props = Properties::new();
+        assert_eq!(plugin.resolve_port(&host_spec, &props), 3306);
+    }
+
+    #[rstest]
+    fn resolve_port_uses_iam_default_port_property_when_host_has_no_port() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
+        let mut props = Properties::new();
+        props.set("iamDefaultPort", "5432");
+        assert_eq!(plugin.resolve_port(&host_spec, &props), 5432);
+    }
+
+    #[rstest]
+    fn resolve_port_falls_back_to_host_spec_port_when_no_property() {
+        let plugin = make_plugin();
+        // NO_PORT = 0, so falls through all branches and returns host_spec.port
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
+        let props = Properties::new();
+        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+    }
+
+    #[rstest]
+    fn resolve_port_ignores_invalid_iam_default_port() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
+        let mut props = Properties::new();
+        props.set("iamDefaultPort", "-1"); // Invalid port
+        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+    }
+
+    #[rstest]
+    fn resolve_port_ignores_zero_iam_default_port() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
+        let mut props = Properties::new();
+        props.set("iamDefaultPort", "0"); // Zero is not > 0
+        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+    }
+
+    #[rstest]
+    fn resolve_port_ignores_port_exceeding_u16_max() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
+        let mut props = Properties::new();
+        props.set("iamDefaultPort", "70000"); // > u16::MAX
+        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+    }
+
+    #[rstest]
+    fn resolve_port_prefers_host_spec_over_property() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 3306);
+        let mut props = Properties::new();
+        props.set("iamDefaultPort", "5432");
+        // host_spec has port specified, so property is ignored
+        assert_eq!(plugin.resolve_port(&host_spec, &props), 3306);
+    }
+
+    // ─── resolve_region ─────────────────────────────────────────────────────
+
+    #[rstest]
+    fn resolve_region_uses_iam_region_property() {
+        let plugin = make_plugin();
+        let mut props = Properties::new();
+        props.set("iamRegion", "eu-west-1");
+        let result = plugin.resolve_region("some-host.example.com", &props);
+        assert_eq!(result.unwrap(), "eu-west-1");
+    }
+
+    #[rstest]
+    fn resolve_region_extracts_from_rds_hostname() {
+        let plugin = make_plugin();
+        let props = Properties::new();
+        let result = plugin.resolve_region(
+            "mydb.cluster-abc123.us-east-1.rds.amazonaws.com",
+            &props,
+        );
+        assert_eq!(result.unwrap(), "us-east-1");
+    }
+
+    #[rstest]
+    fn resolve_region_ignores_empty_property() {
+        let plugin = make_plugin();
+        let mut props = Properties::new();
+        props.set("iamRegion", "");
+        let result = plugin.resolve_region(
+            "mydb.cluster-abc123.ap-southeast-2.rds.amazonaws.com",
+            &props,
+        );
+        assert_eq!(result.unwrap(), "ap-southeast-2");
+    }
+
+    #[rstest]
+    fn resolve_region_errors_for_non_rds_hostname_without_property() {
+        let plugin = make_plugin();
+        let props = Properties::new();
+        let result = plugin.resolve_region("localhost", &props);
+        assert!(result.is_err());
+        let err_msg = result.unwrap_err().to_string();
+        assert!(err_msg.contains("Unable to determine AWS region"));
+        assert!(err_msg.contains("localhost"));
+    }
+
+    #[rstest]
+    fn resolve_region_property_takes_precedence_over_hostname() {
+        let plugin = make_plugin();
+        let mut props = Properties::new();
+        props.set("iamRegion", "us-west-2");
+        // Even though hostname has us-east-1, the property wins
+        let result = plugin.resolve_region(
+            "mydb.cluster-abc123.us-east-1.rds.amazonaws.com",
+            &props,
+        );
+        assert_eq!(result.unwrap(), "us-west-2");
+    }
+
+    // ─── build_cache_key ────────────────────────────────────────────────────
+
+    #[rstest]
+    fn build_cache_key_format() {
+        let key = IamAuthPlugin::build_cache_key("myhost.rds.amazonaws.com", 5432, "admin", "us-east-1");
+        assert_eq!(key, "myhost.rds.amazonaws.com:5432/admin/us-east-1");
+    }
+
+    #[rstest]
+    fn build_cache_key_different_inputs_produce_different_keys() {
+        let key1 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "us-east-1");
+        let key2 = IamAuthPlugin::build_cache_key("host-b", 3306, "user1", "us-east-1");
+        let key3 = IamAuthPlugin::build_cache_key("host-a", 5432, "user1", "us-east-1");
+        let key4 = IamAuthPlugin::build_cache_key("host-a", 3306, "user2", "us-east-1");
+        let key5 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "eu-west-1");
+
+        assert_ne!(key1, key2);
+        assert_ne!(key1, key3);
+        assert_ne!(key1, key4);
+        assert_ne!(key1, key5);
+    }
+
+    // ─── get_token_property_name ────────────────────────────────────────────
+
+    #[rstest]
+    fn get_token_property_name_defaults_to_password() {
+        let plugin = make_plugin();
+        let props = Properties::new();
+        assert_eq!(plugin.get_token_property_name(&props), "password");
+    }
+
+    #[rstest]
+    fn get_token_property_name_uses_custom_property() {
+        let plugin = make_plugin();
+        let mut props = Properties::new();
+        props.set("iamAccessTokenPropertyName", "authToken");
+        assert_eq!(plugin.get_token_property_name(&props), "authToken");
+    }
+
+    // ─── clear_token_cache ──────────────────────────────────────────────────
+
+    #[rstest]
+    fn clear_token_cache_empties_the_cache() {
+        // Put an entry in the cache.
+        TOKEN_CACHE.put(
+            "test-clear-key".to_string(),
+            TokenInfo {
+                token: "test-token".to_string(),
+            },
+            Duration::from_secs(60),
+        );
+        assert!(TOKEN_CACHE.get(&"test-clear-key".to_string(), Duration::from_secs(60)).is_some());
+
+        IamAuthPlugin::clear_token_cache();
+        assert!(TOKEN_CACHE.get(&"test-clear-key".to_string(), Duration::from_secs(60)).is_none());
+    }
+
+    // ─── resolve_credentials_provider ───────────────────────────────────────
+
+    #[rstest]
+    #[tokio::test]
+    async fn resolve_credentials_provider_uses_custom_handler() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let props = Properties::new();
+
+        let expected_provider = make_test_credentials_provider();
+        let expected_clone = expected_provider.clone();
+
+        let handler = FnCredentialsHandler(move |_host: &HostSpec, _props: &Properties| {
+            Some(expected_clone.clone())
+        });
+
+        let result = plugin
+            .resolve_credentials_provider(&host_spec, &props, Some(&handler))
+            .await;
+
+        assert!(result.is_ok());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn resolve_credentials_provider_skips_handler_returning_none() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let props = Properties::new();
+
+        // Handler returns None — should fall back to default chain.
+        let handler = FnCredentialsHandler(|_host: &HostSpec, _props: &Properties| None);
+
+        // This will attempt the AWS default credential chain, which may or may
+        // not be configured in CI. We just verify it doesn't panic on the
+        // handler path.
+        let _result = plugin
+            .resolve_credentials_provider(&host_spec, &props, Some(&handler))
+            .await;
+        // Result depends on environment; we're testing that the handler path works.
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn resolve_credentials_provider_with_no_handler() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let props = Properties::new();
+
+        // No handler provided — falls directly to default chain.
+        let _result = plugin
+            .resolve_credentials_provider(&host_spec, &props, None)
+            .await;
+    }
+
+    // ─── update_auth_token ──────────────────────────────────────────────────
+
+    #[rstest]
+    #[tokio::test]
+    async fn update_auth_token_errors_without_username() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        // No user/username set
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, None);
+
+        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        assert!(result.is_err());
+        let err_msg = result.unwrap_err().to_string();
+        assert!(err_msg.contains("username"));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn update_auth_token_generates_and_caches_token() {
+        IamAuthPlugin::clear_token_cache();
+
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", "iam_user");
+        props.set("iamRegion", "us-east-1");
+
+        let test_provider = make_test_credentials_provider();
+        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
+            Some(test_provider.clone())
+        });
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+
+        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        assert!(result.is_ok());
+
+        // Verify the password was set on the context props.
+        let updated_props = ctx.props();
+        assert!(updated_props.get("password").is_some());
+        let password = updated_props.get("password").unwrap();
+        assert!(!password.is_empty());
+
+        // Verify the token is cached.
+        let cache_key =
+            IamAuthPlugin::build_cache_key("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432, "iam_user", "us-east-1");
+        let cached = TOKEN_CACHE.get(&cache_key, Duration::from_secs(870));
+        assert!(cached.is_some());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn update_auth_token_uses_cached_token_on_second_call() {
+        IamAuthPlugin::clear_token_cache();
+
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", "cache_test_user");
+        props.set("iamRegion", "us-east-1");
+
+        let test_provider = make_test_credentials_provider();
+        let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let call_count_clone = call_count.clone();
+
+        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
+            call_count_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(test_provider.clone())
+        });
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props.clone(), &dialect, &parser, &holder, &cpm, Some(&handler));
+
+        // First call — generates a fresh token.
+        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        assert!(result.is_ok());
+        assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // Second call — should use cached token (handler not called again).
+        let result2 = plugin.update_auth_token(&host_spec, &ctx).await;
+        assert!(result2.is_ok());
+        assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn update_auth_token_uses_custom_token_property_name() {
+        IamAuthPlugin::clear_token_cache();
+
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", "iam_user");
+        props.set("iamRegion", "us-east-1");
+        props.set("iamAccessTokenPropertyName", "authToken");
+
+        let test_provider = make_test_credentials_provider();
+        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
+            Some(test_provider.clone())
+        });
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+
+        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        assert!(result.is_ok());
+
+        // Verify token was set on the custom property name.
+        let updated_props = ctx.props();
+        assert!(updated_props.get("authToken").is_some());
+        // "password" should NOT be set (we used a custom property name).
+        assert!(updated_props.get("password").is_none());
+    }
+
+    // ─── ConnectionConfig tests ─────────────────────────────────────────────
+
+    #[rstest]
+    fn connection_config_default_has_all_none() {
+        let config = crate::authentication::ConnectionConfig::<MockDialect>::new();
+        assert!(config.configuration_profile.is_none());
+        assert!(config.connection_provider.is_none());
+        assert!(config.credentials_handler.is_none());
+    }
+
+    #[rstest]
+    fn connection_config_with_credentials_handler() {
+        let handler = FnCredentialsHandler(|_: &HostSpec, _: &Properties| None);
+        let config = crate::authentication::ConnectionConfig::<MockDialect>::new()
+            .with_credentials_handler(handler);
+        assert!(config.credentials_handler.is_some());
+    }
+
+    // ─── AwsCredentialsProviderHandler trait tests ───────────────────────────
+
+    #[rstest]
+    fn default_handler_returns_none() {
+        let handler = crate::authentication::DefaultAwsCredentialsHandler;
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let props = Properties::new();
+        let result = handler.get_aws_credentials_provider(&host_spec, &props);
+        assert!(result.is_none());
+    }
+
+    #[rstest]
+    fn fn_credentials_handler_returns_custom_provider() {
+        let expected = make_test_credentials_provider();
+        let expected_clone = expected.clone();
+        let handler = FnCredentialsHandler(move |_: &HostSpec, _: &Properties| {
+            Some(expected_clone.clone())
+        });
+
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let props = Properties::new();
+        let result = handler.get_aws_credentials_provider(&host_spec, &props);
+        assert!(result.is_some());
+    }
+
+    // ─── Property definition tests ──────────────────────────────────────────
+
+    #[rstest]
+    fn iam_expiration_default_is_870() {
+        let props = Properties::new();
+        assert_eq!(IAM_EXPIRATION.get_i64(&props), Some(870));
+    }
+
+    #[rstest]
+    fn iam_token_expiration_default_is_900() {
+        let props = Properties::new();
+        assert_eq!(IAM_TOKEN_EXPIRATION.get_i64(&props), Some(900));
+    }
+
+    #[rstest]
+    fn iam_default_port_has_no_default() {
+        let props = Properties::new();
+        assert_eq!(IAM_DEFAULT_PORT.get_i64(&props), None);
+    }
+
+    #[rstest]
+    fn iam_region_has_no_default() {
+        let props = Properties::new();
+        assert_eq!(IAM_REGION.get_string(&props), None);
+    }
+
+    #[rstest]
+    fn iam_access_token_property_name_default() {
+        let props = Properties::new();
+        assert_eq!(
+            IAM_ACCESS_TOKEN_PROPERTY_NAME.get_string(&props),
+            Some("password")
+        );
+    }
+
+    #[rstest]
+    fn iam_expiration_custom_value() {
+        let mut props = Properties::new();
+        props.set("iamExpiration", "600");
+        assert_eq!(IAM_EXPIRATION.get_i64(&props), Some(600));
+    }
+}
