@@ -19,9 +19,7 @@
 //! AWS SDK credential chain.
 
 mod aws_credentials_provider_handler;
-mod connection_config;
 
 pub use aws_credentials_provider_handler::{
     AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
 };
-pub use connection_config::ConnectionConfig;

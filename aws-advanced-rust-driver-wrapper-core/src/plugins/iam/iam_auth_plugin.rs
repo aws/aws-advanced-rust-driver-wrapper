@@ -840,7 +840,7 @@ mod tests {
 
     #[rstest]
     fn connection_config_default_has_all_none() {
-        let config = crate::authentication::ConnectionConfig::<MockDialect>::new();
+        let config = crate::connection_config::ConnectionConfig::<MockDialect>::new();
         assert!(config.configuration_profile.is_none());
         assert!(config.connection_provider.is_none());
         assert!(config.credentials_handler.is_none());
@@ -849,7 +849,7 @@ mod tests {
     #[rstest]
     fn connection_config_with_credentials_handler() {
         let handler = FnCredentialsHandler(|_: &HostSpec, _: &Properties| None);
-        let config = crate::authentication::ConnectionConfig::<MockDialect>::new()
+        let config = crate::connection_config::ConnectionConfig::<MockDialect>::new()
             .with_credentials_handler(handler);
         assert!(config.credentials_handler.is_some());
     }
