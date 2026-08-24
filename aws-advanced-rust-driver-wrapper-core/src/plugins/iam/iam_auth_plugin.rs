@@ -47,6 +47,13 @@ use aws_credential_types::provider::SharedCredentialsProvider;
 
 // ─── Configuration Properties ───────────────────────────────────────────────
 
+/// Overrides the host that is used to generate the IAM token.
+pub const IAM_HOST: WrapperProperty = WrapperProperty::new(
+    "iamHost",
+    None,
+    "Overrides the host that is used to generate the IAM token",
+);
+
 /// Overrides the default port for IAM token generation when port is not provided.
 pub const IAM_DEFAULT_PORT: WrapperProperty = WrapperProperty::new(
     "iamDefaultPort",
@@ -184,7 +191,7 @@ impl IamAuthPlugin {
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<(), PluginError> {
         let props = ctx.props();
-        let host = &host_spec.host;
+        let host = self.resolve_host(host_spec, &props);
         let port = self.resolve_port(host_spec, &props);
 
         let username = props
@@ -199,8 +206,8 @@ impl IamAuthPlugin {
             ));
         }
 
-        let region = self.resolve_region(host, &props)?;
-        let cache_key = Self::build_cache_key(host, port, &username, &region);
+        let region = self.resolve_region(&host, &props)?;
+        let cache_key = Self::build_cache_key(&host, port, &username, &region);
 
         let cache_ttl =
             Duration::from_secs(IAM_EXPIRATION.get_i64(&props).unwrap_or(870).max(0) as u64);
@@ -236,7 +243,7 @@ impl IamAuthPlugin {
             region
         );
 
-        let token = generate_rds_iam_token(&credentials_provider, &region, host, port, &username)
+        let token = generate_rds_iam_token(&credentials_provider, &region, &host, port, &username)
             .await
             .map_err(|e| {
                 PluginError::configuration(format!("Failed to generate IAM auth token: {e}"))
@@ -259,6 +266,18 @@ impl IamAuthPlugin {
             )
         });
         Ok(())
+    }
+
+    /// Resolve the host to use for IAM token generation.
+    /// Priority: iamHost property > host_spec host.
+    fn resolve_host(&self, host_spec: &HostSpec, props: &Properties) -> String {
+        if let Some(iam_host) = IAM_HOST.get_string(props)
+            && !iam_host.is_empty()
+        {
+            return iam_host.to_string();
+        }
+
+        host_spec.host.clone()
     }
 
     /// Resolve the port to use for token generation.
