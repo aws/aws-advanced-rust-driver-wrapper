@@ -22,7 +22,7 @@ use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 
 use crate::connection_url_parser;
-use crate::core_services_container::get_core_services;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
@@ -37,7 +37,6 @@ use crate::monitoring::{
 use crate::properties::Properties;
 use crate::property_definition;
 use crate::rds_utils::{self, RdsUrlType};
-use crate::storage::StorageService;
 
 #[cfg(test)]
 use super::cluster_topology_monitor::ClusterTopology;
@@ -57,7 +56,7 @@ pub struct RdsHostListProvider {
     rds_url_type: RdsUrlType,
     refresh_rate_ns: u64,
     high_refresh_rate_ns: u64,
-    storage_service: &'static StorageService,
+    core_services: Arc<CoreServicesContainer>,
     monitor: OnceCell<Arc<dyn ClusterTopologyMonitor>>,
     dialect_confirmed: Arc<AtomicBool>,
     dialect: DatabaseDialect,
@@ -69,6 +68,7 @@ impl RdsHostListProvider {
         props: Properties,
         dialect_confirmed: Arc<AtomicBool>,
         dialect: DatabaseDialect,
+        core_services: Arc<CoreServicesContainer>,
     ) -> Result<Self, PluginError> {
         // 1. Resolve the initial host from the already-parsed connection
         //    properties.
@@ -144,8 +144,6 @@ impl RdsHostListProvider {
             .get_i64(&props)
             .unwrap_or(100) as u64;
 
-        let storage_service = &get_core_services().storage_service;
-
         Ok(Self {
             props,
             initial_host_list,
@@ -155,7 +153,7 @@ impl RdsHostListProvider {
             rds_url_type,
             refresh_rate_ns: refresh_rate_ms * 1_000_000,
             high_refresh_rate_ns: high_refresh_rate_ms * 1_000_000,
-            storage_service,
+            core_services,
             monitor: OnceCell::new(),
             dialect_confirmed,
             dialect,
@@ -205,20 +203,22 @@ impl RdsHostListProvider {
     }
 
     pub fn get_stored_topology(&self) -> Option<Vec<HostSpec>> {
-        self.storage_service
+        self.core_services
+            .storage_service
             .get_cluster_topology(&self.cluster_id, false)
             .map(|topology| topology.hosts)
     }
 
     pub fn clear(&self) {
-        self.storage_service
+        self.core_services
+            .storage_service
             .remove_cluster_topology(&self.cluster_id);
     }
 
     async fn get_or_create_monitor(&self) -> Result<&Arc<dyn ClusterTopologyMonitor>, PluginError> {
         self.monitor
             .get_or_try_init(|| async {
-                let core = get_core_services();
+                let core = &self.core_services;
 
                 // Register with MonitorService for lifecycle management.
                 core.monitor_service.register_monitor_type_if_absent(
@@ -253,13 +253,16 @@ impl RdsHostListProvider {
                         MonitorClass::ClusterTopologyMonitor,
                         &self.cluster_id,
                         MonitorInitContext {
-                            core_services: Some(core),
+                            core_services: Some(Arc::clone(core)),
                             original_url: None,
                             properties: Some(self.props.clone()),
                             database_dialect: Some(dialect),
                         },
                         Arc::new(move |ctx| {
-                            let core = ctx.core_services.unwrap();
+                            let core = ctx
+                                .core_services
+                                .clone()
+                                .expect("core_services must be set in MonitorInitContext");
                             Ok(Arc::new(ClusterTopologyMonitorImpl::new(
                                 ClusterTopologyMonitorConfig {
                                     core_services: core,
@@ -310,7 +313,7 @@ impl RdsHostListProvider {
     }
 
     fn stop_monitor_impl(&self) {
-        get_core_services()
+        self.core_services
             .event_publisher
             .publish(MonitorStopEvent::new(
                 MonitorClass::ClusterTopologyMonitor,
@@ -321,7 +324,7 @@ impl RdsHostListProvider {
     #[cfg(test)]
     fn store_topology(&self, hosts: &[HostSpec]) {
         let ttl = Duration::from_nanos(self.refresh_rate_ns);
-        self.storage_service.set_cluster_topology(
+        self.core_services.storage_service.set_cluster_topology(
             self.cluster_id.clone(),
             ClusterTopology {
                 hosts: hosts.to_vec(),
@@ -438,10 +441,21 @@ mod tests {
         props
     }
 
+    /// Helper: construct a fresh, isolated `CoreServicesContainer` for tests.
+    fn test_core_services() -> Arc<CoreServicesContainer> {
+        Arc::new(CoreServicesContainer::new())
+    }
+
     /// Helper: construct an RdsHostListProvider with a unique cluster ID and dialect_confirmed = false.
     fn make_provider(host: &str, port: u16) -> RdsHostListProvider {
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
-        RdsHostListProvider::new(props_for(host, port), dialect_confirmed, test_dialect()).unwrap()
+        RdsHostListProvider::new(
+            props_for(host, port),
+            dialect_confirmed,
+            test_dialect(),
+            test_core_services(),
+        )
+        .unwrap()
     }
 
     /// Helper: construct a provider with dialect_confirmed = true and a mock monitor injected.
@@ -451,9 +465,13 @@ mod tests {
         mock: MockClusterTopologyMonitor,
     ) -> RdsHostListProvider {
         let dialect_confirmed = Arc::new(AtomicBool::new(true));
-        let provider =
-            RdsHostListProvider::new(props_for(host, port), dialect_confirmed, test_dialect())
-                .unwrap();
+        let provider = RdsHostListProvider::new(
+            props_for(host, port),
+            dialect_confirmed,
+            test_dialect(),
+            test_core_services(),
+        )
+        .unwrap();
 
         let arc_monitor: Arc<dyn ClusterTopologyMonitor> = Arc::new(mock);
         assert!(
@@ -480,6 +498,7 @@ mod tests {
             Properties::new(),
             Arc::new(AtomicBool::new(false)),
             test_dialect(),
+            test_core_services(),
         );
         assert!(result.is_err());
     }
@@ -491,8 +510,12 @@ mod tests {
             "clusterInstanceHostPattern",
             "no-placeholder.us-east-1.rds.amazonaws.com",
         );
-        let result =
-            RdsHostListProvider::new(props, Arc::new(AtomicBool::new(false)), test_dialect());
+        let result = RdsHostListProvider::new(
+            props,
+            Arc::new(AtomicBool::new(false)),
+            test_dialect(),
+            test_core_services(),
+        );
         assert!(result.is_err());
     }
 
@@ -504,7 +527,13 @@ mod tests {
             "?.custom-xyz.us-east-1.rds.amazonaws.com",
         );
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
-        let provider = RdsHostListProvider::new(props, dialect_confirmed, test_dialect()).unwrap();
+        let provider = RdsHostListProvider::new(
+            props,
+            dialect_confirmed,
+            test_dialect(),
+            test_core_services(),
+        )
+        .unwrap();
 
         assert_eq!(
             provider.instance_template().host,
@@ -518,9 +547,13 @@ mod tests {
         props.set("host", CLUSTER_HOST);
         props.set("port", CLUSTER_PORT.to_string());
         props.set("clusterId", "my-explicit-cluster");
-        let provider =
-            RdsHostListProvider::new(props, Arc::new(AtomicBool::new(false)), test_dialect())
-                .unwrap();
+        let provider = RdsHostListProvider::new(
+            props,
+            Arc::new(AtomicBool::new(false)),
+            test_dialect(),
+            test_core_services(),
+        )
+        .unwrap();
         assert_eq!(provider.cluster_id, "my-explicit-cluster");
     }
 
@@ -530,9 +563,13 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", CLUSTER_HOST);
         props.set("port", CLUSTER_PORT.to_string());
-        let provider =
-            RdsHostListProvider::new(props, Arc::new(AtomicBool::new(false)), test_dialect())
-                .unwrap();
+        let provider = RdsHostListProvider::new(
+            props,
+            Arc::new(AtomicBool::new(false)),
+            test_dialect(),
+            test_core_services(),
+        )
+        .unwrap();
         // Derived from instance_template via get_rds_cluster_id.
         // For pattern "?.cluster-xyz.us-east-1.rds.amazonaws.com", the instance
         // capture group is "?" (the placeholder).

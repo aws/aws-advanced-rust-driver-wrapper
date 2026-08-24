@@ -26,6 +26,7 @@ use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
+use std::sync::Arc;
 
 /// Runtime context threaded through the plugin pipeline.
 ///
@@ -50,7 +51,7 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     pub plugin_service: &'a PluginServiceHolder<D>,
 
     /// Global services container (storage, monitor, event publisher).
-    pub core_services: &'a CoreServicesContainer,
+    pub core_services: Arc<CoreServicesContainer>,
 
     /// Resolves and opens physical connections (non-default provider vs. default).
     pub connection_provider_manager: &'a ConnectionProviderManager<D>,
@@ -69,7 +70,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         driver_dialect: &'a D,
         parser: &'a P,
         plugin_service: &'a PluginServiceHolder<D>,
-        core_services: &'a CoreServicesContainer,
+        core_services: Arc<CoreServicesContainer>,
         connection_provider_manager: &'a ConnectionProviderManager<D>,
     ) -> Self {
         Self {
@@ -99,7 +100,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             driver_dialect: self.driver_dialect,
             parser: self.parser,
             plugin_service: self.plugin_service,
-            core_services: self.core_services,
+            core_services: Arc::clone(&self.core_services),
             connection_provider_manager: self.connection_provider_manager,
             sql: self.sql,
         }

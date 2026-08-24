@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Global container for services shared across all connections.
+//! Container for services shared across all connections.
 //!
 //! Holds concrete `StorageService`, `MonitorService`, and
 //! `EventPublisher` instances shared by every `FullServiceContainer`
@@ -32,26 +32,26 @@
 use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
 use crate::storage::StorageService;
-use std::sync::OnceLock;
 
-/// Global container holding services shared across all connections.
+/// Container holding services shared across all connections.
 ///
 /// Owns `StorageService`, `MonitorService`, and `EventPublisher`.
 /// These are cluster-scoped services that multiple connections coordinate through.
 ///
-/// Initialized lazily on first access via [`get_core_services()`].
-/// In test builds, callers may construct their own instance via
-/// `CoreServicesContainer::new()` for isolated testing.
+/// Constructed via [`CoreServicesContainer::new()`] (or `default()`) and shared
+/// via `Arc` — typically owned by `App` and injected into each container.
 pub struct CoreServicesContainer {
     pub storage_service: StorageService,
     pub monitor_service: MonitorService,
     pub event_publisher: EventPublisher,
 }
 
-static INSTANCE: OnceLock<CoreServicesContainer> = OnceLock::new();
-
-impl Default for CoreServicesContainer {
-    fn default() -> Self {
+impl CoreServicesContainer {
+    /// Create a new `CoreServicesContainer` with default service implementations.
+    ///
+    /// Crate-private: `App` is the sole owner/constructor, so external code
+    /// cannot build a container directly — it must go through `App`.
+    pub(crate) fn new() -> Self {
         let event_publisher = EventPublisher::new();
         let monitor_service = MonitorService::with_publisher(&event_publisher);
         Self {
@@ -59,26 +59,5 @@ impl Default for CoreServicesContainer {
             monitor_service,
             event_publisher,
         }
-    }
-}
-
-/// Get the lazily-initialized global `CoreServicesContainer` instance.
-///
-/// The container is created on first access and lives for the duration of
-/// the program. Returns a `&'static` reference that can be freely shared
-/// across threads and async tasks.
-pub fn get_core_services() -> &'static CoreServicesContainer {
-    INSTANCE.get_or_init(CoreServicesContainer::default)
-}
-
-#[cfg(test)]
-impl CoreServicesContainer {
-    /// Create a new `CoreServicesContainer` with default service implementations.
-    ///
-    /// Only available in test builds. For production use, prefer
-    /// [`get_core_services()`] which returns the lazily-initialized global
-    /// singleton.
-    pub fn new() -> Self {
-        Self::default()
     }
 }

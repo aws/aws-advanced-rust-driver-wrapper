@@ -24,7 +24,7 @@ use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_plugin_service::{PartialPluginService, PluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
-use crate::core_services_container::get_core_services;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -47,6 +47,7 @@ pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
+    core_services: Arc<CoreServicesContainer>,
     configuration_profile: Option<ConfigurationProfile>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
@@ -55,7 +56,6 @@ where
     P: ConnectionStringParser + Clone + 'static,
 {
     log::debug!("[ServiceUtility] create_standard_service_container() called");
-    let core_services = get_core_services();
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");
 
@@ -88,12 +88,14 @@ where
         conn_str.to_string(),
         dialect_enum,
         config_profile_arc.clone(),
+        Arc::clone(&core_services),
     );
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
         &props,
         plugin_service.dialect_confirmed_flag(),
         Some(connect_fn.clone()),
+        Arc::clone(&core_services),
     );
     plugin_service.set_host_list_provider(provider);
     plugin_service.set_monitoring_connect_fn(connect_fn);
@@ -105,7 +107,7 @@ where
     // fall back to HOST/PORT from the original connection string.
     let initial_host = plugin_service
         .writer()
-        .or_else(|| plugin_service.hosts().into_iter().next())
+        .or_else(|| plugin_service.hosts(&core_services).into_iter().next())
         .unwrap_or_else(|| HostSpecBuilder::from_properties(&props).build().unwrap());
     log::debug!(
         "[ServiceUtility] resolved initial host: {}:{} role={:?}",
@@ -130,7 +132,7 @@ where
         &driver_dialect,
         &parser,
         &holder,
-        core_services,
+        Arc::clone(&core_services),
         &connection_provider_manager,
     );
 
@@ -161,12 +163,14 @@ where
 ///
 /// Unlike [`create_standard_service_container`], this does not run the open
 /// pipeline — monitors open their own connections on demand via `force_connect`.
+#[allow(clippy::too_many_arguments)]
 pub fn create_monitor_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     props: Properties,
     original_url: &str,
     dialect: DatabaseDialect,
+    core_services: Arc<CoreServicesContainer>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
     configuration_profile: Option<ConfigurationProfile>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
@@ -175,13 +179,17 @@ where
     P: ConnectionStringParser + 'static,
 {
     log::debug!("[ServiceUtility] create_monitor_service_container() called");
-    let core_services = get_core_services();
 
     let partial = PartialPluginService::new(props.clone(), original_url.to_string(), dialect);
 
     let dialect_confirmed = Arc::new(AtomicBool::new(true));
-    let provider =
-        host_list_provider::create_host_list_provider(dialect, &props, dialect_confirmed, None);
+    let provider = host_list_provider::create_host_list_provider(
+        dialect,
+        &props,
+        dialect_confirmed,
+        None,
+        Arc::clone(&core_services),
+    );
     partial.set_host_list_provider(provider);
 
     let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;

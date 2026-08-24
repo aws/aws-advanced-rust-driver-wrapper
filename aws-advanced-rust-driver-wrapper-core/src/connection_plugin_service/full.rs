@@ -21,7 +21,7 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
-use crate::core_services_container::get_core_services;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::driver_dialect::{DatabaseFamily, DriverDialect};
@@ -340,6 +340,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn update_host_list_provider(
         &self,
         plugins: &[ConnectionPlugin],
+        core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), PluginError> {
         let (db_dialect, props) = {
             let state = self.state.lock().unwrap();
@@ -352,6 +353,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             &props,
             self.dialect_confirmed_flag.clone(),
             connect_fn,
+            core_services,
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(plugins, &props).await
@@ -368,6 +370,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
+        core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), PluginError> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {
@@ -400,7 +403,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // 5. If dialect changed, re-create provider and refresh (async, no lock)
         if dialect_changed {
-            self.update_host_list_provider(plugins).await?;
+            self.update_host_list_provider(plugins, core_services)
+                .await?;
         }
 
         Ok(())
@@ -622,7 +626,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.state.lock().unwrap().hosts.clone()
     }
 
-    fn hosts(&self) -> Vec<HostSpec> {
+    fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
         let all_hosts = self.all_hosts();
 
         // The permissions cache is keyed by the initial connection URL. Without
@@ -631,7 +635,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             return all_hosts;
         };
 
-        match get_core_services()
+        match core_services
             .storage_service
             .get_allowed_and_blocked_hosts(&initial_host.url(), false)
         {
@@ -694,7 +698,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let hosts = self.hosts();
+        let hosts = self.hosts(&ctx.core_services);
         plugin_manager::get_host_spec_by_strategy_from_hosts(plugins, &hosts, role, strategy, ctx)
     }
 

@@ -25,7 +25,7 @@
 
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
-use crate::core_services_container::get_core_services;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -313,7 +313,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.state.lock().unwrap().hosts.clone()
     }
 
-    fn hosts(&self) -> Vec<HostSpec> {
+    fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
         let (all_hosts, initial_host) = {
             let state = self.state.lock().unwrap();
             (state.hosts.clone(), state.initial_connection_host.clone())
@@ -323,7 +323,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             return all_hosts;
         };
 
-        match get_core_services()
+        match core_services
             .storage_service
             .get_allowed_and_blocked_hosts(&initial_host.url(), false)
         {
