@@ -61,6 +61,16 @@ pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
     "Name of the AWS Profile to use for IAM/SecretsManager auth.",
 );
 
+/// Allow resolving AWS credentials from a profile that authenticates via a
+/// `login_session` entry. When enabled, the connection region is used for the
+/// login/signin exchange so that the configured AWS profile is honored instead
+/// of falling back to the `default` profile.
+pub const ALLOW_AWS_LOGIN_SESSION: WrapperProperty = WrapperProperty::new(
+    "allowAwsLoginSession",
+    Some("false"),
+    "Allow resolving AWS credentials from a profile that authenticates via a login_session entry",
+);
+
 pub const LOGIN_TIMEOUT: WrapperProperty =
     WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
 

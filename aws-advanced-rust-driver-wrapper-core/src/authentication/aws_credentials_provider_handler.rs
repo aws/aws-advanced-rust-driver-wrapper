@@ -21,6 +21,8 @@
 
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
+use crate::property_definition::{ALLOW_AWS_LOGIN_SESSION, AWS_PROFILE};
+use aws_config::profile::ProfileFileCredentialsProvider;
 use aws_credential_types::provider::SharedCredentialsProvider;
 
 /// Trait for selecting an AWS credentials provider based on connection parameters.
@@ -70,8 +72,18 @@ impl AwsCredentialsProviderHandler for DefaultAwsCredentialsHandler {
     fn get_aws_credentials_provider(
         &self,
         _host_spec: &HostSpec,
-        _props: &Properties,
+        props: &Properties,
     ) -> Option<SharedCredentialsProvider> {
+        if ALLOW_AWS_LOGIN_SESSION.get_bool(props) {
+            let profile_name = AWS_PROFILE.get_string(props).unwrap_or("default");
+
+            let provider = ProfileFileCredentialsProvider::builder()
+                .profile_name(profile_name)
+                .build();
+
+            return Some(SharedCredentialsProvider::new(provider));
+        }
+
         // Return None to signal that the caller should use the default chain.
         // The actual DefaultCredentialsChain construction is async and happens
         // at the call site (e.g., in the IAM plugin) where async is available.
