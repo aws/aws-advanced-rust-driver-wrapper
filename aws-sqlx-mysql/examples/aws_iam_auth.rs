@@ -30,7 +30,6 @@
 //!   DB_PORT                        – defaults to 3306
 //!   DB_NAME                        – defaults to "mysql"
 //!   IAM_EXPIRATION                 – defaults to "870"
-//!   IAM_TOKEN_EXPIRATION           – defaults to "900"
 //!   IAM_ACCESS_TOKEN_PROPERTY_NAME – defaults to "password"
 
 use aws_sqlx_mysql::AwsMySqlConnection;
@@ -55,8 +54,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
     let iam_region = std::env::var("IAM_REGION").expect("IAM_REGION must be set");
     // let iam_expiration = std::env::var("IAM_EXPIRATION").unwrap_or_else(|_| "870".to_string());
-    // let iam_token_expiration =
-    //     std::env::var("IAM_TOKEN_EXPIRATION").unwrap_or_else(|_| "900".to_string());
     // let iam_access_token_property_name =
     //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
@@ -65,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     // Alternatively URL using all IAM authentication plugin parameters
-    // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamTokenExpiration={iam_token_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}");
+    // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}");
 
     // Open pipeline: creates ClientWrapper holding MySqlConnection
     let mut conn = AwsMySqlConnection::connect(&url).await?;

@@ -78,14 +78,6 @@ pub const IAM_EXPIRATION: WrapperProperty = WrapperProperty::new(
     "IAM token cache expiration in seconds",
 );
 
-/// IAM auth token expiration in seconds (passed to the RDS signer as `expires_in`).
-/// Default: 900 seconds (15 minutes), the maximum allowed by RDS.
-pub const IAM_TOKEN_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "iamTokenExpiration",
-    Some("900"),
-    "IAM auth token expiration in seconds (passed to RDS signer)",
-);
-
 /// The property name on which to set the generated token.
 /// Default: "password". Change this if your driver uses a different property name
 /// for the connection password.
@@ -895,12 +887,6 @@ mod tests {
     fn iam_expiration_default_is_870() {
         let props = Properties::new();
         assert_eq!(IAM_EXPIRATION.get_i64(&props), Some(870));
-    }
-
-    #[rstest]
-    fn iam_token_expiration_default_is_900() {
-        let props = Properties::new();
-        assert_eq!(IAM_TOKEN_EXPIRATION.get_i64(&props), Some(900));
     }
 
     #[rstest]
