@@ -17,6 +17,14 @@
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
 
+use crate::host_info::host_availability::{
+    DEFAULT_HOST_AVAILABILITY_STRATEGY, HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME,
+    HOST_AVAILABILITY_STRATEGY_MAX_RETRIES,
+};
+use crate::host_selector::round_robin::{
+    ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
+};
+use crate::host_selector::weighted_random::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS;
 use crate::properties::WrapperProperty;
 
 pub const PLUGINS: WrapperProperty = WrapperProperty::new(
@@ -131,6 +139,14 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     CLUSTER_INSTANCE_HOST_PATTERN.name,
     CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
     CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
+    // Host-selector strategy config (defined in host_selector/).
+    ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
+    ROUND_ROBIN_DEFAULT_WEIGHT.name,
+    WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name,
+    // Host-availability strategy config (defined in host_info/host_availability.rs).
+    DEFAULT_HOST_AVAILABILITY_STRATEGY.name,
+    HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name,
+    HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name,
 ];
 
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped
@@ -170,5 +186,32 @@ mod tests {
         assert!(!is_wrapper_only("application_name"));
         assert!(!is_wrapper_only("sslmode"));
         assert!(!is_wrapper_only("connect_timeout"));
+    }
+
+    /// Curated classification check: every wrapper-owned property that lives in a
+    /// module other than this one (host selectors, host availability) must be
+    /// present in `ALL_WRAPPER_PROPERTIES`. These were previously omitted, causing
+    /// them to leak into driver connection strings. A blanket "every
+    /// `WrapperProperty` is wrapper-only" assertion is deliberately NOT used —
+    /// HOST/PORT/USER/PASSWORD/DATABASE are also `WrapperProperty` constants but
+    /// are driver keys, so classification is curated by hand.
+    #[test]
+    fn is_wrapper_only_covers_cross_module_wrapper_props() {
+        assert!(is_wrapper_only(ROUND_ROBIN_HOST_WEIGHT_PAIRS.name));
+        assert!(is_wrapper_only(ROUND_ROBIN_DEFAULT_WEIGHT.name));
+        assert!(is_wrapper_only(WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name));
+        assert!(is_wrapper_only(DEFAULT_HOST_AVAILABILITY_STRATEGY.name));
+        assert!(is_wrapper_only(HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name));
+        assert!(is_wrapper_only(
+            HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name
+        ));
+    }
+
+    /// The topology-monitoring-* prefix rule classifies dynamically-named
+    /// monitoring sub-properties without listing each one.
+    #[test]
+    fn is_wrapper_only_matches_topology_monitoring_prefix() {
+        assert!(is_wrapper_only("topology-monitoring-connectTimeout"));
+        assert!(is_wrapper_only("topology-monitoring-socketTimeout"));
     }
 }
