@@ -21,13 +21,13 @@
 //! Mirrors the behavior of the AWS Advanced JDBC Wrapper's `IamAuthConnectionPlugin`.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
 
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::get_core_services;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -39,7 +39,6 @@ use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 use crate::properties::{Properties, WrapperProperty};
 use crate::rds_utils;
-use crate::storage::SlidingExpirationCache;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use aws_config::BehaviorVersion;
@@ -100,14 +99,9 @@ pub const IAM_ACCESS_TOKEN_PROPERTY_NAME: WrapperProperty = WrapperProperty::new
 
 /// Cached IAM auth token value.
 #[derive(Clone, Debug)]
-struct TokenInfo {
+pub struct TokenInfo {
     token: String,
 }
-
-/// Global token cache shared across all connections.
-/// Key format: `<host>:<port>/<username>/<region>`
-static TOKEN_CACHE: LazyLock<SlidingExpirationCache<String, TokenInfo>> =
-    LazyLock::new(SlidingExpirationCache::new);
 
 // ─── IamAuthPlugin ──────────────────────────────────────────────────────────
 
@@ -213,7 +207,9 @@ impl IamAuthPlugin {
             Duration::from_secs(IAM_EXPIRATION.get_i64(&props).unwrap_or(870).max(0) as u64);
 
         // Check cache first.
-        if let Some(token_info) = TOKEN_CACHE.get(&cache_key, cache_ttl) {
+        if let Some(token_info) =
+            ctx.core_services.storage_service.get_token_info(&cache_key, true)
+        {
             log::debug!(
                 "[IamAuthPlugin] Using cached IAM token for {}:{}",
                 host,
@@ -250,7 +246,7 @@ impl IamAuthPlugin {
             })?;
 
         // Cache the token.
-        TOKEN_CACHE.put(
+        ctx.core_services.storage_service.set_token_info(
             cache_key,
             TokenInfo {
                 token: token.clone(),
@@ -360,7 +356,7 @@ impl IamAuthPlugin {
 
     /// Clear the global token cache. Useful for testing or credential rotation.
     pub fn clear_token_cache() {
-        TOKEN_CACHE.clear();
+        get_core_services().storage_service.clear_token_info();
     }
 }
 
@@ -607,26 +603,20 @@ mod tests {
 
     #[rstest]
     fn clear_token_cache_empties_the_cache() {
+        let storage = &get_core_services().storage_service;
+
         // Put an entry in the cache.
-        TOKEN_CACHE.put(
+        storage.set_token_info(
             "test-clear-key".to_string(),
             TokenInfo {
                 token: "test-token".to_string(),
             },
             Duration::from_secs(60),
         );
-        assert!(
-            TOKEN_CACHE
-                .get(&"test-clear-key".to_string(), Duration::from_secs(60))
-                .is_some()
-        );
+        assert!(storage.get_token_info("test-clear-key", false).is_some());
 
         IamAuthPlugin::clear_token_cache();
-        assert!(
-            TOKEN_CACHE
-                .get(&"test-clear-key".to_string(), Duration::from_secs(60))
-                .is_none()
-        );
+        assert!(storage.get_token_info("test-clear-key", false).is_none());
     }
 
     // ─── resolve_credentials_provider ───────────────────────────────────────
@@ -759,7 +749,9 @@ mod tests {
             "iam_user",
             "us-east-1",
         );
-        let cached = TOKEN_CACHE.get(&cache_key, Duration::from_secs(870));
+        let cached = get_core_services()
+            .storage_service
+            .get_token_info(&cache_key, false);
         assert!(cached.is_some());
     }
 

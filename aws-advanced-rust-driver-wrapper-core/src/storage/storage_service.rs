@@ -28,7 +28,7 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
-
+use crate::plugins::iam::iam_auth_plugin::TokenInfo;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
 /// A diagnostic snapshot: list of (item_class, key, debug_string) entries.
@@ -108,9 +108,9 @@ macro_rules! define_cache_ops {
 pub struct StorageService {
     cluster_topology: CacheMap<String, ClusterTopology>,
     allowed_and_blocked_hosts: CacheMap<String, AllowedAndBlockedHosts>,
+    token_info: CacheMap<String, TokenInfo>,
     // blue_green_status: CacheMap<String, BlueGreenStatus>,
     // secrets: CacheMap<String, Secret>,
-    // token_info: CacheMap<String, TokenInfo>,
     // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
     #[allow(dead_code)]
@@ -122,9 +122,9 @@ impl StorageService {
         Self {
             cluster_topology: CacheMap::new(),
             allowed_and_blocked_hosts: CacheMap::new(),
+            token_info: CacheMap::new(),
             // blue_green_status: CacheMap::new(),
             // secrets: CacheMap::new(),
-            // token_info: CacheMap::new(),
             // limitless_routers: SlidingExpirationCache::new(),
             // response_times: SlidingExpirationCache::new(),
             publisher,
@@ -135,7 +135,7 @@ impl StorageService {
     define_cache_ops!(map: allowed_and_blocked_hosts, AllowedAndBlockedHosts, DataClass::AllowedAndBlockedHosts);
     // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
     // define_cache_ops!(map: secrets, Secret, DataClass::Secret);
-    // define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
+    define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
     // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
     // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
@@ -145,7 +145,7 @@ impl StorageService {
         self.allowed_and_blocked_hosts.clear();
         // self.blue_green_status.clear();
         // self.secrets.clear();
-        // self.token_info.clear();
+        self.token_info.clear();
         // self.limitless_routers.clear();
         // self.response_times.clear();
     }
@@ -170,6 +170,10 @@ impl StorageService {
                 key,
                 format!("{:?}", value),
             ));
+        }
+
+        for (key, value) in self.token_info.get_entries() {
+            state.push((DataClass::TokenInfo, key, format!("{:?}", value)));
         }
 
         state

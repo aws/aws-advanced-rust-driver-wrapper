@@ -35,7 +35,7 @@
 
 use aws_sqlx_mysql::AwsMySqlConnection;
 use sqlx::Row;
-use sqlx::mysql::MySqlConnectOptions;
+// use sqlx::mysql::MySqlConnectOptions;
 
 const TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
      CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
