@@ -37,7 +37,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
-use crate::session_state::SessionStateService;
+use crate::session_state::{SessionStateFn, SessionStateService, SessionStateServiceImpl};
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
@@ -56,7 +56,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) dialect: DatabaseDialect,
     pub(crate) is_dialect_confirmed: bool,
     pub(crate) can_update_dialect: bool,
-    pub(crate) session_state_service: Box<dyn SessionStateService>,
+    pub(crate) _session_state_service: Box<dyn Send + Sync + SessionStateService>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -80,6 +80,8 @@ pub struct PluginService<D: DriverDialect> {
     dialect_confirmed_flag: Arc<AtomicBool>,
     /// Database family, used to derive the driver protocol for provider resolution.
     family: DatabaseFamily,
+    _transfer_session_state_on_switch: Option<SessionStateFn>,
+    _reset_session_state_on_close: Option<SessionStateFn>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -108,9 +110,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         let host_url = host.to_string();
 
         // TODO: initialize ErrorHandler from configuration profile if present
-        let session_state_service = ;
-        // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
-        //       for transfer-on-switch and reset-on-close)
+        let session_state_service = Box::new(SessionStateServiceImpl::new(props.clone()));
 
         // Phase 1: resolve dialect from props/cache/host pattern (no live connection yet)
         let info = dialect_manager::get_dialect(&original_url, &props, family)?;
@@ -128,12 +128,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 dialect: info.dialect,
                 is_dialect_confirmed: info.confirmed,
                 can_update_dialect: info.can_update,
-                session_state_service,
+                _session_state_service: session_state_service,
             }),
             original_url,
             host_url,
             dialect_confirmed_flag,
             family,
+            _reset_session_state_on_close: None,
+            _transfer_session_state_on_switch: None,
         })
     }
 
@@ -526,14 +528,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.transaction_state() == TransactionState::Active
     }
 
-    fn set_in_transaction(&self, in_transaction: bool) {
-        self.state.lock().unwrap().client_wrapper.as_ref().map(|w| {
-            if in_transaction {
-                w.set_transaction_state(TransactionState::Active);
-            }
-        })
-    }
-
     fn set_availability(
         &self,
         plugins: &[ConnectionPlugin],
@@ -621,6 +615,4 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         });
         Ok(matched)
     }
-
-    fn session_state_service(&self) -> &dyn SessionStateServiceTrait {}
 }

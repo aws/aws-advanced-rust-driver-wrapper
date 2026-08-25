@@ -109,8 +109,6 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     fn is_in_transaction(&self) -> bool;
 
-    fn set_in_transaction(&self, bool);
-
     // -- Error classification --
 
     /// Classify a SQL state code into an [`ErrorCategory`] using the current dialect's
@@ -135,8 +133,4 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         &self,
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, PluginError>;
-
-    // -- Session state --
-
-    fn session_state_service(&self) -> &dyn SessionStateServiceTrait;
 }
