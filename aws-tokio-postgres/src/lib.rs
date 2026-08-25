@@ -26,6 +26,8 @@ mod client_wrapper;
 mod connection_props;
 mod dialect;
 mod generic_client;
+mod pooled;
+mod pooled_profile;
 pub mod query_executor;
 mod transaction;
 
@@ -36,11 +38,14 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
     SharedCredentialsProvider,
 };
+pub use aws_deadpool::PoolSizing;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
 pub use generic_client::AwsGenericClient;
+pub use pooled::TokioPooledConn;
+pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
 pub use transaction::AwsTransaction;
 

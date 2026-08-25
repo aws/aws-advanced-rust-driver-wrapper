@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
+use crate::connection_provider::ConnectionProvider;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -43,6 +44,10 @@ use crate::profile::{ConfigurationProfile, DriverConfigurationProfiles};
 pub struct App<D> {
     core_services: Arc<CoreServicesContainer>,
     profiles: DriverConfigurationProfiles<D>,
+    /// User-supplied custom connection provider (the custom slot). Takes
+    /// precedence over any profile's effective slot. A shared `Arc` so pools are
+    /// retained across every logical connection vended from this `App`.
+    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
     #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 }
@@ -57,6 +62,20 @@ where
         Self {
             core_services: Arc::new(CoreServicesContainer::new()),
             profiles: DriverConfigurationProfiles::new(),
+            connection_provider: None,
+            #[cfg(feature = "iam")]
+            credentials_handler: None,
+        }
+    }
+
+    /// Construct an `App` with a custom connection provider installed in the
+    /// custom slot. The provider takes precedence over any profile's effective
+    /// slot when resolving a connection.
+    pub fn with_connection_provider(provider: Arc<dyn ConnectionProvider<D>>) -> Self {
+        Self {
+            core_services: Arc::new(CoreServicesContainer::new()),
+            profiles: DriverConfigurationProfiles::new(),
+            connection_provider: Some(provider),
             #[cfg(feature = "iam")]
             credentials_handler: None,
         }
@@ -84,6 +103,11 @@ where
     #[cfg(feature = "iam")]
     pub fn credentials_handler(&self) -> Option<Arc<dyn AwsCredentialsProviderHandler>> {
         self.credentials_handler.clone()
+    }
+
+    /// Clone of the custom-slot provider handle, or `None` when absent.
+    pub fn connection_provider(&self) -> Option<Arc<dyn ConnectionProvider<D>>> {
+        self.connection_provider.clone()
     }
 
     /// Register or replace a named profile.

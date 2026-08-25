@@ -28,6 +28,7 @@ iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
 [dependencies]
 async-trait = "0.1"
 aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
+aws-deadpool = { path = "../aws-deadpool" }
 jiff = "0.2"
 env_logger = "0.11"
 log = "0.4"

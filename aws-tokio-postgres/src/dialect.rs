@@ -50,7 +50,7 @@ const NETWORK_BOUND_METHODS: &[&str] = &[
 /// Database dialect (e.g. topology query string) is provided by the plugin manager.
 #[derive(Clone)]
 pub struct TokioDriverDialect<T> {
-    tls: T,
+    pub(crate) tls: T,
 }
 
 impl<T> TokioDriverDialect<T> {
