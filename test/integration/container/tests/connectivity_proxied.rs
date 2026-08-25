@@ -57,7 +57,7 @@ use aws_rust_integration_tests::{
     instance_id_sql, require_feature, sqlx_mysql_url, sqlx_pg_url, toxiproxy::ProxyRegistry,
 };
 use aws_sqlx_mysql::AwsMySqlConnection;
-use aws_sqlx_postgres::AwsPgConnection;
+use aws_sqlx_postgres::{App, AwsPgConnection};
 
 /// How long to wait for the poisoned query before concluding connectivity is
 /// down. Generous enough to avoid flakiness, short enough to keep the test fast.
@@ -128,7 +128,8 @@ async fn pg_proxied_connection_outage() {
     // Ensure a clean starting state (no leftover toxics from a prior run).
     registry.enable_all_connectivity().await;
 
-    let mut conn = AwsPgConnection::connect(&url)
+    let app = App::new();
+    let mut conn = AwsPgConnection::connect(&app, &url)
         .await
         .expect("connect through proxy");
 
@@ -184,7 +185,8 @@ async fn mysql_proxied_connection_outage() {
     // Ensure a clean starting state (no leftover toxics from a prior run).
     registry.enable_all_connectivity().await;
 
-    let mut conn = AwsMySqlConnection::connect(&url)
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &url)
         .await
         .expect("connect through proxy");
 
