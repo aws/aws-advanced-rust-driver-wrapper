@@ -12,92 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{ClientWrapper, PluginError, Properties, property_definition};
-
-pub type BoxedClientWrapper =
-    Box<dyn ClientWrapper<Inner = Box<dyn Send + std::fmt::Debug>> + Send>;
-pub type SessionStateFn = Box<dyn Send + Sync + Fn(&SessionState, &mut BoxedClientWrapper) -> bool>;
-
-#[derive(Debug, Clone, Default)]
-pub struct SessionStateField<T> {
-    value: Option<T>,
-    pristine_value: Option<T>,
-}
-
-impl<T: Eq> SessionStateField<T> {
-    pub fn value(&self) -> &Option<T> {
-        &self.value
-    }
-
-    pub fn reset_value(&mut self) {
-        self.value = None
-    }
-
-    pub fn reset_pristine_value(&mut self) {
-        self.pristine_value = None
-    }
-
-    pub fn reset(&mut self) {
-        self.reset_value();
-        self.reset_pristine_value();
-    }
-
-    pub fn is_pristine(&self) -> bool {
-        match (&self.value, &self.pristine_value) {
-            // the value has never been set up so the session state has pristine value
-            (None, _) => true,
-            // the pristine value isn't setup, so it's inconclusive.
-            // take the safest path
-            (_, None) => false,
-            (Some(value), Some(pristine_value)) => value == pristine_value,
-        }
-    }
-
-    pub fn can_restore_pristine(&self) -> bool {
-        match (&self.value, &self.pristine_value) {
-            (_, None) => false,
-            // it's necessary to restore pristine value only if current session value is not the same as pristine value.
-            (Some(value), Some(pristine_value)) => value != pristine_value,
-            // it's inconclusive if the current value is the same as pristine value, so we need to take the safest path.
-            _ => true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct SessionState {
-    pub auto_commit: SessionStateField<bool>,
-    pub read_only: SessionStateField<bool>,
-    pub catalog: SessionStateField<String>,
-    pub schema: SessionStateField<String>,
-    pub transaction_isolation: SessionStateField<u32>,
-}
-
-pub trait SessionStateService {
-    // Begin session transfer process
-    fn begin(&mut self) -> Result<(), PluginError>;
-
-    // Complete session transfer process. This method should be called despite whether
-    // session transfer is successful or not.
-    fn complete(&mut self);
-
-    // clear all tracked state
-    fn reset(&mut self);
-
-    // Apply current session state (of the current connection) to a new connection.
-    fn apply_current_session_state(
-        &mut self,
-        connection: &mut BoxedClientWrapper,
-        transfer_session_state_on_switch: Option<SessionStateFn>,
-    );
-
-    // Apply pristine values to the provided connection (practically resetting the connection to its original state).
-    fn apply_pristine_session_state(
-        &self,
-        connection: &mut BoxedClientWrapper,
-        reset_session_state_on_close: Option<SessionStateFn>,
-    );
-}
+use crate::{
+    PluginError, Properties, property_definition,
+    states::{
+        session_state::SessionState,
+        session_state_service::{BoxedClientWrapper, SessionStateFn, SessionStateService},
+    },
+};
 
 pub struct SessionStateServiceImpl {
     session_state: SessionState,
@@ -248,21 +169,21 @@ impl SessionStateService for SessionStateServiceImpl {
             }
         }
 
-        if self.session_state.auto_commit.value().is_some() {
+        if self.session_state.auto_commit.value.is_some() {
             self.session_state.auto_commit.reset_pristine_value();
             self.setup_pristine_auto_commit(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_auto_commit(self.session_state.auto_commit.value().unwrap());
+            new_connection.set_auto_commit(self.session_state.auto_commit.value.unwrap());
         }
 
-        if self.session_state.read_only.value().is_some() {
+        if self.session_state.read_only.value.is_some() {
             self.session_state.read_only.reset_pristine_value();
             self.setup_pristine_read_only(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_read_only(self.session_state.read_only.value().unwrap());
+            new_connection.set_read_only(self.session_state.read_only.value.unwrap());
         }
 
-        if self.session_state.catalog.value().is_some() {
+        if self.session_state.catalog.value.is_some() {
             self.session_state.catalog.reset_pristine_value();
             self.setup_pristine_catalog(new_connection);
             // unwrap is safe because we just checked if the value is_some()
@@ -272,22 +193,21 @@ impl SessionStateService for SessionStateServiceImpl {
             }
         }
 
-        if self.session_state.schema.value().is_some() {
+        if self.session_state.schema.value.is_some() {
             self.session_state.schema.reset_pristine_value();
             self.setup_pristine_schema(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_schema(&self.session_state.schema.value().clone().unwrap());
+            new_connection.set_schema(&self.session_state.schema.value.clone().unwrap());
         }
 
-        if self.session_state.transaction_isolation.value().is_some() {
+        if self.session_state.transaction_isolation.value.is_some() {
             self.session_state
                 .transaction_isolation
                 .reset_pristine_value();
             self.setup_pristine_transaction_isolation(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_transaction_isolation(
-                self.session_state.transaction_isolation.value().unwrap(),
-            );
+            new_connection
+                .set_transaction_isolation(self.session_state.transaction_isolation.value.unwrap());
         }
     }
 
