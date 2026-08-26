@@ -50,7 +50,7 @@ impl ConnectionPluginChainBuilder {
     /// Allow external code to register additional plugin factories.
     pub fn register_plugin<F>(&mut self, code: impl Into<String>, factory: F)
     where
-        F: Fn() -> Result<ConnectionPlugin, PluginError> + 'static,
+        F: Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync + 'static,
     {
         self.registry.register(code, Box::new(factory));
     }

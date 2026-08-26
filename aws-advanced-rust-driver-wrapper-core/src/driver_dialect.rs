@@ -21,7 +21,7 @@
 
 pub mod query_executor;
 
-pub use self::query_executor::QueryExecutor;
+pub use self::query_executor::{QueryExecutor, SqlValue};
 
 use crate::client_wrapper::ClientWrapper;
 use crate::db_method::DBMethod;
@@ -54,7 +54,7 @@ pub trait DriverDialect: Send + Sync {
     /// The QueryExecutor type for this driver, parameterized by lifetime.
     type Executor<'a>: QueryExecutor + 'a
     where
-        Self: 'a;
+        Self: 'a + Sized;
 
     /// The database family this driver targets (Postgres, MySQL, etc.).
     /// Used during Phase 1 dialect resolution to choose the right dialect family.
@@ -66,7 +66,9 @@ pub trait DriverDialect: Send + Sync {
 
     /// Create a QueryExecutor wrapping the given ClientWrapper's inner connection.
     /// The returned executor borrows the wrapper for its lifetime.
-    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a>;
+    fn query_executor<'a>(&self, wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a>
+    where
+        Self: Sized;
 
     /// Method names that execute SQL statements (e.g., "execute", "query", "fetch_many").
     /// Used by `sql_method_analyzer` to detect transaction-opening calls.

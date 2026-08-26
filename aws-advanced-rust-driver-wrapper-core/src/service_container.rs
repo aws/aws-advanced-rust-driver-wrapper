@@ -15,14 +15,18 @@
 //! Full service container — per-connection service locator.
 //!
 //! Owns per-connection services (plugin chain, plugin service, driver dialect,
-//! parser) and holds a `&'static CoreServicesContainer` for global shared
-//! services (storage, monitor, event publisher).
+//! parser) and holds an `Arc<CoreServicesContainer>` for shared services
+//! (storage, monitor, event publisher). Shared ownership via `Arc` avoids the
+//! borrow cycle that would otherwise form between a monitor and the services it
+//! references.
 //!
 //! Pipeline execution (`run_open`, `run_execute`) lives in `plugin_manager` as
 //! free functions. Driver-level clients call those directly, building a
 //! `PipelineContext` from this container's fields.
 
-use crate::configuration_profile::ConfigurationProfile;
+use std::sync::Arc;
+
+use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
@@ -31,31 +35,30 @@ use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
-use crate::plugin_service::PluginService;
-use crate::plugin_service_trait::PluginServiceTrait;
+use crate::profile::ConfigurationProfile;
 use crate::storage::StorageService;
 
 /// Per-connection container holding the plugin chain, plugin service (state),
-/// driver dialect, parser, and references to global services.
+/// driver dialect, parser, and shared services.
 ///
-/// Global services (`StorageService`, `MonitorService`, `EventPublisher`) are
-/// accessed through the `core_services` field — a `&'static CoreServicesContainer`
-/// reference to the lazily-initialized global singleton.
+/// Shared services (`StorageService`, `MonitorService`, `EventPublisher`) are
+/// accessed through the `core_services` field — an `Arc<CoreServicesContainer>`
+/// clone shared with the owning `App` and any monitors.
 ///
 /// Use [`pipeline_context()`](Self::pipeline_context) to build a `PipelineContext`
 /// for pipeline invocations.
 pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection --
     plugins: PluginChain,
-    plugin_service: PluginService<D>,
+    plugin_service: PluginServiceHolder<D>,
     driver_dialect: D,
     parser: P,
 
-    // -- Global (shared via &'static reference) --
-    core_services: &'static CoreServicesContainer,
+    // -- Shared (via Arc) --
+    core_services: Arc<CoreServicesContainer>,
 
     // -- Per-connection (optional/configurable) --
-    configuration_profile: Option<ConfigurationProfile>,
+    configuration_profile: Option<Arc<ConfigurationProfile>>,
     connection_provider_manager: ConnectionProviderManager<D>,
 }
 
@@ -81,14 +84,18 @@ where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser,
 {
-    /// Create a full service container with all services provided.
+    /// Create a service container with all services provided.
+    ///
+    /// The plugin service may be the full [`PluginService`] (standard
+    /// connections) or a `PartialPluginService` (monitors), wrapped in a
+    /// [`PluginServiceHolder`].
     pub fn new(
         plugins: PluginChain,
-        plugin_service: PluginService<D>,
+        plugin_service: PluginServiceHolder<D>,
         driver_dialect: D,
         parser: P,
-        core_services: &'static CoreServicesContainer,
-        configuration_profile: Option<ConfigurationProfile>,
+        core_services: Arc<CoreServicesContainer>,
+        configuration_profile: Option<Arc<ConfigurationProfile>>,
         connection_provider_manager: ConnectionProviderManager<D>,
     ) -> Self {
         Self {
@@ -114,7 +121,7 @@ where
             &self.driver_dialect,
             &self.parser,
             &self.plugin_service,
-            self.core_services,
+            Arc::clone(&self.core_services),
             &self.connection_provider_manager,
         )
     }
@@ -131,7 +138,7 @@ where
         &self.plugins
     }
 
-    pub fn plugin_service(&self) -> &PluginService<D> {
+    pub fn plugin_service(&self) -> &PluginServiceHolder<D> {
         &self.plugin_service
     }
 
@@ -143,11 +150,11 @@ where
         &self.parser
     }
 
-    // -- Accessors: global services (via CoreServicesContainer) --
+    // -- Accessors: shared services (via CoreServicesContainer) --
 
-    /// Get the core services container.
-    pub fn core_services(&self) -> &'static CoreServicesContainer {
-        self.core_services
+    /// Get the core services container (a borrow of the shared `Arc`'s contents).
+    pub fn core_services(&self) -> &CoreServicesContainer {
+        &self.core_services
     }
 
     pub fn storage_service(&self) -> &StorageService {
@@ -165,12 +172,160 @@ where
     // -- Accessors: per-connection optional services --
 
     pub fn configuration_profile(&self) -> Option<&ConfigurationProfile> {
-        self.configuration_profile.as_ref()
+        self.configuration_profile.as_deref()
     }
 
     // -- Setters for late initialization --
 
-    pub fn set_configuration_profile(&mut self, profile: Option<ConfigurationProfile>) {
+    pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile>>) {
         self.configuration_profile = profile;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
+    use crate::connection_provider::manager::ConnectionProviderManager;
+    use crate::core_services_container::CoreServicesContainer;
+    use crate::plugin_manager::PluginChain;
+    use crate::profile::builder::Builder;
+    use crate::profile::configuration_profile::ConfigurationProfile;
+    use crate::properties::Properties;
+    use crate::tests::mock::{MockDialect, MockParser};
+    use rstest::*;
+
+    type TestContainer = FullServiceContainer<MockDialect, MockParser>;
+
+    fn make_container(
+        core_services: Arc<CoreServicesContainer>,
+        profile: Option<ConfigurationProfile>,
+    ) -> TestContainer {
+        let props = Properties::new();
+        let plugin_service = PluginService::<MockDialect>::new(
+            props,
+            "mock://somehost:5432".to_string(),
+            crate::driver_dialect::DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let plugins: PluginChain = Vec::new();
+
+        FullServiceContainer::new(
+            plugins,
+            PluginServiceHolder::Full(plugin_service),
+            MockDialect,
+            MockParser,
+            core_services,
+            profile.map(Arc::new),
+            ConnectionProviderManager::new(),
+        )
+    }
+
+    #[fixture]
+    fn core_services() -> Arc<CoreServicesContainer> {
+        Arc::new(CoreServicesContainer::new())
+    }
+
+    #[fixture]
+    fn container(core_services: Arc<CoreServicesContainer>) -> TestContainer {
+        make_container(core_services, None)
+    }
+
+    #[fixture]
+    fn container_with_profile(core_services: Arc<CoreServicesContainer>) -> TestContainer {
+        let profile = Builder::new()
+            .name("test-profile".to_string())
+            .build()
+            .unwrap();
+        make_container(core_services, Some(profile))
+    }
+
+    // -- Shared services --
+
+    #[rstest]
+    fn core_services_returns_injected_arc(core_services: Arc<CoreServicesContainer>) {
+        let container = make_container(Arc::clone(&core_services), None);
+        let cs = container.core_services();
+        // Verify it borrows the same allocation we injected.
+        assert!(std::ptr::eq(cs, Arc::as_ptr(&core_services)));
+    }
+
+    #[rstest]
+    fn storage_service_accessible(container: TestContainer) {
+        let _ss = container.storage_service();
+    }
+
+    #[rstest]
+    fn monitor_service_accessible(container: TestContainer) {
+        let _ms = container.monitor_service();
+    }
+
+    #[rstest]
+    fn event_publisher_accessible(container: TestContainer) {
+        let _ep = container.event_publisher();
+    }
+
+    // -- Configuration profile --
+    #[rstest]
+    fn configuration_profile_none_by_default(container: TestContainer) {
+        assert!(container.configuration_profile().is_none());
+    }
+
+    #[rstest]
+    fn configuration_profile_returns_some_when_set(container_with_profile: TestContainer) {
+        let profile = container_with_profile.configuration_profile().unwrap();
+        assert_eq!(profile.name, "test-profile");
+    }
+
+    #[rstest]
+    fn set_configuration_profile_updates_value(mut container: TestContainer) {
+        assert!(container.configuration_profile().is_none());
+
+        let profile = Builder::new()
+            .name("new-profile".to_string())
+            .build()
+            .unwrap();
+        container.set_configuration_profile(Some(Arc::new(profile)));
+
+        let p = container.configuration_profile().unwrap();
+        assert_eq!(p.name, "new-profile");
+    }
+
+    #[rstest]
+    fn set_configuration_profile_to_none_clears(mut container_with_profile: TestContainer) {
+        assert!(container_with_profile.configuration_profile().is_some());
+        container_with_profile.set_configuration_profile(None);
+        assert!(container_with_profile.configuration_profile().is_none());
+    }
+
+    // -- Pipeline context --
+
+    #[rstest]
+    fn pipeline_context_has_correct_references(core_services: Arc<CoreServicesContainer>) {
+        let container = make_container(Arc::clone(&core_services), None);
+        let ctx = container.pipeline_context();
+        // Verify core_services shares the injected Arc's allocation.
+        assert!(Arc::ptr_eq(&ctx.core_services, &core_services));
+        // Verify driver_dialect points to the container's dialect
+        assert!(std::ptr::eq(ctx.driver_dialect, container.driver_dialect()));
+        // Verify parser points to the container's parser
+        assert!(std::ptr::eq(ctx.parser, container.parser()));
+    }
+
+    // -- Debug --
+
+    #[rstest]
+    fn debug_format_includes_struct_name(container: TestContainer) {
+        let debug = format!("{:?}", container);
+        assert!(debug.contains("FullServiceContainer"));
+        assert!(debug.contains("plugin_count"));
+        assert!(debug.contains("has_configuration_profile"));
+    }
+
+    #[rstest]
+    fn debug_shows_profile_presence(container_with_profile: TestContainer) {
+        let debug = format!("{:?}", container_with_profile);
+        assert!(debug.contains("has_configuration_profile"));
+        assert!(debug.contains("true"));
     }
 }

@@ -18,7 +18,7 @@ use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
-use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
 
@@ -26,16 +26,27 @@ use crate::host_info::HostRole;
 pub struct RdsPgDialect;
 
 impl Dialect for RdsPgDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         // Step 1: Check it's PostgreSQL
         if !executor.check_exists(PG_PROC_EXISTS_QUERY).await? {
             return Ok(false);
         }
         // Step 2: Check rds_tools extension exists but aurora_stat_utils does not
-        Ok(executor.check_exists(RDS_PG_EXTENSIONS_EXIST_QUERY).await?)
+        match executor
+            .query_rows(RDS_PG_EXTENSIONS_EXIST_QUERY)
+            .await?
+            .first()
+        {
+            Some(row) => {
+                let rds_tools = row.first().and_then(SqlValue::as_bool).unwrap_or(false);
+                let aurora_stat_utils = row.get(1).and_then(SqlValue::as_bool).unwrap_or(false);
+                Ok(rds_tools && !aurora_stat_utils)
+            }
+            None => Ok(false),
+        }
     }
 
-    async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
         match executor.query_bool(PG_HOST_ROLE_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),

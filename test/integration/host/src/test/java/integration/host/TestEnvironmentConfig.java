@@ -1215,16 +1215,16 @@ public class TestEnvironmentConfig implements AutoCloseable {
     }
   }
 
-  public void runTests(String taskName, String engineDeployment) throws IOException, InterruptedException {
+  public void runTests() throws IOException, InterruptedException {
     final ContainerHelper containerHelper = new ContainerHelper();
     TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
-    containerHelper.runTest(this.testContainer, taskName, engineDeployment, config.includeTags, config.excludeTags);
+    containerHelper.runTest(this.testContainer, config.includeTags, config.excludeTags);
   }
 
-  public void debugTests(String taskName) throws IOException, InterruptedException {
+  public void debugTests() throws IOException, InterruptedException {
     final ContainerHelper containerHelper = new ContainerHelper();
     TestEnvironmentConfiguration config = new TestEnvironmentConfiguration();
-    containerHelper.debugTest(this.testContainer, taskName, config.includeTags, config.excludeTags);
+    containerHelper.debugTest(this.testContainer, config.includeTags, config.excludeTags);
   }
 
   @Override

@@ -33,7 +33,6 @@ use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::sql_method_analyzer;
 use crate::{Properties, db_method};
@@ -273,15 +272,15 @@ impl DefaultConnectionPlugin {
             host_spec.port
         );
 
-        if !PluginServiceTrait::is_dialect_confirmed(ctx.plugin_service) {
+        if !ctx.plugin_service.is_dialect_confirmed() {
             log::debug!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
             let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
             ctx.plugin_service
-                .update_dialect(plugins, &mut executor)
+                .update_dialect(plugins, &mut executor, ctx.core_services.clone())
                 .await?;
             log::debug!(
                 "[DefaultConnectionPlugin] open() - dialect confirmed: {}",
-                PluginServiceTrait::dialect(ctx.plugin_service).code()
+                ctx.plugin_service.dialect().code()
             );
         }
 

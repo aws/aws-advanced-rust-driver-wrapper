@@ -243,3 +243,81 @@ where
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    use rstest::*;
+
+    // =========================================================================
+    // tx_unknown_error — structure validation
+    // =========================================================================
+
+    #[rstest]
+    fn tx_unknown_error_is_failover_variant() {
+        let err = tx_unknown_error();
+        assert!(matches!(err, PluginError::Failover(_)));
+    }
+
+    #[rstest]
+    fn tx_unknown_error_is_transaction_state_unknown() {
+        let err = tx_unknown_error();
+        match err {
+            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, new_host }) => {
+                assert!(!cause.to_string().is_empty());
+                assert_eq!(new_host, "");
+            }
+            other => panic!("expected TransactionStateUnknown, got: {:?}", other),
+        }
+    }
+
+    #[rstest]
+    fn tx_unknown_error_cause_mentions_failover_or_disconnect() {
+        let err = tx_unknown_error();
+        match err {
+            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, .. }) => {
+                let msg = cause.to_string();
+                assert!(
+                    msg.contains("failover") || msg.contains("disconnect"),
+                    "expected cause to mention failover or disconnect, got: {msg}"
+                );
+            }
+            other => panic!("expected TransactionStateUnknown, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // tx_not_active_error — structure validation
+    // =========================================================================
+
+    #[rstest]
+    fn tx_not_active_error_is_configuration_variant() {
+        let err = tx_not_active_error();
+        assert!(matches!(err, PluginError::Configuration(_)));
+    }
+
+    #[rstest]
+    fn tx_not_active_error_message_mentions_not_active() {
+        let err = tx_not_active_error();
+        match err {
+            PluginError::Configuration(msg) => {
+                assert!(msg.contains("not active"), "message was: {msg}");
+            }
+            other => panic!("expected Configuration, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // Verify error types are distinct
+    // =========================================================================
+
+    #[rstest]
+    fn unknown_and_not_active_produce_different_variants() {
+        let unknown_err = tx_unknown_error();
+        let not_active_err = tx_not_active_error();
+
+        assert!(matches!(unknown_err, PluginError::Failover(_)));
+        assert!(matches!(not_active_err, PluginError::Configuration(_)));
+    }
+}

@@ -19,12 +19,33 @@
 //! Converts `sqlx::Error` to `DriverError` internally via `sqlx_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
+    QueryExecutor, SqlValue,
+};
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
 use jiff::Timestamp;
 use sqlx::Row;
-use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnection, PgRow};
+
+/// Decode a single column into a `SqlValue` by attempting typed decodes in order.
+/// Postgres is strongly typed, so we try bool, then integer widths, then text,
+/// falling back to `Null` for SQL NULL or any type we don't model.
+fn decode_column(row: &PgRow, i: usize) -> SqlValue {
+    if let Ok(v) = row.try_get::<Option<bool>, _>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Bool);
+    }
+    if let Ok(v) = row.try_get::<Option<i64>, _>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Int);
+    }
+    if let Ok(v) = row.try_get::<Option<i32>, _>(i) {
+        return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
+    }
+    if let Ok(v) = row.try_get::<Option<String>, _>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Text);
+    }
+    SqlValue::Null
+}
 
 /// Convert a sqlx::Error into a DriverError with extracted ErrorInfo.
 pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
@@ -124,6 +145,17 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         }
     }
 
+    async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
+        let rows = sqlx::query(sql)
+            .fetch_all(&mut *self.conn)
+            .await
+            .map_err(sqlx_driver_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| (0..row.len()).map(|i| decode_column(row, i)).collect())
+            .collect())
+    }
+
     async fn query_topology(
         &mut self,
         sql: &str,
@@ -173,5 +205,76 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
             hosts.push(host_spec);
         }
         Ok(hosts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+
+    // =========================================================================
+    // sqlx_driver_error — ErrorInfo extraction
+    // =========================================================================
+
+    #[rstest]
+    fn sqlx_driver_error_no_database_error_returns_default_info() {
+        let err = sqlx::Error::RowNotFound;
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    #[rstest]
+    fn sqlx_driver_error_preserves_source_error() {
+        let err = sqlx::Error::RowNotFound;
+        let driver_err = sqlx_driver_error(err);
+        let source = driver_err.source.downcast::<sqlx::Error>().unwrap();
+        assert!(matches!(*source, sqlx::Error::RowNotFound));
+    }
+
+    #[rstest]
+    fn sqlx_driver_error_pool_timed_out_returns_default_info() {
+        let err = sqlx::Error::PoolTimedOut;
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info.sql_state, None);
+        assert_eq!(driver_err.info.error_code, None);
+    }
+
+    #[rstest]
+    fn sqlx_driver_error_configuration_returns_default_info() {
+        let err = sqlx::Error::Configuration("bad config".into());
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    // =========================================================================
+    // sqlx_plugin_error — wraps into PluginError::Driver
+    // =========================================================================
+
+    #[rstest]
+    fn sqlx_plugin_error_returns_driver_variant() {
+        let err = sqlx::Error::RowNotFound;
+        let plugin_err = sqlx_plugin_error(err);
+        assert!(matches!(plugin_err, PluginError::Driver(_)));
+    }
+
+    #[rstest]
+    fn sqlx_plugin_error_preserves_source() {
+        let err = sqlx::Error::PoolTimedOut;
+        let plugin_err = sqlx_plugin_error(err);
+        match plugin_err {
+            PluginError::Driver(de) => {
+                let source = de.source.downcast::<sqlx::Error>().unwrap();
+                assert!(matches!(*source, sqlx::Error::PoolTimedOut));
+            }
+            other => panic!("expected Driver, got: {:?}", other),
+        }
+    }
+
+    #[rstest]
+    fn sqlx_plugin_error_default_error_info_for_non_db_error() {
+        let err = sqlx::Error::RowNotFound;
+        let plugin_err = sqlx_plugin_error(err);
+        assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
     }
 }

@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v7.0.0
+    - uses: actions/checkout@v7.0.1
     - name: Run clippy
       run: cargo clippy --workspace -- -Dwarnings
     - name: Run aws-advanced-rust-driver-wrapper-core tests
@@ -40,7 +40,7 @@ jobs:
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
     - name: Generate code coverage
-      run: cargo llvm-cov --fail-under-lines 40 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
+      run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
     - name: Upload Rust coverage results
       if: always()
       uses: actions/upload-artifact@v7.0.1

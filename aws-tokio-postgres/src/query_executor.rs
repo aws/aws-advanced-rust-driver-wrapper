@@ -19,10 +19,32 @@
 //! Converts `tokio_postgres::Error` to `DriverError` internally via `pg_driver_error`.
 
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::QueryExecutor;
+use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
+    QueryExecutor, SqlValue,
+};
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
 use jiff::Timestamp;
+use tokio_postgres::Row;
+
+/// Decode a single column into a `SqlValue` by attempting typed decodes in order.
+/// Postgres is strongly typed, so we try bool, then integer widths, then text,
+/// falling back to `Null` for SQL NULL or any type we don't model.
+fn decode_column(row: &Row, i: usize) -> SqlValue {
+    if let Ok(v) = row.try_get::<_, Option<bool>>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Bool);
+    }
+    if let Ok(v) = row.try_get::<_, Option<i64>>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Int);
+    }
+    if let Ok(v) = row.try_get::<_, Option<i32>>(i) {
+        return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
+    }
+    if let Ok(v) = row.try_get::<_, Option<String>>(i) {
+        return v.map_or(SqlValue::Null, SqlValue::Text);
+    }
+    SqlValue::Null
+}
 
 /// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
 pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
@@ -106,6 +128,14 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
         }
     }
 
+    async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
+        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| (0..row.len()).map(|i| decode_column(row, i)).collect())
+            .collect())
+    }
+
     async fn query_topology(
         &mut self,
         sql: &str,
@@ -144,5 +174,68 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
             hosts.push(host_spec);
         }
         Ok(hosts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+
+    // =========================================================================
+    // pg_driver_error — ErrorInfo extraction
+    // =========================================================================
+
+    #[rstest]
+    fn pg_driver_error_no_db_error_returns_default_info() {
+        // Create a non-database error (connection refused style)
+        let err = tokio_postgres::Error::__private_api_timeout();
+        let driver_err = pg_driver_error(err);
+        assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    #[rstest]
+    fn pg_driver_error_preserves_source_error() {
+        let err = tokio_postgres::Error::__private_api_timeout();
+        let driver_err = pg_driver_error(err);
+        // Source should be a tokio_postgres::Error
+        let source = driver_err
+            .source
+            .downcast::<tokio_postgres::Error>()
+            .unwrap();
+        assert!(!format!("{}", source).is_empty());
+        assert!(matches!(*source, err));
+    }
+
+    // =========================================================================
+    // pg_plugin_error — wraps into PluginError::Driver
+    // =========================================================================
+
+    #[rstest]
+    fn pg_plugin_error_returns_driver_variant() {
+        let err = tokio_postgres::Error::__private_api_timeout();
+        let plugin_err = pg_plugin_error(err);
+        assert!(matches!(plugin_err, PluginError::Driver(_)));
+    }
+
+    #[rstest]
+    fn pg_plugin_error_preserves_source() {
+        let err = tokio_postgres::Error::__private_api_timeout();
+        let plugin_err = pg_plugin_error(err);
+        match plugin_err {
+            PluginError::Driver(de) => {
+                let source = de.source.downcast::<tokio_postgres::Error>().unwrap();
+                // Verify it's a valid error
+                assert!(!format!("{}", source).is_empty());
+            }
+            other => panic!("expected Driver, got: {:?}", other),
+        }
+    }
+
+    #[rstest]
+    fn pg_plugin_error_default_error_info_for_non_db_error() {
+        let err = tokio_postgres::Error::__private_api_timeout();
+        let plugin_err = pg_plugin_error(err);
+        assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
     }
 }

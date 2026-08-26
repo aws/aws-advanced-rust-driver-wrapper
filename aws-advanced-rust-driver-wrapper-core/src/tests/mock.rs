@@ -26,7 +26,7 @@
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
-use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect};
+use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
 use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
@@ -54,7 +54,7 @@ impl ClientWrapper for MockWrapper {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MockDialect;
 
 pub struct MockExecutor;
@@ -78,6 +78,9 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
         _sql: &str,
     ) -> Result<Option<(String, String)>, DriverError> {
         todo!("MockExecutor::query_string_pair")
+    }
+    async fn query_rows(&mut self, _sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
+        todo!("MockExecutor::query_rows")
     }
     async fn query_topology(
         &mut self,

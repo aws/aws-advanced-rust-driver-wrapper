@@ -29,7 +29,7 @@
 //!   DB_PORT     – defaults to 5432
 //!   DB_NAME     – defaults to "mysql"
 
-use aws_sqlx_mysql::AwsMySqlConnection;
+use aws_sqlx_mysql::{App, AwsMySqlConnection};
 use sqlx::Row;
 
 const TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
@@ -52,7 +52,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = format!("mysql://{user}:{password}@{host}:{port}/{dbname}?");
 
     // Open pipeline: creates ClientWrapper holding MySqlConnection
-    let mut conn = AwsMySqlConnection::connect(&url).await?;
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &url).await?;
 
     // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;

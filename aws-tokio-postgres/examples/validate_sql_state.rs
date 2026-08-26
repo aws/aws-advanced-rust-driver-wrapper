@@ -30,7 +30,7 @@
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
 use aws_advanced_rust_driver_wrapper_core::PluginError;
-use aws_tokio_postgres::{AwsGenericClient, connect};
+use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;
@@ -84,6 +84,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
 
+    let app = App::new();
+
     println!("=== SQL State Extraction Validation ===\n");
 
     // --- Test 1: Query non-existent table → expect SQLSTATE 42P01 ---
@@ -93,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
         );
         let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
-        let mut client = connect(&conn_str, tls).await?;
+        let mut client = connect(&app, &conn_str, tls).await?;
 
         let result = client
             .query("SELECT * FROM this_table_does_not_exist_12345", &[])
@@ -124,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
         );
         let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
-        let mut client = connect(&conn_str, tls).await?;
+        let mut client = connect(&app, &conn_str, tls).await?;
 
         let result = client.query("SELEC INVALID SYNTAX HERE", &[]).await;
 
@@ -153,7 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "host=192.0.2.1 port=5432 user={user} password={password} dbname={dbname} connect_timeout=3"
         );
         let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
-        let result = connect(&conn_str, tls).await;
+        let result = connect(&app, &conn_str, tls).await;
 
         match &result {
             Err(err) => {
@@ -180,7 +182,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "host={host} port={port} user={user} password=definitely_wrong_password_xyz dbname={dbname} sslmode=require"
         );
         let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
-        let result = connect(&conn_str, tls).await;
+        let result = connect(&app, &conn_str, tls).await;
 
         match &result {
             Err(err) => {

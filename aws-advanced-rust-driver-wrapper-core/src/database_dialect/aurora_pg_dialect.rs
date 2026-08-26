@@ -26,7 +26,7 @@ use crate::host_info::HostRole;
 pub struct AuroraPgDialect;
 
 impl Dialect for AuroraPgDialect {
-    async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         // Step 1: Check it's PostgreSQL
         if !executor.check_exists(PG_PROC_EXISTS_QUERY).await? {
             return Ok(false);
@@ -40,7 +40,7 @@ impl Dialect for AuroraPgDialect {
         Ok(executor.check_exists(AURORA_TOPOLOGY_EXISTS_QUERY).await?)
     }
 
-    async fn host_role(&self, executor: &mut impl QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
         match executor.query_bool(PG_HOST_ROLE_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),

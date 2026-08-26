@@ -17,30 +17,41 @@ name = "aws-rust-integration-tests"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Integration test container binary for the AWS Advanced Rust Driver Wrapper"
+description = "Integration test package for the AWS Advanced Rust Driver Wrapper"
 
-# Deliberately its own workspace root (empty members) so this crate is NOT swept into the
-# main workspace's CI (clippy/coverage) or published library. It is test tooling, run inside
-# the Java-host-launched container, analogous to the Java host runner living off to the side.
+# Deliberately made its own workspace root (empty members) so this crate is NOT automatically absorbed into the
+# main workspace, as it's a test tooling.
 [workspace]
 
-[[bin]]
-name = "smoke-test"
-path = "src/main.rs"
+# Shared harness for integration tests.
+[lib]
+name = "aws_rust_integration_tests"
+path = "src/lib.rs"
 
 [dependencies]
-# The two wrapper crates under test, by path (relative to this manifest).
+# The wrapper crates under test.
 aws-tokio-postgres = { path = "../../../aws-tokio-postgres" }
 aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres" }
+aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql" }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core" }
 
-# sqlx is used directly for the sqlx driver path (query builder + Row).
-# Version/features must match aws-sqlx-postgres so the same PgConnection type flows through.
-sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "tls-rustls"] }
+# sqlx is used directly for the sqlx driver paths (query builder + Row).
+sqlx = { version = "0.8", features = [
+    "runtime-tokio",
+    "postgres",
+    "mysql",
+    "tls-rustls",
+    "time",
+] }
 
 # TEST_ENV_INFO_JSON parsing.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Toxiproxy control-API client (proxied/network-outage tests). The control API is
+# plain HTTP on port 8474, so default features (incl. a TLS backend) are disabled
+# to avoid pulling a second TLS stack alongside the ring-based rustls used above.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
 # Async runtime + logging (mirrors the driver crates' examples).
 tokio = { version = "1", features = ["full"] }

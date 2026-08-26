@@ -64,9 +64,13 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         let db = property_definition::DATABASE
             .get_string(props)
             .unwrap_or("postgres");
+        // Forward only real driver parameters. Drop the driver keys handled
+        // explicitly above, and drop wrapper-owned props (e.g. wrapperPlugins,
+        // clusterId) so they never reach PgConnection::connect.
         let extra: String = props
             .iter()
             .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))
+            .filter(|(k, _)| !property_definition::is_wrapper_only(k))
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("&");
@@ -76,5 +80,129 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
             format!("?{}", extra)
         };
         format!("postgres://{user}{pass}@{host}:{port}/{db}{query}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_advanced_rust_driver_wrapper_core::ConnectionStringParser;
+    use rstest::*;
+
+    fn base_props() -> Properties {
+        let mut props = Properties::new();
+        property_definition::USER.set(&mut props, "test_user");
+        property_definition::PASSWORD.set(&mut props, "secret");
+        property_definition::DATABASE.set(&mut props, "test_db");
+        props
+    }
+
+    #[test]
+    fn build_url_strips_wrapper_only_props() {
+        let mut props = base_props();
+        property_definition::PLUGINS.set(&mut props, "");
+        property_definition::CLUSTER_ID.set(&mut props, "my-cluster");
+
+        let url = SqlxPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
+
+        assert!(
+            !url.contains("wrapperPlugins"),
+            "url leaked wrapperPlugins: {url}"
+        );
+        assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+    }
+
+    #[test]
+    fn build_url_preserves_real_driver_params() {
+        let mut props = base_props();
+        props.set("application_name", "my_app");
+
+        let url = SqlxPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
+
+        assert!(
+            url.contains("application_name=my_app"),
+            "url dropped a real driver param: {url}"
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn parser_parse_full_url() {
+        let parser = SqlxPgConnectionStringParser;
+        let props = parser
+            .parse("postgres://admin:secret@myhost.com:5433/mydb?sslmode=require")
+            .unwrap();
+        assert_eq!(props.get("host"), Some("myhost.com"));
+        assert_eq!(props.get("port"), Some("5433"));
+        assert_eq!(props.get("user"), Some("admin"));
+        assert_eq!(props.get("password"), Some("secret"));
+        assert_eq!(props.get("database"), Some("mydb"));
+        assert_eq!(props.get("sslmode"), Some("require"));
+    }
+
+    #[rstest]
+    fn parser_parse_minimal_url() {
+        let parser = SqlxPgConnectionStringParser;
+        let props = parser.parse("postgres://localhost/testdb").unwrap();
+        assert_eq!(props.get("host"), Some("localhost"));
+        assert_eq!(props.get("database"), Some("testdb"));
+        // No user, password, or port specified
+        assert_eq!(props.get("user"), None);
+        assert_eq!(props.get("password"), None);
+        assert_eq!(props.get("port"), None);
+    }
+
+    #[rstest]
+    fn parser_parse_invalid_url_returns_error() {
+        let parser = SqlxPgConnectionStringParser;
+        let result = parser.parse("not a valid url");
+        assert!(result.is_err());
+    }
+
+    #[rstest]
+    fn parser_build_url_basic() {
+        let parser = SqlxPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("password", "secret");
+        props.set("database", "mydb");
+
+        let url = parser.build_url(&props, "newhost.com", 5433);
+        assert!(url.starts_with("postgres://admin:secret@newhost.com:5433/mydb"));
+    }
+
+    #[rstest]
+    fn parser_build_url_defaults_without_user_or_db() {
+        let parser = SqlxPgConnectionStringParser;
+        let props = Properties::new();
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        // Should default to user=postgres, db=postgres
+        assert!(url.contains("postgres://postgres@host.com:5432/postgres"));
+    }
+
+    #[rstest]
+    fn parser_build_url_includes_extra_params() {
+        let parser = SqlxPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("database", "mydb");
+        props.set("sslmode", "require");
+
+        let url = parser.build_url(&props, "host.com", 5432);
+        assert!(url.contains("sslmode=require"));
+    }
+
+    #[rstest]
+    fn parser_roundtrip_preserves_properties() {
+        let parser = SqlxPgConnectionStringParser;
+        let original_url = "postgres://admin:pass@host.example.com:5433/production";
+        let props = parser.parse(original_url).unwrap();
+
+        let rebuilt = parser.build_url(&props, "host.example.com", 5433);
+        assert!(rebuilt.contains("admin"));
+        assert!(rebuilt.contains("pass"));
+        assert!(rebuilt.contains("host.example.com:5433"));
+        assert!(rebuilt.contains("production"));
     }
 }

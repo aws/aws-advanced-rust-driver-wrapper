@@ -23,7 +23,9 @@
 //!
 //! Panics: is_in_transaction, accepts_strategy, get_host_spec_by_strategy.
 
+use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
@@ -39,7 +41,6 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::node_list_diff;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
@@ -110,14 +111,14 @@ impl PartialPluginService {
         plugins: &plugin_manager::PluginChain,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
-            "[PartialPluginService] force_connect() - running open pipeline for {}:{}",
+            "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
             host_spec.host,
             host_spec.port
         );
-        // TODO: use the force_open pipeline instead of run_open
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
     }
 
     /// Refresh the host list from the current provider.
@@ -264,8 +265,71 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    fn hosts(&self) -> Vec<HostSpec> {
+    async fn connect<P>(
+        &self,
+        _plugins: &plugin_manager::PluginChain,
+        _host_spec: &HostSpec,
+        _ctx: &PipelineContext<'_, D, P>,
+        _skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        // Monitors must bypass custom connection providers; use force_connect.
+        panic!(
+            "PartialPluginService: connect() is not supported for monitors; use force_connect()"
+        );
+    }
+
+    async fn force_connect<P>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.force_connect(plugins, host_spec, ctx, skip).await
+    }
+
+    fn set_current_connection(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _new_wrapper: D::Wrapper,
+        _new_host: HostSpec,
+        _skip: Option<&ConnectionPlugin>,
+    ) -> crate::connection_plugin_service::full::ConnectionSwitchResult<D>
+    where
+        D: DriverDialect + 'static,
+    {
+        panic!("PartialPluginService: set_current_connection() is not supported for monitors");
+    }
+
+    fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
+    }
+
+    fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
+        let (all_hosts, initial_host) = {
+            let state = self.state.lock().unwrap();
+            (state.hosts.clone(), state.initial_connection_host.clone())
+        };
+
+        let Some(initial_host) = initial_host else {
+            return all_hosts;
+        };
+
+        match core_services
+            .storage_service
+            .get_allowed_and_blocked_hosts(&initial_host.url(), false)
+        {
+            Some(permissions) => permissions.filter(&all_hosts),
+            None => all_hosts,
+        }
     }
 
     fn set_hosts(&self, hosts: Vec<HostSpec>) {
@@ -291,6 +355,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             .filter(|h| h.role == HostRole::Reader)
             .cloned()
             .collect()
+    }
+
+    fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>> {
+        self.state.lock().unwrap().host_list_provider.clone()
     }
 
     fn accepts_strategy<P>(
@@ -403,6 +471,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         panic!("PartialPluginService: is_in_transaction() is not supported for monitors");
     }
 
+    fn set_in_transaction(&self, _in_transaction: bool) {
+        panic!("PartialPluginService: set_in_transaction() is not supported for monitors");
+    }
+
     fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
         crate::error_manager::classify(self.dialect, sql_state, error_code)
     }
@@ -415,6 +487,13 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             }
             None => ErrorCategory::None,
         }
+    }
+
+    async fn get_host_role(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<HostRole, PluginError> {
+        self.dialect.host_role(executor).await
     }
 
     async fn identify_connection(

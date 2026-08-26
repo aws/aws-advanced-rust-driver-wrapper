@@ -97,7 +97,7 @@ impl DatabaseDialect {
     // ─── Async methods (use QueryExecutor) ───
 
     /// Probe whether this dialect matches the connection.
-    pub async fn is_dialect(&self, executor: &mut impl QueryExecutor) -> Result<bool, PluginError> {
+    pub async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         if matches!(self, Self::Unknown) {
             return Ok(false);
         }
@@ -107,7 +107,7 @@ impl DatabaseDialect {
     /// Determine the role of the connected host (Writer or Reader).
     pub async fn host_role(
         &self,
-        executor: &mut impl QueryExecutor,
+        executor: &mut dyn QueryExecutor,
     ) -> Result<HostRole, PluginError> {
         if matches!(self, Self::Unknown) {
             return Err(PluginError::Configuration(
@@ -318,7 +318,7 @@ impl DatabaseDialect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver_dialect::query_executor::MockQueryExecutor;
+    use crate::driver_dialect::query_executor::{MockQueryExecutor, SqlValue};
     use crate::host_info::HostRole;
     use rstest::rstest;
     use std::collections::HashSet;
@@ -520,12 +520,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_rds_pg_is_dialect_succeeds_when_all_checks_pass() {
+    async fn test_rds_pg_is_dialect_succeeds_when_rds_tools_present_without_aurora_utils() {
         let dialect = DatabaseDialect::RdsPg(RdsPgDialect);
         let mut mock = MockQueryExecutor::new();
-        mock.expect_check_exists().times(2).returning(|_| Ok(true));
+        mock.expect_check_exists().times(1).returning(|_| Ok(true));
+        mock.expect_query_rows()
+            .times(1)
+            .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(false)]]));
         let result = dialect.is_dialect(&mut mock).await.unwrap();
         assert!(result);
+    }
+
+    #[tokio::test]
+    async fn test_rds_pg_is_dialect_fails_when_aurora_utils_also_present() {
+        let dialect = DatabaseDialect::RdsPg(RdsPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().times(1).returning(|_| Ok(true));
+        mock.expect_query_rows()
+            .times(1)
+            .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn test_rds_pg_is_dialect_fails_when_extensions_row_absent() {
+        let dialect = DatabaseDialect::RdsPg(RdsPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().times(1).returning(|_| Ok(true));
+        mock.expect_query_rows().times(1).returning(|_| Ok(vec![]));
+        let result = dialect.is_dialect(&mut mock).await.unwrap();
+        assert!(!result);
     }
 
     #[tokio::test]
@@ -592,14 +617,17 @@ mod tests {
         let dialect = DatabaseDialect::Pg(PgDialect);
         let mut mock = MockQueryExecutor::new();
         // Pg candidates: [AuroraPg, RdsPg]
-        // AuroraPg.is_dialect: check_exists(true), query_bool(true), check_exists(true) → true
+        // AuroraPg.is_dialect: check_exists(true), query_bool(aurora_utils=true), check_exists(true) → true
         // AuroraPg candidates: [RdsPg]
-        // RdsPg.is_dialect: check_exists(true), check_exists(false) → false
+        // RdsPg.is_dialect: check_exists(true), query_rows((true, true)) → false
         let check_results =
-            std::sync::Mutex::new(std::collections::VecDeque::from([true, true, true, false]));
+            std::sync::Mutex::new(std::collections::VecDeque::from([true, true, true]));
         mock.expect_check_exists()
             .returning(move |_| Ok(check_results.lock().unwrap().pop_front().unwrap()));
         mock.expect_query_bool().returning(|_| Ok(Some(true)));
+        // RdsPg reads (rds_tools, aurora_stat_utils) via query_rows.
+        mock.expect_query_rows()
+            .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
     }
@@ -610,13 +638,15 @@ mod tests {
         let mut mock = MockQueryExecutor::new();
         // Pg candidates: [AuroraPg, RdsPg]
         // AuroraPg.is_dialect: check_exists(false) → false
-        // RdsPg.is_dialect: check_exists(true), check_exists(true) → true
+        // RdsPg.is_dialect: check_exists(true), query_rows((true, false)) → true
         // RdsPg candidates: [AuroraPg]
         // AuroraPg.is_dialect: check_exists(false) → false
         let check_results =
-            std::sync::Mutex::new(std::collections::VecDeque::from([false, true, true, false]));
+            std::sync::Mutex::new(std::collections::VecDeque::from([false, true, false]));
         mock.expect_check_exists()
             .returning(move |_| Ok(check_results.lock().unwrap().pop_front().unwrap()));
+        mock.expect_query_rows()
+            .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(false)]]));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::RdsPg(RdsPgDialect));
     }

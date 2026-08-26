@@ -51,3 +51,5 @@ pub trait ErrorHandler: Send + Sync {
     /// For PostgreSQL, `error_code` is ignored.
     fn classify(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory;
 }
+
+fn _assert_dyn_compatible(_: &dyn ErrorHandler) {}

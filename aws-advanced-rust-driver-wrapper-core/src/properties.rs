@@ -159,3 +159,299 @@ impl WrapperProperty {
         props.set(self.name, value);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::*;
+
+    // =========================================================================
+    // Properties tests
+    // =========================================================================
+
+    #[rstest]
+    fn new_properties_is_empty() {
+        let props = Properties::new();
+        assert!(props.is_empty());
+        assert_eq!(props.len(), 0);
+    }
+
+    #[rstest]
+    fn set_and_get() {
+        let mut props = Properties::new();
+        props.set("host", "localhost");
+        assert_eq!(props.get("host"), Some("localhost"));
+    }
+
+    #[rstest]
+    fn get_missing_key_returns_none() {
+        let props = Properties::new();
+        assert_eq!(props.get("nonexistent"), None);
+    }
+
+    #[rstest]
+    fn set_overwrites_existing_value() {
+        let mut props = Properties::new();
+        props.set("host", "old.com");
+        props.set("host", "new.com");
+        assert_eq!(props.get("host"), Some("new.com"));
+        assert_eq!(props.len(), 1);
+    }
+
+    #[rstest]
+    fn remove_returns_value_and_removes_key() {
+        let mut props = Properties::new();
+        props.set("key", "value");
+        assert_eq!(props.remove("key"), Some("value".to_string()));
+        assert!(!props.contains_key("key"));
+        assert!(props.is_empty());
+    }
+
+    #[rstest]
+    fn remove_missing_key_returns_none() {
+        let mut props = Properties::new();
+        assert_eq!(props.remove("missing"), None);
+    }
+
+    #[rstest]
+    fn contains_key_true_and_false() {
+        let mut props = Properties::new();
+        props.set("exists", "yes");
+        assert!(props.contains_key("exists"));
+        assert!(!props.contains_key("nope"));
+    }
+
+    #[rstest]
+    fn len_tracks_insertions_and_removals() {
+        let mut props = Properties::new();
+        props.set("a", "1");
+        props.set("b", "2");
+        assert_eq!(props.len(), 2);
+        props.remove("a");
+        assert_eq!(props.len(), 1);
+    }
+
+    #[rstest]
+    fn iter_yields_all_entries() {
+        let mut props = Properties::new();
+        props.set("host", "localhost");
+        props.set("port", "5432");
+
+        let mut entries: Vec<(&str, &str)> = props.iter().collect();
+        entries.sort_by_key(|(k, _)| *k);
+        assert_eq!(entries, vec![("host", "localhost"), ("port", "5432")]);
+    }
+
+    #[rstest]
+    fn debug_masks_password() {
+        let mut props = Properties::new();
+        props.set("user", "admin");
+        props.set("password", "secret123");
+
+        let debug = format!("{:?}", props);
+        assert!(debug.contains("\"***\""));
+        assert!(!debug.contains("secret123"));
+        assert!(debug.contains("admin"));
+    }
+
+    #[rstest]
+    fn debug_shows_non_password_values() {
+        let mut props = Properties::new();
+        props.set("host", "db.example.com");
+
+        let debug = format!("{:?}", props);
+        assert!(debug.contains("db.example.com"));
+    }
+
+    #[rstest]
+    fn clone_is_independent() {
+        let mut props = Properties::new();
+        props.set("key", "original");
+
+        let mut clone = props.clone();
+        clone.set("key", "modified");
+
+        assert_eq!(props.get("key"), Some("original"));
+        assert_eq!(clone.get("key"), Some("modified"));
+    }
+
+    #[rstest]
+    fn default_is_empty() {
+        let props = Properties::default();
+        assert!(props.is_empty());
+    }
+
+    // =========================================================================
+    // WrapperProperty tests
+    // =========================================================================
+
+    #[fixture]
+    fn wrapper_prop() -> WrapperProperty {
+        WrapperProperty::new("testProp", Some("default"), "A test")
+    }
+
+    #[fixture]
+    fn wrapper_prop_no_default() -> WrapperProperty {
+        WrapperProperty::new("testPropNoDefault", None, "No default")
+    }
+
+    #[fixture]
+    fn bool_wrapper_prop() -> WrapperProperty {
+        WrapperProperty::new("boolProp", Some("true"), "A bool property")
+    }
+
+    #[fixture]
+    fn int_wrapper_prop() -> WrapperProperty {
+        WrapperProperty::new("intProp", Some("42"), "An int property")
+    }
+
+    #[fixture]
+    fn required_wrapper_prop() -> WrapperProperty {
+        WrapperProperty::required("requiredProp", None, "A required prop")
+    }
+
+    #[fixture]
+    fn wrapper_prop_with_choices() -> WrapperProperty {
+        WrapperProperty::with_choices("choiceProp", Some("a"), "Pick one", &["a", "b", "c"])
+    }
+    // -- get_string --
+
+    #[rstest]
+    fn get_string_returns_value_from_props() {
+        let mut props = Properties::new();
+        props.set("testProp", "override");
+        assert_eq!(wrapper_prop().get_string(&props), Some("override"));
+    }
+
+    #[rstest]
+    fn get_string_falls_back_to_default() {
+        let props = Properties::new();
+        assert_eq!(wrapper_prop().get_string(&props), Some("default"));
+    }
+
+    #[rstest]
+    fn get_string_returns_none_when_no_value_or_default() {
+        let props = Properties::new();
+        assert_eq!(wrapper_prop_no_default().get_string(&props), None);
+    }
+
+    // -- get_bool --
+
+    #[rstest]
+    #[case::true_lowercase("true", true)]
+    #[case::true_uppercase("TRUE", true)]
+    #[case::true_mixed("True", true)]
+    #[case::false_value("false", false)]
+    #[case::non_bool_string("yes", false)]
+    #[case::empty("", false)]
+    fn get_bool_parses_correctly(#[case] value: &str, #[case] expected: bool) {
+        let mut props = Properties::new();
+        props.set("boolProp", value);
+        assert_eq!(bool_wrapper_prop().get_bool(&props), expected);
+    }
+
+    #[rstest]
+    fn get_bool_uses_default_when_not_set() {
+        let props = Properties::new();
+        assert!(bool_wrapper_prop().get_bool(&props));
+    }
+
+    #[rstest]
+    fn get_bool_returns_false_when_no_value_or_default() {
+        let props = Properties::new();
+        assert!(!wrapper_prop_no_default().get_bool(&props));
+    }
+
+    // -- get_i64 --
+
+    #[rstest]
+    fn get_i64_parses_value_from_props() {
+        let mut props = Properties::new();
+        props.set("intProp", "99");
+        assert_eq!(int_wrapper_prop().get_i64(&props), Some(99));
+    }
+
+    #[rstest]
+    fn get_i64_uses_default_when_not_set() {
+        let props = Properties::new();
+        assert_eq!(int_wrapper_prop().get_i64(&props), Some(42));
+    }
+
+    #[rstest]
+    fn get_i64_returns_none_for_non_numeric() {
+        let mut props = Properties::new();
+        props.set("intProp", "not_a_number");
+        assert_eq!(int_wrapper_prop().get_i64(&props), None);
+    }
+
+    #[rstest]
+    fn get_i64_returns_none_when_no_value_or_default() {
+        let props = Properties::new();
+        assert_eq!(wrapper_prop_no_default().get_i64(&props), None);
+    }
+
+    #[rstest]
+    fn get_i64_handles_negative_values() {
+        let mut props = Properties::new();
+        props.set("intProp", "-100");
+        assert_eq!(int_wrapper_prop().get_i64(&props), Some(-100));
+    }
+
+    #[rstest]
+    fn get_i64_returns_none_for_overflow() {
+        let mut props = Properties::new();
+        props.set("intProp", "99999999999999999999999");
+        assert_eq!(int_wrapper_prop().get_i64(&props), None);
+    }
+
+    // -- set --
+
+    #[rstest]
+    fn wrapper_property_set_writes_to_props() {
+        let prop_def = wrapper_prop();
+        let mut props = Properties::new();
+        prop_def.set(&mut props, "new_value");
+        assert_eq!(props.get(prop_def.name), Some("new_value"));
+    }
+
+    #[rstest]
+    fn wrapper_property_set_overwrites() {
+        let prop_def = wrapper_prop();
+        let mut props = Properties::new();
+        prop_def.set(&mut props, "first");
+        prop_def.set(&mut props, "second");
+        assert_eq!(props.get(prop_def.name), Some("second"));
+    }
+
+    // -- Constructor variants --
+
+    #[rstest]
+    fn required_property_has_required_flag() {
+        assert!(required_wrapper_prop().required);
+        assert!(!wrapper_prop().required);
+    }
+
+    #[rstest]
+    fn with_choices_stores_choices() {
+        let prop = wrapper_prop_with_choices();
+        assert_eq!(prop.choices, Some(&["a", "b", "c"] as &[&str]));
+        assert_eq!(prop.default_value, Some("a"));
+        assert!(!prop.required);
+    }
+
+    #[rstest]
+    fn new_property_has_no_choices() {
+        assert!(wrapper_prop().choices.is_none());
+    }
+
+    // -- Properties with String-typed keys/values --
+
+    #[rstest]
+    fn set_accepts_string_and_str() {
+        let mut props = Properties::new();
+        props.set(String::from("key1"), String::from("val1"));
+        props.set("key2", "val2");
+        assert_eq!(props.get("key1"), Some("val1"));
+        assert_eq!(props.get("key2"), Some("val2"));
+    }
+}

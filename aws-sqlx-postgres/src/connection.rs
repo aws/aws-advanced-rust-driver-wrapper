@@ -20,6 +20,7 @@
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
@@ -61,15 +62,20 @@ pub struct AwsPgConnection {
 }
 
 impl AwsPgConnection {
-    pub fn connect(url: &str) -> BoxFuture<'static, Result<Self, sqlx::Error>> {
-        let url = url.to_string();
+    /// Open a connection using the shared `App` for cluster-scoped services.
+    pub fn connect<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
+            let core_services = app.core_services();
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
-                &url,
+                url,
+                core_services,
                 None,
                 None,
             )
@@ -81,10 +87,13 @@ impl AwsPgConnection {
         })
     }
 
-    pub fn connect_with(options: &PgConnectOptions) -> BoxFuture<'_, Result<Self, sqlx::Error>> {
+    pub fn connect_with<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        options: &'a PgConnectOptions,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
-            Self::connect(&url).await
+            Self::connect(app, &url).await
         })
     }
 
@@ -223,5 +232,151 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                 .await
                 .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_advanced_rust_driver_wrapper_core::PluginError;
+    use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::{DriverError, ErrorInfo};
+    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    use rstest::*;
+
+    // =========================================================================
+    // plugin_error_to_sqlx — Driver variant (downcast succeeds)
+    // =========================================================================
+
+    #[rstest]
+    fn plugin_error_to_sqlx_recovers_original_sqlx_error() {
+        let original = sqlx::Error::RowNotFound;
+        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+
+        let recovered = plugin_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::RowNotFound));
+    }
+
+    #[rstest]
+    fn plugin_error_to_sqlx_recovers_configuration_error() {
+        let original = sqlx::Error::Configuration("bad config".into());
+        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+
+        let recovered = plugin_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::Configuration(_)));
+    }
+
+    // =========================================================================
+    // plugin_error_to_sqlx — Driver variant (downcast fails: non-sqlx source)
+    // =========================================================================
+
+    #[rstest]
+    fn plugin_error_to_sqlx_falls_back_to_protocol_for_non_sqlx_driver_error() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broke");
+        let plugin_err = PluginError::Driver(DriverError::without_info(io_err));
+
+        let recovered = plugin_error_to_sqlx(plugin_err);
+        match recovered {
+            sqlx::Error::Protocol(msg) => assert!(msg.contains("pipe broke")),
+            other => panic!("expected Protocol, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // plugin_error_to_sqlx — non-Driver variants
+    // =========================================================================
+
+    #[rstest]
+    fn plugin_error_to_sqlx_configuration_becomes_protocol() {
+        let plugin_err = PluginError::Configuration("something went wrong".into());
+
+        let recovered = plugin_error_to_sqlx(plugin_err);
+        match recovered {
+            sqlx::Error::Protocol(msg) => assert!(msg.contains("something went wrong")),
+            other => panic!("expected Protocol, got: {:?}", other),
+        }
+    }
+
+    #[rstest]
+    fn plugin_error_to_sqlx_failover_becomes_protocol() {
+        let plugin_err = PluginError::Failover(FailoverError::TransactionStateUnknown {
+            cause: "connection reset".into(),
+            new_host: "new-host.rds.amazonaws.com".into(),
+        });
+
+        let recovered = plugin_error_to_sqlx(plugin_err);
+        match recovered {
+            sqlx::Error::Protocol(msg) => {
+                assert!(msg.contains("transaction outcome is unknown"));
+            }
+            other => panic!("expected Protocol, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // plugin_error_to_sqlx — preserves ErrorInfo through roundtrip
+    // =========================================================================
+
+    #[rstest]
+    fn plugin_error_to_sqlx_with_error_info_still_recovers() {
+        let original = sqlx::Error::PoolTimedOut;
+        let info = ErrorInfo {
+            sql_state: Some("08001".into()),
+            error_code: Some(1234),
+        };
+        let plugin_err = PluginError::Driver(DriverError::new(original, info));
+
+        let recovered = plugin_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::PoolTimedOut));
+    }
+
+    // =========================================================================
+    // connect() — error paths (no real DB required)
+    // =========================================================================
+
+    #[rstest]
+    #[case::completely_invalid("not a url at all")]
+    #[case::missing_scheme("localhost:5432/mydb")]
+    #[case::empty("")]
+    #[tokio::test]
+    async fn connect_rejects_invalid_url(#[case] url: &str) {
+        let app = App::new();
+        let result = AwsPgConnection::connect(&app, url).await;
+        assert!(result.is_err());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn connect_fails_on_unreachable_host() {
+        // RFC 5737 TEST-NET address — guaranteed non-routable, should fail quickly
+        let app = App::new();
+        let result = AwsPgConnection::connect(&app, "postgres://user:pass@192.0.2.1:5432/db").await;
+        assert!(result.is_err());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn connect_fails_on_refused_port() {
+        // localhost on a port that almost certainly has nothing listening
+        let app = App::new();
+        let result =
+            AwsPgConnection::connect(&app, "postgres://user:pass@127.0.0.1:19999/db").await;
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // connect_with() — error paths
+    // =========================================================================
+
+    #[rstest]
+    #[tokio::test]
+    async fn connect_with_fails_on_refused_port() {
+        let options = PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(19999)
+            .username("testuser")
+            .database("testdb");
+        let app = App::new();
+        let result = AwsPgConnection::connect_with(&app, &options).await;
+        assert!(result.is_err());
     }
 }

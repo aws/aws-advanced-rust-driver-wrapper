@@ -358,3 +358,99 @@ where
             });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    use rstest::*;
+
+    // =========================================================================
+    // transaction_state_error — Active state (no error)
+    // =========================================================================
+
+    #[rstest]
+    fn active_state_returns_none() {
+        let result = transaction_state_error(TransactionState::Active);
+        assert!(result.is_none());
+    }
+
+    // =========================================================================
+    // transaction_state_error — Unknown state (failover error)
+    // =========================================================================
+
+    #[rstest]
+    fn unknown_state_returns_some() {
+        let result = transaction_state_error(TransactionState::Unknown);
+        assert!(result.is_some());
+    }
+
+    #[rstest]
+    fn unknown_state_returns_failover_variant() {
+        let err = transaction_state_error(TransactionState::Unknown).unwrap();
+        assert!(matches!(err, PluginError::Failover(_)));
+    }
+
+    #[rstest]
+    fn unknown_state_returns_transaction_state_unknown() {
+        let err = transaction_state_error(TransactionState::Unknown).unwrap();
+        match err {
+            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, new_host }) => {
+                assert!(
+                    cause.to_string().contains("unknown"),
+                    "expected cause to mention 'unknown', got: {}",
+                    cause
+                );
+                assert_eq!(new_host, "", "new_host should be empty");
+            }
+            other => panic!("expected TransactionStateUnknown, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // transaction_state_error — None state (not active error)
+    // =========================================================================
+
+    #[rstest]
+    fn none_state_returns_some() {
+        let result = transaction_state_error(TransactionState::None);
+        assert!(result.is_some());
+    }
+
+    #[rstest]
+    fn none_state_returns_configuration_variant() {
+        let err = transaction_state_error(TransactionState::None).unwrap();
+        assert!(matches!(err, PluginError::Configuration(_)));
+    }
+
+    #[rstest]
+    fn none_state_message_mentions_not_active() {
+        let err = transaction_state_error(TransactionState::None).unwrap();
+        match err {
+            PluginError::Configuration(msg) => {
+                assert!(
+                    msg.contains("not active"),
+                    "expected message to mention 'not active', got: {}",
+                    msg
+                );
+            }
+            other => panic!("expected Configuration, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // Verify error types are distinct per state
+    // =========================================================================
+
+    #[rstest]
+    fn unknown_and_none_produce_different_error_variants() {
+        let unknown_err = transaction_state_error(TransactionState::Unknown).unwrap();
+        let none_err = transaction_state_error(TransactionState::None).unwrap();
+
+        let unknown_is_failover = matches!(unknown_err, PluginError::Failover(_));
+        let none_is_configuration = matches!(none_err, PluginError::Configuration(_));
+
+        assert!(unknown_is_failover);
+        assert!(none_is_configuration);
+    }
+}

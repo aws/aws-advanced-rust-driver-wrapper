@@ -19,7 +19,9 @@
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
+use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::driver_dialect::{DatabaseFamily, DriverDialect};
@@ -33,9 +35,9 @@ use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::traits::HostListProvider;
 use crate::node_change_options::NodeChangeOptions;
 use crate::node_list_diff;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
-use crate::plugin_service_trait::PluginServiceTrait;
 use crate::properties::Properties;
 use crate::session_state::{SessionStateFn, SessionStateService, SessionStateServiceImpl};
 use crate::{ConnectionPlugin, HostAvailability};
@@ -44,6 +46,32 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Default timeout for topology queries during a force refresh (5 seconds).
+const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
+
+/// Outcome of [`PluginService::set_current_connection`].
+///
+/// `changes` is the set of [`NodeChangeOptions`] that plugins were notified
+/// about. `old_connection` carries the previous wrapper back to the caller when
+/// it must **not** be disposed (a plugin voted `Preserve`, or there was nothing
+/// to change); it is `None` when the old connection was disposed (dropped/closed)
+/// or on an initial connection.
+pub struct ConnectionSwitchResult<D: DriverDialect> {
+    pub changes: EnumSet<NodeChangeOptions>,
+    pub old_connection: Option<D::Wrapper>,
+}
+
+/// Decide whether the old connection should be disposed after a switch.
+fn should_dispose_old_connection(
+    changes: EnumSet<NodeChangeOptions>,
+    old_is_closed: bool,
+    opinions: EnumSet<OldConnectionSuggestedAction>,
+) -> bool {
+    changes.contains(NodeChangeOptions::ConnectionObjectChanged)
+        && !old_is_closed
+        && !opinions.contains(OldConnectionSuggestedAction::Preserve)
+}
 
 /// Inner mutable state, behind Mutex in the pipeline.
 pub struct PipelineState<D: DriverDialect> {
@@ -82,6 +110,10 @@ pub struct PluginService<D: DriverDialect> {
     family: DatabaseFamily,
     _transfer_session_state_on_switch: Option<SessionStateFn>,
     _reset_session_state_on_close: Option<SessionStateFn>,
+    /// Type-erased connection factory for topology monitors.
+    /// Set once during container initialization; used when re-creating the host
+    /// list provider after dialect upgrades.
+    monitoring_connect_fn: Mutex<Option<crate::host_list_provider::MonitoringConnectFn>>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -136,6 +168,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             family,
             _reset_session_state_on_close: None,
             _transfer_session_state_on_switch: None,
+            monitoring_connect_fn: Mutex::new(None),
         })
     }
 
@@ -152,11 +185,19 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         self.dialect_confirmed_flag.clone()
     }
 
+    /// Store the monitoring connection factory for use during dialect upgrades.
+    pub fn set_monitoring_connect_fn(
+        &self,
+        connect_fn: crate::host_list_provider::MonitoringConnectFn,
+    ) {
+        *self.monitoring_connect_fn.lock().unwrap() = Some(connect_fn);
+    }
+
     // -- Connection state (short locks only) --
 
-    /// Take the wrapper out of state. Used by execute to avoid holding
-    /// the Mutex lock across the async plugin chain.
-    pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
+    /// Take the wrapper out of state so it can be moved through the execute
+    /// plugin chain without holding the Mutex across `.await`.
+    fn take_client_wrapper(&self) -> Option<D::Wrapper> {
         let result = self.state.lock().unwrap().client_wrapper.take();
         log::trace!(
             "PluginService::take_client_wrapper() → {}",
@@ -165,8 +206,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         result
     }
 
-    /// Put the wrapper back after execute completes.
-    pub fn set_client_wrapper(&self, wrapper: D::Wrapper) {
+    /// Restore the wrapper previously removed by [`take_client_wrapper`].
+    fn set_client_wrapper(&self, wrapper: D::Wrapper) {
         log::trace!("PluginService::set_client_wrapper() — restoring wrapper");
         self.state.lock().unwrap().client_wrapper = Some(wrapper);
     }
@@ -215,35 +256,87 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     // -- Connect pipelines (use free functions from plugin_manager) --
 
-    /// Establish a new connection to the given host through the plugin chain.
-    pub async fn connect<P: ConnectionStringParser + 'static>(
+    /// Implementation shared by the [`PluginServiceTrait::set_current_connection`]
+    /// method; kept as an inherent helper so it can borrow `&self` without the
+    /// trait's generic `D` bounds getting in the way.
+    fn set_current_connection_impl(
         &self,
-        plugins: &plugin_manager::PluginChain,
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<D::Wrapper, PluginError> {
-        log::debug!(
-            "[PluginService] connect() - running open pipeline for {}:{}",
-            host_spec.host,
-            host_spec.port
-        );
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
-    }
+        plugins: &[ConnectionPlugin],
+        new_wrapper: D::Wrapper,
+        new_host: HostSpec,
+        skip: Option<&ConnectionPlugin>,
+    ) -> ConnectionSwitchResult<D> {
+        let (had_connection, old_host) = {
+            let state = self.state.lock().unwrap();
+            (state.client_wrapper.is_some(), state.current_host.clone())
+        };
 
-    /// Establish a new connection bypassing custom connection providers.
-    pub async fn force_connect<P: ConnectionStringParser + 'static>(
-        &self,
-        plugins: &plugin_manager::PluginChain,
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<D::Wrapper, PluginError> {
-        log::debug!(
-            "[PluginService] force_connect() - running open pipeline for {}:{}",
-            host_spec.host,
-            host_spec.port
-        );
-        // TODO: use the force_open pipeline instead of run_open
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx).await
+        // Initial-connection branch.
+        if !had_connection {
+            {
+                let mut state = self.state.lock().unwrap();
+                state.client_wrapper = Some(new_wrapper);
+                state.current_host = Some(new_host);
+            }
+            // TODO: session_state_service.reset()
+            let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::InitialConnection.into();
+            plugin_manager::notify_connection_changed(plugins, changes, skip);
+            return ConnectionSwitchResult {
+                changes,
+                old_connection: None,
+            };
+        }
+
+        // current_host is always set together with the connection, so it is
+        // present here.
+        let old_host = old_host.expect("current_host is set whenever a connection is present");
+        let changes = node_list_diff::compare_connection(true, &old_host, &new_host);
+
+        if changes.is_empty() {
+            return ConnectionSwitchResult {
+                changes,
+                old_connection: None,
+            };
+        }
+
+        let _was_in_transaction = self.is_in_transaction();
+
+        // Swap in the new connection and host; take out the old wrapper.
+        let old_wrapper = {
+            let mut state = self.state.lock().unwrap();
+            let old = state.client_wrapper.replace(new_wrapper);
+            state.current_host = Some(new_host);
+            old
+        };
+
+        // TODO: session_state_service.begin() + apply current session state to
+        //       the new connection.
+        self.set_in_transaction(false);
+
+        // TODO: if _was_in_transaction && ROLLBACK_ON_SWITCH, roll back the old
+        //       connection (async) before disposing it.
+
+        let opinions = plugin_manager::notify_connection_changed(plugins, changes, skip);
+
+        // Wrappers are open until dropped, so the old connection is never
+        // already-closed at this point.
+        let old_is_closed = false;
+        let old_connection = match old_wrapper {
+            Some(w) if should_dispose_old_connection(changes, old_is_closed, opinions) => {
+                // TODO: apply pristine session state to the old connection first.
+                // Dropping the wrapper closes the underlying connection.
+                drop(w);
+                None
+            }
+            // No opinion to dispose (or a Preserve vote): hand the old
+            // connection back so the caller controls its lifetime.
+            other => other,
+        };
+
+        ConnectionSwitchResult {
+            changes,
+            old_connection,
+        }
     }
 
     // -- Host topology --
@@ -253,21 +346,20 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     pub async fn update_host_list_provider(
         &self,
         plugins: &[ConnectionPlugin],
+        core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), PluginError> {
-        let (db_dialect, props, original_url) = {
+        let (db_dialect, props) = {
             let state = self.state.lock().unwrap();
-            (
-                state.dialect,
-                state.props.clone(),
-                self.original_url.clone(),
-            )
+            (state.dialect, state.props.clone())
         };
 
+        let connect_fn = self.monitoring_connect_fn.lock().unwrap().clone();
         let provider = crate::host_list_provider::create_host_list_provider(
             db_dialect,
             &props,
-            &original_url,
             self.dialect_confirmed_flag.clone(),
+            connect_fn,
+            core_services,
         );
         self.state.lock().unwrap().host_list_provider = Some(provider);
         self.refresh_host_list(plugins, &props).await
@@ -284,6 +376,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
+        core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), PluginError> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {
@@ -316,7 +409,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // 5. If dialect changed, re-create provider and refresh (async, no lock)
         if dialect_changed {
-            self.update_host_list_provider(plugins).await?;
+            self.update_host_list_provider(plugins, core_services)
+                .await?;
         }
 
         Ok(())
@@ -370,6 +464,57 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         log::debug!("[PluginService] refresh_host_list() done");
         Ok(())
+    }
+
+    /// Force-refresh the host list, bypassing any cached topology.
+    pub async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list_with_timeout(
+            plugins,
+            props,
+            false,
+            DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    /// Force-refresh the host list with verification and timeout options.
+    ///
+    /// Returns `true` if the topology was successfully updated, `false` if no
+    /// provider is set.
+    pub async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        log::debug!("[PluginService] force_refresh_host_list() called");
+        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let Some(provider) = provider else {
+            log::debug!("[PluginService] force_refresh_host_list() - no provider set, skipping");
+            return Ok(false);
+        };
+        // Provider is a cloned Arc so the Mutex is not held across .await
+        let updated_hosts = provider
+            .force_refresh_with_timeout(props, verify_writer, timeout_ms)
+            .await?;
+
+        node_list_diff::update_host_availability(&updated_hosts);
+
+        let current_hosts = self.state.lock().unwrap().hosts.clone();
+        if let Some(changes) =
+            node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts)
+        {
+            self.state.lock().unwrap().hosts = updated_hosts;
+            plugin_manager::notify_node_list_changed(plugins, changes);
+        }
+
+        log::debug!("[PluginService] force_refresh_host_list() done");
+        Ok(true)
     }
 
     /// Get the current transaction state from the wrapper.
@@ -435,8 +580,74 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.state.lock().unwrap().current_host = Some(host);
     }
 
-    fn hosts(&self) -> Vec<HostSpec> {
+    async fn connect<P>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::debug!(
+            "[PluginService] connect() - running open pipeline for {}:{}",
+            host_spec.host,
+            host_spec.port
+        );
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+    }
+
+    async fn force_connect<P>(
+        &self,
+        plugins: &plugin_manager::PluginChain,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        skip: Option<&ConnectionPlugin>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::debug!(
+            "[PluginService] force_connect() - running force_open pipeline for {}:{}",
+            host_spec.host,
+            host_spec.port
+        );
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
+    }
+
+    fn set_current_connection(
+        &self,
+        plugins: &[ConnectionPlugin],
+        new_wrapper: D::Wrapper,
+        new_host: HostSpec,
+        skip: Option<&ConnectionPlugin>,
+    ) -> ConnectionSwitchResult<D> {
+        self.set_current_connection_impl(plugins, new_wrapper, new_host, skip)
+    }
+
+    fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
+    }
+
+    fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
+        let all_hosts = self.all_hosts();
+
+        // The permissions cache is keyed by the initial connection URL. Without
+        // an initial host spec there's nothing to look up, so return everything.
+        let Some(initial_host) = self.initial_connection_host_spec() else {
+            return all_hosts;
+        };
+
+        match core_services
+            .storage_service
+            .get_allowed_and_blocked_hosts(&initial_host.url(), false)
+        {
+            Some(permissions) => permissions.filter(&all_hosts),
+            None => all_hosts,
+        }
     }
 
     fn set_hosts(&self, hosts: Vec<HostSpec>) {
@@ -464,6 +675,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             .collect()
     }
 
+    fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>> {
+        self.state.lock().unwrap().host_list_provider.clone()
+    }
+
     fn accepts_strategy<P>(
         &self,
         plugins: &[ConnectionPlugin],
@@ -489,7 +704,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let hosts = self.hosts();
+        let hosts = self.hosts(&ctx.core_services);
         plugin_manager::get_host_spec_by_strategy_from_hosts(plugins, &hosts, role, strategy, ctx)
     }
 
@@ -528,6 +743,15 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         self.transaction_state() == TransactionState::Active
     }
 
+    fn set_in_transaction(&self, in_transaction: bool) {
+        let state = if in_transaction {
+            TransactionState::Active
+        } else {
+            TransactionState::None
+        };
+        self.with_client_wrapper_mut(|w| w.set_transaction_state(state));
+    }
+
     fn set_availability(
         &self,
         plugins: &[ConnectionPlugin],
@@ -535,7 +759,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         availability: HostAvailability,
     ) {
         let hosts_to_change: Vec<HostSpec> = self
-            .hosts()
+            .all_hosts()
             .into_iter()
             .filter(|host| {
                 host_spec.host_id == host.host_id || host_spec.host.eq_ignore_ascii_case(&host.host)
@@ -581,6 +805,14 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         }
     }
 
+    async fn get_host_role(
+        &self,
+        executor: &mut dyn QueryExecutor,
+    ) -> Result<HostRole, PluginError> {
+        let dialect = self.state.lock().unwrap().dialect;
+        dialect.host_role(executor).await
+    }
+
     async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
@@ -614,5 +846,59 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
                     && (instance_name == h.host_id || instance_name == h.host))
         });
         Ok(matched)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(OldConnectionSuggestedAction::NoOpinion.into(), true)]
+    #[case(OldConnectionSuggestedAction::Dispose.into(), true)]
+    #[case(OldConnectionSuggestedAction::Preserve.into(), false)]
+    #[case(
+        OldConnectionSuggestedAction::NoOpinion
+            | OldConnectionSuggestedAction::Preserve
+            | OldConnectionSuggestedAction::Dispose,
+        false
+    )]
+    fn dispose_decision_matches_opinions(
+        #[case] opinions: EnumSet<OldConnectionSuggestedAction>,
+        #[case] expect_dispose: bool,
+    ) {
+        let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::ConnectionObjectChanged
+            | NodeChangeOptions::NodeChanged
+            | NodeChangeOptions::Hostname;
+        let old_is_closed = false;
+        assert_eq!(
+            should_dispose_old_connection(changes, old_is_closed, opinions),
+            expect_dispose
+        );
+    }
+
+    // An already-closed old connection is never disposed again.
+    #[test]
+    fn dispose_decision_skips_already_closed() {
+        let changes: EnumSet<NodeChangeOptions> =
+            NodeChangeOptions::ConnectionObjectChanged | NodeChangeOptions::NodeChanged;
+        assert!(!should_dispose_old_connection(
+            changes,
+            true,
+            OldConnectionSuggestedAction::Dispose.into()
+        ));
+    }
+
+    // Without ConnectionObjectChanged there is nothing to dispose.
+    #[test]
+    fn dispose_decision_requires_connection_object_changed() {
+        let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::WentDown.into();
+        assert!(!should_dispose_old_connection(
+            changes,
+            false,
+            OldConnectionSuggestedAction::Dispose.into()
+        ));
     }
 }

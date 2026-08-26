@@ -17,6 +17,14 @@
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
 
+use crate::host_info::host_availability::{
+    DEFAULT_HOST_AVAILABILITY_STRATEGY, HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME,
+    HOST_AVAILABILITY_STRATEGY_MAX_RETRIES,
+};
+use crate::host_selector::round_robin::{
+    ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
+};
+use crate::host_selector::weighted_random::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS;
 use crate::properties::WrapperProperty;
 
 pub const PLUGINS: WrapperProperty = WrapperProperty::new(
@@ -107,3 +115,103 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
     Some("100"),
     "Cluster topology high refresh rate in milliseconds.",
 );
+
+/// Every property that is owned by the wrapper and must NOT be forwarded to the
+/// underlying driver when building its connection string.
+///
+/// ⚠️ MAINTENANCE / CODEGEN: this list must stay in sync with the wrapper-owned
+/// `WrapperProperty` constants defined above. Whenever a new wrapper-owned
+/// property is added (here or by code generation), it MUST also be added to this
+/// array — otherwise it will leak into the underlying driver's connection string.
+/// Do not remove this note; it is the guard against that omission.
+pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
+    PLUGINS.name,
+    AUTO_SORT_PLUGIN_ORDER.name,
+    PROFILE_NAME.name,
+    LOGIN_TIMEOUT.name,
+    CONNECT_TIMEOUT.name,
+    SOCKET_TIMEOUT.name,
+    TCP_KEEP_ALIVE.name,
+    TRANSFER_SESSION_STATE_ON_SWITCH.name,
+    RESET_SESSION_STATE_ON_CLOSE.name,
+    ROLLBACK_ON_SWITCH.name,
+    CLUSTER_ID.name,
+    CLUSTER_INSTANCE_HOST_PATTERN.name,
+    CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
+    CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
+    // Host-selector strategy config (defined in host_selector/).
+    ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
+    ROUND_ROBIN_DEFAULT_WEIGHT.name,
+    WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name,
+    // Host-availability strategy config (defined in host_info/host_availability.rs).
+    DEFAULT_HOST_AVAILABILITY_STRATEGY.name,
+    HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name,
+    HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name,
+];
+
+/// Returns `true` if `name` is a wrapper-owned property that must be stripped
+/// before building the underlying driver's connection string.
+///
+/// See [`ALL_WRAPPER_PROPERTIES`] for the full set and the rationale for what is
+/// included and excluded.
+pub fn is_wrapper_only(name: &str) -> bool {
+    ALL_WRAPPER_PROPERTIES.contains(&name) || name.starts_with("topology-monitoring-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_wrapper_only_matches_wrapper_props() {
+        assert!(is_wrapper_only(PLUGINS.name));
+        assert!(is_wrapper_only("wrapperPlugins"));
+        assert!(is_wrapper_only("clusterId"));
+        assert!(is_wrapper_only("connectTimeout"));
+    }
+
+    #[test]
+    fn is_wrapper_only_excludes_driver_keys() {
+        // Driver keys handled explicitly by build_url must reach the driver.
+        assert!(!is_wrapper_only("host"));
+        assert!(!is_wrapper_only("port"));
+        assert!(!is_wrapper_only("user"));
+        assert!(!is_wrapper_only("password"));
+        assert!(!is_wrapper_only("database"));
+    }
+
+    #[test]
+    fn is_wrapper_only_excludes_real_driver_params() {
+        // A legitimate driver parameter must not be misclassified as wrapper-only.
+        assert!(!is_wrapper_only("application_name"));
+        assert!(!is_wrapper_only("sslmode"));
+        assert!(!is_wrapper_only("connect_timeout"));
+    }
+
+    /// Curated classification check: every wrapper-owned property that lives in a
+    /// module other than this one (host selectors, host availability) must be
+    /// present in `ALL_WRAPPER_PROPERTIES`. These were previously omitted, causing
+    /// them to leak into driver connection strings. A blanket "every
+    /// `WrapperProperty` is wrapper-only" assertion is deliberately NOT used —
+    /// HOST/PORT/USER/PASSWORD/DATABASE are also `WrapperProperty` constants but
+    /// are driver keys, so classification is curated by hand.
+    #[test]
+    fn is_wrapper_only_covers_cross_module_wrapper_props() {
+        assert!(is_wrapper_only(ROUND_ROBIN_HOST_WEIGHT_PAIRS.name));
+        assert!(is_wrapper_only(ROUND_ROBIN_DEFAULT_WEIGHT.name));
+        assert!(is_wrapper_only(WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name));
+        assert!(is_wrapper_only(DEFAULT_HOST_AVAILABILITY_STRATEGY.name));
+        assert!(is_wrapper_only(HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name));
+        assert!(is_wrapper_only(
+            HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name
+        ));
+    }
+
+    /// The topology-monitoring-* prefix rule classifies dynamically-named
+    /// monitoring sub-properties without listing each one.
+    #[test]
+    fn is_wrapper_only_matches_topology_monitoring_prefix() {
+        assert!(is_wrapper_only("topology-monitoring-connectTimeout"));
+        assert!(is_wrapper_only("topology-monitoring-socketTimeout"));
+    }
+}

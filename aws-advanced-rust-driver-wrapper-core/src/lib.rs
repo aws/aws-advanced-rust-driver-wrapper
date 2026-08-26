@@ -21,8 +21,9 @@
 //! Each driver crate (aws-tokio-postgres, aws-sqlx-postgres) provides its own ClientWrapper
 //! and user-facing API.
 
+pub mod allowed_blocked_hosts;
+pub mod app;
 pub mod client_wrapper;
-pub mod configuration_profile;
 pub mod connection_props;
 pub mod connection_provider;
 pub mod connection_url_parser;
@@ -32,8 +33,10 @@ pub mod db_method;
 pub mod driver_dialect;
 pub mod errors;
 pub mod events;
+pub mod profile;
 pub use errors::error_handler;
 pub use errors::error_manager;
+pub mod connection_plugin_service;
 pub mod failover_error;
 pub mod host_availability_cache;
 pub mod host_info;
@@ -43,11 +46,8 @@ pub mod monitoring;
 pub mod node_change_options;
 pub mod node_list_diff;
 pub mod old_connection_suggested_action;
-pub mod partial_plugin_service;
 pub mod pipeline_context;
 pub mod plugin_manager;
-pub mod plugin_service;
-pub mod plugin_service_trait;
 pub mod plugins;
 pub mod properties;
 pub mod property_definition;
@@ -62,11 +62,15 @@ pub mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
+pub use app::App;
 pub use client_wrapper::{ClientWrapper, TransactionState};
-pub use configuration_profile::ConfigurationProfile;
+pub use connection_plugin_service::{
+    PartialPluginService, PluginServiceHolder, PluginServiceTrait,
+};
 pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
-pub use core_services_container::{CoreServicesContainer, get_core_services};
+pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
 pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
@@ -76,20 +80,19 @@ pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
 };
 pub use monitoring::{MonitorService, MonitorServiceError};
-pub use partial_plugin_service::PartialPluginService;
 pub use pipeline_context::PipelineContext;
-pub use plugin_service_trait::PluginServiceTrait;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
     build_plugin_chain, run_execute, run_open,
 };
+pub use profile::ConfigurationProfile;
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{
     RdsUrlType, get_rds_cluster_id, get_rds_instance_host_pattern, get_rds_instance_id,
     get_rds_region, identify_rds_type,
 };
 pub use service_container::FullServiceContainer;
-pub use service_utility::create_monitor_plugin_service;
+pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
