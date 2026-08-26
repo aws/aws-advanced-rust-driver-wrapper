@@ -24,6 +24,9 @@ pub mod connection_provider;
 pub mod guard_adapter;
 pub mod manager;
 
+#[cfg(test)]
+mod mock;
+
 pub use connection_provider::{DeadpoolConnectionProvider, PoolSizing};
 pub use guard_adapter::DeadpoolGuardAdapter;
 pub use manager::{Credentials, WrapperManager};

@@ -119,158 +119,7 @@ impl<D: PooledDialect> Manager for WrapperManager<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_advanced_rust_driver_wrapper_core::PooledConn;
-    use aws_advanced_rust_driver_wrapper_core::client_wrapper::ClientWrapper;
-    use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
-    use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
-        CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
-        RecyclePooledFuture, SqlValue, WrapperInner,
-    };
-    use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::DriverError;
-    use aws_advanced_rust_driver_wrapper_core::host_info::HostSpec;
-    use std::sync::Arc;
-
-    // A pooled unit that records the password it was opened with, so tests can prove
-    // `create` reads the current credentials rather than a construction snapshot.
-    #[derive(Debug)]
-    struct FakeUnit {
-        opened_password: Option<String>,
-        recycled: bool,
-    }
-
-    enum FakeWrapper {
-        Pooled(Box<dyn PooledConn<FakeUnit>>),
-    }
-
-    impl std::fmt::Debug for FakeWrapper {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("FakeWrapper::Pooled")
-        }
-    }
-
-    impl ClientWrapper for FakeWrapper {
-        type Inner = FakeUnit;
-        fn inner_mut(&mut self) -> &mut Self::Inner {
-            match self {
-                FakeWrapper::Pooled(guard) => guard.inner_mut(),
-            }
-        }
-    }
-
-    struct FakeExecutor;
-
-    #[async_trait::async_trait]
-    impl QueryExecutor for FakeExecutor {
-        async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
-            unreachable!()
-        }
-        async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
-            unreachable!()
-        }
-        async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, DriverError> {
-            unreachable!()
-        }
-        async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, DriverError> {
-            unreachable!()
-        }
-        async fn query_string_pair(
-            &mut self,
-            _sql: &str,
-        ) -> Result<Option<(String, String)>, DriverError> {
-            unreachable!()
-        }
-        async fn query_rows(&mut self, _sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
-            unreachable!()
-        }
-        async fn query_topology(
-            &mut self,
-            _sql: &str,
-            _pattern: &str,
-            _port: u16,
-        ) -> Result<Vec<HostSpec>, DriverError> {
-            unreachable!()
-        }
-    }
-
-    // Fake dialect that records the password create_pooled observed, so tests can
-    // prove create applies the current credentials.
-    #[derive(Debug, Clone)]
-    struct FakeDialect {
-        last_opened_password: Arc<Mutex<Option<String>>>,
-    }
-
-    impl FakeDialect {
-        fn new() -> Self {
-            Self {
-                last_opened_password: Arc::new(Mutex::new(None)),
-            }
-        }
-    }
-
-    impl DriverDialect for FakeDialect {
-        type Wrapper = FakeWrapper;
-        type Executor<'a> = FakeExecutor;
-
-        fn database_family(&self) -> DatabaseFamily {
-            DatabaseFamily::Postgres
-        }
-        fn create_client_wrapper(
-            &self,
-            _props: &Properties,
-        ) -> CreateWrapperFuture<'_, Self::Wrapper> {
-            unreachable!()
-        }
-        fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-            FakeExecutor
-        }
-        fn execute_sql_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn open_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn close_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-    }
-
-    impl PooledDialect for FakeDialect {
-        type Pooled = FakeUnit;
-
-        fn create_pooled<'a>(
-            &'a self,
-            props: &'a Properties,
-        ) -> CreatePooledFuture<'a, Self::Pooled> {
-            let observed = PASSWORD.get_string(props).map(str::to_string);
-            let recorder = Arc::clone(&self.last_opened_password);
-            Box::pin(async move {
-                *recorder.lock().unwrap() = observed.clone();
-                Ok(FakeUnit {
-                    opened_password: observed,
-                    recycled: false,
-                })
-            })
-        }
-
-        fn recycle_pooled(conn: &mut Self::Pooled) -> RecyclePooledFuture<'_> {
-            // Mark the unit so the manager's recycle delegation is observable.
-            Box::pin(async move {
-                conn.recycled = true;
-                Ok(())
-            })
-        }
-
-        fn wrap_pooled(guard: Box<dyn PooledConn<WrapperInner<Self>>>) -> Self::Wrapper {
-            FakeWrapper::Pooled(guard)
-        }
-
-        fn pooled_inner_mut(unit: &mut Self::Pooled) -> &mut WrapperInner<Self> {
-            unit
-        }
-    }
+    use crate::mock::MockDialect;
 
     fn base_props(host: &str, user: &str, password: &str) -> Properties {
         let mut p = Properties::new();
@@ -282,8 +131,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_opens_with_current_credentials() {
-        let dialect = FakeDialect::new();
-        let observed = Arc::clone(&dialect.last_opened_password);
+        let dialect = MockDialect::ok();
+        let observed = dialect.last_opened_password();
         let manager = WrapperManager::new(dialect, base_props("db", "admin", "construction-time"));
 
         // Refresh credentials before create, mirroring connect's push before get().
@@ -300,7 +149,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_uses_base_credentials_before_refresh() {
-        let dialect = FakeDialect::new();
+        let dialect = MockDialect::ok();
         let manager = WrapperManager::new(dialect, base_props("db", "admin", "base-secret"));
 
         let unit = manager.create().await.unwrap();
@@ -311,7 +160,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_current_credentials_updates_cell_read_by_create() {
-        let dialect = FakeDialect::new();
+        let dialect = MockDialect::ok();
         let manager = WrapperManager::new(dialect, base_props("db", "admin", "first"));
 
         let mut second = Properties::new();
@@ -324,7 +173,7 @@ mod tests {
 
     #[tokio::test]
     async fn recycle_delegates_to_dialect() {
-        let dialect = FakeDialect::new();
+        let dialect = MockDialect::ok();
         let manager = WrapperManager::new(dialect, base_props("db", "admin", "p"));
 
         let mut unit = manager.create().await.unwrap();
@@ -335,73 +184,14 @@ mod tests {
         assert!(unit.recycled);
     }
 
-    // A dialect whose recycle reports failure, to prove the manager surfaces it as a
-    // deadpool backend error (deadpool then discards the connection).
-    #[derive(Debug, Clone)]
-    struct FailingRecycleDialect;
-
-    impl DriverDialect for FailingRecycleDialect {
-        type Wrapper = FakeWrapper;
-        type Executor<'a> = FakeExecutor;
-
-        fn database_family(&self) -> DatabaseFamily {
-            DatabaseFamily::Postgres
-        }
-        fn create_client_wrapper(
-            &self,
-            _props: &Properties,
-        ) -> CreateWrapperFuture<'_, Self::Wrapper> {
-            unreachable!()
-        }
-        fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-            FakeExecutor
-        }
-        fn execute_sql_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn open_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn close_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-    }
-
-    impl PooledDialect for FailingRecycleDialect {
-        type Pooled = FakeUnit;
-
-        fn create_pooled<'a>(
-            &'a self,
-            props: &'a Properties,
-        ) -> CreatePooledFuture<'a, Self::Pooled> {
-            let observed = PASSWORD.get_string(props).map(str::to_string);
-            Box::pin(async move {
-                Ok(FakeUnit {
-                    opened_password: observed,
-                    recycled: false,
-                })
-            })
-        }
-
-        fn recycle_pooled(_conn: &mut Self::Pooled) -> RecyclePooledFuture<'_> {
-            Box::pin(async move { Err(PluginError::configuration("dead connection")) })
-        }
-
-        fn wrap_pooled(guard: Box<dyn PooledConn<WrapperInner<Self>>>) -> Self::Wrapper {
-            FakeWrapper::Pooled(guard)
-        }
-
-        fn pooled_inner_mut(unit: &mut Self::Pooled) -> &mut WrapperInner<Self> {
-            unit
-        }
-    }
-
     #[tokio::test]
     async fn recycle_failure_is_reported_as_backend_error() {
-        let manager = WrapperManager::new(FailingRecycleDialect, base_props("db", "admin", "p"));
+        // A recycle-failing dialect surfaces the failure as a deadpool backend error
+        // so the pool discards the connection.
+        let manager = WrapperManager::new(
+            MockDialect::failing_recycle(),
+            base_props("db", "admin", "p"),
+        );
         let mut unit = manager.create().await.unwrap();
 
         let metrics = Metrics::default();

@@ -325,13 +325,7 @@ mod tests {
 #[cfg(test)]
 mod provider_tests {
     use super::*;
-    use aws_advanced_rust_driver_wrapper_core::client_wrapper::ClientWrapper;
-    use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
-    use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
-        CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
-        RecyclePooledFuture, SqlValue,
-    };
-    use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::DriverError;
+    use crate::mock::{MockDialect, MockWrapper};
     use aws_advanced_rust_driver_wrapper_core::host_info::HostSpec;
     use aws_advanced_rust_driver_wrapper_core::host_selector::{
         STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN,
@@ -348,144 +342,7 @@ mod provider_tests {
         )
     }
 
-    // The pooled unit. It is its own inner connection, so `pooled_inner_mut`
-    // returns `unit` directly.
-    #[derive(Debug)]
-    struct FakeUnit;
-
-    // The wrapper's pooled variant holds the neutral boxed guard. Dropping the
-    // wrapper drops the guard, returning the checkout to its pool by RAII.
-    enum FakeWrapper {
-        Pooled(Box<dyn PooledConn<FakeUnit>>),
-    }
-
-    impl std::fmt::Debug for FakeWrapper {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("FakeWrapper::Pooled")
-        }
-    }
-
-    impl ClientWrapper for FakeWrapper {
-        type Inner = FakeUnit;
-        fn inner_mut(&mut self) -> &mut Self::Inner {
-            match self {
-                FakeWrapper::Pooled(guard) => guard.inner_mut(),
-            }
-        }
-    }
-
-    struct FakeExecutor;
-
-    #[async_trait::async_trait]
-    impl QueryExecutor for FakeExecutor {
-        async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
-            unreachable!()
-        }
-        async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
-            unreachable!()
-        }
-        async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, DriverError> {
-            unreachable!()
-        }
-        async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, DriverError> {
-            unreachable!()
-        }
-        async fn query_string_pair(
-            &mut self,
-            _sql: &str,
-        ) -> Result<Option<(String, String)>, DriverError> {
-            unreachable!()
-        }
-        async fn query_rows(&mut self, _sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
-            unreachable!()
-        }
-        async fn query_topology(
-            &mut self,
-            _sql: &str,
-            _pattern: &str,
-            _port: u16,
-        ) -> Result<Vec<HostSpec>, DriverError> {
-            unreachable!()
-        }
-    }
-
-    // A fake dialect whose `create_pooled` succeeds or fails on demand, so tests can
-    // exercise both the success and failure checkout paths offline.
-    #[derive(Debug, Clone)]
-    struct FakeDialect {
-        fail_create: bool,
-    }
-
-    impl FakeDialect {
-        fn ok() -> Self {
-            Self { fail_create: false }
-        }
-        fn failing() -> Self {
-            Self { fail_create: true }
-        }
-    }
-
-    impl DriverDialect for FakeDialect {
-        type Wrapper = FakeWrapper;
-        type Executor<'a> = FakeExecutor;
-
-        fn database_family(&self) -> DatabaseFamily {
-            DatabaseFamily::Postgres
-        }
-        fn create_client_wrapper(
-            &self,
-            _props: &Properties,
-        ) -> CreateWrapperFuture<'_, Self::Wrapper> {
-            unreachable!()
-        }
-        fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-            FakeExecutor
-        }
-        fn execute_sql_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn open_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn close_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-    }
-
-    impl PooledDialect for FakeDialect {
-        type Pooled = FakeUnit;
-
-        fn create_pooled<'a>(
-            &'a self,
-            _props: &'a Properties,
-        ) -> CreatePooledFuture<'a, Self::Pooled> {
-            let fail = self.fail_create;
-            Box::pin(async move {
-                if fail {
-                    Err(PluginError::configuration("create failed"))
-                } else {
-                    Ok(FakeUnit)
-                }
-            })
-        }
-
-        fn recycle_pooled(_conn: &mut Self::Pooled) -> RecyclePooledFuture<'_> {
-            Box::pin(async move { Ok(()) })
-        }
-
-        fn wrap_pooled(guard: Box<dyn PooledConn<WrapperInner<Self>>>) -> Self::Wrapper {
-            FakeWrapper::Pooled(guard)
-        }
-
-        fn pooled_inner_mut(unit: &mut Self::Pooled) -> &mut WrapperInner<Self> {
-            unit
-        }
-    }
-
-    fn provider(dialect: FakeDialect, max: usize) -> DeadpoolConnectionProvider<FakeDialect> {
+    fn provider(dialect: MockDialect, max: usize) -> DeadpoolConnectionProvider<MockDialect> {
         DeadpoolConnectionProvider::new(
             dialect,
             PoolSizing {
@@ -500,7 +357,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn connect_lazily_creates_pool_for_host() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         let h = reader("reader-a", 5432);
         let props = Properties::new();
 
@@ -516,7 +373,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn invalidate_host_removes_only_that_pool() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         let a = reader("reader-a", 5432);
         let b = reader("reader-b", 5432);
         let props = Properties::new();
@@ -541,7 +398,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn invalidate_host_recreates_pool_on_next_checkout() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         let a = reader("reader-a", 5432);
         let props = Properties::new();
 
@@ -558,7 +415,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn close_all_clears_every_pool() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         let props = Properties::new();
         let _wa = provider
             .connect(&reader("reader-a", 5432), &props)
@@ -576,14 +433,14 @@ mod provider_tests {
 
     #[tokio::test]
     async fn accepts_url_is_true_and_target_name_is_descriptive() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         assert!(provider.accepts_url("postgresql", &reader("r", 5432), &Properties::new()));
         assert_eq!(provider.target_name(), "DeadpoolConnectionProvider");
     }
 
     #[test]
     fn accepts_strategy_matches_recognition() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         assert!(provider.accepts_strategy(None, STRATEGY_RANDOM));
         assert!(provider.accepts_strategy(Some(HostRole::Reader), STRATEGY_ROUND_ROBIN));
         assert!(!provider.accepts_strategy(None, "nope"));
@@ -591,7 +448,7 @@ mod provider_tests {
 
     #[test]
     fn unsupported_strategy_returns_configuration_error() {
-        let provider = provider(FakeDialect::ok(), 5);
+        let provider = provider(MockDialect::ok(), 5);
         let hosts = vec![reader("reader-a", 5432)];
         let result =
             provider.get_host_spec_by_strategy(&hosts, None, "unknown", &Properties::new());
@@ -600,7 +457,7 @@ mod provider_tests {
 
     #[tokio::test]
     async fn failed_connect_leaves_pool_counts_unchanged() {
-        let provider = provider(FakeDialect::failing(), 5);
+        let provider = provider(MockDialect::failing_create(), 5);
         let h = reader("reader-a", 5432);
         let props = Properties::new();
 
@@ -637,13 +494,13 @@ mod provider_tests {
                 .unwrap();
             rt.block_on(async {
                 // A pool large enough that checkouts never block within a run.
-                let provider = provider(FakeDialect::ok(), 64);
+                let provider = provider(MockDialect::ok(), 64);
                 let h = reader("reader-a", 5432);
                 let props = Properties::new();
                 let key = pool_key("cluster-1", &h);
 
                 // Currently-held checkouts (dropping one returns it to the pool).
-                let mut held: Vec<FakeWrapper> = Vec::new();
+                let mut held: Vec<MockWrapper> = Vec::new();
 
                 for op in ops {
                     if op || held.is_empty() {
@@ -680,7 +537,7 @@ mod provider_tests {
                 .build()
                 .unwrap();
             rt.block_on(async {
-                let provider = provider(FakeDialect::failing(), 5);
+                let provider = provider(MockDialect::failing_create(), 5);
                 let h = reader("reader-a", 5432);
                 let props = Properties::new();
                 let key = pool_key("cluster-1", &h);
@@ -707,13 +564,7 @@ mod provider_tests {
 #[cfg(test)]
 mod jdbc_parity_tests {
     use super::*;
-    use aws_advanced_rust_driver_wrapper_core::client_wrapper::ClientWrapper;
-    use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
-    use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
-        CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
-        RecyclePooledFuture, SqlValue,
-    };
-    use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::DriverError;
+    use crate::mock::MockDialect;
     use aws_advanced_rust_driver_wrapper_core::host_info::HostSpec;
     use rstest::*;
 
@@ -729,129 +580,7 @@ mod jdbc_parity_tests {
         )
     }
 
-    // The pooled unit is its own inner connection.
-    #[derive(Debug)]
-    struct FakeUnit;
-
-    enum FakeWrapper {
-        Pooled(Box<dyn PooledConn<FakeUnit>>),
-    }
-
-    impl std::fmt::Debug for FakeWrapper {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("FakeWrapper::Pooled")
-        }
-    }
-
-    impl ClientWrapper for FakeWrapper {
-        type Inner = FakeUnit;
-        fn inner_mut(&mut self) -> &mut Self::Inner {
-            match self {
-                FakeWrapper::Pooled(guard) => guard.inner_mut(),
-            }
-        }
-    }
-
-    struct FakeExecutor;
-
-    #[async_trait::async_trait]
-    impl QueryExecutor for FakeExecutor {
-        async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
-            unreachable!()
-        }
-        async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
-            unreachable!()
-        }
-        async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, DriverError> {
-            unreachable!()
-        }
-        async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, DriverError> {
-            unreachable!()
-        }
-        async fn query_string_pair(
-            &mut self,
-            _sql: &str,
-        ) -> Result<Option<(String, String)>, DriverError> {
-            unreachable!()
-        }
-        async fn query_rows(&mut self, _sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
-            unreachable!()
-        }
-        async fn query_topology(
-            &mut self,
-            _sql: &str,
-            _pattern: &str,
-            _port: u16,
-        ) -> Result<Vec<HostSpec>, DriverError> {
-            unreachable!()
-        }
-    }
-
-    // The parity cases here exercise only the successful checkout path, so the fake
-    // dialect always succeeds.
-    #[derive(Debug, Clone)]
-    struct FakeDialect;
-
-    impl FakeDialect {
-        fn ok() -> Self {
-            Self
-        }
-    }
-
-    impl DriverDialect for FakeDialect {
-        type Wrapper = FakeWrapper;
-        type Executor<'a> = FakeExecutor;
-
-        fn database_family(&self) -> DatabaseFamily {
-            DatabaseFamily::Postgres
-        }
-        fn create_client_wrapper(
-            &self,
-            _props: &Properties,
-        ) -> CreateWrapperFuture<'_, Self::Wrapper> {
-            unreachable!()
-        }
-        fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
-            FakeExecutor
-        }
-        fn execute_sql_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn open_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn close_transaction_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-        fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-            Vec::new()
-        }
-    }
-
-    impl PooledDialect for FakeDialect {
-        type Pooled = FakeUnit;
-
-        fn create_pooled<'a>(
-            &'a self,
-            _props: &'a Properties,
-        ) -> CreatePooledFuture<'a, Self::Pooled> {
-            Box::pin(async move { Ok(FakeUnit) })
-        }
-
-        fn recycle_pooled(_conn: &mut Self::Pooled) -> RecyclePooledFuture<'_> {
-            Box::pin(async move { Ok(()) })
-        }
-
-        fn wrap_pooled(guard: Box<dyn PooledConn<WrapperInner<Self>>>) -> Self::Wrapper {
-            FakeWrapper::Pooled(guard)
-        }
-
-        fn pooled_inner_mut(unit: &mut Self::Pooled) -> &mut WrapperInner<Self> {
-            unit
-        }
-    }
-
-    fn provider(dialect: FakeDialect) -> DeadpoolConnectionProvider<FakeDialect> {
+    fn provider(dialect: MockDialect) -> DeadpoolConnectionProvider<MockDialect> {
         DeadpoolConnectionProvider::new(dialect, PoolSizing::default(), "cluster-1")
     }
 
@@ -865,7 +594,7 @@ mod jdbc_parity_tests {
     // entry, and connecting to DIFFERENT hosts creates distinct entries.
     #[tokio::test]
     async fn connect_twice_same_host_reuses_one_pool() {
-        let provider = provider(FakeDialect::ok());
+        let provider = provider(MockDialect::ok());
         let h = reader("reader-a");
         let props = Properties::new();
 
@@ -879,7 +608,7 @@ mod jdbc_parity_tests {
 
     #[tokio::test]
     async fn connect_distinct_hosts_creates_distinct_pools() {
-        let provider = provider(FakeDialect::ok());
+        let provider = provider(MockDialect::ok());
         let a = reader("reader-a");
         let b = reader("reader-b");
         let props = Properties::new();
@@ -903,7 +632,7 @@ mod jdbc_parity_tests {
     #[case("reader-instance.xyz.us-east-1.rds.amazonaws.com")]
     #[case("my-database.cluster-xyz.us-east-1.rds.amazonaws.com")]
     fn accepts_url_is_true_within_cluster_scope(#[case] host_name: &str) {
-        let provider = provider(FakeDialect::ok());
+        let provider = provider(MockDialect::ok());
         assert!(provider.accepts_url("postgresql", &reader(host_name), &Properties::new()));
     }
 
