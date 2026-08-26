@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example: demonstrate that the deadpool provider actually REUSES connections.
+//! Example: pooled connections, shown two ways.
 //!
-//! Unlike a plain connect+query (which would look identical with or without a
-//! pool), this drives the pooled provider's per-host checkout directly and reads
-//! the pool's `Status` before/after each step, proving reuse:
+//! Part 1 — the application path: register a `pooled_profile` on the `App` and
+//! connect with `connect_with_profile`, then run a query. This is how an app
+//! uses pooling; the API is identical to the non-pooled path.
 //!
-//! 1. First checkout of a host opens one physical connection (size 1, idle 0).
+//! Part 2 — the reuse proof: a plain connect+query can't *show* reuse (it looks
+//! identical with or without a pool), so this drives the provider's per-host
+//! checkout directly and reads the pool `Status` to prove it:
+//!
+//! 1. First checkout opens one physical connection (size 1, idle 0).
 //! 2. Dropping the connection returns it to the pool (size 1, idle 1).
-//! 3. A second checkout of the SAME host reuses that connection (size stays 1).
+//! 3. A second checkout of the SAME host reuses it (size stays 1).
 //!
 //! If pooling were not happening, step 3 would open a second connection (size 2).
 //!
@@ -38,10 +42,12 @@
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionProvider, HostRole, HostSpec, PluginError, Properties,
+    ClientWrapper, ConnectionProvider, HostRole, HostSpec, PluginError, PooledDialect, Properties,
 };
 use aws_deadpool::{DeadpoolConnectionProvider, PoolSizing};
-use aws_tokio_postgres::TokioDriverDialect;
+use aws_tokio_postgres::{
+    App, AwsGenericClient, TokioDriverDialect, connect_with_profile, pooled_profile,
+};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;
@@ -50,6 +56,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 /// Default path to RDS CA bundle in the examples folder.
 const DEFAULT_RDS_CA_BUNDLE: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem");
+
+/// Profile name registered on the app for pooled reads.
+const PROFILE_NAME: &str = "pooled-reads";
 
 fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
     let mut root_store = RootCertStore {
@@ -76,7 +85,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 /// Print the pool's status for `host` (or note that no pool exists yet).
 fn print_status<D>(label: &str, provider: &DeadpoolConnectionProvider<D>, host: &HostSpec)
 where
-    D: aws_advanced_rust_driver_wrapper_core::PooledDialect + Clone + 'static,
+    D: PooledDialect + Clone + 'static,
 {
     match provider.pool_status(host) {
         Some(s) => println!(
@@ -107,13 +116,36 @@ async fn main() -> Result<(), PluginError> {
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let cluster_id = std::env::var("CLUSTER_ID").unwrap_or_else(|_| host.clone());
 
+    let conn_str = format!(
+        "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
+    );
+
     let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
 
-    // Build the pooled provider directly so we can observe per-host pool state.
+    // ── Part 1: the application path — register a pooled profile and connect ──
+    // through it. `pooled_profile` owns one shared provider for `cluster_id`, so
+    // every connection resolving this profile shares the same per-host pools.
+    let profile = pooled_profile(
+        PROFILE_NAME,
+        PoolSizing::default(),
+        cluster_id.clone(),
+        tls.clone(),
+    )?;
+    let mut app = App::new();
+    app.add_or_replace_profile(profile);
+
+    let mut client = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
+    let messages = client.simple_query("SELECT 1").await?;
+    println!(
+        "Part 1 (profile path): connected via '{PROFILE_NAME}', SELECT 1 -> {} message(s)",
+        messages.len()
+    );
+
+    // ── Part 2: prove reuse — drive the provider's per-host checkout directly ──
+    // and read the pool status before/after each step.
     let dialect = TokioDriverDialect::new(tls);
     let provider = DeadpoolConnectionProvider::new(dialect, PoolSizing::default(), cluster_id);
 
-    // The host to pool, plus the props the raw connect needs (user/password/db).
     let host_spec = HostSpec::new(String::new(), host.clone(), port, HostRole::Reader, 0);
     let mut props = Properties::new();
     props.set("host", host.as_str());
@@ -122,7 +154,7 @@ async fn main() -> Result<(), PluginError> {
     props.set("password", password);
     props.set("database", dbname);
 
-    println!("Demonstrating connection reuse for host {host}:{port}");
+    println!("Part 2 (reuse proof) for host {host}:{port}");
     print_status("before any checkout", &provider, &host_spec);
 
     // 1. First checkout: opens one physical connection.
