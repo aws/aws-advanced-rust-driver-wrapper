@@ -30,6 +30,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::get_core_services;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
@@ -37,6 +38,7 @@ use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
 use crate::plugins::connection_plugin::OpenFunc;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
+use crate::plugins::token_info::TokenInfo;
 use crate::properties::{Properties, WrapperProperty};
 use crate::rds_utils;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -87,14 +89,6 @@ pub const IAM_ACCESS_TOKEN_PROPERTY_NAME: WrapperProperty = WrapperProperty::new
     "The property name to set the token on (default: password)",
 );
 
-// ─── Token Cache ────────────────────────────────────────────────────────────
-
-/// Cached IAM auth token value.
-#[derive(Clone, Debug)]
-pub struct TokenInfo {
-    token: String,
-}
-
 // ─── IamAuthPlugin ──────────────────────────────────────────────────────────
 
 /// IAM Authentication Plugin.
@@ -133,8 +127,7 @@ impl ConnectionPlugin for IamAuthPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.update_auth_token(host_spec, ctx).await?;
-        open_func(host_spec).await
+        self.open_internal(host_spec, ctx, open_func).await
     }
 
     async fn force_open<D, P>(
@@ -148,8 +141,7 @@ impl ConnectionPlugin for IamAuthPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.update_auth_token(host_spec, ctx).await?;
-        force_open_func(host_spec).await
+        self.open_internal(host_spec, ctx, force_open_func).await
     }
 }
 
@@ -171,11 +163,13 @@ impl IamAuthPlugin {
     /// Uses `PipelineContext::with_props_mut` to inject the token as the password
     /// so that downstream plugins (e.g., `DefaultConnectionPlugin`) see it when
     /// building the connection URL.
-    async fn update_auth_token<D: DriverDialect, P: ConnectionStringParser>(
+    async fn open_internal<D: DriverDialect + 'static, P: ConnectionStringParser>(
         &self,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError> {
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError> {
+        let storage_service = &get_core_services().storage_service;
         let props = ctx.props();
         let host = self.resolve_host(host_spec, &props);
         let port = self.resolve_port(host_spec, &props);
@@ -195,31 +189,81 @@ impl IamAuthPlugin {
         let region = self.resolve_region(&host, &props)?;
         let cache_key = Self::build_cache_key(&host, port, &username, &region);
 
-        let cache_ttl =
-            Duration::from_secs(IAM_EXPIRATION.get_i64(&props).unwrap_or(870).max(0) as u64);
+        let property_name = self.get_token_property_name(&props);
 
-        // Check cache first.
-        if let Some(token_info) =
-            ctx.core_services.storage_service.get_token_info(&cache_key, true)
+        // Use a cached token when available; otherwise generate a fresh one.
+        // `is_cached_token` mirrors the JDBC plugin: we only retry after a login
+        // failure when the token we used came from the cache (a freshly generated
+        // token that fails to log in will not be retried).
+        let is_cached_token = if let Some(token_info) =
+            storage_service.get_token_info(&cache_key, true)
         {
             log::debug!(
                 "[IamAuthPlugin] Using cached IAM token for {}:{}",
                 host,
                 port
             );
-            let property_name = self.get_token_property_name(&props);
-            ctx.with_props_mut(|p| {
-                p.set(
-                    &property_name,
-                    utf8_percent_encode(&token_info.token, NON_ALPHANUMERIC).to_string(),
+            self.set_token_property(ctx, &property_name, token_info.token());
+            true
+        } else {
+            self.generate_and_cache_token(
+                host_spec, ctx, &props, &host, port, &region, &username, &cache_key,
+            )
+            .await?;
+            false
+        };
+
+        // Attempt to open the connection with the current token.
+        match open_func(host_spec).await {
+            Ok(wrapper) => Ok(wrapper),
+            Err(error) => {
+                log::debug!("[IamAuthPlugin] Connection attempt failed: {error}");
+
+                // Only retry when the failure is a login error AND the token we
+                // used was a cached one. Otherwise, propagate the error as-is.
+                let is_login_error =
+                    ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login;
+                if !is_login_error || !is_cached_token {
+                    return Err(error);
+                }
+
+                // Login failed with a cached token: regenerate the token and retry once.
+                log::debug!(
+                    "[IamAuthPlugin] Login failed with cached IAM token for {}:{}. \
+                     Generating a new token and retrying.",
+                    host,
+                    port
+                );
+                self.generate_and_cache_token(
+                    host_spec, ctx, &props, &host, port, &region, &username, &cache_key,
                 )
-            });
-            return Ok(());
+                .await?;
+                open_func(host_spec).await
+            }
         }
+    }
+
+    /// Generate a fresh IAM auth token, cache it, and inject it into the properties.
+    #[allow(clippy::too_many_arguments)]
+    async fn generate_and_cache_token<D: DriverDialect, P: ConnectionStringParser>(
+        &self,
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        props: &Properties,
+        host: &str,
+        port: u16,
+        region: &str,
+        username: &str,
+        cache_key: &str,
+    ) -> Result<(), PluginError> {
+        let storage_service = &get_core_services().storage_service;
+
+        let cache_ttl =
+            Duration::from_secs(IAM_EXPIRATION.get_i64(props).unwrap_or(870).max(0) as u64);
 
         // Resolve credentials provider.
         let credentials_provider = self
-            .resolve_credentials_provider(host_spec, &props, ctx.credentials_handler)
+            .resolve_credentials_provider(host_spec, props, ctx.credentials_handler)
             .await?;
 
         // Generate a fresh token.
@@ -231,29 +275,34 @@ impl IamAuthPlugin {
             region
         );
 
-        let token = generate_rds_iam_token(&credentials_provider, &region, &host, port, &username)
+        let token = generate_rds_iam_token(&credentials_provider, region, host, port, username)
             .await
             .map_err(|e| {
                 PluginError::configuration(format!("Failed to generate IAM auth token: {e}"))
             })?;
 
         // Cache the token.
-        ctx.core_services.storage_service.set_token_info(
-            cache_key,
-            TokenInfo {
-                token: token.clone(),
-            },
-            cache_ttl,
-        );
+        storage_service.set_token_info(cache_key.to_string(), TokenInfo::new(token.clone()), cache_ttl);
 
-        let property_name = self.get_token_property_name(&props);
+        let property_name = self.get_token_property_name(props);
+        self.set_token_property(ctx, &property_name, &token);
+        Ok(())
+    }
+
+    /// Inject the (percent-encoded) token into the shared properties under
+    /// `property_name` so downstream plugins use it as the connection password.
+    fn set_token_property<D: DriverDialect, P: ConnectionStringParser>(
+        &self,
+        ctx: &PipelineContext<'_, D, P>,
+        property_name: &str,
+        token: &str,
+    ) {
         ctx.with_props_mut(|p| {
             p.set(
-                &property_name,
-                utf8_percent_encode(&token, NON_ALPHANUMERIC).to_string(),
+                property_name,
+                utf8_percent_encode(token, NON_ALPHANUMERIC).to_string(),
             )
         });
-        Ok(())
     }
 
     /// Resolve the host to use for IAM token generation.
@@ -363,10 +412,13 @@ mod tests {
     use crate::driver_dialect::DatabaseFamily;
     use crate::host_info::{HostRole, HostSpec, NO_PORT};
     use crate::pipeline_context::PipelineContext;
-    use crate::tests::mock::{MockDialect, MockParser};
+    use crate::tests::mock::{MockDialect, MockParser, MockWrapper};
     use aws_credential_types::Credentials;
     use aws_credential_types::provider::SharedCredentialsProvider;
     use rstest::*;
+    use serial_test::serial;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     // ─── Helpers ────────────────────────────────────────────────────────────
@@ -379,6 +431,71 @@ mod tests {
             HostRole::Writer,
             100,
         )
+    }
+
+    /// Build an `open_func` that records how many times it was called and returns
+    /// a fresh `MockWrapper`. The returned counter lets tests assert the func was
+    /// (or was not) invoked.
+    fn make_open_func() -> (Box<OpenFunc<'static, MockDialect>>, Arc<AtomicU32>) {
+        let calls = Arc::new(AtomicU32::new(0));
+        let calls_clone = calls.clone();
+        let func: Box<OpenFunc<'static, MockDialect>> = Box::new(move |_host_spec: &HostSpec| {
+            calls_clone.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(MockWrapper::new()) })
+                as std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<Output = Result<MockWrapper, PluginError>>
+                            + Send,
+                    >,
+                >
+        });
+        (func, calls)
+    }
+
+    /// A `PluginError` that classifies as a login error for the Postgres dialect
+    /// (SQL state 28000 = invalid authorization).
+    fn login_error() -> PluginError {
+        PluginError::driver_with_info(
+            std::io::Error::other("access denied"),
+            crate::errors::plugin_error::ErrorInfo {
+                sql_state: Some("28000".to_string()),
+                error_code: None,
+            },
+        )
+    }
+
+    /// A `PluginError` that is NOT a login error (a plain configuration error).
+    fn non_login_error() -> PluginError {
+        PluginError::configuration("some non-login failure")
+    }
+
+    /// Build an `open_func` that returns `error` for its first `fail_times` calls,
+    /// then returns a `MockWrapper` on subsequent calls. The returned counter
+    /// records the total number of invocations.
+    fn make_failing_open_func(
+        fail_times: u32,
+        error: fn() -> PluginError,
+    ) -> (Box<OpenFunc<'static, MockDialect>>, Arc<AtomicU32>) {
+        let calls = Arc::new(AtomicU32::new(0));
+        let calls_clone = calls.clone();
+        let func: Box<OpenFunc<'static, MockDialect>> = Box::new(move |_host_spec: &HostSpec| {
+            let call_number = calls_clone.fetch_add(1, Ordering::Relaxed);
+            let should_fail = call_number < fail_times;
+            Box::pin(async move {
+                if should_fail {
+                    Err(error())
+                } else {
+                    Ok(MockWrapper::new())
+                }
+            })
+                as std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<Output = Result<MockWrapper, PluginError>>
+                            + Send,
+                    >,
+                >
+        });
+        (func, calls)
     }
 
     fn make_plugin() -> IamAuthPlugin {
@@ -594,15 +711,14 @@ mod tests {
     // ─── clear_token_cache ──────────────────────────────────────────────────
 
     #[rstest]
+    #[serial]
     fn clear_token_cache_empties_the_cache() {
         let storage = &get_core_services().storage_service;
 
         // Put an entry in the cache.
         storage.set_token_info(
             "test-clear-key".to_string(),
-            TokenInfo {
-                token: "test-token".to_string(),
-            },
+            TokenInfo::new("test-token"),
             Duration::from_secs(60),
         );
         assert!(storage.get_token_info("test-clear-key", false).is_some());
@@ -690,23 +806,34 @@ mod tests {
 
         let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, None);
 
-        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        let (open_func, open_calls) = make_open_func();
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
         assert!(err_msg.contains("username"));
+        // The downstream open should not be reached when auth setup fails.
+        assert_eq!(open_calls.load(Ordering::Relaxed), 0);
     }
 
     #[rstest]
     #[tokio::test]
+    #[serial]
     async fn update_auth_token_generates_and_caches_token() {
-        IamAuthPlugin::clear_token_cache();
-
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        props.set("user", "iam_user");
+        // Test-unique username to isolate this test's entry in the shared cache.
+        props.set("user", "generates_and_caches_user");
         props.set("iamRegion", "us-east-1");
+        get_core_services().storage_service.remove_token_info(
+            &IamAuthPlugin::build_cache_key(
+                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+                5432,
+                "generates_and_caches_user",
+                "us-east-1",
+            ),
+        );
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -725,8 +852,11 @@ mod tests {
 
         let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
 
-        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        let (open_func, open_calls) = make_open_func();
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
         assert!(result.is_ok());
+        // The downstream open should have been invoked exactly once.
+        assert_eq!(open_calls.load(Ordering::Relaxed), 1);
 
         // Verify the password was set on the context props.
         let updated_props = ctx.props();
@@ -738,7 +868,7 @@ mod tests {
         let cache_key = IamAuthPlugin::build_cache_key(
             "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
             5432,
-            "iam_user",
+            "generates_and_caches_user",
             "us-east-1",
         );
         let cached = get_core_services()
@@ -749,13 +879,20 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
+    #[serial]
     async fn update_auth_token_uses_cached_token_on_second_call() {
-        IamAuthPlugin::clear_token_cache();
-
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        get_core_services().storage_service.remove_token_info(
+            &IamAuthPlugin::build_cache_key(
+                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+                5432,
+                "cache_test_user",
+                "us-east-1",
+            ),
+        );
         props.set("user", "cache_test_user");
         props.set("iamRegion", "us-east-1");
 
@@ -788,29 +925,42 @@ mod tests {
             Some(&handler),
         );
 
+        let (open_func, open_calls) = make_open_func();
+
         // First call — generates a fresh token.
-        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
         assert!(result.is_ok());
         assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
 
         // Second call — should use cached token (handler not called again).
-        let result2 = plugin.update_auth_token(&host_spec, &ctx).await;
+        let result2 = plugin.open_internal(&host_spec, &ctx, &open_func).await;
         assert!(result2.is_ok());
         assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // Both calls delegate downstream regardless of cache hit/miss.
+        assert_eq!(open_calls.load(Ordering::Relaxed), 2);
     }
 
     #[rstest]
     #[tokio::test]
+    #[serial]
     async fn update_auth_token_uses_custom_token_property_name() {
-        IamAuthPlugin::clear_token_cache();
-
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        props.set("user", "iam_user");
+        // Test-unique username to isolate this test's entry in the shared cache.
+        props.set("user", "custom_token_prop_user");
         props.set("iamRegion", "us-east-1");
         props.set("iamAccessTokenPropertyName", "authToken");
+        get_core_services().storage_service.remove_token_info(
+            &IamAuthPlugin::build_cache_key(
+                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+                5432,
+                "custom_token_prop_user",
+                "us-east-1",
+            ),
+        );
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -829,7 +979,8 @@ mod tests {
 
         let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
 
-        let result = plugin.update_auth_token(&host_spec, &ctx).await;
+        let (open_func, _open_calls) = make_open_func();
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
         assert!(result.is_ok());
 
         // Verify token was set on the custom property name.
@@ -837,6 +988,167 @@ mod tests {
         assert!(updated_props.get("authToken").is_some());
         // "password" should NOT be set (we used a custom property name).
         assert!(updated_props.get("password").is_none());
+    }
+
+    // ─── retry on login error ───────────────────────────────────────────────
+
+    #[rstest]
+    #[tokio::test]
+    #[serial]
+    async fn open_internal_retries_after_login_error_with_cached_token() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        // Use a test-unique username so this test's cache entry does not collide
+        // with other tests sharing the global token cache.
+        props.set("user", "retry_login_user");
+        props.set("iamRegion", "us-east-1");
+
+        // Pre-seed the cache so the plugin uses a cached token on the first attempt.
+        let cache_key = IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            "retry_login_user",
+            "us-east-1",
+        );
+        get_core_services().storage_service.set_token_info(
+            cache_key.clone(),
+            TokenInfo::new("stale-cached-token"),
+            Duration::from_secs(870),
+        );
+
+        let test_provider = make_test_credentials_provider();
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+
+        // Fail once with a login error, then succeed on the retry.
+        let (open_func, open_calls) = make_failing_open_func(1, login_error);
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+
+        assert!(result.is_ok());
+        // open_func called twice: initial attempt (login failure) + retry (success).
+        assert_eq!(open_calls.load(Ordering::Relaxed), 2);
+
+        // A freshly generated token should have replaced the stale cached one.
+        let cached = get_core_services()
+            .storage_service
+            .get_token_info(&cache_key, false)
+            .unwrap();
+        assert_ne!(cached.token(), "stale-cached-token");
+    }
+
+    #[rstest]
+    #[tokio::test]
+    #[serial]
+    async fn open_internal_does_not_retry_on_login_error_with_fresh_token() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        // Test-unique username; ensure its cache entry is absent so the plugin
+        // must generate a fresh token (not use a cached one).
+        props.set("user", "fresh_token_user");
+        props.set("iamRegion", "us-east-1");
+        get_core_services().storage_service.remove_token_info(
+            &IamAuthPlugin::build_cache_key(
+                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+                5432,
+                "fresh_token_user",
+                "us-east-1",
+            ),
+        );
+
+        let test_provider = make_test_credentials_provider();
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+
+        // The token is freshly generated (cache empty). A login failure must NOT
+        // trigger a retry because the token was not from the cache.
+        let (open_func, open_calls) = make_failing_open_func(1, login_error);
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+
+        assert!(result.is_err());
+        // open_func called exactly once: no retry.
+        assert_eq!(open_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    #[serial]
+    async fn open_internal_does_not_retry_on_non_login_error_with_cached_token() {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", "non_login_user");
+        props.set("iamRegion", "us-east-1");
+
+        // Pre-seed the cache so a cached token is used on the first attempt.
+        // Uses a test-unique username so the cache entry is isolated from other
+        // tests sharing the global token cache.
+        let cache_key = IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            "non_login_user",
+            "us-east-1",
+        );
+        get_core_services().storage_service.set_token_info(
+            cache_key.clone(),
+            TokenInfo::new("cached-token"),
+            Duration::from_secs(870),
+        );
+
+        let test_provider = make_test_credentials_provider();
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+
+        // A non-login error must be propagated without a retry.
+        let (open_func, open_calls) = make_failing_open_func(1, non_login_error);
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+
+        assert!(result.is_err());
+        // open_func called exactly once: no retry.
+        assert_eq!(open_calls.load(Ordering::Relaxed), 1);
     }
 
     // ─── ConnectionConfig tests ─────────────────────────────────────────────
