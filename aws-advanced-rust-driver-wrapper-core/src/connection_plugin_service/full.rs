@@ -39,7 +39,10 @@ use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::properties::Properties;
-use crate::session_state::{SessionStateFn, SessionStateService, SessionStateServiceImpl};
+use crate::states::{
+    session_state_service::{SessionStateFn, SessionStateService},
+    session_state_service_impl::SessionStateServiceImpl,
+};
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};

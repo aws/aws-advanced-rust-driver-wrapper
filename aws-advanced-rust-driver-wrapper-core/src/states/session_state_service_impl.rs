@@ -229,45 +229,41 @@ impl SessionStateService for SessionStateServiceImpl {
             }
         }
 
-        match &self.copy_session_state {
-            Some(copy_session_state) => {
-                if copy_session_state.auto_commit.can_restore_pristine() {
-                    // unwrap is safe because we just checked can_restore_pristine
-                    connection
-                        .set_auto_commit(copy_session_state.auto_commit.pristine_value.unwrap());
-                }
-
-                if copy_session_state.read_only.can_restore_pristine() {
-                    // unwrap is safe because we just checked can_restore_pristine
-                    connection.set_read_only(copy_session_state.read_only.pristine_value.unwrap());
-                }
-
-                if copy_session_state.catalog.can_restore_pristine() {
-                    // unwrap is safe because we just checked can_restore_pristine
-                    let catalog = copy_session_state.catalog.pristine_value.clone().unwrap();
-                    connection.set_catalog(&catalog);
-                }
-
-                if copy_session_state.schema.can_restore_pristine() {
-                    // unwrap is safe because we just checked can_restore_pristine
-                    let schema = copy_session_state.schema.pristine_value.clone().unwrap();
-                    connection.set_schema(&schema);
-                }
-
-                if copy_session_state
-                    .transaction_isolation
-                    .can_restore_pristine()
-                {
-                    // unwrap is safe because we just checked can_restore_pristine
-                    connection.set_transaction_isolation(
-                        copy_session_state
-                            .transaction_isolation
-                            .pristine_value
-                            .unwrap(),
-                    );
-                }
+        if let Some(copy_session_state) = &self.copy_session_state {
+            if copy_session_state.auto_commit.can_restore_pristine() {
+                // unwrap is safe because we just checked can_restore_pristine
+                connection.set_auto_commit(copy_session_state.auto_commit.pristine_value.unwrap());
             }
-            None => return,
+
+            if copy_session_state.read_only.can_restore_pristine() {
+                // unwrap is safe because we just checked can_restore_pristine
+                connection.set_read_only(copy_session_state.read_only.pristine_value.unwrap());
+            }
+
+            if copy_session_state.catalog.can_restore_pristine() {
+                // unwrap is safe because we just checked can_restore_pristine
+                let catalog = copy_session_state.catalog.pristine_value.clone().unwrap();
+                connection.set_catalog(&catalog);
+            }
+
+            if copy_session_state.schema.can_restore_pristine() {
+                // unwrap is safe because we just checked can_restore_pristine
+                let schema = copy_session_state.schema.pristine_value.clone().unwrap();
+                connection.set_schema(&schema);
+            }
+
+            if copy_session_state
+                .transaction_isolation
+                .can_restore_pristine()
+            {
+                // unwrap is safe because we just checked can_restore_pristine
+                connection.set_transaction_isolation(
+                    copy_session_state
+                        .transaction_isolation
+                        .pristine_value
+                        .unwrap(),
+                );
+            }
         }
     }
 }
