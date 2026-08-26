@@ -28,7 +28,7 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
-use crate::plugins::iam::iam_auth_plugin::TokenInfo;
+use crate::plugins::token_info::TokenInfo;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
 /// A diagnostic snapshot: list of (item_class, key, debug_string) entries.
