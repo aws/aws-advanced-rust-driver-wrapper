@@ -27,7 +27,6 @@ use async_trait::async_trait;
 
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_props::ConnectionStringParser;
-use crate::core_services_container::get_core_services;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::error_handler::ErrorCategory;
@@ -169,7 +168,7 @@ impl IamAuthPlugin {
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError> {
-        let storage_service = &get_core_services().storage_service;
+        let storage_service = &ctx.core_services.storage_service;
         let props = ctx.props();
         let host = self.resolve_host(host_spec, &props);
         let port = self.resolve_port(host_spec, &props);
@@ -256,7 +255,7 @@ impl IamAuthPlugin {
         username: &str,
         cache_key: &str,
     ) -> Result<(), PluginError> {
-        let storage_service = &get_core_services().storage_service;
+        let storage_service = &ctx.core_services.storage_service;
 
         let cache_ttl =
             Duration::from_secs(IAM_EXPIRATION.get_i64(props).unwrap_or(870).max(0) as u64);
@@ -395,9 +394,9 @@ impl IamAuthPlugin {
         format!("{}:{}/{}/{}", host, port, username, region)
     }
 
-    /// Clear the global token cache. Useful for testing or credential rotation.
-    pub fn clear_token_cache() {
-        get_core_services().storage_service.clear_token_info();
+    /// Clear the token cache. Useful for testing or credential rotation.
+    pub fn clear_token_cache(storage_service: &crate::storage::StorageService) {
+        storage_service.clear_token_info();
     }
 }
 
@@ -407,7 +406,7 @@ mod tests {
     use crate::authentication::{AwsCredentialsProviderHandler, FnCredentialsHandler};
     use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::connection_provider::ConnectionProviderManager;
-    use crate::core_services_container::get_core_services;
+    use crate::core_services_container::CoreServicesContainer;
     use crate::db_method;
     use crate::driver_dialect::DatabaseFamily;
     use crate::host_info::{HostRole, HostSpec, NO_PORT};
@@ -416,7 +415,6 @@ mod tests {
     use aws_credential_types::Credentials;
     use aws_credential_types::provider::SharedCredentialsProvider;
     use rstest::*;
-    use serial_test::serial;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
@@ -517,10 +515,10 @@ mod tests {
         dialect: &'a MockDialect,
         parser: &'a MockParser,
         holder: &'a PluginServiceHolder<MockDialect>,
+        core_services: Arc<CoreServicesContainer>,
         cpm: &'a ConnectionProviderManager<MockDialect>,
         credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
     ) -> PipelineContext<'a, MockDialect, MockParser> {
-        let core_services = get_core_services();
         PipelineContext::new(
             props,
             dialect,
@@ -711,9 +709,9 @@ mod tests {
     // ─── clear_token_cache ──────────────────────────────────────────────────
 
     #[rstest]
-    #[serial]
     fn clear_token_cache_empties_the_cache() {
-        let storage = &get_core_services().storage_service;
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let storage = &core_services.storage_service;
 
         // Put an entry in the cache.
         storage.set_token_info(
@@ -723,7 +721,7 @@ mod tests {
         );
         assert!(storage.get_token_info("test-clear-key", false).is_some());
 
-        IamAuthPlugin::clear_token_cache();
+        IamAuthPlugin::clear_token_cache(storage);
         assert!(storage.get_token_info("test-clear-key", false).is_none());
     }
 
@@ -804,7 +802,8 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, None);
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, None);
 
         let (open_func, open_calls) = make_open_func();
         let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
@@ -817,23 +816,14 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    #[serial]
     async fn update_auth_token_generates_and_caches_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        // Test-unique username to isolate this test's entry in the shared cache.
         props.set("user", "generates_and_caches_user");
         props.set("iamRegion", "us-east-1");
-        get_core_services().storage_service.remove_token_info(
-            &IamAuthPlugin::build_cache_key(
-                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
-                5432,
-                "generates_and_caches_user",
-                "us-east-1",
-            ),
-        );
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -850,12 +840,11 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
 
         let (open_func, open_calls) = make_open_func();
         let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
         assert!(result.is_ok());
-        // The downstream open should have been invoked exactly once.
         assert_eq!(open_calls.load(Ordering::Relaxed), 1);
 
         // Verify the password was set on the context props.
@@ -871,28 +860,18 @@ mod tests {
             "generates_and_caches_user",
             "us-east-1",
         );
-        let cached = get_core_services()
-            .storage_service
-            .get_token_info(&cache_key, false);
+        let cached = core_services.storage_service.get_token_info(&cache_key, false);
         assert!(cached.is_some());
     }
 
     #[rstest]
     #[tokio::test]
-    #[serial]
     async fn update_auth_token_uses_cached_token_on_second_call() {
+        let core_services = Arc::new(CoreServicesContainer::new());
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        get_core_services().storage_service.remove_token_info(
-            &IamAuthPlugin::build_cache_key(
-                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
-                5432,
-                "cache_test_user",
-                "us-east-1",
-            ),
-        );
         props.set("user", "cache_test_user");
         props.set("iamRegion", "us-east-1");
 
@@ -921,6 +900,7 @@ mod tests {
             &dialect,
             &parser,
             &holder,
+            Arc::clone(&core_services),
             &cpm,
             Some(&handler),
         );
@@ -943,24 +923,15 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    #[serial]
     async fn update_auth_token_uses_custom_token_property_name() {
+        let core_services = Arc::new(CoreServicesContainer::new());
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        // Test-unique username to isolate this test's entry in the shared cache.
         props.set("user", "custom_token_prop_user");
         props.set("iamRegion", "us-east-1");
         props.set("iamAccessTokenPropertyName", "authToken");
-        get_core_services().storage_service.remove_token_info(
-            &IamAuthPlugin::build_cache_key(
-                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
-                5432,
-                "custom_token_prop_user",
-                "us-east-1",
-            ),
-        );
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -977,7 +948,7 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
 
         let (open_func, _open_calls) = make_open_func();
         let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
@@ -994,14 +965,12 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    #[serial]
     async fn open_internal_retries_after_login_error_with_cached_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        // Use a test-unique username so this test's cache entry does not collide
-        // with other tests sharing the global token cache.
         props.set("user", "retry_login_user");
         props.set("iamRegion", "us-east-1");
 
@@ -1012,7 +981,7 @@ mod tests {
             "retry_login_user",
             "us-east-1",
         );
-        get_core_services().storage_service.set_token_info(
+        core_services.storage_service.set_token_info(
             cache_key.clone(),
             TokenInfo::new("stale-cached-token"),
             Duration::from_secs(870),
@@ -1033,7 +1002,7 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
 
         // Fail once with a login error, then succeed on the retry.
         let (open_func, open_calls) = make_failing_open_func(1, login_error);
@@ -1044,33 +1013,20 @@ mod tests {
         assert_eq!(open_calls.load(Ordering::Relaxed), 2);
 
         // A freshly generated token should have replaced the stale cached one.
-        let cached = get_core_services()
-            .storage_service
-            .get_token_info(&cache_key, false)
-            .unwrap();
+        let cached = core_services.storage_service.get_token_info(&cache_key, false).unwrap();
         assert_ne!(cached.token(), "stale-cached-token");
     }
 
     #[rstest]
     #[tokio::test]
-    #[serial]
     async fn open_internal_does_not_retry_on_login_error_with_fresh_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
-        // Test-unique username; ensure its cache entry is absent so the plugin
-        // must generate a fresh token (not use a cached one).
         props.set("user", "fresh_token_user");
         props.set("iamRegion", "us-east-1");
-        get_core_services().storage_service.remove_token_info(
-            &IamAuthPlugin::build_cache_key(
-                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
-                5432,
-                "fresh_token_user",
-                "us-east-1",
-            ),
-        );
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -1087,7 +1043,7 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
 
         // The token is freshly generated (cache empty). A login failure must NOT
         // trigger a retry because the token was not from the cache.
@@ -1101,8 +1057,8 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    #[serial]
     async fn open_internal_does_not_retry_on_non_login_error_with_cached_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let mut props = Properties::new();
@@ -1111,15 +1067,13 @@ mod tests {
         props.set("iamRegion", "us-east-1");
 
         // Pre-seed the cache so a cached token is used on the first attempt.
-        // Uses a test-unique username so the cache entry is isolated from other
-        // tests sharing the global token cache.
         let cache_key = IamAuthPlugin::build_cache_key(
             "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
             5432,
             "non_login_user",
             "us-east-1",
         );
-        get_core_services().storage_service.set_token_info(
+        core_services.storage_service.set_token_info(
             cache_key.clone(),
             TokenInfo::new("cached-token"),
             Duration::from_secs(870),
@@ -1140,7 +1094,7 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, &cpm, Some(&handler));
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
 
         // A non-login error must be propagated without a retry.
         let (open_func, open_calls) = make_failing_open_func(1, non_login_error);

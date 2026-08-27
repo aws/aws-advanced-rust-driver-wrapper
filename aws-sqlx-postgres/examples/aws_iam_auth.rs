@@ -29,7 +29,7 @@
 //!   DB_PORT     – defaults to 5432
 //!   DB_NAME     – defaults to "postgres"
 
-use aws_sqlx_postgres::AwsPgConnection;
+use aws_sqlx_postgres::{App, AwsPgConnection};
 use sqlx::Row;
 
 const TOPOLOGY_QUERY: &str = r#"
@@ -64,7 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // let url = format!("postgres://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}&sslmode=require");
 
     // Open pipeline: creates ClientWrapper holding PgConnection
-    let mut conn = AwsPgConnection::connect(&url).await?;
+    let app = App::new();
+    let mut conn = AwsPgConnection::connect(&app, &url).await?;
 
     // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;

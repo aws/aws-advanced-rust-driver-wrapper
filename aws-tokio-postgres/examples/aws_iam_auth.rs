@@ -32,7 +32,7 @@
 //!   IAM_ACCESS_TOKEN_PROPERTY_NAME – defaults to "password"
 //!   RDS_CA_BUNDLE                  – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::{App, PluginError};
 use aws_tokio_postgres::{AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
@@ -97,7 +97,8 @@ async fn main() -> Result<(), PluginError> {
     // );
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
-    let mut client = connect(&conn_str, tls).await?;
+    let app = App::new();
+    let mut client = connect(&app, &conn_str, tls).await?;
 
     // Aurora topology: server_id for replicas/writer (last update within 300s or master)
     const TOPOLOGY_QUERY: &str = r#"
