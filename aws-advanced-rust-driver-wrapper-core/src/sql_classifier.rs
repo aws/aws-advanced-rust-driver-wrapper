@@ -36,7 +36,7 @@
 //! (conservatively: `Write`/`Unknown`/multi-statement → writer). The classifier
 //! never converts `Unknown` to `Write`.
 //!
-//! ## Known sqlparser 0.62 gaps (see design doc)
+//! ## Known sqlparser 0.62 gaps
 //! - `ABORT` (PG synonym for `ROLLBACK`) does not parse. A **narrow, token-aware,
 //!   Postgres-only** fallback classifies a *lone* `ABORT` (optionally with
 //!   comments/whitespace and a trailing `;`) as [`StatementType::TransactionControl`].

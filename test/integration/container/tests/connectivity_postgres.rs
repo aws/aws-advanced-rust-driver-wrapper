@@ -150,6 +150,53 @@ async fn tokio_postgres_parameterized_query() {
     assert_eq!(value, 42);
 }
 
+/// SQL-visibility regression check (sqlx): the SQL a query carries must reach the
+/// plugin chain (`Execute::sql()` → `with_sql()` → `ctx.current_sql()`), which the
+/// transaction analyzer consumes to track state.
+///
+/// Covers both `Execute::sql()` variants:
+/// - raw path (`Either::Left`) — an intentional assertion, so dropping `with_sql`
+///   fails a test instead of passing silently via the incidental connectivity coverage;
+/// - statement-backed path (`Either::Right`) — a *prepared* `BEGIN` executed through
+///   the wrapper. This is the only artifact pinning the (unpinned) upstream
+///   `Execute::sql()` behavior for prepared statements.
+#[tokio::test]
+async fn sqlx_postgres_sql_visibility_transaction_state() {
+    use sqlx::{Executor, Statement};
+    let info = common::env_info();
+    if !require_pg(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let mut conn = AwsPgConnection::connect(&sqlx_pg_url(&target))
+        .await
+        .expect("sqlx-postgres connect");
+
+    // Raw path (Either::Left): the SQL text is the query itself.
+    conn.execute("BEGIN").await.expect("raw BEGIN");
+    assert!(
+        conn.container().plugin_service().is_in_transaction(),
+        "raw BEGIN must mark the wrapper in-transaction"
+    );
+    conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
+    assert!(
+        !conn.container().plugin_service().is_in_transaction(),
+        "raw ROLLBACK must clear the in-transaction flag"
+    );
+
+    // Statement-backed path (Either::Right): SQL comes from the prepared statement.
+    let stmt = conn.prepare("BEGIN").await.expect("prepare BEGIN");
+    stmt.query()
+        .execute(&mut conn)
+        .await
+        .expect("execute prepared BEGIN");
+    assert!(
+        conn.container().plugin_service().is_in_transaction(),
+        "statement-backed BEGIN must mark the wrapper in-transaction"
+    );
+    conn.execute("ROLLBACK").await.expect("cleanup ROLLBACK");
+}
+
 /// Parameterized query via sqlx-postgres.
 #[tokio::test]
 async fn sqlx_postgres_parameterized_query() {

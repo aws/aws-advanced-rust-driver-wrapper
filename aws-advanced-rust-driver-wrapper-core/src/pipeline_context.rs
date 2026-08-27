@@ -103,6 +103,16 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         self
     }
 
+    /// The SQL statement being executed on this pipeline call, if any.
+    ///
+    /// Plugins use this to read the current SQL (e.g. for classification via
+    /// [`crate::sql_classifier`]). Returns `None` for non-SQL operations and for
+    /// driver paths that cannot expose their SQL, including tokio-postgres generic
+    /// and prepared-statement paths.
+    pub fn current_sql(&self) -> Option<&str> {
+        self.sql
+    }
+
     /// Create a new context with different properties (clone-on-modify pattern).
     ///
     /// Used by plugins that need to override properties for downstream plugins

@@ -190,6 +190,9 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
     {
         let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.current_sql().
+            // Exercised by the sqlx connectivity integration tests.
             let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     self.container.plugins(),
@@ -224,6 +227,9 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
     {
         let sql_owned = query.sql().to_owned();
         Box::pin(async move {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.current_sql().
+            // Exercised by the sqlx connectivity integration tests.
             let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 self.container.plugins(),

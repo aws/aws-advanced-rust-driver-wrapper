@@ -83,6 +83,18 @@ fn method_matches(method_name: &str, methods: &[DBMethod]) -> bool {
     methods.iter().any(|m| m.name() == method_name)
 }
 
+/// Returns true if `method_name` closes a SQL object (e.g. a statement, result
+/// set, or connection `close`/`abort`), tested by exact membership against the
+/// caller-supplied `closing_methods` (typically the driver dialect's
+/// `closing_sql_object_methods()`).
+///
+/// Exact, case-sensitive membership; it does not alter transaction or resource
+/// state. It currently has no caller — no close/abort method enters the execute
+/// pipeline today.
+pub fn is_method_closing_sql_object(method_name: &str, closing_methods: &[DBMethod]) -> bool {
+    method_matches(method_name, closing_methods)
+}
+
 fn is_statement_setting_autocommit(
     method_name: &str,
     sql: Option<&str>,
@@ -411,5 +423,27 @@ mod tests {
     fn test_method_matches_closing_objects(#[case] method_name: &str, #[case] expected: bool) {
         let closing = closing_object_methods();
         assert_eq!(method_matches(method_name, &closing), expected);
+    }
+
+    #[rstest]
+    #[case::close("close", true)]
+    #[case::abort("abort", true)]
+    #[case::commit("commit", false)]
+    #[case::execute("execute", false)]
+    // Exact, case-sensitive membership — not prefix, substring, or case-insensitive.
+    #[case::close_on_completion("closeOnCompletion", false)]
+    #[case::is_closed("isClosed", false)]
+    #[case::capitalized("Close", false)]
+    fn test_is_method_closing_sql_object(#[case] method_name: &str, #[case] expected: bool) {
+        let closing = closing_object_methods();
+        assert_eq!(
+            is_method_closing_sql_object(method_name, &closing),
+            expected
+        );
+    }
+
+    #[test]
+    fn test_is_method_closing_sql_object_empty_list() {
+        assert!(!is_method_closing_sql_object("close", &[]));
     }
 }

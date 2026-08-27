@@ -96,7 +96,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
 
         let does_switch_ac = sql_method_analyzer::does_switch_autocommit_false_true(
             method_name.name(),
-            ctx.sql,
+            ctx.current_sql(),
             current_autocommit,
             None,
             &execute_methods,
@@ -109,7 +109,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         if result.is_ok() {
             if sql_method_analyzer::does_open_transaction(
                 method_name.name(),
-                ctx.sql,
+                ctx.current_sql(),
                 current_autocommit,
                 &execute_methods,
                 &open_txn_methods,
@@ -117,7 +117,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
                 wrapper.set_transaction_state(TransactionState::Active);
             } else if sql_method_analyzer::does_close_transaction(
                 method_name.name(),
-                ctx.sql,
+                ctx.current_sql(),
                 current_autocommit,
                 &execute_methods,
                 &close_txn_methods,
