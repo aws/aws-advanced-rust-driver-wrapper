@@ -32,7 +32,7 @@
 //!   IAM_EXPIRATION                 – defaults to "870"
 //!   IAM_ACCESS_TOKEN_PROPERTY_NAME – defaults to "password"
 
-use aws_sqlx_mysql::AwsMySqlConnection;
+use aws_sqlx_mysql::{App, AwsMySqlConnection};
 use sqlx::Row;
 // use sqlx::mysql::MySqlConnectOptions;
 
@@ -64,11 +64,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Alternatively URL using all IAM authentication plugin parameters
     // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}");
 
+    // Construct the App once, outside the loop. The App owns the shared
+    // CoreServicesContainer (and therefore the IAM token cache), so every
+    // connection opened from this App reuses the same cached token instead of
+    // generating a new one each time.
+    let app = App::new();
+
     // Open pipeline: creates ClientWrapper holding MySqlConnection
-
-    while (true) {
-
-          let mut conn = AwsMySqlConnection::connect(&url).await?;
+    loop {
+        let mut conn = AwsMySqlConnection::connect(&app, &url).await?;
         // Query Aurora topology (replica status) — no transaction
         let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
 
@@ -88,8 +92,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let server_id: String = row.get("SERVER_ID");
             println!("  {}", server_id);
         }
-
     }
-
-    Ok(())
 }
