@@ -16,12 +16,14 @@
 //!
 //! Replaces the `&'static CoreServicesContainer` singleton. An `App` owns the
 //! `Arc<CoreServicesContainer>` (shared with per-connection containers and
-//! monitors). Consumers construct an `App` once, then pass `&App<D>` into each
-//! driver crate's client builder.
+//! monitors) and an optional application-scoped credentials handler. Consumers
+//! construct an `App` once, then pass `&App<D>` into each driver crate's
+//! `connect` method.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 
@@ -31,8 +33,14 @@ use crate::driver_dialect::DriverDialect;
 /// concrete dialect. It holds no connection-string-parser type: the driver
 /// crates already hold their concrete parser, so `App` does not need to carry
 /// it. Trait bounds are kept off the struct definition.
+///
+/// The `App` also owns an optional [`AwsCredentialsProviderHandler`]. It is
+/// application-scoped: configure it once, and every connection opened from this
+/// `App` uses it for IAM authentication. When `None`, the default AWS credential
+/// chain is used.
 pub struct App<D> {
     core_services: Arc<CoreServicesContainer>,
+    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     _dialect: PhantomData<D>,
 }
 
@@ -44,13 +52,31 @@ where
     pub fn new() -> Self {
         Self {
             core_services: Arc::new(CoreServicesContainer::new()),
+            credentials_handler: None,
             _dialect: PhantomData,
         }
+    }
+
+    /// Set a custom AWS credentials provider handler for IAM authentication.
+    ///
+    /// The handler is shared across every connection opened from this `App`.
+    pub fn with_credentials_handler(
+        mut self,
+        handler: impl AwsCredentialsProviderHandler + 'static,
+    ) -> Self {
+        self.credentials_handler = Some(Arc::new(handler));
+        self
     }
 
     /// Clone of the shared services handle for injection into containers/monitors.
     pub fn core_services(&self) -> Arc<CoreServicesContainer> {
         Arc::clone(&self.core_services)
+    }
+
+    /// Clone of the configured credentials handle, if any, for injection into
+    /// the service containers.
+    pub fn credentials_handler(&self) -> Option<Arc<dyn AwsCredentialsProviderHandler>> {
+        self.credentials_handler.clone()
     }
 }
 

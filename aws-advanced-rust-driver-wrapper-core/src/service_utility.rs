@@ -20,11 +20,11 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
-use crate::connection_config::ConnectionConfig;
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_plugin_service::{PartialPluginService, PluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
-use crate::connection_provider::ConnectionProviderManager;
+use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
@@ -33,6 +33,7 @@ use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
+use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
 use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
@@ -41,15 +42,18 @@ use std::sync::atomic::AtomicBool;
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
-/// `core_services` is the shared services handle from [`App`](crate::App).
-/// `config` bundles optional per-connection settings (profile, connection provider,
-/// credentials handler).
+/// `core_services` and `credentials_handler` are application-scoped handles from
+/// [`App`](crate::App). `configuration_profile` and `connection_provider` are
+/// optional per-connection settings.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
     core_services: Arc<CoreServicesContainer>,
-    config: ConnectionConfig<D>,
+    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+    configuration_profile: Option<ConfigurationProfile>,
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + Clone + 'static,
@@ -60,7 +64,7 @@ where
     log::debug!("[ServiceUtility] parsing connection string into Properties");
 
     let mut props = parser.parse(conn_str)?;
-    if let Some(profile) = &config.configuration_profile
+    if let Some(profile) = &configuration_profile
         && let Some(presets) = &profile.property_presets
     {
         for (k, v) in presets.iter() {
@@ -76,15 +80,13 @@ where
 
     log::debug!("[ServiceUtility] building plugin chain");
 
-    let plugins = build_plugin_chain(&props, config.configuration_profile.as_ref())?;
+    let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
     // Set up the host list provider.
     let dialect_enum = PluginServiceTrait::dialect(&plugin_service);
     let dialect_arc = Arc::new(driver_dialect.clone());
     let parser_arc = Arc::new(parser.clone());
-    let config_profile_arc = config.configuration_profile.map(Arc::new);
-    let credentials_provider_arc: Option<Arc<dyn crate::authentication::AwsCredentialsProviderHandler>> =
-        config.credentials_handler.map(|b| Arc::from(b) as Arc<dyn crate::authentication::AwsCredentialsProviderHandler>);
+    let config_profile_arc = configuration_profile.map(Arc::new);
     let connect_fn = host_list_provider::build_monitoring_connect_fn(
         dialect_arc,
         parser_arc,
@@ -92,7 +94,7 @@ where
         dialect_enum,
         config_profile_arc.clone(),
         Arc::clone(&core_services),
-        credentials_provider_arc.clone(),
+        credentials_handler.clone(),
     );
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
@@ -121,7 +123,7 @@ where
     );
     plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
-    let connection_provider_manager = match config.connection_provider {
+    let connection_provider_manager = match connection_provider {
         Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
         None => ConnectionProviderManager::<D>::new(),
     };
@@ -138,7 +140,7 @@ where
         &holder,
         Arc::clone(&core_services),
         &connection_provider_manager,
-        credentials_provider_arc.as_deref(),
+        credentials_handler.as_deref(),
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
@@ -161,7 +163,7 @@ where
         core_services,
         config_profile_arc,
         connection_provider_manager,
-        credentials_provider_arc,
+        credentials_handler,
     ))
 }
 
@@ -177,7 +179,9 @@ pub fn create_monitor_service_container<D, P>(
     original_url: &str,
     dialect: DatabaseDialect,
     core_services: Arc<CoreServicesContainer>,
-    config: ConnectionConfig<D>,
+    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    configuration_profile: Option<ConfigurationProfile>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
@@ -197,9 +201,9 @@ where
     );
     partial.set_host_list_provider(provider);
 
-    let plugins = build_plugin_chain(&props, config.configuration_profile.as_ref())?;
+    let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
-    let connection_provider_manager = match config.connection_provider {
+    let connection_provider_manager = match connection_provider {
         Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
         None => ConnectionProviderManager::<D>::new(),
     };
@@ -211,8 +215,8 @@ where
         driver_dialect,
         parser,
         core_services,
-        config.configuration_profile.map(Arc::new),
+        configuration_profile.map(Arc::new),
         connection_provider_manager,
-        config.credentials_handler.map(|b| Arc::from(b) as Arc<dyn crate::authentication::AwsCredentialsProviderHandler>),
+        credentials_handler,
     ))
 }

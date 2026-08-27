@@ -21,7 +21,6 @@
 //!
 //! Query methods on `AwsClient` return `Result<T, PluginError>`.
 
-pub mod builder;
 mod client;
 mod client_wrapper;
 mod connection_props;
@@ -33,10 +32,8 @@ mod transaction;
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
 pub use aws_advanced_rust_driver_wrapper_core::{
-    AwsCredentialsProviderHandler, ConnectionConfig, DefaultAwsCredentialsHandler,
-    FnCredentialsHandler,
+    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
 };
-pub use builder::AwsClientBuilder;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
