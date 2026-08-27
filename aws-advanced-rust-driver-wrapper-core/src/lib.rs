@@ -25,7 +25,6 @@ pub mod allowed_blocked_hosts;
 pub mod app;
 pub mod authentication;
 pub mod client_wrapper;
-pub mod connection_config;
 pub mod connection_props;
 pub mod connection_provider;
 pub mod connection_url_parser;
@@ -69,7 +68,6 @@ pub use authentication::{
     AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
 };
 pub use client_wrapper::{ClientWrapper, TransactionState};
-pub use connection_config::ConnectionConfig;
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
 };

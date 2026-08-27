@@ -6,7 +6,6 @@ use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
 use crate::transaction::AwsTransaction;
-use crate::builder::AwsClientBuilder;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
@@ -46,34 +45,17 @@ where
     ) -> Result<Self, PluginError> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
-        let core_services = app.core_services();
-        let config = aws_advanced_rust_driver_wrapper_core::ConnectionConfig::default();
         let container = service_utility::create_standard_service_container(
             dialect,
             parser,
             conn_str,
-            core_services,
-            config,
+            app.core_services(),
+            app.credentials_handler(),
+            None,
+            None,
         )
         .await?;
         Ok(Self { container })
-    }
-
-    /// Create a builder for configuring connection options before connecting.
-    ///
-    /// Use this when you need to set a custom credentials provider, configuration
-    /// profile, or connection provider.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let client = AwsClient::builder("host=localhost user=postgres", NoTls)
-    ///     .credentials_provider(my_handler)
-    ///     .build()
-    ///     .await?;
-    /// ```
-    pub fn builder(app: &App<TokioDriverDialect<Tls>>, conn_str: &str, tls: Tls) -> AwsClientBuilder<Tls> {
-        AwsClientBuilder::new(conn_str, tls, app.core_services())
     }
 
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {
