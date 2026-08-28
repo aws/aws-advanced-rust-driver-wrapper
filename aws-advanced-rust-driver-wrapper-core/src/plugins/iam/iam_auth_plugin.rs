@@ -24,6 +24,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use jiff::{Span, Timestamp};
 
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_props::ConnectionStringParser;
@@ -218,13 +219,16 @@ impl IamAuthPlugin {
 
         let property_name = self.get_token_property_name(&props);
 
-        // Use a cached token when available; otherwise generate a fresh one.
+        // Use a cached token when a valid (non-expired) one is available;
+        // otherwise generate a fresh one.
         // `is_cached_token` mirrors the JDBC plugin: we only retry after a login
         // failure when the token we used came from the cache (a freshly generated
         // token that fails to log in will not be retried).
-        let is_cached_token = if let Some(token_info) =
-            storage_service.get_token_info(&token_ctx.cache_key, true)
-        {
+        let cached_token = storage_service
+            .get_token_info(&token_ctx.cache_key, true)
+            .filter(|token_info| !token_info.is_expired());
+
+        let is_cached_token = if let Some(token_info) = cached_token {
             log::debug!(
                 "[IamAuthPlugin] Using cached IAM token for {}:{}",
                 token_ctx.host,
@@ -276,8 +280,12 @@ impl IamAuthPlugin {
     ) -> Result<(), PluginError> {
         let storage_service = &ctx.core_services.storage_service;
 
-        let cache_ttl =
-            Duration::from_secs(IAM_EXPIRATION.get_i64(props).unwrap_or(870).max(0) as u64);
+        let iam_expiration_secs = IAM_EXPIRATION.get_i64(props).unwrap_or(870).max(0);
+        let expiration_duration = Duration::from_secs(iam_expiration_secs as u64);
+        // Absolute time at which the token expires: now + iamExpiration seconds.
+        let expiration = Timestamp::now()
+            .checked_add(Span::new().seconds(iam_expiration_secs))
+            .unwrap_or_else(|_| Timestamp::now());
 
         // Resolve credentials provider.
         let credentials_provider = self
@@ -308,8 +316,8 @@ impl IamAuthPlugin {
         // Cache the token.
         storage_service.set_token_info(
             token_ctx.cache_key.clone(),
-            TokenInfo::new(token.clone()),
-            cache_ttl,
+            TokenInfo::new(token.clone(), expiration),
+            expiration_duration,
         );
 
         let property_name = self.get_token_property_name(props);
@@ -745,7 +753,7 @@ mod tests {
         // Put an entry in the cache.
         storage.set_token_info(
             "test-clear-key".to_string(),
-            TokenInfo::new("test-token"),
+            TokenInfo::new("test-token", Timestamp::now()),
             Duration::from_secs(60),
         );
         assert!(storage.get_token_info("test-clear-key", false).is_some());
@@ -1012,7 +1020,12 @@ mod tests {
         );
         core_services.storage_service.set_token_info(
             cache_key.clone(),
-            TokenInfo::new("stale-cached-token"),
+            TokenInfo::new(
+                "stale-cached-token",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
             Duration::from_secs(870),
         );
 
@@ -1104,7 +1117,12 @@ mod tests {
         );
         core_services.storage_service.set_token_info(
             cache_key.clone(),
-            TokenInfo::new("cached-token"),
+            TokenInfo::new(
+                "cached-token",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
             Duration::from_secs(870),
         );
 
@@ -1132,6 +1150,69 @@ mod tests {
         assert!(result.is_err());
         // open_func called exactly once: no retry.
         assert_eq!(open_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn open_internal_regenerates_expired_cached_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", "expired_token_user");
+        props.set("iamRegion", "us-east-1");
+
+        // Pre-seed the cache with an already-expired token.
+        let cache_key = IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            "expired_token_user",
+            "us-east-1",
+        );
+        core_services.storage_service.set_token_info(
+            cache_key.clone(),
+            TokenInfo::new(
+                "expired-cached-token",
+                Timestamp::now()
+                    .checked_sub(Span::new().seconds(60))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+
+        let test_provider = make_test_credentials_provider();
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+
+        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+
+        // The cached token is expired, so a fresh token must be generated.
+        let (open_func, open_calls) = make_open_func();
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+
+        assert!(result.is_ok());
+        // open_func called exactly once (no login failure, so no retry).
+        assert_eq!(open_calls.load(Ordering::Relaxed), 1);
+
+        // The expired cached token must have been replaced with a fresh one.
+        let cached = core_services
+            .storage_service
+            .get_token_info(&cache_key, false)
+            .unwrap();
+        assert_ne!(cached.token(), "expired-cached-token");
+        assert!(!cached.is_expired());
     }
 
     // ─── AwsCredentialsProviderHandler trait tests ───────────────────────────

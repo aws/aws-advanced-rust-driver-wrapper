@@ -14,6 +14,8 @@
 
 //! Cached authentication token value shared across plugins.
 
+use jiff::Timestamp;
+
 /// A cached authentication token.
 ///
 /// Stored in the `StorageService` token cache and reused across connections
@@ -22,18 +24,31 @@
 #[derive(Clone, Debug)]
 pub struct TokenInfo {
     token: String,
+    expiration: Timestamp,
 }
 
 impl TokenInfo {
-    /// Create a new `TokenInfo` wrapping the given token string.
-    pub fn new(token: impl Into<String>) -> Self {
+    /// Create a new `TokenInfo` wrapping the given token string and its
+    /// expiration timestamp.
+    pub fn new(token: impl Into<String>, expiration: Timestamp) -> Self {
         Self {
             token: token.into(),
+            expiration,
         }
     }
 
     /// The cached token string.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// The timestamp at which the token expires.
+    pub fn expiration(&self) -> Timestamp {
+        self.expiration
+    }
+
+    /// Returns `true` if the current time has passed the token's expiration.
+    pub fn is_expired(&self) -> bool {
+        Timestamp::now() > self.expiration
     }
 }
