@@ -36,7 +36,7 @@ use aws_rust_integration_tests::{
     tokio_conn_str,
 };
 use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::{AwsGenericClient, connect};
+use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Assert the environment is Postgres, or soft-skip. The PG CI cells only
@@ -58,7 +58,8 @@ fn require_pg(info: &TestEnvironmentInfo) -> bool {
 /// deployments without an instance-id query (RDS_MULTI_AZ_INSTANCE).
 async fn assert_tokio_connectivity(info: &TestEnvironmentInfo, target: &Target) {
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
-    let mut client = connect(&tokio_conn_str(target), tls)
+    let app = App::new();
+    let mut client = connect(&app, &tokio_conn_str(target), tls)
         .await
         .expect("tokio-postgres connect");
 
@@ -82,7 +83,8 @@ async fn assert_tokio_connectivity(info: &TestEnvironmentInfo, target: &Target) 
 /// Run the deployment-appropriate connectivity query on a sqlx connection.
 async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
     use sqlx::Row;
-    let mut conn = AwsPgConnection::connect(&sqlx_pg_url(target))
+    let app = App::new();
+    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target))
         .await
         .expect("sqlx-postgres connect");
 
@@ -135,7 +137,8 @@ async fn tokio_postgres_parameterized_query() {
     }
     let target = Target::from_env_info(&info).expect("resolve target");
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
-    let mut client = connect(&tokio_conn_str(&target), tls)
+    let app = App::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
         .await
         .expect("tokio-postgres connect");
 
@@ -156,7 +159,8 @@ async fn sqlx_postgres_parameterized_query() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-    let mut conn = AwsPgConnection::connect(&sqlx_pg_url(&target))
+    let app = App::new();
+    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(&target))
         .await
         .expect("sqlx-postgres connect");
 

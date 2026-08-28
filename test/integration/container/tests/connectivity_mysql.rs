@@ -36,7 +36,7 @@ mod common;
 use aws_rust_integration_tests::{
     DatabaseEngine, Target, TestEnvironmentInfo, instance_id_sql, sqlx_mysql_url,
 };
-use aws_sqlx_mysql::AwsMySqlConnection;
+use aws_sqlx_mysql::{App, AwsMySqlConnection};
 
 /// Assert the environment is MySQL, or soft-skip. The MySQL CI cells only
 /// provision MySQL; this guards against a misrouted PG env.
@@ -60,7 +60,8 @@ async fn sqlx_mysql_connectivity() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-    let mut conn = AwsMySqlConnection::connect(&sqlx_mysql_url(&target))
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
         .await
         .expect("sqlx-mysql connect");
 
@@ -94,7 +95,8 @@ async fn sqlx_mysql_parameterized_query() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-    let mut conn = AwsMySqlConnection::connect(&sqlx_mysql_url(&target))
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
         .await
         .expect("sqlx-mysql connect");
 
