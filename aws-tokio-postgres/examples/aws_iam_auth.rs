@@ -83,6 +83,8 @@ async fn main() -> Result<(), PluginError> {
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
     let iam_region = std::env::var("IAM_REGION").expect("IAM_REGION must be set");
+
+    // Optional IAM Authentication Plugin properties
     // let iam_expiration = std::env::var("IAM_EXPIRATION").unwrap_or_else(|_| "870".to_string());
     // let iam_access_token_property_name =
     //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
@@ -91,7 +93,7 @@ async fn main() -> Result<(), PluginError> {
         "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region}"
     );
 
-    // Alternatively connection string using all IAM authentication plugin parameters
+    // Alternatively connection string using optional IAM Authentication Plugin properties
     // let conn_str = format!(
     //     "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region} iamExpiration={iam_expiration}  iamAccessTokenPropertyName={iam_access_token_property_name}"
     // );
