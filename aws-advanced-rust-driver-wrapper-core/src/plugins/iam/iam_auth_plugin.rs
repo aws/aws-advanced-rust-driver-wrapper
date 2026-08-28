@@ -88,6 +88,26 @@ pub const IAM_ACCESS_TOKEN_PROPERTY_NAME: WrapperProperty = WrapperProperty::new
     "The property name to set the token on (default: password)",
 );
 
+// ─── IamTokenContext ────────────────────────────────────────────────────────
+
+/// Resolved IAM connection parameters needed to generate and cache an auth token.
+///
+/// These values are derived once (from the connection properties and host spec)
+/// in `open_internal`, then reused for token generation and any retry, so they
+/// are stored as owned values rather than borrowed slices.
+struct IamTokenContext {
+    /// Host used to generate the token (may be overridden by `iamHost`).
+    host: String,
+    /// Port used to generate the token.
+    port: u16,
+    /// AWS region for SigV4 signing.
+    region: String,
+    /// Database username the token authenticates.
+    username: String,
+    /// Cache key: `host:port/username/region`.
+    cache_key: String,
+}
+
 // ─── IamAuthPlugin ──────────────────────────────────────────────────────────
 
 /// IAM Authentication Plugin.
@@ -188,6 +208,14 @@ impl IamAuthPlugin {
         let region = self.resolve_region(&host, &props)?;
         let cache_key = Self::build_cache_key(&host, port, &username, &region);
 
+        let token_ctx = IamTokenContext {
+            host,
+            port,
+            region,
+            username,
+            cache_key,
+        };
+
         let property_name = self.get_token_property_name(&props);
 
         // Use a cached token when available; otherwise generate a fresh one.
@@ -195,20 +223,18 @@ impl IamAuthPlugin {
         // failure when the token we used came from the cache (a freshly generated
         // token that fails to log in will not be retried).
         let is_cached_token = if let Some(token_info) =
-            storage_service.get_token_info(&cache_key, true)
+            storage_service.get_token_info(&token_ctx.cache_key, true)
         {
             log::debug!(
                 "[IamAuthPlugin] Using cached IAM token for {}:{}",
-                host,
-                port
+                token_ctx.host,
+                token_ctx.port
             );
             self.set_token_property(ctx, &property_name, token_info.token());
             true
         } else {
-            self.generate_and_cache_token(
-                host_spec, ctx, &props, &host, port, &region, &username, &cache_key,
-            )
-            .await?;
+            self.generate_and_cache_token(host_spec, ctx, &props, &token_ctx)
+                .await?;
             false
         };
 
@@ -230,30 +256,23 @@ impl IamAuthPlugin {
                 log::debug!(
                     "[IamAuthPlugin] Login failed with cached IAM token for {}:{}. \
                      Generating a new token and retrying.",
-                    host,
-                    port
+                    token_ctx.host,
+                    token_ctx.port
                 );
-                self.generate_and_cache_token(
-                    host_spec, ctx, &props, &host, port, &region, &username, &cache_key,
-                )
-                .await?;
+                self.generate_and_cache_token(host_spec, ctx, &props, &token_ctx)
+                    .await?;
                 open_func(host_spec).await
             }
         }
     }
 
     /// Generate a fresh IAM auth token, cache it, and inject it into the properties.
-    #[allow(clippy::too_many_arguments)]
     async fn generate_and_cache_token<D: DriverDialect, P: ConnectionStringParser>(
         &self,
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         props: &Properties,
-        host: &str,
-        port: u16,
-        region: &str,
-        username: &str,
-        cache_key: &str,
+        token_ctx: &IamTokenContext,
     ) -> Result<(), PluginError> {
         let storage_service = &ctx.core_services.storage_service;
 
@@ -268,20 +287,30 @@ impl IamAuthPlugin {
         // Generate a fresh token.
         log::debug!(
             "[IamAuthPlugin] Generating new IAM token for {}:{} user={} region={}",
-            host,
-            port,
-            username,
-            region
+            token_ctx.host,
+            token_ctx.port,
+            token_ctx.username,
+            token_ctx.region
         );
 
-        let token = generate_rds_iam_token(&credentials_provider, region, host, port, username)
-            .await
-            .map_err(|e| {
-                PluginError::configuration(format!("Failed to generate IAM auth token: {e}"))
-            })?;
+        let token = generate_rds_iam_token(
+            &credentials_provider,
+            &token_ctx.region,
+            &token_ctx.host,
+            token_ctx.port,
+            &token_ctx.username,
+        )
+        .await
+        .map_err(|e| {
+            PluginError::configuration(format!("Failed to generate IAM auth token: {e}"))
+        })?;
 
         // Cache the token.
-        storage_service.set_token_info(cache_key.to_string(), TokenInfo::new(token.clone()), cache_ttl);
+        storage_service.set_token_info(
+            token_ctx.cache_key.clone(),
+            TokenInfo::new(token.clone()),
+            cache_ttl,
+        );
 
         let property_name = self.get_token_property_name(props);
         self.set_token_property(ctx, &property_name, &token);
