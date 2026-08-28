@@ -294,10 +294,9 @@ impl IamAuthPlugin {
 
         // Generate a fresh token.
         log::debug!(
-            "[IamAuthPlugin] Generating new IAM token for {}:{} user={} region={}",
+            "[IamAuthPlugin] Generating new IAM token for {}:{} region={}",
             token_ctx.host,
             token_ctx.port,
-            token_ctx.username,
             token_ctx.region
         );
 
