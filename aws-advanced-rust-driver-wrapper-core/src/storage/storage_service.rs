@@ -20,6 +20,7 @@ use crate::host_list_provider::cluster_topology_monitor::ClusterTopology;
 // `define_cache_ops!` macro invocations are uncommented.
 #[allow(unused_imports)]
 use crate::events::{DataAccessEvent, Event};
+use crate::plugins::token_info::TokenInfo;
 #[allow(unused_imports)]
 use crate::storage::CacheMap;
 #[allow(unused_imports)]
@@ -28,7 +29,6 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
-use crate::plugins::token_info::TokenInfo;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
 /// A diagnostic snapshot: list of (item_class, key, debug_string) entries.
