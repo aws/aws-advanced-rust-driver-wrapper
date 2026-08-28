@@ -477,10 +477,7 @@ mod tests {
             calls_clone.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { Ok(MockWrapper::new()) })
                 as std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<Output = Result<MockWrapper, PluginError>>
-                            + Send,
-                    >,
+                    Box<dyn std::future::Future<Output = Result<MockWrapper, PluginError>> + Send>,
                 >
         });
         (func, calls)
@@ -523,10 +520,7 @@ mod tests {
                 }
             })
                 as std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<Output = Result<MockWrapper, PluginError>>
-                            + Send,
-                    >,
+                    Box<dyn std::future::Future<Output = Result<MockWrapper, PluginError>> + Send>,
                 >
         });
         (func, calls)
@@ -839,7 +833,15 @@ mod tests {
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
         let core_services = Arc::new(CoreServicesContainer::new());
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, None);
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            None,
+        );
 
         let (open_func, open_calls) = make_open_func();
         let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
@@ -876,7 +878,15 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
 
         let (open_func, open_calls) = make_open_func();
         let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
@@ -896,7 +906,9 @@ mod tests {
             "generates_and_caches_user",
             "us-east-1",
         );
-        let cached = core_services.storage_service.get_token_info(&cache_key, false);
+        let cached = core_services
+            .storage_service
+            .get_token_info(&cache_key, false);
         assert!(cached.is_some());
     }
 
@@ -984,7 +996,15 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
 
         let (open_func, _open_calls) = make_open_func();
         let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
@@ -1043,7 +1063,15 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
 
         // Fail once with a login error, then succeed on the retry.
         let (open_func, open_calls) = make_failing_open_func(1, login_error);
@@ -1054,7 +1082,10 @@ mod tests {
         assert_eq!(open_calls.load(Ordering::Relaxed), 2);
 
         // A freshly generated token should have replaced the stale cached one.
-        let cached = core_services.storage_service.get_token_info(&cache_key, false).unwrap();
+        let cached = core_services
+            .storage_service
+            .get_token_info(&cache_key, false)
+            .unwrap();
         assert_ne!(cached.token(), "stale-cached-token");
     }
 
@@ -1084,7 +1115,15 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
 
         // The token is freshly generated (cache empty). A login failure must NOT
         // trigger a retry because the token was not from the cache.
@@ -1140,7 +1179,15 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
 
         // A non-login error must be propagated without a retry.
         let (open_func, open_calls) = make_failing_open_func(1, non_login_error);
@@ -1195,7 +1242,15 @@ mod tests {
         let holder = PluginServiceHolder::Full(plugin_service);
         let cpm = ConnectionProviderManager::<MockDialect>::new();
 
-        let ctx = make_pipeline_context(props, &dialect, &parser, &holder, Arc::clone(&core_services), &cpm, Some(&handler));
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
 
         // The cached token is expired, so a fresh token must be generated.
         let (open_func, open_calls) = make_open_func();

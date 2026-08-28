@@ -33,6 +33,7 @@ pub use rds_host_list_provider::RdsHostListProvider;
 pub use topology_utils::TopologyUtils;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
 
+use crate::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::{PartialPluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
@@ -50,7 +51,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use crate::AwsCredentialsProviderHandler;
 
 /// Build a [`MonitoringConnectFn`] closure that opens monitoring connections
 /// through the plugin chain.
