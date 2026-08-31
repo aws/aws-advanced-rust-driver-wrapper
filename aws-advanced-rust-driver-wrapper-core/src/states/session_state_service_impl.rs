@@ -15,7 +15,7 @@
 use crate::{
     PluginError, Properties, property_definition,
     states::{
-        session_state::SessionState,
+        session_state::{SessionState, SessionStateField},
         session_state_service::{BoxedClientWrapper, SessionStateFn, SessionStateService},
     },
 };
@@ -24,6 +24,21 @@ pub struct SessionStateServiceImpl {
     session_state: SessionState,
     copy_session_state: Option<SessionState>,
     props: Properties,
+}
+
+fn setup_pristine_value<T>(
+    reset_state_enabled_setting: bool,
+    field: &mut SessionStateField<T>,
+    value_fn: impl Fn() -> T,
+) {
+    if !reset_state_enabled_setting {
+        return;
+    }
+
+    if field.pristine_value.is_some() {
+        return;
+    }
+    field.pristine_value = Some(value_fn());
 }
 
 impl SessionStateServiceImpl {
@@ -44,50 +59,38 @@ impl SessionStateServiceImpl {
     }
 
     pub(crate) fn setup_pristine_auto_commit(&mut self, new_connection: &mut BoxedClientWrapper) {
-        if !self.reset_state_enabled_setting() {
-            return;
-        }
-
-        if self.session_state.auto_commit.pristine_value.is_some() {
-            return;
-        }
-        self.session_state.auto_commit.pristine_value = Some(new_connection.get_auto_commit());
+        setup_pristine_value(
+            self.reset_state_enabled_setting(),
+            &mut self.session_state.auto_commit,
+            || new_connection.get_auto_commit(),
+        );
         self.log_current_state();
     }
 
     pub(crate) fn setup_pristine_read_only(&mut self, new_connection: &mut BoxedClientWrapper) {
-        if !self.reset_state_enabled_setting() {
-            return;
-        }
-
-        if self.session_state.read_only.pristine_value.is_some() {
-            return;
-        }
-        self.session_state.read_only.pristine_value = Some(new_connection.get_read_only());
+        setup_pristine_value(
+            self.reset_state_enabled_setting(),
+            &mut self.session_state.read_only,
+            || new_connection.get_read_only(),
+        );
         self.log_current_state();
     }
 
     pub(crate) fn setup_pristine_catalog(&mut self, new_connection: &mut BoxedClientWrapper) {
-        if !self.reset_state_enabled_setting() {
-            return;
-        }
-
-        if self.session_state.catalog.pristine_value.is_some() {
-            return;
-        }
-        self.session_state.catalog.pristine_value = Some(new_connection.get_catalog());
+        setup_pristine_value(
+            self.reset_state_enabled_setting(),
+            &mut self.session_state.catalog,
+            || new_connection.get_catalog(),
+        );
         self.log_current_state();
     }
 
     pub(crate) fn setup_pristine_schema(&mut self, new_connection: &mut BoxedClientWrapper) {
-        if !self.reset_state_enabled_setting() {
-            return;
-        }
-
-        if self.session_state.schema.pristine_value.is_some() {
-            return;
-        }
-        self.session_state.schema.pristine_value = Some(new_connection.get_schema());
+        setup_pristine_value(
+            self.reset_state_enabled_setting(),
+            &mut self.session_state.schema,
+            || new_connection.get_schema(),
+        );
         self.log_current_state();
     }
 
@@ -95,20 +98,11 @@ impl SessionStateServiceImpl {
         &mut self,
         new_connection: &mut BoxedClientWrapper,
     ) {
-        if !self.reset_state_enabled_setting() {
-            return;
-        }
-
-        if self
-            .session_state
-            .transaction_isolation
-            .pristine_value
-            .is_some()
-        {
-            return;
-        }
-        self.session_state.transaction_isolation.pristine_value =
-            Some(new_connection.get_transaction_isolation());
+        setup_pristine_value(
+            self.reset_state_enabled_setting(),
+            &mut self.session_state.transaction_isolation,
+            || new_connection.get_transaction_isolation(),
+        );
         self.log_current_state();
     }
 
@@ -243,7 +237,9 @@ impl SessionStateService for SessionStateServiceImpl {
             if copy_session_state.catalog.can_restore_pristine() {
                 // unwrap is safe because we just checked can_restore_pristine
                 let catalog = copy_session_state.catalog.pristine_value.clone().unwrap();
-                connection.set_catalog(&catalog);
+                if !catalog.is_empty() {
+                    connection.set_catalog(&catalog);
+                }
             }
 
             if copy_session_state.schema.can_restore_pristine() {
