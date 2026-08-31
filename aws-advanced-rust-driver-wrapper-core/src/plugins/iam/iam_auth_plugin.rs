@@ -192,7 +192,8 @@ impl IamAuthPlugin {
         let storage_service = &ctx.core_services.storage_service;
         let props = ctx.props();
         let host = self.resolve_host(host_spec, &props);
-        let port = self.resolve_port(host_spec, &props);
+        let dialect_default_port = ctx.plugin_service.dialect().default_port();
+        let port = self.resolve_port(host_spec, &props, dialect_default_port);
 
         let username = props
             .get("user")
@@ -353,12 +354,13 @@ impl IamAuthPlugin {
     }
 
     /// Resolve the port to use for token generation.
-    /// Priority: host_spec port > iamDefaultPort property.
-    fn resolve_port(&self, host_spec: &HostSpec, props: &Properties) -> u16 {
-        if host_spec.is_port_specified() {
-            return host_spec.port;
-        }
-
+    /// Priority: iamDefaultPort property > host_spec port > dialect default port.
+    fn resolve_port(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+        dialect_default_port: u16,
+    ) -> u16 {
         if let Some(default_port) = IAM_DEFAULT_PORT.get_i64(props)
             && default_port > 0
             && default_port <= u16::MAX as i64
@@ -366,7 +368,11 @@ impl IamAuthPlugin {
             return default_port as u16;
         }
 
-        host_spec.port
+        if host_spec.is_port_specified() {
+            return host_spec.port;
+        }
+
+        dialect_default_port
     }
 
     /// Resolve the AWS region for token generation.
@@ -579,12 +585,18 @@ mod tests {
 
     // ─── resolve_port ───────────────────────────────────────────────────────
 
+    // A distinctive dialect default port used to verify the fallback branch.
+    const TEST_DIALECT_DEFAULT_PORT: u16 = 5432;
+
     #[rstest]
     fn resolve_port_uses_host_spec_when_port_specified() {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 3306);
         let props = Properties::new();
-        assert_eq!(plugin.resolve_port(&host_spec, &props), 3306);
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            3306
+        );
     }
 
     #[rstest]
@@ -593,16 +605,22 @@ mod tests {
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
         props.set("iamDefaultPort", "5432");
-        assert_eq!(plugin.resolve_port(&host_spec, &props), 5432);
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            5432
+        );
     }
 
     #[rstest]
-    fn resolve_port_falls_back_to_host_spec_port_when_no_property() {
+    fn resolve_port_falls_back_to_dialect_default_port_when_no_property() {
         let plugin = make_plugin();
-        // NO_PORT = 0, so falls through all branches and returns host_spec.port
+        // NO_PORT = 0, so falls through all branches and returns the dialect default.
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let props = Properties::new();
-        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            TEST_DIALECT_DEFAULT_PORT
+        );
     }
 
     #[rstest]
@@ -611,7 +629,10 @@ mod tests {
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
         props.set("iamDefaultPort", "-1"); // Invalid port
-        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            TEST_DIALECT_DEFAULT_PORT
+        );
     }
 
     #[rstest]
@@ -620,7 +641,10 @@ mod tests {
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
         props.set("iamDefaultPort", "0"); // Zero is not > 0
-        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            TEST_DIALECT_DEFAULT_PORT
+        );
     }
 
     #[rstest]
@@ -629,17 +653,23 @@ mod tests {
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
         props.set("iamDefaultPort", "70000"); // > u16::MAX
-        assert_eq!(plugin.resolve_port(&host_spec, &props), NO_PORT);
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            TEST_DIALECT_DEFAULT_PORT
+        );
     }
 
     #[rstest]
-    fn resolve_port_prefers_host_spec_over_property() {
+    fn resolve_port_prefers_property_over_host_spec() {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 3306);
         let mut props = Properties::new();
         props.set("iamDefaultPort", "5432");
-        // host_spec has port specified, so property is ignored
-        assert_eq!(plugin.resolve_port(&host_spec, &props), 3306);
+        // iamDefaultPort takes priority over the host_spec port when both are set.
+        assert_eq!(
+            plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
+            5432
+        );
     }
 
     // ─── resolve_region ─────────────────────────────────────────────────────
