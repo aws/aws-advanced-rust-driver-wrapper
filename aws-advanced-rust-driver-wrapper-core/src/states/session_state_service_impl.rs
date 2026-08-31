@@ -63,7 +63,7 @@ impl SessionStateServiceImpl {
         if self.session_state.read_only.pristine_value.is_some() {
             return;
         }
-        self.session_state.auto_commit.pristine_value = Some(new_connection.get_read_only());
+        self.session_state.read_only.pristine_value = Some(new_connection.get_read_only());
         self.log_current_state();
     }
 
