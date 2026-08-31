@@ -73,31 +73,31 @@ impl ClientWrapper for MockWrapper {
     }
 }
 
-/// A `QueryExecutor` whose methods are never reached in these pooling tests.
+/// A `QueryExecutor` whose methods the pooling tests do not exercise.
 pub struct MockExecutor;
 
 #[async_trait::async_trait]
 impl QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::check_exists is not needed for the pooling tests")
     }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::query_bool is not needed for the pooling tests")
     }
     async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::query_int is not needed for the pooling tests")
     }
     async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::query_string is not needed for the pooling tests")
     }
     async fn query_string_pair(
         &mut self,
         _sql: &str,
     ) -> Result<Option<(String, String)>, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::query_string_pair is not needed for the pooling tests")
     }
     async fn query_rows(&mut self, _sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::query_rows is not needed for the pooling tests")
     }
     async fn query_topology(
         &mut self,
@@ -105,7 +105,7 @@ impl QueryExecutor for MockExecutor {
         _pattern: &str,
         _port: u16,
     ) -> Result<Vec<HostSpec>, DriverError> {
-        unreachable!()
+        unimplemented!("MockExecutor::query_topology is not needed for the pooling tests")
     }
 }
 
@@ -163,7 +163,7 @@ impl DriverDialect for MockDialect {
         DatabaseFamily::Postgres
     }
     fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
-        unreachable!()
+        unimplemented!("MockDialect::create_client_wrapper is not needed for the pooling tests")
     }
     fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
         MockExecutor
