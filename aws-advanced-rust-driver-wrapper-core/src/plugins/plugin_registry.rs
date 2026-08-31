@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 use crate::PluginError;
+use crate::plugins::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
 #[cfg(feature = "iam")]
@@ -78,6 +79,14 @@ impl PluginRegistry {
             SQL_PARSER_PLUGIN_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
         );
+        registry.register(
+            "awsSecretsManager",
+            Box::new(|_| {
+                Ok(ConnectionPlugin::AwsSecretsManagerPlugin(
+                    AwsSecretsManagerPlugin::new(),
+                ))
+            }),
+        );
         registry
     }
 
@@ -110,6 +119,7 @@ mod tests {
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sqlParser").is_some());
+        assert!(registry.get("awsSecretsManager").is_some());
     }
 
     #[test]
@@ -152,12 +162,25 @@ mod tests {
         #[cfg(feature = "iam")]
         assert_eq!(
             codes,
-            vec!["bg", "failover", "iam", "initialConnection", "sqlParser"]
+            vec![
+                "awsSecretsManager",
+                "bg",
+                "failover",
+                "iam",
+                "initialConnection",
+                "sqlParser"
+            ]
         );
         #[cfg(not(feature = "iam"))]
         assert_eq!(
             codes,
-            vec!["bg", "failover", "initialConnection", "sqlParser"]
+            vec![
+                "awsSecretsManager",
+                "bg",
+                "failover",
+                "initialConnection",
+                "sqlParser"
+            ]
         );
     }
 }

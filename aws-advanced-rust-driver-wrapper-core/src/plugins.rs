@@ -14,6 +14,7 @@
 
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
+pub mod aws_secrets_manager_plugin;
 pub mod blue_green_plugin;
 pub mod connection_plugin;
 pub mod connection_plugin_chain_builder;

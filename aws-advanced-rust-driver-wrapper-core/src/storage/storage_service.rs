@@ -30,6 +30,7 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
+use crate::plugins::aws_secrets_manager_plugin::Secret;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
 /// A diagnostic snapshot: list of (item_class, key, debug_string) entries.
@@ -121,7 +122,7 @@ pub struct StorageService {
     blue_green_providers: parking_lot::Mutex<
         std::collections::HashMap<String, std::sync::Arc<BlueGreenStatusProvider>>,
     >,
-    // secrets: CacheMap<String, Secret>,
+    secrets: CacheMap<String, Secret>,
     // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
     #[allow(dead_code)]
@@ -135,7 +136,7 @@ impl StorageService {
             allowed_and_blocked_hosts: CacheMap::new(),
             token_info: CacheMap::new(),
             blue_green_providers: parking_lot::Mutex::new(std::collections::HashMap::new()),
-            // secrets: CacheMap::new(),
+            secrets: CacheMap::new(),
             // limitless_routers: SlidingExpirationCache::new(),
             // response_times: SlidingExpirationCache::new(),
             publisher,
@@ -149,8 +150,9 @@ impl StorageService {
     // publishes it on a watch channel where the value and its change notification
     // are one primitive. A TTL cache cannot serve as that notification channel,
     // because reads return clones with no identity to wait on.
-    // define_cache_ops!(map: secrets, Secret, DataClass::Secret);
+    define_cache_ops!(map: secrets, Secret, DataClass::Secret);
     define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
+    // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
     // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
     // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
@@ -177,8 +179,9 @@ impl StorageService {
         self.cluster_topology.clear();
         self.allowed_and_blocked_hosts.clear();
         self.blue_green_providers.lock().clear();
-        // self.secrets.clear();
+        self.secrets.clear();
         self.token_info.clear();
+        // self.blue_green_status.clear();
         // self.limitless_routers.clear();
         // self.response_times.clear();
     }
