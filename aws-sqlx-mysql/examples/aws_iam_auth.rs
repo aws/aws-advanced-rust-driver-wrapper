@@ -63,7 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&allowsCleartextPassword=true"
     );
 
-    // Alternatively URL using optional IAM Authentication Plugin properties
+    // Alternative URL using optional IAM Authentication Plugin properties
     // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}");
 
     // Construct the App once, outside the loop. The App owns the shared
@@ -73,26 +73,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = App::new();
 
     // Open pipeline: creates ClientWrapper holding MySqlConnection
-    loop {
-        let mut conn = AwsMySqlConnection::connect(&app, &url).await?;
-        // Query Aurora topology (replica status) — no transaction
-        let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
+    let mut conn = AwsMySqlConnection::connect(&app, &url).await?;
+    // Query Aurora topology (replica status) — no transaction
+    let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
 
-        // Transaction: begin() returns a guard; every query inside routes through the same client_wrapper.
-        let mut tx = conn.begin().await?;
-        let tx_rows: Vec<_> = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut tx).await?;
-        let tx_row_count = tx_rows.len();
-        tx.commit().await?;
+    // Transaction: begin() returns a guard; every query inside routes through the same client_wrapper.
+    let mut tx = conn.begin().await?;
+    let tx_rows: Vec<_> = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut tx).await?;
+    let tx_row_count = tx_rows.len();
+    tx.commit().await?;
 
-        println!("SERVER_ID (outside transaction):");
-        for row in &rows {
-            let server_id: String = row.get("SERVER_ID");
-            println!("  {}", server_id);
-        }
-        println!("SERVER_ID (inside transaction, {} rows):", tx_row_count);
-        for row in &tx_rows {
-            let server_id: String = row.get("SERVER_ID");
-            println!("  {}", server_id);
-        }
+    println!("SERVER_ID (outside transaction):");
+    for row in &rows {
+        let server_id: String = row.get("SERVER_ID");
+        println!("  {}", server_id);
     }
+    println!("SERVER_ID (inside transaction, {} rows):", tx_row_count);
+    for row in &tx_rows {
+        let server_id: String = row.get("SERVER_ID");
+        println!("  {}", server_id);
+    }
+
+    Ok(())
 }
