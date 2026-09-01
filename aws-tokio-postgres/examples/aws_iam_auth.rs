@@ -93,7 +93,7 @@ async fn main() -> Result<(), PluginError> {
         "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region}"
     );
 
-    // Alternatively connection string using optional IAM Authentication Plugin properties
+    // Alternative connection string using optional IAM Authentication Plugin properties
     // let conn_str = format!(
     //     "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region} iamExpiration={iam_expiration}  iamAccessTokenPropertyName={iam_access_token_property_name}"
     // );
