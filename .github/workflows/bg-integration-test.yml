@@ -1,0 +1,116 @@
+name: Run Blue/Green Integration Tests
+
+# Separate from integration-test.yml: test-bg-only provisions a green deployment on a
+# 2-instance cluster, which is slower and costlier than the connectivity cell.
+
+on:
+  workflow_dispatch:
+  # TODO: remove before merging
+  push:
+    branches:
+      - test/bg
+  schedule:
+    # Tue-Sat 07:00 UTC, staggered after integration-test.yml to avoid provisioning at once.
+    - cron: '0 7 * * 2-6'
+
+permissions:
+  id-token: write   # OIDC JWT for AWS credentials
+  contents: read    # actions/checkout
+
+# Queue rather than cancel: a cancelled run leaves its cluster and SG rule behind.
+concurrency:
+  group: bg-integration-test
+  cancel-in-progress: false
+
+jobs:
+  run-bg-integration-tests:
+    name: Run B/G Integration Tests (${{ matrix.driver }})
+    runs-on: ubuntu-latest
+    # Provisioning dominates; the test allows 6 min for switchover plus 3 min observation.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: ["tokio-postgres", "sqlx-postgres", "sqlx-mysql"]
+    steps:
+      - name: 'Clone repository'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 'Set up JDK 17'
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: "corretto"
+          java-version: 17
+
+      - name: 'Set up Rust toolchain'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      # test/integration/container is its own cargo workspace, separate from the main one.
+      - name: 'Cache Rust build'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: test/integration/container
+
+      - name: 'Configure AWS credentials'
+        id: creds
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ secrets.AWS_DEPLOY_ROLE }}
+          role-session-name: rust_bg_integration_test
+          role-duration-seconds: 21600
+          aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
+          output-credentials: true
+
+      - name: 'Run blue/green integration tests'
+        run: |
+          cd test/integration/host
+          ./gradlew --no-parallel --no-daemon test-bgd-aurora-${{ matrix.driver }} --info
+        env:
+          RDS_DB_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ steps.creds.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.creds.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.creds.outputs.aws-session-token }}
+          PG_VERSION: "default"
+          MYSQL_VERSION: "default"
+
+      - name: 'Archive results'
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bg-integration-report-${{ matrix.driver }}
+          path: ./test/integration/host/build/reports
+          retention-days: 5
+
+      # Backstop for runs where the host dies before its own cleanup, so
+      # InvalidPermission.NotFound is the normal outcome and must not fail the job.
+      - name: 'Remove GitHub Action IP from security group'
+        if: always()
+        run: |
+          set -uo pipefail
+          RUNNER_IP=""
+          for attempt in 1 2 3 4 5; do
+            if RUNNER_IP=$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]'); then
+              break
+            fi
+            echo "Attempt ${attempt} to resolve the runner public IP failed; retrying in 5s" >&2
+            RUNNER_IP=""
+            sleep 5
+          done
+
+          if [ -z "${RUNNER_IP}" ]; then
+            echo "::error::Could not determine the runner public IP. Any security group ingress rule for this run was NOT revoked and must be removed manually." >&2
+            exit 1
+          fi
+
+          if err=$(aws ec2 revoke-security-group-ingress \
+              --group-name default \
+              --protocol all \
+              --port 0-65535 \
+              --cidr "${RUNNER_IP}/32" 2>&1); then
+            echo "Revoked ingress for ${RUNNER_IP}/32"
+          elif printf '%s' "${err}" | grep -q 'InvalidPermission.NotFound'; then
+            echo "No ingress rule for ${RUNNER_IP}/32; nothing to revoke."
+          else
+            echo "::error::Failed to revoke ingress for ${RUNNER_IP}/32: ${err}" >&2
+            exit 1
+          fi

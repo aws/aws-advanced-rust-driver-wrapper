@@ -9,6 +9,9 @@ on:
     branches:
       - '*'
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -111,3 +114,19 @@ jobs:
         name: Rust-Coverage-Results
         path: |
           ${{ github.workspace }}/.test/coverage/html
+
+  integration-crate:
+    name: Integration test crate
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Cache Rust build
+      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      with:
+        workspaces: test/integration/container
+    - name: Run clippy
+      run: cargo clippy --manifest-path test/integration/container/Cargo.toml --all-targets -- -Dwarnings
+    - name: Check formatting
+      run: cargo fmt --check --manifest-path test/integration/container/Cargo.toml
+    - name: Run harness unit tests
+      run: cargo test --manifest-path test/integration/container/Cargo.toml --lib

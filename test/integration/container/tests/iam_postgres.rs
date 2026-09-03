@@ -34,7 +34,8 @@ mod common;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_rust_integration_tests::{
     AwsIamProps, BoxError, DatabaseEngine, Target, TestEnvironmentInfo, assert_rejected_by_server,
-    assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username, rustls_config,
+    assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username, require_engine,
+    rustls_config,
 };
 use aws_sqlx_postgres::AwsPgConnection;
 use aws_tokio_postgres::connect as tokio_connect;
@@ -45,22 +46,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 /// percent-encoding noise.
 const ANY_PASSWORD: &str = "anypassword";
 
-/// Assert the environment is Postgres, or soft-skip.
-fn require_pg(info: &TestEnvironmentInfo) -> bool {
-    if info.request.engine == DatabaseEngine::Pg {
-        true
-    } else {
-        eprintln!(
-            "[skip] engine {:?} is not PG; skipping PG IAM test",
-            info.request.engine
-        );
-        false
-    }
-}
-
 /// Everything an IAM case needs, or `None` when the environment does not apply.
 fn iam_setup(info: &TestEnvironmentInfo) -> Option<Target> {
-    if !require_pg(info) || !iam_enabled(info) {
+    if require_engine(info, DatabaseEngine::Pg).skip_logged() || !iam_enabled(info) {
         return None;
     }
     Some(Target::from_env_info(info).expect("resolve target"))

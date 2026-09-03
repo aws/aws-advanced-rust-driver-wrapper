@@ -28,29 +28,16 @@ mod common;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_rust_integration_tests::{
     AwsIamProps, BoxError, DatabaseEngine, Target, TestEnvironmentInfo, assert_rejected_by_server,
-    assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username,
+    assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username, require_engine,
 };
 use aws_sqlx_mysql::AwsMySqlConnection;
 
 /// Placeholder password for the cases where IAM supplies the real credential.
 const ANY_PASSWORD: &str = "anypassword";
 
-/// Assert the environment is MySQL, or soft-skip.
-fn require_mysql(info: &TestEnvironmentInfo) -> bool {
-    if info.request.engine == DatabaseEngine::Mysql {
-        true
-    } else {
-        eprintln!(
-            "[skip] engine {:?} is not MySQL; skipping MySQL IAM test",
-            info.request.engine
-        );
-        false
-    }
-}
-
 /// Everything an IAM case needs, or `None` when the environment does not apply.
 fn iam_setup(info: &TestEnvironmentInfo) -> Option<Target> {
-    if !require_mysql(info) || !iam_enabled(info) {
+    if require_engine(info, DatabaseEngine::Mysql).skip_logged() || !iam_enabled(info) {
         return None;
     }
     Some(Target::from_env_info(info).expect("resolve target"))

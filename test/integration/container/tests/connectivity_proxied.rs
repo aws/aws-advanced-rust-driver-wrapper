@@ -53,8 +53,8 @@ mod common;
 use std::time::Duration;
 
 use aws_rust_integration_tests::{
-    DatabaseEngine, GuardOutcome, Target, TestEnvironmentFeatures, TestEnvironmentInfo,
-    instance_id_sql, require_feature, sqlx_mysql_url, sqlx_pg_url, toxiproxy::ProxyRegistry,
+    Target, TestDriver, TestEnvironmentFeatures, TestEnvironmentInfo, instance_id_sql,
+    require_driver, require_feature, sqlx_mysql_url, sqlx_pg_url, toxiproxy::ProxyRegistry,
 };
 use aws_sqlx_mysql::AwsMySqlConnection;
 use aws_sqlx_postgres::{App, AwsPgConnection};
@@ -75,10 +75,7 @@ fn liveness_sql(info: &TestEnvironmentInfo) -> &'static str {
 /// Returns `None` (with a logged reason) when the network-outage feature is off
 /// or proxy info is missing — the caller treats that as a skip.
 fn proxy_setup(info: &TestEnvironmentInfo) -> Option<(ProxyRegistry, Target, String)> {
-    if let GuardOutcome::Skip(reason) =
-        require_feature(info, TestEnvironmentFeatures::NetworkOutagesEnabled)
-    {
-        eprintln!("[skip] {reason}");
+    if require_feature(info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
         return None;
     }
 
@@ -106,11 +103,7 @@ fn assert_outage(outcome: Result<Result<(), sqlx::Error>, tokio::time::error::El
 #[tokio::test]
 async fn pg_proxied_connection_outage() {
     let info = common::env_info();
-    if info.request.engine != DatabaseEngine::Pg {
-        eprintln!(
-            "[skip] engine {:?} is not PG; skipping",
-            info.request.engine
-        );
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
         return;
     }
     let Some((registry, target, instance_id)) = proxy_setup(&info) else {
@@ -162,11 +155,7 @@ async fn pg_proxied_connection_outage() {
 #[tokio::test]
 async fn mysql_proxied_connection_outage() {
     let info = common::env_info();
-    if info.request.engine != DatabaseEngine::Mysql {
-        eprintln!(
-            "[skip] engine {:?} is not MySQL; skipping",
-            info.request.engine
-        );
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
     }
     let Some((registry, target, instance_id)) = proxy_setup(&info) else {

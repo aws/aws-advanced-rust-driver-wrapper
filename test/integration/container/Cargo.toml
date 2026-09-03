@@ -68,3 +68,18 @@ env_logger = "0.11"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 tokio-postgres-rustls = "0.13"
+
+# AWS SDK for triggering Blue/Green switchover in integration tests.
+aws-sdk-rds = "1"
+aws-config = "1"
+
+# Cancellation and synchronization primitives for multi-task tests.
+tokio-util = { version = "0.7", features = ["rt"] }
+
+# Synchronization (Mutex without async, used for result collection).
+parking_lot = "0.12"
+
+# Native TLS (used by the blue_green test for direct non-wrapper connections).
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+tokio-postgres = "0.7"

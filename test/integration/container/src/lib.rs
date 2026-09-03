@@ -26,8 +26,10 @@
 //! (.NET) harness code.
 
 use std::io::BufReader;
+use std::sync::Arc;
 
 use aws_advanced_rust_driver_wrapper_core::connection_props::encode_userinfo;
+use rustls::crypto::ring;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 
@@ -67,6 +69,17 @@ pub struct TestEnvironmentInfo {
     /// `NETWORK_OUTAGES_ENABLED` feature is set; `None` otherwise.
     #[serde(default)]
     pub proxy_database_info: Option<TestProxyDatabaseInfo>,
+    /// Blue/Green deployment identifier. Present only when the
+    /// `BLUE_GREEN_DEPLOYMENT` feature is set.
+    #[serde(default)]
+    pub blue_green_deployment_id: Option<String>,
+    /// AWS credentials passed from the host runner.
+    #[serde(default)]
+    pub aws_access_key_id: Option<String>,
+    #[serde(default)]
+    pub aws_secret_access_key: Option<String>,
+    #[serde(default)]
+    pub aws_session_token: Option<String>,
 }
 
 /// Describes the shape of the provisioned environment.
@@ -115,8 +128,9 @@ pub enum TestEnvironmentFeatures {
     NetworkOutagesEnabled,
     AwsCredentialsEnabled,
     Performance,
-    SkipMysqlDriverTests,
-    SkipPgDriverTests,
+    SkipTokioPostgresDriverTests,
+    SkipSqlxPostgresDriverTests,
+    SkipSqlxMysqlDriverTests,
     TelemetryTracesEnabled,
     TelemetryMetricsEnabled,
     BlueGreenDeployment,
@@ -286,9 +300,12 @@ pub fn rustls_config() -> Result<ClientConfig, BoxError> {
     for cert in rustls_pemfile::certs(&mut reader) {
         let _ = root_store.add(cert?);
     }
-    Ok(ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth())
+    Ok(
+        ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    )
 }
 
 // ===== Connection-string builders =====
@@ -445,13 +462,7 @@ pub fn iam_enabled(info: &TestEnvironmentInfo) -> bool {
         skip_for_feature(info, TestEnvironmentFeatures::Performance),
         skip_for_feature(info, TestEnvironmentFeatures::BlueGreenDeployment),
     ];
-    for guard in guards {
-        if let GuardOutcome::Skip(reason) = guard {
-            eprintln!("[skip] {reason}");
-            return false;
-        }
-    }
-    true
+    !guards.into_iter().any(GuardOutcome::skip_logged)
 }
 
 /// Resolve a hostname to its first IPv4 address. Mirrors the JDBC suite's `hostToIP`,
@@ -551,9 +562,23 @@ pub enum GuardOutcome {
 }
 
 impl GuardOutcome {
-    /// True if the test should be skipped.
-    pub fn should_skip(&self) -> bool {
-        matches!(self, GuardOutcome::Skip(_))
+    /// Log the skip reason, if any, and report whether the test should stop.
+    /// The one place a `[skip]` line is emitted: every test file consumes a
+    /// guard this way, so the reason always comes from the guard itself rather
+    /// than being retyped at the call site.
+    ///
+    /// Writes to stderr rather than `log`, because this crate cannot assume the
+    /// test binary installed a logger — a `log::info!` here is dropped whenever
+    /// `init_logging` has not run.
+    #[must_use]
+    pub fn skip_logged(self) -> bool {
+        match self {
+            GuardOutcome::Proceed => false,
+            GuardOutcome::Skip(reason) => {
+                eprintln!("[skip] {reason}");
+                true
+            }
+        }
     }
 }
 
@@ -570,6 +595,19 @@ pub fn require_feature(
     }
 }
 
+/// Require the environment to run a given engine; returns `Skip` (with a reason)
+/// otherwise. For tests that are engine-specific but not driver-specific.
+pub fn require_engine(info: &TestEnvironmentInfo, engine: DatabaseEngine) -> GuardOutcome {
+    if info.request.engine == engine {
+        GuardOutcome::Proceed
+    } else {
+        GuardOutcome::Skip(format!(
+            "test requires engine {engine:?}, got {:?}",
+            info.request.engine
+        ))
+    }
+}
+
 /// Skip if a feature is present. Mirrors Go's `SkipForTestEnvironmentFeatures`.
 pub fn skip_for_feature(
     info: &TestEnvironmentInfo,
@@ -579,6 +617,107 @@ pub fn skip_for_feature(
         GuardOutcome::Skip(format!("feature {feature:?} is enabled; skipping"))
     } else {
         GuardOutcome::Proceed
+    }
+}
+
+/// Require one of the given deployment types.
+pub fn require_deployment_any(
+    info: &TestEnvironmentInfo,
+    deployments: &[DatabaseEngineDeployment],
+) -> GuardOutcome {
+    if deployments.contains(&info.request.deployment) {
+        GuardOutcome::Proceed
+    } else {
+        GuardOutcome::Skip(format!(
+            "deployment {:?} not in {:?}",
+            info.request.deployment, deployments
+        ))
+    }
+}
+
+// ===== Driver selection =====
+
+/// Which wrapper driver crate a test exercises. Which drivers are in play for a
+/// given cell is decided by the host and delivered in `TEST_ENV_INFO_JSON` as
+/// `SKIP_*_DRIVER_TESTS` features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestDriver {
+    TokioPostgres,
+    SqlxPostgres,
+    SqlxMysql,
+}
+
+impl TestDriver {
+    /// Every driver the wrapper ships.
+    pub const ALL: [TestDriver; 3] = [
+        TestDriver::TokioPostgres,
+        TestDriver::SqlxPostgres,
+        TestDriver::SqlxMysql,
+    ];
+
+    /// Returns the database engine this driver supports.
+    pub fn engine(self) -> DatabaseEngine {
+        match self {
+            Self::TokioPostgres | Self::SqlxPostgres => DatabaseEngine::Pg,
+            Self::SqlxMysql => DatabaseEngine::Mysql,
+        }
+    }
+
+    /// The feature the host emits to disable this driver for a cell.
+    pub fn skip_feature(self) -> TestEnvironmentFeatures {
+        match self {
+            Self::TokioPostgres => TestEnvironmentFeatures::SkipTokioPostgresDriverTests,
+            Self::SqlxPostgres => TestEnvironmentFeatures::SkipSqlxPostgresDriverTests,
+            Self::SqlxMysql => TestEnvironmentFeatures::SkipSqlxMysqlDriverTests,
+        }
+    }
+}
+
+/// The drivers this environment allows: compatible with the provisioned engine and
+/// not disabled by a `SKIP_*_DRIVER_TESTS` feature.
+pub fn allowed_drivers(info: &TestEnvironmentInfo) -> Vec<TestDriver> {
+    TestDriver::ALL
+        .into_iter()
+        .filter(|driver| {
+            driver.engine() == info.request.engine && !info.has_feature(driver.skip_feature())
+        })
+        .collect()
+}
+
+/// Require a specific driver; returns `Skip` (with a reason) if the environment's
+/// engine is incompatible or the host disabled that driver.
+pub fn require_driver(info: &TestEnvironmentInfo, driver: TestDriver) -> GuardOutcome {
+    if driver.engine() != info.request.engine {
+        GuardOutcome::Skip(format!(
+            "driver {:?} requires engine {:?}, got {:?}",
+            driver,
+            driver.engine(),
+            info.request.engine
+        ))
+    } else if info.has_feature(driver.skip_feature()) {
+        GuardOutcome::Skip(format!(
+            "driver {driver:?} is disabled for this environment"
+        ))
+    } else {
+        GuardOutcome::Proceed
+    }
+}
+
+/// Build a connection URL with B/G plugins for the given driver + target.
+///
+/// Both Postgres drivers take the `postgres://` URL form rather than a libpq
+/// key=value string, because the wrapper only parses `wrapperPlugins` out of URL
+/// query parameters.
+pub fn bg_conn_str(driver: TestDriver, target: &Target) -> String {
+    match driver {
+        TestDriver::TokioPostgres | TestDriver::SqlxPostgres => format!(
+            "postgres://{}:{}@{}:{}/{}?sslmode=require&wrapperPlugins=initialConnection,failover,bg",
+            target.user, target.password, target.host, target.port, target.dbname
+        ),
+        TestDriver::SqlxMysql => format!(
+            "mysql://{}:{}@{}:{}/{}?wrapperPlugins=initialConnection,failover,bg",
+            target.user, target.password, target.host, target.port, target.dbname
+        ),
     }
 }
 
@@ -922,9 +1061,19 @@ mod tests {
             require_feature(&info, TestEnvironmentFeatures::NetworkOutagesEnabled),
             GuardOutcome::Proceed
         );
-        assert!(require_feature(&info, TestEnvironmentFeatures::Iam).should_skip());
+        assert!(require_feature(&info, TestEnvironmentFeatures::Iam).skip_logged());
         assert!(
-            skip_for_feature(&info, TestEnvironmentFeatures::NetworkOutagesEnabled).should_skip()
+            skip_for_feature(&info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged()
         );
+    }
+
+    #[test]
+    fn engine_guard_behaves() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        assert_eq!(
+            require_engine(&info, DatabaseEngine::Pg),
+            GuardOutcome::Proceed
+        );
+        assert!(require_engine(&info, DatabaseEngine::Mysql).skip_logged());
     }
 }

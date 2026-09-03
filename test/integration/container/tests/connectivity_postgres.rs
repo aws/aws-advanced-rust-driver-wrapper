@@ -32,26 +32,12 @@
 mod common;
 
 use aws_rust_integration_tests::{
-    DatabaseEngine, Target, TestEnvironmentInfo, instance_id_sql, rustls_config, sqlx_pg_url,
-    tokio_conn_str,
+    Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver, rustls_config,
+    sqlx_pg_url, tokio_conn_str,
 };
 use aws_sqlx_postgres::{App as SqlxApp, AwsPgConnection};
 use aws_tokio_postgres::{App as TokioApp, AwsGenericClient, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
-
-/// Assert the environment is Postgres, or soft-skip. The PG CI cells only
-/// provision PG, so this is belt-and-suspenders against a misrouted MySQL env.
-fn require_pg(info: &TestEnvironmentInfo) -> bool {
-    if info.request.engine == DatabaseEngine::Pg {
-        true
-    } else {
-        eprintln!(
-            "[skip] engine {:?} is not PG; skipping PG connectivity test",
-            info.request.engine
-        );
-        false
-    }
-}
 
 /// Run the deployment-appropriate connectivity query on a tokio connection and
 /// assert it identifies a real instance. Falls back to `SELECT 1` for
@@ -111,7 +97,7 @@ async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
 #[tokio::test]
 async fn tokio_postgres_connectivity() {
     let info = common::env_info();
-    if !require_pg(&info) {
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -121,7 +107,7 @@ async fn tokio_postgres_connectivity() {
 #[tokio::test]
 async fn sqlx_postgres_connectivity() {
     let info = common::env_info();
-    if !require_pg(&info) {
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -132,7 +118,7 @@ async fn sqlx_postgres_connectivity() {
 #[tokio::test]
 async fn tokio_postgres_parameterized_query() {
     let info = common::env_info();
-    if !require_pg(&info) {
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -164,7 +150,7 @@ async fn tokio_postgres_parameterized_query() {
 async fn sqlx_postgres_sql_visibility_transaction_state() {
     use sqlx::{Executor, Statement};
     let info = common::env_info();
-    if !require_pg(&info) {
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -207,7 +193,7 @@ async fn sqlx_postgres_sql_visibility_transaction_state() {
 #[tokio::test]
 async fn tokio_postgres_sql_visibility_transaction_state() {
     let info = common::env_info();
-    if !require_pg(&info) {
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -231,12 +217,18 @@ async fn tokio_postgres_sql_visibility_transaction_state() {
 
     // Prepared path: AwsStatement retains its origin SQL, visible at execute time.
     let stmt = client.prepare("BEGIN").await.expect("prepare BEGIN");
-    client.execute(&stmt, &[]).await.expect("execute prepared BEGIN");
+    client
+        .execute(&stmt, &[])
+        .await
+        .expect("execute prepared BEGIN");
     assert!(
         client.container().plugin_service().is_in_transaction(),
         "prepared BEGIN must mark the wrapper in-transaction"
     );
-    client.execute("ROLLBACK", &[]).await.expect("cleanup ROLLBACK");
+    client
+        .execute("ROLLBACK", &[])
+        .await
+        .expect("cleanup ROLLBACK");
 }
 
 /// Parameterized query via sqlx-postgres.
@@ -244,7 +236,7 @@ async fn tokio_postgres_sql_visibility_transaction_state() {
 async fn sqlx_postgres_parameterized_query() {
     use sqlx::Row;
     let info = common::env_info();
-    if !require_pg(&info) {
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
