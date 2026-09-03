@@ -39,6 +39,10 @@ use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::properties::Properties;
+use crate::states::{
+    session_state_service::{SessionStateFn, SessionStateService},
+    session_state_service_impl::SessionStateServiceImpl,
+};
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
@@ -83,6 +87,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) dialect: DatabaseDialect,
     pub(crate) is_dialect_confirmed: bool,
     pub(crate) can_update_dialect: bool,
+    pub(crate) _session_state_service: Box<dyn Send + Sync + SessionStateService>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -106,6 +111,8 @@ pub struct PluginService<D: DriverDialect> {
     dialect_confirmed_flag: Arc<AtomicBool>,
     /// Database family, used to derive the driver protocol for provider resolution.
     family: DatabaseFamily,
+    _transfer_session_state_on_switch: Option<SessionStateFn>,
+    _reset_session_state_on_close: Option<SessionStateFn>,
     /// Type-erased connection factory for topology monitors.
     /// Set once during container initialization; used when re-creating the host
     /// list provider after dialect upgrades.
@@ -138,8 +145,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         let host_url = host.to_string();
 
         // TODO: initialize ErrorHandler from configuration profile if present
-        // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
-        //       for transfer-on-switch and reset-on-close)
+        let session_state_service = Box::new(SessionStateServiceImpl::new(props.clone()));
 
         // Phase 1: resolve dialect from props/cache/host pattern (no live connection yet)
         let info = dialect_manager::get_dialect(&original_url, &props, family)?;
@@ -157,11 +163,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 dialect: info.dialect,
                 is_dialect_confirmed: info.confirmed,
                 can_update_dialect: info.can_update,
+                _session_state_service: session_state_service,
             }),
             original_url,
             host_url,
             dialect_confirmed_flag,
             family,
+            _reset_session_state_on_close: None,
+            _transfer_session_state_on_switch: None,
             monitoring_connect_fn: Mutex::new(None),
         })
     }

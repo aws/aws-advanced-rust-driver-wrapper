@@ -201,8 +201,4 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         &self,
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, PluginError>;
-
-    // -- Session state --
-
-    // TODO: fn session_state_service() -> &dyn SessionStateService
 }
