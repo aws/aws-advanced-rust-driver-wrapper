@@ -36,7 +36,7 @@ use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
+use crate::plugins::aws_secrets_manager_plugin2::AwsSecretsManagerPlugin2;
 use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover_plugin::FailoverPlugin;
@@ -93,7 +93,7 @@ pub type ExecuteFunc<'a, D> = Box<
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
-            ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::AwsSecretsManagerPlugin2(d) => d.$method($($arg),*),
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "iam")]
@@ -109,7 +109,7 @@ macro_rules! delegate {
 macro_rules! delegate_async {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
-            ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::AwsSecretsManagerPlugin2(d) => d.$method($($arg),*).await,
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "iam")]
@@ -125,7 +125,7 @@ macro_rules! delegate_async {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConnectionPlugin {
-    AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
+    AwsSecretsManagerPlugin2(AwsSecretsManagerPlugin2),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
     #[cfg(feature = "iam")]
@@ -172,7 +172,7 @@ impl ConnectionPlugin {
     /// is appended after sorting and has no code.
     pub(crate) fn plugin_code(&self) -> Option<&'static str> {
         match self {
-            ConnectionPlugin::AwsSecretsManagerPlugin(_) => Some("awsSecretsManager"),
+            ConnectionPlugin::AwsSecretsManagerPlugin2(_) => Some("awsSecretsManager2"),
             ConnectionPlugin::DefaultConnectionPlugin(_) => None,
             ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
             #[cfg(feature = "iam")]

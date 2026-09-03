@@ -35,6 +35,9 @@ use crate::plugins::blue_green_plugin::{
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
+use crate::plugins::secrets_manager::property_definitions::{
+    ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
+};
 use crate::properties::WrapperProperty;
 
 pub const PLUGINS: WrapperProperty = WrapperProperty::new(
@@ -181,6 +184,13 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
     AWS_PROFILE.name,
     ALLOWS_CLEARTEXT_PASSWORD.name,
+    // AWS Secrets Manager Plugin config
+    SECRET_ID.name,
+    REGION.name,
+    ENDPOINT.name,
+    SECRET_USERNAME.name,
+    SECRET_PASSWORD.name,
+    EXPIRATION_SEC.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,

@@ -30,7 +30,7 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
-use crate::plugins::aws_secrets_manager_plugin::Secret;
+use crate::plugins::secrets_manager::Secret;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
 /// A diagnostic snapshot: list of (item_class, key, debug_string) entries.

@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use crate::PluginError;
-use crate::plugins::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
+use crate::plugins::aws_secrets_manager_plugin2::AwsSecretsManagerPlugin2;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
 #[cfg(feature = "iam")]
@@ -79,11 +79,14 @@ impl PluginRegistry {
             SQL_PARSER_PLUGIN_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
         );
+        // The SWR Secrets Manager plugin is registered under `awsSecretsManager2`,
+        // matching the Java reference. The `awsSecretsManager` code is reserved
+        // for the future synchronous base plugin.
         registry.register(
-            "awsSecretsManager",
+            "awsSecretsManager2",
             Box::new(|_| {
-                Ok(ConnectionPlugin::AwsSecretsManagerPlugin(
-                    AwsSecretsManagerPlugin::new(),
+                Ok(ConnectionPlugin::AwsSecretsManagerPlugin2(
+                    AwsSecretsManagerPlugin2::new(),
                 ))
             }),
         );
@@ -119,7 +122,7 @@ mod tests {
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sqlParser").is_some());
-        assert!(registry.get("awsSecretsManager").is_some());
+        assert!(registry.get("awsSecretsManager2").is_some());
     }
 
     #[test]
@@ -163,7 +166,7 @@ mod tests {
         assert_eq!(
             codes,
             vec![
-                "awsSecretsManager",
+                "awsSecretsManager2",
                 "bg",
                 "failover",
                 "iam",
@@ -175,7 +178,7 @@ mod tests {
         assert_eq!(
             codes,
             vec![
-                "awsSecretsManager",
+                "awsSecretsManager2",
                 "bg",
                 "failover",
                 "initialConnection",

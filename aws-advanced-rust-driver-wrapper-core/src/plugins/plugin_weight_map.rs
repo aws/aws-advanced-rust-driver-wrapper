@@ -31,14 +31,14 @@ use std::collections::HashMap;
 ///
 /// # Default Weights
 ///
-/// | Plugin Code          | Weight |
-/// |---------------------|--------|
-/// | `bg`                | 200    |
-/// | `initialConnection` | 500    |
-/// | `awsSecretsManager` | 1900   |
-/// | `failover`          | 900    |
-/// | `sqlParser`         | 1050   |
-/// | `iam`               | 1800   |
+/// | Plugin Code           | Weight |
+/// |-----------------------|--------|
+/// | `bg`                  | 200    |
+/// | `initialConnection`   | 500    |
+/// | `failover`            | 900    |
+/// | `sqlParser`           | 1050   |
+/// | `iam`                 | 1800   |
+/// | `awsSecretsManager2`  | 1910   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
@@ -53,7 +53,7 @@ impl PluginWeightMap {
         weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
         #[cfg(feature = "iam")]
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
-        weights.insert("awsSecretsManager", 1900);
+        weights.insert("awsSecretsManager2", 1910);
         Self { weights }
     }
 
@@ -79,7 +79,7 @@ mod tests {
     #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
-    #[case::aws_secrets_manager("awsSecretsManager", Some(1900))]
+    #[case::aws_secrets_manager2("awsSecretsManager2", Some(1910))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
