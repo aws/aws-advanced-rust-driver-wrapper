@@ -42,6 +42,7 @@ use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
+use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::properties::Properties;
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
@@ -80,13 +81,17 @@ pub fn build_plugin_chain<D>(
     let plugins = if let Some(profile) = configuration_profile
         && let Some(factories) = &profile.plugin_factories
     {
-        factories
+        let mut plugins = factories
             .iter()
             .map(|factory| factory())
-            .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()
+            .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()?;
+        plugins.push(ConnectionPlugin::DefaultConnectionPlugin(
+            DefaultConnectionPlugin::new(),
+        ));
+        plugins
     } else {
-        builder.get_plugins(props)
-    }?;
+        builder.get_plugins(props)?
+    };
 
     log::debug!(
         "[plugin_manager] plugin chain built with {} plugin(s)",
@@ -582,5 +587,94 @@ fn notify_subscribed_plugins(
         if is_subscribed {
             plugin_pipeline(plugin)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::failover_plugin::FailoverPlugin;
+    use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+    use crate::profile::builder::Builder;
+    use crate::tests::mock::MockDialect;
+
+    /// A profile with an empty plugin list (e.g. preset A0) must still yield a
+    /// chain ending in the terminal DefaultConnectionPlugin, otherwise nothing
+    /// is subscribed to `open` and connecting fails.
+    #[test]
+    fn build_plugin_chain_with_empty_profile_appends_default_plugin() {
+        let profile = Builder::<MockDialect, _>::new()
+            .name("empty".to_string())
+            .plugin_factories(vec![])
+            .build()
+            .unwrap();
+
+        let props = Properties::new();
+        let chain = build_plugin_chain(&props, Some(&profile)).unwrap();
+
+        assert_eq!(
+            chain.len(),
+            1,
+            "empty profile should yield only the terminal plugin"
+        );
+        assert!(
+            matches!(chain[0], ConnectionPlugin::DefaultConnectionPlugin(_)),
+            "the sole plugin must be DefaultConnectionPlugin, got: {:?}",
+            chain[0]
+        );
+    }
+
+    /// A profile with explicit plugins keeps them in order and appends the
+    /// terminal DefaultConnectionPlugin last.
+    #[test]
+    fn build_plugin_chain_with_profile_plugins_appends_default_plugin_last() {
+        let profile = Builder::<MockDialect, _>::new()
+            .name("explicit".to_string())
+            .plugin_factories(vec![
+                Box::new(|| {
+                    Ok(ConnectionPlugin::InitialConnectionPlugin(
+                        InitialConnectionPlugin::new(),
+                    ))
+                }),
+                Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+            ])
+            .build()
+            .unwrap();
+
+        let props = Properties::new();
+        let chain = build_plugin_chain(&props, Some(&profile)).unwrap();
+
+        // 2 configured plugins + terminal DefaultConnectionPlugin.
+        assert_eq!(chain.len(), 3);
+        assert!(matches!(
+            chain[0],
+            ConnectionPlugin::InitialConnectionPlugin(_)
+        ));
+        assert!(matches!(chain[1], ConnectionPlugin::FailoverPlugin(_)));
+        assert!(
+            matches!(chain[2], ConnectionPlugin::DefaultConnectionPlugin(_)),
+            "the last plugin must be DefaultConnectionPlugin, got: {:?}",
+            chain[2]
+        );
+    }
+
+    /// A profile whose `plugin_factories` is `None` falls back to the
+    /// property-based path, which also appends the terminal plugin.
+    #[test]
+    fn build_plugin_chain_with_profile_without_factories_uses_property_path() {
+        let profile = Builder::<MockDialect, _>::new()
+            .name("no-factories".to_string())
+            .build()
+            .unwrap();
+
+        let props = Properties::new();
+        let chain = build_plugin_chain(&props, Some(&profile)).unwrap();
+
+        // Default set (initialConnection, failover) + terminal DefaultConnectionPlugin.
+        assert_eq!(chain.len(), 3);
+        assert!(matches!(
+            chain[2],
+            ConnectionPlugin::DefaultConnectionPlugin(_)
+        ));
     }
 }
