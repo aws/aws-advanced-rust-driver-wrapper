@@ -19,6 +19,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7.0.1
+    - name: Check license headers
+      run: bash .github/scripts/check-license-headers.sh
     - name: Run clippy
       run: cargo clippy --workspace -- -Dwarnings
     - name: Run aws-advanced-rust-driver-wrapper-core tests
