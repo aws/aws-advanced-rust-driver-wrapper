@@ -546,7 +546,7 @@ mod tests {
         );
         let config = kv
             .parse::<Config>()
-            .unwrap_or_else(|e| panic!("Config rejected encoded value `{kv}`: {e}"));
+            .unwrap_or_else(|e| panic!("Config rejected encoded password value: {e}"));
         let got = config
             .get_password()
             .map(|b| String::from_utf8_lossy(b).into_owned());
