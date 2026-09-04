@@ -32,6 +32,7 @@ aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manage
 async-stream = "0.3"
 async-trait = "0.1"
 aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
+aws-deadpool = { path = "../aws-deadpool" }
 url = "2"
 percent-encoding = "2"
 futures-core = "0.3"

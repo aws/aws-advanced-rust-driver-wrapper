@@ -580,6 +580,150 @@ mod provider_tests {
         assert!(matches!(result, Err(PluginError::Configuration(_))));
     }
 
+    #[tokio::test]
+    async fn failed_connect_leaves_pool_counts_unchanged() {
+        let provider = provider(MockDialect::failing_create(), 5);
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+
+        let result = provider.connect(&h, &props).await;
+        assert!(result.is_err());
+
+        // The pool was created (get-or-create) but the failed create left no
+        // objects in it: created == idle + checked_out == 0.
+        let status = provider
+            .pools
+            .get(&pool_key("cluster-1", &h, &props))
+            .unwrap()
+            .status();
+        assert_eq!(status.size, 0);
+        assert_eq!(status.available, 0);
+    }
+
+    // ─── concurrency tests: shared provider across spawned tasks ─────────────
+
+    // Concurrent checkouts from one shared provider respect the pool cap and
+    // conserve connections. This proves that many tasks racing to check out from
+    // the SAME host share a single pool, never exceed `max_per_reader`, all
+    // succeed, and every connection is returned to idle once the tasks finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_checkouts_respect_cap_and_conserve() {
+        use std::sync::Arc;
+
+        const MAX: usize = 8;
+        const TASKS: usize = 8;
+
+        let provider = Arc::new(provider(MockDialect::ok(), MAX));
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+
+        // Spawn TASKS concurrent checkouts against the shared provider. Each task
+        // holds its wrapper briefly (yielding so others make progress) then drops
+        // it, returning the connection to the pool.
+        let mut handles = Vec::with_capacity(TASKS);
+        for _ in 0..TASKS {
+            let provider = Arc::clone(&provider);
+            let h = h.clone();
+            let props = props.clone();
+            handles.push(tokio::spawn(async move {
+                let w = provider
+                    .connect(&h, &props)
+                    .await
+                    .expect("concurrent checkout should succeed");
+                // Hold the checkout briefly so tasks overlap.
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                drop(w);
+            }));
+        }
+
+        // All checkouts must complete successfully.
+        for handle in handles {
+            handle.await.expect("task should not panic");
+        }
+
+        // Exactly one pool entry — all checkouts to the same host shared it.
+        assert_eq!(provider.pools.len(), 1);
+
+        // Conservation: every connection returned to idle, and the pool never
+        // grew past its cap.
+        let status = provider
+            .pool_status(&h, &props)
+            .expect("pool exists after checkouts");
+        assert_eq!(status.size, status.available);
+        assert!(status.size <= MAX);
+    }
+
+    // An exhausted pool blocks a further checkout until a held connection is
+    // returned. With `max_per_reader = 1`, holding the only connection forces a
+    // second checkout to wait; dropping the first must unblock it. This proves
+    // checkout blocking-until-return (the builder wires no checkout timeout).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exhausted_pool_blocks_until_connection_returned() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        use tokio::time;
+
+        let provider = Arc::new(provider(MockDialect::ok(), 1));
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+
+        // Check out the only connection and hold it.
+        let held = provider
+            .connect(&h, &props)
+            .await
+            .expect("first checkout should succeed");
+
+        // The single slot is now checked out: created=1, idle=0.
+        let status = provider.pool_status(&h, &props).expect("pool exists");
+        assert_eq!(status.size, 1);
+        assert_eq!(status.available, 0);
+        assert_eq!(provider.pools.len(), 1);
+
+        // Spawn a second checkout of the same host. It must block because the cap
+        // is 1 and the only connection is held. The task flips `acquired` to true
+        // only once `connect` returns.
+        let acquired = Arc::new(AtomicBool::new(false));
+        let handle = {
+            let provider = Arc::clone(&provider);
+            let acquired = Arc::clone(&acquired);
+            let h = h.clone();
+            let props = props.clone();
+            tokio::spawn(async move {
+                let w = provider
+                    .connect(&h, &props)
+                    .await
+                    .expect("second checkout should eventually succeed");
+                acquired.store(true, Ordering::SeqCst);
+                w
+            })
+        };
+
+        // While the first connection is held, the second checkout stays blocked.
+        time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !acquired.load(Ordering::SeqCst),
+            "second checkout must block while the only connection is held"
+        );
+        assert_eq!(provider.pools.len(), 1);
+
+        // Return the first connection to the pool, unblocking the waiter.
+        drop(held);
+
+        // The blocked checkout now completes. A generous timeout guards against a
+        // hung test if the unblock ever regresses.
+        let second = time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("blocked checkout should complete after return")
+            .expect("task should not panic");
+        assert!(acquired.load(Ordering::SeqCst));
+
+        // One shared pool throughout, and dropping the second checkout conserves.
+        drop(second);
+        assert_eq!(provider.pools.len(), 1);
+    }
+
     // Property test: checkout conservation on the real provider.
 
     proptest! {

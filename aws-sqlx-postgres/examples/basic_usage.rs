@@ -42,6 +42,8 @@ const TOPOLOGY_QUERY: &str = r#"
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    dotenvy::dotenv().ok();
+
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Debug)
         .init();

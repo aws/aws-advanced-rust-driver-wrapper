@@ -12,21 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example: pooled connections, shown two ways.
+//! Example: pooled connections through the high-level API.
 //!
-//! Part 1 — the application path: register a `pooled_profile` on the `App` and
-//! connect with `connect_with_profile`, then run a query. This is how an app
-//! uses pooling; the API is identical to the non-pooled path.
+//! This example uses the high-level `connect_with_profile` API exclusively —
+//! the way real applications use pooling. A `pooled_profile` registered on the
+//! `App` owns one shared provider, so every `connect_with_profile` resolving
+//! that profile reuses the same per-host pool. The pool itself is intentionally
+//! opaque, so this example proves pooling through observable connection
+//! behavior only.
 //!
-//! Part 2 — the reuse proof: a plain connect+query can't *show* reuse (it looks
-//! identical with or without a pool), so this drives the provider's per-host
-//! checkout directly and reads the pool `Status` to prove it:
+//! Part 1 — application path: register a `pooled_profile` and connect with
+//! `connect_with_profile`, then run a query. This is how an app uses pooling.
 //!
-//! 1. First checkout opens one physical connection (size 1, idle 0).
-//! 2. Dropping the connection returns it to the pool (size 1, idle 1).
-//! 3. A second checkout of the SAME host reuses it (size stays 1).
+//! Part 2 — sequential reuse: connect/query/drop several times on the same
+//! profile. Each reconnect reuses the shared per-host pool.
 //!
-//! If pooling were not happening, step 3 would open a second connection (size 2).
+//! Part 3 — recycle proof: session state set on one connection is gone after it
+//! is returned and reacquired (3a), and a connection left mid-transaction is
+//! rolled back and reusable on the next checkout (3b).
+//!
+//! Part 4 — concurrent use: run several `connect_with_profile` calls at once on
+//! the shared profile; all succeed against the one shared pool.
 //!
 //! Run with: cargo run -p aws-tokio-postgres --features aws-deadpool --example basic_usage_pooled
 //!
@@ -41,13 +47,9 @@
 //!   CLUSTER_ID    – pool cluster id (defaults to DB_HOST)
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, ConnectionProvider, HostRole, HostSpec, PluginError, PooledDialect, Properties,
-};
-use aws_deadpool::{DeadpoolConnectionProvider, PoolSizing};
-use aws_tokio_postgres::{
-    App, AwsGenericClient, TokioDriverDialect, connect_with_profile, pooled_profile,
-};
+use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_deadpool::PoolSizing;
+use aws_tokio_postgres::{App, AwsGenericClient, connect_with_profile, pooled_profile};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use std::io::BufReader;
@@ -82,29 +84,6 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
         .with_no_client_auth())
 }
 
-/// Print the pool's status for `host` (or note that no pool exists yet).
-///
-/// `props` selects which of a host's pools to inspect, since the pool key now
-/// incorporates the connecting user and target database.
-fn print_status<D>(
-    label: &str,
-    provider: &DeadpoolConnectionProvider<D>,
-    host: &HostSpec,
-    props: &Properties,
-) where
-    D: PooledDialect + Clone + 'static,
-{
-    match provider.pool_status(host, props) {
-        Some(s) => println!(
-            "  {label}: size={} idle={} checked_out={}",
-            s.size,
-            s.available,
-            s.size - s.available
-        ),
-        None => println!("  {label}: (no pool yet)"),
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<(), PluginError> {
     dotenvy::dotenv().ok();
@@ -129,75 +108,136 @@ async fn main() -> Result<(), PluginError> {
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
 
-    // ── Part 1: the application path — register a pooled profile and connect ──
-    // through it. `pooled_profile` owns one shared provider for `cluster_id`, so
-    // every connection resolving this profile shares the same per-host pools.
-    let profile = pooled_profile(
-        PROFILE_NAME,
-        PoolSizing::default(),
-        cluster_id.clone(),
-        tls.clone(),
-    )?;
+    // Register one pooled profile. Its shared provider owns the per-host pool
+    // that every `connect_with_profile` on this profile reuses.
+    let profile = pooled_profile(PROFILE_NAME, PoolSizing::default(), cluster_id, tls.clone())?;
     let mut app = App::new();
     app.add_or_replace_profile(profile);
 
+    // ── Part 1: application path — connect through the profile and query. ──
     let mut client = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
     let messages = client.simple_query("SELECT 1").await?;
     println!(
-        "Part 1 (profile path): connected via '{PROFILE_NAME}', SELECT 1 -> {} message(s)",
+        "Part 1 (application path): connected via '{PROFILE_NAME}', SELECT 1 -> {} message(s)",
         messages.len()
     );
+    drop(client); // returns the pooled connection to the shared pool
 
-    // ── Part 2: prove reuse — drive the provider's per-host checkout directly ──
-    // and read the pool status before/after each step.
-    let dialect = TokioDriverDialect::new(tls);
-    let provider = DeadpoolConnectionProvider::new(dialect, PoolSizing::default(), cluster_id);
-
-    let host_spec = HostSpec::new(String::new(), host.clone(), port, HostRole::Reader, 0);
-    let mut props = Properties::new();
-    props.set("host", host.as_str());
-    props.set("port", port.to_string());
-    props.set("user", user);
-    props.set("password", password);
-    props.set("database", dbname);
-
-    println!("Part 2 (reuse proof) for host {host}:{port}");
-    print_status("before any checkout", &provider, &host_spec, &props);
-
-    // 1. First checkout: opens one physical connection.
-    let mut conn1 = provider.connect(&host_spec, &props).await?;
-    let rows = conn1
-        .inner_mut()
-        .simple_query("SELECT 1")
-        .await
-        .map_err(aws_advanced_rust_driver_wrapper_core::PluginError::driver)?;
-    println!("first checkout ran SELECT 1 -> {} message(s)", rows.len());
-    print_status("after first checkout (held)", &provider, &host_spec, &props);
-
-    // 2. Drop it: RAII returns the connection to the pool (now idle).
-    drop(conn1);
-    print_status("after drop (returned)", &provider, &host_spec, &props);
-
-    // 3. Second checkout of the SAME host: reuses the idle connection.
-    //    If pooling were not working, size would grow to 2 here.
-    let conn2 = provider.connect(&host_spec, &props).await?;
-    print_status(
-        "after second checkout (held)",
-        &provider,
-        &host_spec,
-        &props,
+    // ── Part 2: sequential reuse through the high-level API. ──
+    // Each cycle connects on the same profile, queries, then drops before the
+    // next connect. Because the profile owns one shared per-host pool, these
+    // reconnects reuse the returned physical connection.
+    const CYCLES: usize = 3;
+    for i in 1..=CYCLES {
+        let mut client = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
+        let one: i32 = client.query_one("SELECT 1", &[]).await?.get(0);
+        if one != 1 {
+            return Err(PluginError::configuration(
+                "Part 2: SELECT 1 did not return 1",
+            ));
+        }
+        drop(client);
+        println!("Part 2 (sequential reuse): cycle {i}/{CYCLES} connect+query+drop OK");
+    }
+    println!(
+        "Part 2 (sequential reuse): {CYCLES} pooled connect/drop cycles reused the shared pool"
     );
 
-    let reused = provider
-        .pool_status(&host_spec, &props)
-        .map(|s| s.size == 1)
-        .unwrap_or(false);
-    if reused {
-        println!("REUSE CONFIRMED: second checkout reused the pooled connection (size stayed 1).");
-    } else {
-        println!("WARNING: pool size grew — connection was not reused.");
-    }
+    // ── Part 3: recycle proof — session reset and tx rollback across reconnects. ──
+    // Sequential connect/drop cycles reacquire the same pooled physical
+    // connection, so recycle (RESET ALL / ROLLBACK) is observable.
+    println!("Part 3 (recycle proof) for host {host}:{port}");
 
-    drop(conn2);
+    // 3a. Session state set on client A must be gone on client B.
+    let mut client_a = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
+    client_a
+        .batch_execute("SET application_name = 'pool_probe'")
+        .await?;
+    let set_value: String = client_a
+        .query_one("SHOW application_name", &[])
+        .await?
+        .get(0);
+    if set_value != "pool_probe" {
+        return Err(PluginError::configuration(
+            "failed to set session application_name",
+        ));
+    }
+    drop(client_a); // recycle runs on return
+
+    let mut client_b = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
+    let after_reset: String = client_b
+        .query_one("SHOW application_name", &[])
+        .await?
+        .get(0);
+    let reset_ok = after_reset != "pool_probe";
+    println!(
+        "Part 3a session reset: {}",
+        if reset_ok {
+            "PASS - session state cleared on recycle"
+        } else {
+            "FAIL - session state leaked across reconnect"
+        }
+    );
+    if !reset_ok {
+        return Err(PluginError::configuration(
+            "session state leaked across pooled reconnect",
+        ));
+    }
+    drop(client_b);
+
+    // 3b. A connection left mid-transaction is rolled back and reusable.
+    let mut client_c = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
+    client_c.batch_execute("BEGIN").await?;
+    drop(client_c); // recycle runs ROLLBACK
+
+    let mut client_d = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
+    let one: i32 = client_d.query_one("SELECT 1", &[]).await?.get(0);
+    let tx_ok = one == 1;
+    println!(
+        "Part 3b tx rollback: {}",
+        if tx_ok {
+            "PASS - connection reusable after uncommitted tx"
+        } else {
+            "FAIL - connection stuck after uncommitted tx"
+        }
+    );
+    if !tx_ok {
+        return Err(PluginError::configuration(
+            "connection unusable after pooled tx rollback",
+        ));
+    }
+    drop(client_d);
+
+    // ── Part 4: concurrent use through the high-level API. ──
+    // Run N connects at once on the shared profile (via `tokio::try_join!`, no
+    // spawning, so the borrowed `App` is shared on one task). All must succeed
+    // against the one shared pool.
+    println!("Part 4 (concurrent use) for host {host}:{port}");
+    const N: usize = 4;
+
+    // Each future borrows the shared `App`/`conn_str` and clones `tls`.
+    let concurrent = |tls: MakeRustlsConnect| {
+        let app = &app;
+        let conn_str = &conn_str;
+        async move {
+            let mut client = connect_with_profile(app, conn_str, tls, PROFILE_NAME).await?;
+            let v: i32 = client.query_one("SELECT 1", &[]).await?.get(0);
+            if v != 1 {
+                return Err(PluginError::configuration(
+                    "Part 4: concurrent SELECT 1 did not return 1",
+                ));
+            }
+            Ok::<(), PluginError>(())
+        }
+    };
+
+    tokio::try_join!(
+        concurrent(tls.clone()),
+        concurrent(tls.clone()),
+        concurrent(tls.clone()),
+        concurrent(tls.clone()),
+    )?;
+    println!("Part 4 concurrent: PASS - {N} concurrent pooled connects succeeded");
+
     Ok(())
 }

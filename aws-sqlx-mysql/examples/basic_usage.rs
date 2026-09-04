@@ -39,6 +39,8 @@ const TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    dotenvy::dotenv().ok();
+
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Debug)
         .init();

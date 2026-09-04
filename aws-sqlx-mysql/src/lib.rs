@@ -23,6 +23,8 @@ pub mod client_wrapper;
 pub mod connection;
 pub mod connection_props;
 pub mod dialect;
+pub mod pooled;
+pub mod pooled_profile;
 pub mod query_executor;
 
 pub use aws_advanced_rust_driver_wrapper_core::{
@@ -36,8 +38,10 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
     SharedCredentialsProvider,
 };
+pub use aws_deadpool::PoolSizing;
 pub use client_wrapper::SqlxMySqlConnectionWrapper;
 pub use connection::AwsMySqlConnection;
 pub use connection_props::SqlxMySqlConnectionStringParser;
 pub use dialect::SqlxMySqlDriverDialect;
+pub use pooled_profile::pooled_profile;
 pub use query_executor::SqlxMySqlQueryExecutor;

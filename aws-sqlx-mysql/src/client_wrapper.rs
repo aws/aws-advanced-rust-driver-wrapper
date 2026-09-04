@@ -14,22 +14,32 @@
 
 //! sqlx MySql ClientWrapper implementation.
 //!
-//! The connection is opened during construction via `connect(url)`.
+//! One wrapper type serves both roles: a `Direct` connection opened during
+//! construction via `connect` (owns the MySqlConnection), and a `Pooled`
+//! connection that holds a pool-neutral guard reaching the underlying
+//! MySqlConnection. Dropping a `Pooled` wrapper returns the connection to its
+//! pool by RAII through the guard.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::{ConnectOptions, Connection};
 
-/// sqlx MySQL connection wrapper. Holds the inner MySqlConnection.
-#[derive(Debug)]
-pub struct SqlxMySqlConnectionWrapper {
-    pub(crate) conn: MySqlConnection,
-    tx_state: TransactionState,
+/// sqlx MySQL connection wrapper serving both the direct and pooled paths.
+pub enum SqlxMySqlConnectionWrapper {
+    /// A directly-opened connection: owns the MySqlConnection opened during
+    /// construction.
+    Direct {
+        conn: MySqlConnection,
+        tx_state: TransactionState,
+    },
+    /// A pooled connection held behind a pool-neutral guard. The guard yields
+    /// `&mut MySqlConnection` and returns the connection on drop.
+    Pooled(Box<dyn PooledConn<MySqlConnection>>),
 }
 
 impl SqlxMySqlConnectionWrapper {
-    /// Open a connection to the given URL and construct the wrapper.
+    /// Open a connection to the given URL and construct the `Direct` variant.
     /// The connection is opened here (during construction).
     ///
     /// When `enable_cleartext` is true, the `mysql_clear_password` authentication
@@ -46,25 +56,134 @@ impl SqlxMySqlConnectionWrapper {
             } else {
                 MySqlConnection::connect(&url).await?
             };
-            Ok(Self {
+            Ok(Self::Direct {
                 conn,
                 tx_state: TransactionState::None,
             })
         })
     }
+
+    /// Build the `Pooled` variant from a checked-out pool-neutral guard.
+    pub fn from_pool_guard(guard: Box<dyn PooledConn<MySqlConnection>>) -> Self {
+        Self::Pooled(guard)
+    }
 }
 
 impl ClientWrapper for SqlxMySqlConnectionWrapper {
     type Inner = MySqlConnection;
+
     fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.conn
+        match self {
+            Self::Direct { conn, .. } => conn,
+            Self::Pooled(guard) => guard.inner_mut(),
+        }
     }
 
     fn transaction_state(&self) -> TransactionState {
-        self.tx_state
+        match self {
+            Self::Direct { tx_state, .. } => *tx_state,
+            // Pooled transaction state is handled via recycle rollback on checkout.
+            Self::Pooled(_) => TransactionState::None,
+        }
     }
 
     fn set_transaction_state(&mut self, state: TransactionState) {
-        self.tx_state = state;
+        match self {
+            Self::Direct { tx_state, .. } => *tx_state = state,
+            // No-op on pooled connections; recycle rolls back on the next checkout.
+            Self::Pooled(_) => {}
+        }
+    }
+}
+
+impl std::fmt::Debug for SqlxMySqlConnectionWrapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct { conn, tx_state } => f
+                .debug_struct("SqlxMySqlConnectionWrapper::Direct")
+                .field("conn", conn)
+                .field("tx_state", tx_state)
+                .finish(),
+            // The boxed guard is not Debug; identify the variant only.
+            Self::Pooled(_) => f.write_str("SqlxMySqlConnectionWrapper::Pooled"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    // A fake pool guard used only to build the `Pooled` variant offline.
+    //
+    // Offline tests never touch `inner_mut()` (that would require a live
+    // `MySqlConnection`, which cannot be constructed without a real
+    // connection). The paths under test — `transaction_state`,
+    // `set_transaction_state`, and `Debug` — never call it.
+    struct FakeGuard;
+
+    impl PooledConn<MySqlConnection> for FakeGuard {
+        fn inner_mut(&mut self) -> &mut MySqlConnection {
+            unimplemented!("offline tests never dereference the pooled guard")
+        }
+    }
+
+    fn pooled_wrapper() -> SqlxMySqlConnectionWrapper {
+        SqlxMySqlConnectionWrapper::from_pool_guard(Box::new(FakeGuard))
+    }
+
+    #[test]
+    fn pooled_transaction_state_is_none() {
+        let wrapper = pooled_wrapper();
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_set_transaction_state_is_noop() {
+        let mut wrapper = pooled_wrapper();
+        wrapper.set_transaction_state(TransactionState::Active);
+        // Pooled tx state is reset via recycle rollback, so it stays None.
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_debug_names_the_variant() {
+        let wrapper = pooled_wrapper();
+        assert_eq!(format!("{wrapper:?}"), "SqlxMySqlConnectionWrapper::Pooled");
+    }
+
+    // A generic in-memory guard whose inner type stands in for the connection.
+    // The real `Pooled` variant is hard-typed to `MySqlConnection`, which cannot
+    // be built offline, so Property 1 is exercised at the `PooledConn<T>` guard
+    // level (the projection under test) with an in-memory `T`.
+    struct InMemoryGuard<T> {
+        value: T,
+    }
+
+    impl<T: Send> PooledConn<T> for InMemoryGuard<T> {
+        fn inner_mut(&mut self) -> &mut T {
+            &mut self.value
+        }
+    }
+
+    // Feature: sqlx-connection-pooling, Property 1: Pooled projection is a stable, aliasing view
+    //
+    // Validates: Requirements 2.4, 3.2
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        #[test]
+        fn pooled_projection_is_a_stable_aliasing_view(written in any::<u32>()) {
+            let mut guard: Box<dyn PooledConn<u32>> = Box::new(InMemoryGuard { value: 0 });
+
+            // Write a value through the projection.
+            *guard.inner_mut() = written;
+
+            // A subsequent projection reads back the same value: the pooled path
+            // aliases exactly one inner value, never a copy.
+            let read_back = *guard.inner_mut();
+            prop_assert_eq!(read_back, written);
+        }
     }
 }
