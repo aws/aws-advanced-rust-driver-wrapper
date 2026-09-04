@@ -40,6 +40,7 @@ use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 use crate::plugins::token_info::TokenInfo;
 use crate::properties::{Properties, WrapperProperty};
+use crate::property_definition::AWS_PROFILE;
 use crate::rds_utils;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
@@ -411,8 +412,14 @@ impl IamAuthPlugin {
             return Ok(provider);
         }
 
-        // Fall back to the default credential chain.
-        let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
+        // Fall back to the default credential chain, honoring an explicit
+        // profile (`awsProfile`) if one is configured. When the property is
+        // unset, this behaves identically to `load_defaults`.
+        let mut loader = aws_config::defaults(BehaviorVersion::latest());
+        if let Some(profile) = AWS_PROFILE.get_string(props) {
+            loader = loader.profile_name(profile);
+        }
+        let config = loader.load().await;
         config.credentials_provider().ok_or_else(|| {
             PluginError::configuration(
                 "No AWS credentials provider available. The default credential chain \
