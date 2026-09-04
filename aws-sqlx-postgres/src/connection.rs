@@ -117,7 +117,6 @@ impl AwsPgConnection {
     pub fn connect_with<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         options: &'a PgConnectOptions,
-        profile_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
@@ -391,8 +390,7 @@ mod tests {
     async fn connect_fails_on_unreachable_host() {
         // RFC 5737 TEST-NET address — guaranteed non-routable, should fail quickly
         let app = App::new();
-        let result =
-            AwsPgConnection::connect(&app, "postgres://user:pass@192.0.2.1:5432/db").await;
+        let result = AwsPgConnection::connect(&app, "postgres://user:pass@192.0.2.1:5432/db").await;
         assert!(result.is_err());
     }
 
@@ -419,7 +417,7 @@ mod tests {
             .username("testuser")
             .database("testdb");
         let app = App::new();
-        let result = AwsPgConnection::connect_with(&app, &options, None).await;
+        let result = AwsPgConnection::connect_with(&app, &options).await;
         assert!(result.is_err());
     }
 }

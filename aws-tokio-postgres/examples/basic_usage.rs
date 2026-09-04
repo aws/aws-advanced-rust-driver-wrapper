@@ -86,7 +86,7 @@ async fn main() -> Result<(), PluginError> {
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
     let app = App::new();
-    let mut client = connect(&app, &conn_str, tls, None).await?;
+    let mut client = connect(&app, &conn_str, tls).await?;
 
     // Aurora topology: server_id for replicas/writer (last update within 300s or master)
     const TOPOLOGY_QUERY: &str = r#"

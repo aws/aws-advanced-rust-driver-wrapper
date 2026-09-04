@@ -70,7 +70,7 @@ impl AwsMySqlConnection {
     /// The `App` reference must outlive the returned future.
     pub fn connect<'a>(
         app: &'a App<SqlxMySqlDriverDialect>,
-        url: &'a str
+        url: &'a str,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Self::open(app, url, None)
     }
@@ -123,7 +123,6 @@ impl AwsMySqlConnection {
     pub fn connect_with<'a>(
         app: &'a App<SqlxMySqlDriverDialect>,
         options: &'a MySqlConnectOptions,
-        profile_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
@@ -405,8 +404,7 @@ mod tests {
     async fn connect_fails_on_unreachable_host() {
         // RFC 5737 TEST-NET address — guaranteed non-routable
         let app = App::new();
-        let result =
-            AwsMySqlConnection::connect(&app, "mysql://user:pass@192.0.2.1:3306/db").await;
+        let result = AwsMySqlConnection::connect(&app, "mysql://user:pass@192.0.2.1:3306/db").await;
         assert!(result.is_err());
     }
 
@@ -432,7 +430,7 @@ mod tests {
             .username("testuser")
             .database("testdb");
         let app = App::new();
-        let result = AwsMySqlConnection::connect_with(&app, &options, None).await;
+        let result = AwsMySqlConnection::connect_with(&app, &options).await;
         assert!(result.is_err());
     }
 }

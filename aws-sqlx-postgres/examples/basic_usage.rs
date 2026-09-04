@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Open pipeline: creates ClientWrapper holding PgConnection
     let app = App::new();
-    let mut conn = AwsPgConnection::connect(&app, &url, None).await?;
+    let mut conn = AwsPgConnection::connect(&app, &url).await?;
 
     // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;

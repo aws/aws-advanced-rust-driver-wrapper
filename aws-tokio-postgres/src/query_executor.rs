@@ -204,7 +204,6 @@ mod tests {
             .downcast::<tokio_postgres::Error>()
             .unwrap();
         assert!(!format!("{}", source).is_empty());
-        assert!(matches!(*source, err));
     }
 
     // =========================================================================

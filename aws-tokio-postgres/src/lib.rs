@@ -62,7 +62,6 @@ pub async fn connect<Tls>(
     app: &App<TokioDriverDialect<Tls>>,
     conn_str: &str,
     tls: Tls,
-    profile_name: Option<&str>,
 ) -> Result<AwsClient<Tls>, PluginError>
 where
     Tls:
