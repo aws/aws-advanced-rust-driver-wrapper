@@ -74,6 +74,12 @@ pub const ALLOW_AWS_LOGIN_SESSION: WrapperProperty = WrapperProperty::new(
     "Allow resolving AWS credentials from a profile that authenticates via a login_session entry",
 );
 
+pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
+    "allowsCleartextPassword",
+    Some("false"),
+    "Enables mysql_clear_password plugin support.This may also be required for authentication plugins that store token information in the password field.",
+);
+
 pub const LOGIN_TIMEOUT: WrapperProperty =
     WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
 
@@ -165,6 +171,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     IAM_EXPIRATION.name,
     IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
     AWS_PROFILE.name,
+    ALLOW_AWS_LOGIN_SESSION.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,

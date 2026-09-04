@@ -15,16 +15,28 @@
 //! Cached authentication token value shared across plugins.
 
 use jiff::Timestamp;
+use std::fmt;
 
 /// A cached authentication token.
 ///
 /// Stored in the `StorageService` token cache and reused across connections
 /// until it expires, to avoid re-generating a token on every connection.
 /// Shared by authentication plugins (e.g. IAM) that cache short-lived tokens.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TokenInfo {
     token: String,
     expiration: Timestamp,
+}
+
+impl fmt::Debug for TokenInfo {
+    /// Redacts the token value so it is never leaked through `Debug`
+    /// formatting (e.g. diagnostic snapshots, logs, telemetry).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenInfo")
+            .field("token", &"<redacted>")
+            .field("expiration", &self.expiration)
+            .finish()
+    }
 }
 
 impl TokenInfo {
