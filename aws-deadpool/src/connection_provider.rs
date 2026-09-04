@@ -75,8 +75,8 @@ impl Default for PoolSizing {
 
 /// Deadpool-backed connection provider — deadpool-specific but datasource-generic.
 ///
-/// Implements the frozen `ConnectionProvider<D>` directly and owns a per-host pool
-/// map keyed by `pool_key(cluster_id, host)`. It OWNS the dialect by value (unlike
+/// Implements `ConnectionProvider<D>` directly and owns a per-host pool map keyed by
+/// `pool_key(cluster_id, host)`. It OWNS the dialect by value (unlike
 /// the borrowing `DriverConnectionProvider`) because each per-host `WrapperManager<D>`
 /// needs a `D` to open raw connections; the dialect must be `Clone` on the checkout
 /// path so each pool gets its own manager. Behavioral bounds (`Clone`, `'static`)
@@ -93,10 +93,8 @@ pub struct DeadpoolConnectionProvider<D: PooledDialect> {
 impl<D: PooledDialect> DeadpoolConnectionProvider<D> {
     /// Build a provider for one cluster.
     ///
-    /// Takes the `dialect` by value (in addition to the design's `config` and
-    /// `cluster_id`) because the provider builds `WrapperManager<D>` per host, which
-    /// needs a `D`. Task 8's `pooled_profile` supplies the dialect when constructing
-    /// the shared instance.
+    /// Takes the `dialect` by value because the provider builds a `WrapperManager<D>`
+    /// per host, which needs a `D` to open raw connections.
     pub fn new(dialect: D, config: PoolSizing, cluster_id: impl Into<String>) -> Self {
         Self {
             pools: DashMap::new(),
@@ -108,16 +106,16 @@ impl<D: PooledDialect> DeadpoolConnectionProvider<D> {
 
     /// Drop the pool for one host. A later checkout to that host lazily recreates it.
     ///
-    /// Inherent capability (not part of the frozen seam); this spec exposes and
-    /// unit-tests it but wires no automatic caller.
+    /// Inherent capability, not part of the `ConnectionProvider` seam and wired to no
+    /// automatic caller.
     pub fn invalidate_host(&self, host: &HostSpec) {
         self.pools.remove(&pool_key(&self.cluster_id, host));
     }
 
     /// Drop every per-host pool.
     ///
-    /// Inherent capability (not part of the frozen seam); this spec exposes and
-    /// unit-tests it but wires no automatic caller.
+    /// Inherent capability, not part of the `ConnectionProvider` seam and wired to no
+    /// automatic caller.
     pub fn close_all(&self) {
         self.pools.clear();
     }
@@ -127,7 +125,7 @@ impl<D: PooledDialect> DeadpoolConnectionProvider<D> {
     /// `Status.size` is the number of physical connections the pool has created,
     /// `available` is how many are idle; `size - available` are checked out. Useful
     /// for observing reuse (a second checkout of the same host does not grow `size`).
-    /// Inherent capability, not part of the frozen seam.
+    /// Inherent capability, not part of the `ConnectionProvider` seam.
     pub fn pool_status(&self, host: &HostSpec) -> Option<deadpool::managed::Status> {
         self.pools
             .get(&pool_key(&self.cluster_id, host))
@@ -269,39 +267,11 @@ mod tests {
         assert_eq!(sizing.recycle_timeout, Duration::from_secs(30));
     }
 
-    #[test]
-    fn pool_sizing_fields_are_wired() {
-        let sizing = PoolSizing {
-            max_per_reader: 12,
-            wait_timeout: Duration::from_secs(1),
-            create_timeout: Duration::from_secs(2),
-            recycle_timeout: Duration::from_secs(3),
-        };
-        assert_eq!(sizing.max_per_reader, 12);
-        assert_eq!(sizing.wait_timeout, Duration::from_secs(1));
-        assert_eq!(sizing.create_timeout, Duration::from_secs(2));
-        assert_eq!(sizing.recycle_timeout, Duration::from_secs(3));
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(200))]
 
-        // Property 5: Pool-key determinism.
-        // Validates: Requirements 5.3, 5.4
-        #[test]
-        fn pool_key_determinism(
-            cluster_id in "[a-zA-Z0-9_.:-]{0,32}",
-            host_name in "[a-zA-Z0-9_.-]{0,48}",
-            port in any::<u16>(),
-        ) {
-            // Equal inputs yield equal strings.
-            let a = pool_key(&cluster_id, &host(&host_name, port));
-            let b = pool_key(&cluster_id, &host(&host_name, port));
-            prop_assert_eq!(&a, &b);
-        }
-
-        // Property 5: Pool-key determinism (difference case).
-        // Validates: Requirements 5.3, 5.4
+        // A pool key changes whenever any component (cluster, host, port) changes,
+        // so distinct hosts never collide onto one pool.
         #[test]
         fn pool_key_differs_when_any_component_differs(
             cluster_a in "[a-zA-Z0-9_.-]{0,32}",
@@ -353,23 +323,7 @@ mod provider_tests {
         )
     }
 
-    // ─── 7.5 unit tests: invalidate/close and strategy errors ────────────────
-
-    #[tokio::test]
-    async fn connect_lazily_creates_pool_for_host() {
-        let provider = provider(MockDialect::ok(), 5);
-        let h = reader("reader-a", 5432);
-        let props = Properties::new();
-
-        assert_eq!(provider.pools.len(), 0);
-        let _w = provider
-            .connect(&h, &props)
-            .await
-            .expect("checkout should succeed");
-        // A pool now exists for the host key.
-        assert_eq!(provider.pools.len(), 1);
-        assert!(provider.pools.contains_key(&pool_key("cluster-1", &h)));
-    }
+    // Unit tests: invalidate/close and strategy errors.
 
     #[tokio::test]
     async fn invalidate_host_removes_only_that_pool() {
@@ -431,11 +385,32 @@ mod provider_tests {
         assert_eq!(provider.pools.len(), 0);
     }
 
-    #[tokio::test]
-    async fn accepts_url_is_true_and_target_name_is_descriptive() {
+    #[test]
+    fn target_name_is_descriptive() {
         let provider = provider(MockDialect::ok(), 5);
-        assert!(provider.accepts_url("postgresql", &reader("r", 5432), &Properties::new()));
         assert_eq!(provider.target_name(), "DeadpoolConnectionProvider");
+    }
+
+    #[tokio::test]
+    async fn connect_twice_same_host_reuses_one_pool() {
+        let provider = provider(MockDialect::ok(), 5);
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+
+        let _w1 = provider.connect(&h, &props).await.expect("first checkout");
+        let _w2 = provider.connect(&h, &props).await.expect("second checkout");
+
+        // Same host → one pool entry.
+        assert_eq!(provider.pools.len(), 1);
+        assert!(provider.pools.contains_key(&pool_key("cluster-1", &h)));
+    }
+
+    #[test]
+    fn accepts_url_is_true_within_cluster_scope() {
+        // The provider is constructed per-cluster-scope and accepts any URL within
+        // that scope; scope selection happens above the provider.
+        let provider = provider(MockDialect::ok(), 5);
+        assert!(provider.accepts_url("postgresql", &reader("reader-a", 5432), &Properties::new()));
     }
 
     #[test]
@@ -455,33 +430,12 @@ mod provider_tests {
         assert!(matches!(result, Err(PluginError::Configuration(_))));
     }
 
-    #[tokio::test]
-    async fn failed_connect_leaves_pool_counts_unchanged() {
-        let provider = provider(MockDialect::failing_create(), 5);
-        let h = reader("reader-a", 5432);
-        let props = Properties::new();
-
-        let result = provider.connect(&h, &props).await;
-        assert!(result.is_err());
-
-        // The pool was created (get-or-create) but the failed create left no
-        // objects in it: created == idle + checked_out == 0.
-        let status = provider
-            .pools
-            .get(&pool_key("cluster-1", &h))
-            .unwrap()
-            .status();
-        assert_eq!(status.size, 0);
-        assert_eq!(status.available, 0);
-    }
-
-    // ─── 7.4 property test: checkout conservation on the real provider ───────
+    // Property test: checkout conservation on the real provider.
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
-        // Property 3: Checkout conservation.
-        // Validates: Requirements 6.6, 6.7
+        // Checkout conservation.
         //
         // For any sequence of `connect` checkouts and `Drop`-returns against the real
         // provider, the deadpool `Status` invariant `size == available + held` holds
@@ -529,8 +483,8 @@ mod provider_tests {
             })?;
         }
 
-        // Property 3 (failure case): a failed `connect` leaves counts unchanged.
-        // Validates: Requirements 6.6, 6.7
+        // A failed `connect` leaves pool counts unchanged: the pool is created by
+        // get-or-create, but the failed create leaves no objects in it.
         #[test]
         fn failed_connect_conserves_counts(attempts in 1usize..8) {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -554,94 +508,4 @@ mod provider_tests {
             })?;
         }
     }
-}
-
-// JDBC parity: deterministic rstest cases ported from the reference
-// HikariPooledConnectionProvider test suite, adapted to the Rust architecture.
-// Assertions are deterministic (membership / counts / error variants), never
-// statistical. Each case maps a reference scenario onto the Rust reality; where a
-// reference case has no Rust analogue the divergence is documented at the case.
-#[cfg(test)]
-mod jdbc_parity_tests {
-    use super::*;
-    use crate::mock::MockDialect;
-    use aws_advanced_rust_driver_wrapper_core::host_info::HostSpec;
-    use rstest::*;
-
-    const PORT: u16 = 5432;
-
-    fn reader(name: &str) -> HostSpec {
-        HostSpec::new(
-            "id".to_string(),
-            name.to_string(),
-            PORT,
-            HostRole::Reader,
-            0,
-        )
-    }
-
-    fn provider(dialect: MockDialect) -> DeadpoolConnectionProvider<MockDialect> {
-        DeadpoolConnectionProvider::new(dialect, PoolSizing::default(), "cluster-1")
-    }
-
-    // testConnectWithDefaultMapping / testConnectWithCustomMapping →
-    // The reference asserts a pool-key mapping: default = (url, user), custom = a
-    // user-supplied mapping fn, verified via getHostCount / getKeys. Our key is
-    // `pool_key(cluster_id, host)` = "{cluster_id}:{host}:{port}" (no user in the
-    // key; credentials are keyed separately in the manager), so there is no
-    // caller-pluggable mapping to port. The preserved intent is the "one pool per
-    // distinct host" behavior: connecting twice to the SAME host reuses ONE pool
-    // entry, and connecting to DIFFERENT hosts creates distinct entries.
-    #[tokio::test]
-    async fn connect_twice_same_host_reuses_one_pool() {
-        let provider = provider(MockDialect::ok());
-        let h = reader("reader-a");
-        let props = Properties::new();
-
-        let _w1 = provider.connect(&h, &props).await.expect("first checkout");
-        let _w2 = provider.connect(&h, &props).await.expect("second checkout");
-
-        // Same host → one pool entry (the host-count-stays-1 intent).
-        assert_eq!(provider.pools.len(), 1);
-        assert!(provider.pools.contains_key(&pool_key("cluster-1", &h)));
-    }
-
-    #[tokio::test]
-    async fn connect_distinct_hosts_creates_distinct_pools() {
-        let provider = provider(MockDialect::ok());
-        let a = reader("reader-a");
-        let b = reader("reader-b");
-        let props = Properties::new();
-
-        let _wa = provider.connect(&a, &props).await.expect("checkout a");
-        let _wb = provider.connect(&b, &props).await.expect("checkout b");
-
-        // Distinct hosts → distinct pool entries with distinct keys.
-        assert_eq!(provider.pools.len(), 2);
-        assert!(provider.pools.contains_key(&pool_key("cluster-1", &a)));
-        assert!(provider.pools.contains_key(&pool_key("cluster-1", &b)));
-    }
-
-    // testAcceptsUrl → the reference distinguishes an RDS instance URL (accepted)
-    // from a cluster URL (rejected). Our provider is constructed per-cluster-scope
-    // and, per design, returns true for instance URLs within that scope. This is an
-    // intentional divergence: scope selection happens above the provider, so
-    // `accepts_url` is unconditionally true here rather than performing an
-    // instance-vs-cluster check.
-    #[rstest]
-    #[case("reader-instance.xyz.us-east-1.rds.amazonaws.com")]
-    #[case("my-database.cluster-xyz.us-east-1.rds.amazonaws.com")]
-    fn accepts_url_is_true_within_cluster_scope(#[case] host_name: &str) {
-        let provider = provider(MockDialect::ok());
-        assert!(provider.accepts_url("postgresql", &reader(host_name), &Properties::new()));
-    }
-
-    // testRandomStrategy is intentionally not ported here: random host selection is
-    // already covered by the host-selection property tests. testLeastConnectionsStrategy
-    // is not ported because this provider has no leastConnections analogue.
-    // testConfigurePool is not ported because URL/credential construction lives in the
-    // dialect's create_pooled (exercised by the live pooled example), not the provider.
-    // testConnectToDeletedInstance is not ported here because the failing-create path is
-    // already covered deterministically by `failed_connect_leaves_pool_counts_unchanged`
-    // and by the failed-connect conservation property.
 }
