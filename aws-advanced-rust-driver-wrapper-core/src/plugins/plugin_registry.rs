@@ -22,11 +22,31 @@ use std::collections::HashMap;
 use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
+#[cfg(any(feature = "federated-auth", feature = "okta"))]
+use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
 pub type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
+
+/// A factory for a plugin whose Cargo feature is not enabled in this build.
+///
+/// Registered rather than omitted so the plugin code still resolves and the error
+/// names the feature to turn on, instead of reporting the code as unknown.
+// Not compiled when every gated plugin is in the build, or it would be dead code.
+#[cfg(not(all(feature = "federated-auth", feature = "okta")))]
+fn feature_gated(code: &'static str, feature: &'static str) -> PluginFactory {
+    Box::new(move || {
+        Err(PluginError::configuration(format!(
+            "The '{code}' plugin is not available: this build was compiled without the \
+             '{feature}' feature. Enable it on the wrapper crate your project depends on, \
+             not on aws-advanced-rust-driver-wrapper-core (which you need not depend on \
+             directly). For example: aws-sqlx-postgres = {{ version = \"...\", \
+             features = [\"{feature}\"] }}"
+        )))
+    })
+}
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]
@@ -57,6 +77,29 @@ impl PluginRegistry {
             "iam",
             Box::new(|| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
         );
+        #[cfg(feature = "federated-auth")]
+        registry.register(
+            "federatedAuth",
+            Box::new(|| {
+                Ok(ConnectionPlugin::SamlAuthPlugin(
+                    SamlAuthPlugin::federated_auth(),
+                ))
+            }),
+        );
+        #[cfg(not(feature = "federated-auth"))]
+        registry.register(
+            "federatedAuth",
+            feature_gated("federatedAuth", "federated-auth"),
+        );
+
+        #[cfg(feature = "okta")]
+        registry.register(
+            "okta",
+            Box::new(|| Ok(ConnectionPlugin::SamlAuthPlugin(SamlAuthPlugin::okta()))),
+        );
+        #[cfg(not(feature = "okta"))]
+        registry.register("okta", feature_gated("okta", "okta"));
+
         registry
     }
 
@@ -87,6 +130,22 @@ mod tests {
         assert!(registry.get("failover").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
+        assert!(registry.get("federatedAuth").is_some());
+        assert!(registry.get("okta").is_some());
+    }
+
+    /// A plugin left out of the build still resolves, and the error says which
+    /// feature to enable.
+    #[cfg(not(feature = "federated-auth"))]
+    #[test]
+    fn test_disabled_plugin_names_its_feature() {
+        let registry = PluginRegistry::new();
+        let factory = registry.get("federatedAuth").expect("code is registered");
+        let err = factory()
+            .expect_err("plugin is not in this build")
+            .to_string();
+        assert!(err.contains("federatedAuth"), "{err}");
+        assert!(err.contains("'federated-auth' feature"), "{err}");
     }
 
     #[test]
@@ -118,9 +177,23 @@ mod tests {
         let registry = PluginRegistry::new();
         let mut codes = registry.codes();
         codes.sort();
+        // `federatedAuth` and `okta` are registered either way — without their
+        // feature the code still resolves, to a factory that names the feature.
         #[cfg(feature = "iam")]
-        assert_eq!(codes, vec!["failover", "iam", "initialConnection"]);
+        assert_eq!(
+            codes,
+            vec![
+                "failover",
+                "federatedAuth",
+                "iam",
+                "initialConnection",
+                "okta"
+            ]
+        );
         #[cfg(not(feature = "iam"))]
-        assert_eq!(codes, vec!["failover", "initialConnection"]);
+        assert_eq!(
+            codes,
+            vec!["failover", "federatedAuth", "initialConnection", "okta"]
+        );
     }
 }

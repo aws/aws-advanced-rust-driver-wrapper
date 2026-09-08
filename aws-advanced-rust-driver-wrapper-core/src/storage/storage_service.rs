@@ -98,6 +98,25 @@ macro_rules! define_cache_ops {
     };
 }
 
+fn mask_token_cache_key(key: &str) -> String {
+    const KEPT_SAML_SEGMENTS: usize = 4; // plugin, region, host, port
+    const SAML_PLUGIN_CODES: [&str; 2] = ["federatedAuth", "okta"];
+
+    if SAML_PLUGIN_CODES
+        .iter()
+        .any(|code| key.starts_with(&format!("{code}|")))
+    {
+        let kept: Vec<&str> = key.split('|').take(KEPT_SAML_SEGMENTS).collect();
+        return format!("{}|***", kept.join("|"));
+    }
+
+    // The IAM plugin's format: host:port then the identity.
+    match key.split_once('/') {
+        Some((target, _)) if !target.contains('|') => format!("{target}/***"),
+        _ => "***".to_string(),
+    }
+}
+
 // ─── StorageService ─────────────────────────────────────────────────────────
 
 /// Typed key-value cache with TTL, shared across connections.
@@ -151,6 +170,7 @@ impl StorageService {
     }
 
     /// Return a diagnostic snapshot of all cached entries across all classes.
+    /// Cached authentication tokens are masked.
     /// Values are rendered to their `Debug` string representation.
     pub fn snapshot_state(&self) -> StateSnapshot {
         // Will be populated as item types are implemented:
@@ -173,7 +193,11 @@ impl StorageService {
         }
 
         for (key, value) in self.token_info.get_entries() {
-            state.push((DataClass::TokenInfo, key, format!("{:?}", value)));
+            state.push((
+                DataClass::TokenInfo,
+                mask_token_cache_key(&key),
+                format!("{:?}", value),
+            ));
         }
 
         state
@@ -183,5 +207,132 @@ impl StorageService {
 impl Default for StorageService {
     fn default() -> Self {
         Self::new(EventPublisher::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::{Span, Timestamp};
+    use rstest::*;
+    use std::time::Duration;
+
+    /// A SAML cache key: plugin code, then length-prefixed segments. Everything
+    /// after the port identifies the federated principal.
+    const SAML_KEY: &str = "federatedAuth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com\
+         |S4:5432|S7:dbadmin|S20:idp.example.com|S24:federated@example.com|N|N|S4:adfs";
+
+    /// The IAM plugin's format, `host:port/username/region`.
+    const IAM_KEY: &str = "db.us-east-1.rds.amazonaws.com:5432/dbadmin/us-east-1";
+
+    // ─── mask_token_cache_key ───────────────────────────────────────────────
+
+    /// The target is kept because it is the diagnostic; the principal is not.
+    #[rstest]
+    fn a_saml_key_keeps_the_target_and_drops_the_principal() {
+        let masked = mask_token_cache_key(SAML_KEY);
+        assert_eq!(
+            masked,
+            "federatedAuth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com|S4:5432|***"
+        );
+        assert!(!masked.contains("dbadmin"), "{masked}");
+        assert!(!masked.contains("federated@example.com"), "{masked}");
+        assert!(!masked.contains("idp.example.com"), "{masked}");
+    }
+
+    #[rstest]
+    fn an_okta_key_is_masked_too() {
+        let masked = mask_token_cache_key("okta|S9:us-east-1|S3:h|S4:3306|S7:dbadmin|S6:0oa123");
+        assert_eq!(masked, "okta|S9:us-east-1|S3:h|S4:3306|***");
+        assert!(!masked.contains("0oa123"), "{masked}");
+    }
+
+    /// The IAM branch: `host:port` is the target, the rest is the identity.
+    #[rstest]
+    fn an_iam_key_keeps_the_target_and_drops_the_identity() {
+        let masked = mask_token_cache_key(IAM_KEY);
+        assert_eq!(masked, "db.us-east-1.rds.amazonaws.com:5432/***");
+        assert!(!masked.contains("dbadmin"), "{masked}");
+    }
+
+    /// A SAML key contains `/` inside a host segment, so it must be matched on its
+    /// plugin-code prefix before the IAM `split_once('/')` branch is reached — or the
+    /// principal would survive in the "target".
+    #[rstest]
+    fn a_saml_key_with_a_slash_does_not_take_the_iam_branch() {
+        let key = "federatedAuth|S9:us-east-1|S5:h/x/y|S4:5432|S7:dbadmin";
+        let masked = mask_token_cache_key(key);
+        assert!(!masked.contains("dbadmin"), "{masked}");
+        assert!(masked.ends_with("|***"), "{masked}");
+    }
+
+    /// Anything the two known shapes do not cover is dropped whole. Failing closed
+    /// is the point: an unrecognised key may be entirely identity.
+    #[rstest]
+    #[case::no_delimiter("opaque-key")]
+    #[case::empty("")]
+    #[case::pipes_but_unknown_plugin("someOtherPlugin|a|b|c|d")]
+    #[case::pipe_before_slash("a|b/c")]
+    fn an_unrecognised_key_is_dropped_whole(#[case] key: &str) {
+        assert_eq!(mask_token_cache_key(key), "***");
+    }
+
+    /// A SAML key shorter than the kept prefix must not gain segments or panic.
+    #[rstest]
+    #[case::code_only("federatedAuth|")]
+    #[case::two("federatedAuth|S9:us-east-1")]
+    fn a_short_saml_key_is_handled(#[case] key: &str) {
+        let masked = mask_token_cache_key(key);
+        assert!(masked.ends_with("|***"), "{masked}");
+    }
+
+    // ─── snapshot_state, the only caller ────────────────────────────────────
+
+    /// `snapshot_state` is the production path the masking exists for, so it is
+    /// asserted end to end: neither the key's principal nor the token value may
+    /// appear in a diagnostic snapshot.
+    #[rstest]
+    fn snapshot_state_masks_both_the_key_and_the_token() {
+        let storage = StorageService::default();
+        storage.set_token_info(
+            SAML_KEY.to_string(),
+            TokenInfo::new(
+                "super-secret-token-value",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+
+        let snapshot = storage.snapshot_state();
+        let entry = snapshot
+            .iter()
+            .find(|(class, _, _)| *class == DataClass::TokenInfo)
+            .expect("the token entry should be in the snapshot");
+
+        assert!(!entry.1.contains("dbadmin"), "key leaked: {}", entry.1);
+        assert!(
+            !entry.1.contains("federated@example.com"),
+            "key leaked: {}",
+            entry.1
+        );
+        assert!(
+            !entry.2.contains("super-secret-token-value"),
+            "token leaked: {}",
+            entry.2
+        );
+        assert!(
+            entry
+                .1
+                .contains("db.cluster-abc.us-east-1.rds.amazonaws.com"),
+            "the target should survive for diagnostics: {}",
+            entry.1
+        );
+    }
+
+    #[rstest]
+    fn snapshot_state_is_empty_when_nothing_is_cached() {
+        assert!(StorageService::default().snapshot_state().is_empty());
     }
 }

@@ -702,6 +702,38 @@ mod tests {
         );
     }
 
+    /// An RDS IAM authentication token must reach the server byte-for-byte.
+    ///
+    /// This adapter's format is libpq `key=value`, which tokio-postgres does **not**
+    /// percent-decode — only its URL form is decoded. So the token is stored raw in
+    /// the property bag and only libpq-quoted here. A plugin that percent-encoded it
+    /// instead would send the escaped text as the password, and the server would
+    /// answer `28P01` with nothing to indicate the wrapper had mangled it.
+    #[rstest]
+    fn build_url_passes_an_rds_token_through_unaltered() {
+        const RDS_TOKEN: &str = "db.cluster-abc.us-east-1.rds.amazonaws.com:5432/?Action=connect\
+             &DBUser=dbadmin&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=9f8e%2F7d6";
+
+        let parser = TokioPgConnectionStringParser;
+        let mut props = Properties::new();
+        props.set("user", "dbadmin");
+        props.set("password", RDS_TOKEN);
+
+        let url = parser.build_url(&props, "db.example.com", 5432);
+        let config = url
+            .parse::<Config>()
+            .unwrap_or_else(|e| panic!("Config rejected build_url output: {url}: {e}"));
+
+        assert_eq!(
+            config
+                .get_password()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .as_deref(),
+            Some(RDS_TOKEN),
+            "token did not survive the round trip: {url}"
+        );
+    }
+
     #[rstest]
     fn build_url_includes_extra_params() {
         let parser = TokioPgConnectionStringParser;

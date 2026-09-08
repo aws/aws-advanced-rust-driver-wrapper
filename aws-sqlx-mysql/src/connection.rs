@@ -21,6 +21,7 @@ use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::App;
+use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_url;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
@@ -71,7 +72,10 @@ impl AwsMySqlConnection {
         url: &'a str,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
-            log::debug!("[AwsMySqlConnection] connect() called with url={}", url);
+            log::debug!(
+                "[AwsMySqlConnection] connect() called with url={}",
+                redact_connection_url(url)
+            );
             let parser = SqlxMySqlConnectionStringParser;
             let container = service_utility::create_standard_service_container(
                 SqlxMySqlDriverDialect,

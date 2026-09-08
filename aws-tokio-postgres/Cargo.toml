@@ -23,6 +23,11 @@ default = []
 # Forwards to the core crate's `iam` feature, enabling IAM authentication and
 # pulling in the AWS SDK dependencies.
 iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
+# Forward to the core crate's SAML plugin features. Both depend on the IAM token
+# generation, so each also turns on `iam` here — core enables its own `iam` under
+# these features, and this crate's `#[cfg(feature = "iam")]` has to agree with it.
+federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
+okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
 
 [dependencies]
 async-trait = "0.1"
@@ -48,3 +53,11 @@ rstest = "0.26"
 [[example]]
 name = "aws_iam_auth"
 required-features = ["iam"]
+
+[[example]]
+name = "aws_federated_auth"
+required-features = ["federated-auth"]
+
+[[example]]
+name = "aws_okta_auth"
+required-features = ["okta"]

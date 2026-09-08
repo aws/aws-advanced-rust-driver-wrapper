@@ -33,24 +33,52 @@ use aws_credential_types::provider::SharedCredentialsProvider;
 ///
 /// # Example
 ///
-/// ```ignore
-/// use async_trait::async_trait;
-/// use aws_advanced_rust_driver_wrapper_core::authentication::AwsCredentialsProviderHandler;
-/// use aws_credential_types::provider::SharedCredentialsProvider;
+/// Apart from `async_trait`, which the trait's async method needs, everything comes
+/// from this crate. `Credentials` and `SharedCredentialsProvider` are re-exported
+/// precisely so implementing this trait does not oblige a consumer to add
+/// `aws-credential-types` to their own manifest and keep its version in step with
+/// this crate's.
 ///
-/// struct MyHandler;
+/// ```
+/// use async_trait::async_trait;
+/// use aws_advanced_rust_driver_wrapper_core::{
+///     AwsCredentialsProviderHandler, Credentials, HostSpec, Properties,
+///     SharedCredentialsProvider,
+/// };
+///
+/// struct StaticCredentials {
+///     access_key_id: String,
+///     secret_access_key: String,
+/// }
 ///
 /// #[async_trait]
-/// impl AwsCredentialsProviderHandler for MyHandler {
+/// impl AwsCredentialsProviderHandler for StaticCredentials {
 ///     async fn get_aws_credentials_provider(
 ///         &self,
-///         host_spec: &HostSpec,
-///         props: &Properties,
+///         _host_spec: &HostSpec,
+///         _props: &Properties,
 ///     ) -> Option<SharedCredentialsProvider> {
-///         // Return a custom provider, or None to use the default chain.
-///         None
+///         Some(SharedCredentialsProvider::new(Credentials::new(
+///             self.access_key_id.clone(),
+///             self.secret_access_key.clone(),
+///             None, // session token
+///             None, // expiry
+///             "StaticCredentials",
+///         )))
 ///     }
 /// }
+/// ```
+///
+/// Install it on the `App`, which every connection then shares:
+///
+/// ```no_run
+/// # use aws_advanced_rust_driver_wrapper_core::{
+/// #     App, AwsCredentialsProviderHandler, Credentials, HostSpec, Properties,
+/// #     SharedCredentialsProvider, driver_dialect::DriverDialect,
+/// # };
+/// # fn install<D: DriverDialect + 'static>(app: App<D>, handler: impl AwsCredentialsProviderHandler + 'static) -> App<D> {
+/// app.with_credentials_handler(handler)
+/// # }
 /// ```
 #[async_trait]
 pub trait AwsCredentialsProviderHandler: Send + Sync {
@@ -98,11 +126,22 @@ impl AwsCredentialsProviderHandler for DefaultAwsCredentialsHandler {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use aws_advanced_rust_driver_wrapper_core::authentication::FnCredentialsHandler;
+/// ```
+/// use aws_advanced_rust_driver_wrapper_core::{
+///     Credentials, FnCredentialsHandler, HostSpec, Properties, SharedCredentialsProvider,
+/// };
 ///
-/// let handler = FnCredentialsHandler(|host_spec, props| {
-///     Some(my_provider.clone())
+/// let provider = SharedCredentialsProvider::new(Credentials::new(
+///     "AKIAIOSFODNN7EXAMPLE",
+///     "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+///     None,
+///     None,
+///     "example",
+/// ));
+///
+/// // The closure is called per connection, so it must own what it hands back.
+/// let handler = FnCredentialsHandler(move |_host_spec: &HostSpec, _props: &Properties| {
+///     Some(provider.clone())
 /// });
 /// ```
 pub struct FnCredentialsHandler<F>(pub F)

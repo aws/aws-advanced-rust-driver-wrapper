@@ -33,6 +33,9 @@ use std::collections::HashMap;
 /// |---------------------|--------|
 /// | `initialConnection` | 500    |
 /// | `failover`          | 900    |
+/// | `iam`               | 1800   |
+/// | `federatedAuth`     | 2000   |
+/// | `okta`              | 2000   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
@@ -40,14 +43,14 @@ pub struct PluginWeightMap {
 impl PluginWeightMap {
     /// Create the default weight map with built-in plugin weights.
     ///
-    /// The default weights match the Java reference implementation:
-    /// - `initialConnection` → 500 (Aurora initial connection strategy)
-    /// - `failover` → 900 (enhanced failover)
+    /// The default weights match the Java reference implementation.
     pub fn new() -> Self {
         let mut weights = HashMap::new();
         weights.insert("initialConnection", 500);
         weights.insert("failover", 900);
         weights.insert("iam", 1800);
+        weights.insert("federatedAuth", 2000);
+        weights.insert("okta", 2000);
         Self { weights }
     }
 
@@ -72,6 +75,8 @@ mod tests {
     #[case::initial_connection("initialConnection", Some(500))]
     #[case::failover("failover", Some(900))]
     #[case::iam("iam", Some(1800))]
+    #[case::federated_auth("federatedAuth", Some(2000))]
+    #[case::okta("okta", Some(2000))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {

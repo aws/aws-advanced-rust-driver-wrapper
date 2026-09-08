@@ -24,19 +24,50 @@ default = []
 # requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates.
 iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
 
+# SAML federated authentication. Each plugin is selected on its own; `_saml` is
+# internal and carries what both share (the HTTP client, the SAML parsing, the
+# STS assume-role-with-SAML exchange). Depend on the plugin features, not `_saml`.
+# `iam` is part of the bundle because both plugins hand the credentials they
+# obtain to the IAM token generation and cache.
+_saml = ["iam", "dep:aws-sdk-sts", "dep:encoding_rs", "dep:reqwest"]
+federated-auth = ["_saml"]
+okta = ["_saml", "dep:serde_json"]
+
 [dependencies]
 async-trait = "0.1"
 aws-config = { version = "1", features = ["behavior-version-latest", "credentials-login"], optional = true }
 aws-credential-types = { version = "1", features = ["hardcoded-credentials"], optional = true }
+# `default-features = false`: the default set includes `rustls`, which is the only
+# enabler of `aws-smithy-runtime/tls-rustls` and so pulls the end-of-life
+# rustls 0.21 / hyper 0.14 stack in alongside the modern one `aws-config`
+# already uses. `default-https-client` is the current path and is kept.
+aws-sdk-sts = { version = "1", default-features = false, optional = true, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+    "sigv4a",
+] }
 aws-sigv4 = { version = "1", optional = true }
 jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
+encoding_rs = { version = "0.8", optional = true }
 log = "0.4"
 parking_lot = "0.12"
 percent-encoding = "2"
 paste = "1"
 rand = "0.9"
 regex = "1"
+reqwest = { version = "0.13", default-features = false, optional = true, features = [
+    "rustls",
+    "cookies",
+    "charset",
+    "http2",
+    "form",
+    "query",
+    "json",
+    "system-proxy",
+] }
+serde_json = { version = "1", optional = true }
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
 url = "2"

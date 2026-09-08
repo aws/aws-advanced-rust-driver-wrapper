@@ -48,6 +48,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::errors::plugin_error::PluginError;
+#[cfg(any(feature = "federated-auth", feature = "okta"))]
+use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 
@@ -92,6 +94,8 @@ macro_rules! delegate {
         match $self {
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
@@ -105,6 +109,8 @@ macro_rules! delegate_async {
         match $self {
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
@@ -118,6 +124,10 @@ macro_rules! delegate_async {
 pub enum ConnectionPlugin {
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
+    /// Both SAML codes — `federatedAuth` and `okta` — resolve to this one plugin;
+    /// the Identity Provider is a field on it.
+    #[cfg(any(feature = "federated-auth", feature = "okta"))]
+    SamlAuthPlugin(SamlAuthPlugin),
     #[cfg(feature = "iam")]
     IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),

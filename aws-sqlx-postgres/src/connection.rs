@@ -21,6 +21,7 @@ use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::App;
+use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_url;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
@@ -68,7 +69,13 @@ impl AwsPgConnection {
         url: &'a str,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
-            log::debug!("[AwsPgConnection] connect() called with url={}", url);
+            // Redacted: the URL carries the database password, and with an
+            // authentication plugin it carries a generated token or a federated
+            // Identity Provider password.
+            log::debug!(
+                "[AwsPgConnection] connect() called with url={}",
+                redact_connection_url(url)
+            );
             let parser = SqlxPgConnectionStringParser;
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,

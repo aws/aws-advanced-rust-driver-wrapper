@@ -31,11 +31,18 @@ pub struct Properties {
     inner: HashMap<String, String>,
 }
 
+/// Property names whose values are secrets and must never be rendered.
+///
+/// Matched whole-key, not by substring: `iamTokenExpiration` and
+/// `iamAccessTokenPropertyName` both contain "token" but are not secrets, and
+/// masking the latter would hide where the auth token was routed.
+pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword"];
+
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut map = f.debug_map();
         for (k, v) in &self.inner {
-            if k == "password" {
+            if MASKED_PROPERTIES.contains(&k.as_str()) {
                 map.entry(k, &"***");
             } else {
                 map.entry(k, v);
@@ -252,6 +259,17 @@ mod tests {
         assert!(debug.contains("\"***\""));
         assert!(!debug.contains("secret123"));
         assert!(debug.contains("admin"));
+    }
+
+    #[rstest]
+    fn debug_does_not_mask_token_named_non_secrets() {
+        let mut props = Properties::new();
+        props.set("iamTokenExpiration", "870");
+        props.set("iamAccessTokenPropertyName", "authToken");
+
+        let debug = format!("{:?}", props);
+        assert!(debug.contains("870"));
+        assert!(debug.contains("authToken"));
     }
 
     #[rstest]
