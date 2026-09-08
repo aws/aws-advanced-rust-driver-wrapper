@@ -16,6 +16,7 @@
 name = "aws-advanced-rust-driver-wrapper-core"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
 
 [dependencies]
