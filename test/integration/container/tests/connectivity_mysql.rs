@@ -105,7 +105,8 @@ async fn sqlx_mysql_sql_visibility_transaction_state() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-    let mut conn = AwsMySqlConnection::connect(&sqlx_mysql_url(&target))
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
         .await
         .expect("sqlx-mysql connect");
 

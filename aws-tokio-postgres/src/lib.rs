@@ -27,6 +27,7 @@ mod connection_props;
 mod dialect;
 mod generic_client;
 pub mod query_executor;
+mod statement;
 mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
@@ -41,6 +42,7 @@ pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
 pub use generic_client::AwsGenericClient;
 pub use query_executor::TokioPgQueryExecutor;
+pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 
 pub use tokio_postgres::NoTls;

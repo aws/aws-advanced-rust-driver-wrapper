@@ -250,11 +250,6 @@ pub fn does_close_transaction(
         || normalized.starts_with("ROLLBACK")
         || normalized.starts_with("END")
         || normalized.starts_with("ABORT")
-        // Two-phase commit control. "PREPARE TRANSACTION" detaches the current
-        // transaction from the session (the session leaves the active
-        // transaction); "COMMIT PREPARED"/"ROLLBACK PREPARED" already match the
-        // COMMIT/ROLLBACK prefixes above. This matches only "PREPARE
-        // TRANSACTION", not the unrelated "PREPARE <name> AS ..." command.
         || normalized.starts_with("PREPARE TRANSACTION")
 }
 
