@@ -83,11 +83,18 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 /// Print the pool's status for `host` (or note that no pool exists yet).
-fn print_status<D>(label: &str, provider: &DeadpoolConnectionProvider<D>, host: &HostSpec)
-where
+///
+/// `props` selects which of a host's pools to inspect, since the pool key now
+/// incorporates the connecting user and target database.
+fn print_status<D>(
+    label: &str,
+    provider: &DeadpoolConnectionProvider<D>,
+    host: &HostSpec,
+    props: &Properties,
+) where
     D: PooledDialect + Clone + 'static,
 {
-    match provider.pool_status(host) {
+    match provider.pool_status(host, props) {
         Some(s) => println!(
             "  {label}: size={} idle={} checked_out={}",
             s.size,
@@ -155,7 +162,7 @@ async fn main() -> Result<(), PluginError> {
     props.set("database", dbname);
 
     println!("Part 2 (reuse proof) for host {host}:{port}");
-    print_status("before any checkout", &provider, &host_spec);
+    print_status("before any checkout", &provider, &host_spec, &props);
 
     // 1. First checkout: opens one physical connection.
     let mut conn1 = provider.connect(&host_spec, &props).await?;
@@ -165,19 +172,24 @@ async fn main() -> Result<(), PluginError> {
         .await
         .map_err(aws_advanced_rust_driver_wrapper_core::PluginError::driver)?;
     println!("first checkout ran SELECT 1 -> {} message(s)", rows.len());
-    print_status("after first checkout (held)", &provider, &host_spec);
+    print_status("after first checkout (held)", &provider, &host_spec, &props);
 
     // 2. Drop it: RAII returns the connection to the pool (now idle).
     drop(conn1);
-    print_status("after drop (returned)", &provider, &host_spec);
+    print_status("after drop (returned)", &provider, &host_spec, &props);
 
     // 3. Second checkout of the SAME host: reuses the idle connection.
     //    If pooling were not working, size would grow to 2 here.
     let conn2 = provider.connect(&host_spec, &props).await?;
-    print_status("after second checkout (held)", &provider, &host_spec);
+    print_status(
+        "after second checkout (held)",
+        &provider,
+        &host_spec,
+        &props,
+    );
 
     let reused = provider
-        .pool_status(&host_spec)
+        .pool_status(&host_spec, &props)
         .map(|s| s.size == 1)
         .unwrap_or(false);
     if reused {

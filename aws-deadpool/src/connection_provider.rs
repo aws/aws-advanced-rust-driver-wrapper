@@ -22,6 +22,7 @@ use aws_advanced_rust_driver_wrapper_core::connection_provider::{
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::WrapperInner;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_driver_wrapper_core::host_selector::HostSelector;
+use aws_advanced_rust_driver_wrapper_core::property_definition::{DATABASE, USER};
 use aws_advanced_rust_driver_wrapper_core::{PluginError, PooledConn, PooledDialect, Properties};
 use dashmap::DashMap;
 use deadpool::managed::{Pool, PoolError};
@@ -40,10 +41,14 @@ const DEFAULT_RECYCLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Deterministic index for a per-host native pool.
 ///
-/// Returns `"{cluster_id}:{host}:{port}"` using the host's host and port fields.
+/// Returns `"{cluster_id}:{host}:{port}:{user}:{database}"`, incorporating the
+/// connecting user and target database from `props`.
+///
 /// It is an internal free function co-located with the provider, not a public seam.
-pub(crate) fn pool_key(cluster_id: &str, host: &HostSpec) -> String {
-    format!("{cluster_id}:{}:{}", host.host, host.port)
+pub(crate) fn pool_key(cluster_id: &str, host: &HostSpec, props: &Properties) -> String {
+    let user = USER.get_string(props).unwrap_or_default();
+    let database = DATABASE.get_string(props).unwrap_or_default();
+    format!("{cluster_id}:{}:{}:{user}:{database}", host.host, host.port)
 }
 
 /// Pool configuration surface.
@@ -104,12 +109,16 @@ impl<D: PooledDialect> DeadpoolConnectionProvider<D> {
         }
     }
 
-    /// Drop the pool for one host. A later checkout to that host lazily recreates it.
+    /// Drop the pool for one host/user/database. A later checkout to that same key
+    /// lazily recreates it.
+    ///
+    /// The pool key incorporates the connecting user and target database, so `props`
+    /// selects which of a host's pools to drop.
     ///
     /// Inherent capability, not part of the `ConnectionProvider` seam and wired to no
     /// automatic caller.
-    pub fn invalidate_host(&self, host: &HostSpec) {
-        self.pools.remove(&pool_key(&self.cluster_id, host));
+    pub fn invalidate_host(&self, host: &HostSpec, props: &Properties) {
+        self.pools.remove(&pool_key(&self.cluster_id, host, props));
     }
 
     /// Drop every per-host pool.
@@ -125,10 +134,16 @@ impl<D: PooledDialect> DeadpoolConnectionProvider<D> {
     /// `Status.size` is the number of physical connections the pool has created,
     /// `available` is how many are idle; `size - available` are checked out. Useful
     /// for observing reuse (a second checkout of the same host does not grow `size`).
+    /// The pool key incorporates the connecting user and target database, so `props`
+    /// selects which of a host's pools to inspect.
     /// Inherent capability, not part of the `ConnectionProvider` seam.
-    pub fn pool_status(&self, host: &HostSpec) -> Option<deadpool::managed::Status> {
+    pub fn pool_status(
+        &self,
+        host: &HostSpec,
+        props: &Properties,
+    ) -> Option<deadpool::managed::Status> {
         self.pools
-            .get(&pool_key(&self.cluster_id, host))
+            .get(&pool_key(&self.cluster_id, host, props))
             .map(|pool| pool.status())
     }
 }
@@ -144,7 +159,7 @@ impl<D: PooledDialect + Clone + 'static> DeadpoolConnectionProvider<D> {
         host: &HostSpec,
         props: &Properties,
     ) -> Result<D::Wrapper, PluginError> {
-        let key = pool_key(&self.cluster_id, host);
+        let key = pool_key(&self.cluster_id, host, props);
 
         // Resolve the per-host pool. DashMap re-entrancy rule: never hold a `get`
         // reference across an `insert`. Read the pool under a short-lived borrow and
@@ -253,9 +268,48 @@ mod tests {
     }
 
     #[test]
-    fn pool_key_formats_cluster_host_port() {
-        let key = pool_key("cluster-1", &host("reader-a.example.com", 5432));
-        assert_eq!(key, "cluster-1:reader-a.example.com:5432");
+    fn pool_key_formats_cluster_host_port_user_database() {
+        let mut props = Properties::new();
+        USER.set(&mut props, "alice");
+        DATABASE.set(&mut props, "app_db");
+        let key = pool_key("cluster-1", &host("reader-a.example.com", 5432), &props);
+        assert_eq!(key, "cluster-1:reader-a.example.com:5432:alice:app_db");
+    }
+
+    #[test]
+    fn pool_key_uses_empty_segments_for_missing_user_and_database() {
+        let key = pool_key(
+            "cluster-1",
+            &host("reader-a.example.com", 5432),
+            &Properties::new(),
+        );
+        assert_eq!(key, "cluster-1:reader-a.example.com:5432::");
+    }
+
+    #[test]
+    fn pool_key_differs_by_user() {
+        let host = host("reader-a.example.com", 5432);
+        let mut alice = Properties::new();
+        USER.set(&mut alice, "alice");
+        let mut bob = Properties::new();
+        USER.set(&mut bob, "bob");
+        assert_ne!(
+            pool_key("cluster-1", &host, &alice),
+            pool_key("cluster-1", &host, &bob)
+        );
+    }
+
+    #[test]
+    fn pool_key_differs_by_database() {
+        let host = host("reader-a.example.com", 5432);
+        let mut db_a = Properties::new();
+        DATABASE.set(&mut db_a, "a");
+        let mut db_b = Properties::new();
+        DATABASE.set(&mut db_b, "b");
+        assert_ne!(
+            pool_key("cluster-1", &host, &db_a),
+            pool_key("cluster-1", &host, &db_b)
+        );
     }
 
     #[test]
@@ -283,8 +337,9 @@ mod tests {
         ) {
             // Constrain to the case where at least one component differs.
             prop_assume!(cluster_a != cluster_b || host_a != host_b || port_a != port_b);
-            let a = pool_key(&cluster_a, &host(&host_a, port_a));
-            let b = pool_key(&cluster_b, &host(&host_b, port_b));
+            let props = Properties::new();
+            let a = pool_key(&cluster_a, &host(&host_a, port_a), &props);
+            let b = pool_key(&cluster_b, &host(&host_b, port_b), &props);
             prop_assert_ne!(a, b);
         }
     }
@@ -336,15 +391,23 @@ mod provider_tests {
         let _wb = provider.connect(&b, &props).await.unwrap();
         assert_eq!(provider.pools.len(), 2);
 
-        provider.invalidate_host(&a);
+        provider.invalidate_host(&a, &props);
         assert_eq!(provider.pools.len(), 1);
-        assert!(!provider.pools.contains_key(&pool_key("cluster-1", &a)));
-        assert!(provider.pools.contains_key(&pool_key("cluster-1", &b)));
+        assert!(
+            !provider
+                .pools
+                .contains_key(&pool_key("cluster-1", &a, &props))
+        );
+        assert!(
+            provider
+                .pools
+                .contains_key(&pool_key("cluster-1", &b, &props))
+        );
 
         // Conservation still holds for the remaining pool: one guard is held.
         let status = provider
             .pools
-            .get(&pool_key("cluster-1", &b))
+            .get(&pool_key("cluster-1", &b, &props))
             .unwrap()
             .status();
         assert_eq!(status.size, status.available + 1);
@@ -359,7 +422,7 @@ mod provider_tests {
         {
             let _w = provider.connect(&a, &props).await.unwrap();
         }
-        provider.invalidate_host(&a);
+        provider.invalidate_host(&a, &props);
         assert_eq!(provider.pools.len(), 0);
 
         // A later checkout lazily recreates the pool.
@@ -402,7 +465,46 @@ mod provider_tests {
 
         // Same host → one pool entry.
         assert_eq!(provider.pools.len(), 1);
-        assert!(provider.pools.contains_key(&pool_key("cluster-1", &h)));
+        assert!(
+            provider
+                .pools
+                .contains_key(&pool_key("cluster-1", &h, &props))
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_same_host_different_user_uses_separate_pools() {
+        let provider = provider(MockDialect::ok(), 5);
+        let h = reader("reader-a", 5432);
+
+        let mut alice = Properties::new();
+        USER.set(&mut alice, "alice");
+        let mut bob = Properties::new();
+        USER.set(&mut bob, "bob");
+
+        let _wa = provider.connect(&h, &alice).await.expect("alice checkout");
+        let _wb = provider.connect(&h, &bob).await.expect("bob checkout");
+
+        // Distinct users must never share a pool, so the same host yields two pools.
+        assert_eq!(provider.pools.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn connect_same_host_different_database_uses_separate_pools() {
+        let provider = provider(MockDialect::ok(), 5);
+        let h = reader("reader-a", 5432);
+
+        let mut db_a = Properties::new();
+        DATABASE.set(&mut db_a, "a");
+        let mut db_b = Properties::new();
+        DATABASE.set(&mut db_b, "b");
+
+        let _wa = provider.connect(&h, &db_a).await.expect("db_a checkout");
+        let _wb = provider.connect(&h, &db_b).await.expect("db_b checkout");
+
+        // A connection is bound to a single database, so distinct databases yield
+        // two pools for the same host.
+        assert_eq!(provider.pools.len(), 2);
     }
 
     #[test]
@@ -451,7 +553,7 @@ mod provider_tests {
                 let provider = provider(MockDialect::ok(), 64);
                 let h = reader("reader-a", 5432);
                 let props = Properties::new();
-                let key = pool_key("cluster-1", &h);
+                let key = pool_key("cluster-1", &h, &props);
 
                 // Currently-held checkouts (dropping one returns it to the pool).
                 let mut held: Vec<MockWrapper> = Vec::new();
@@ -494,7 +596,7 @@ mod provider_tests {
                 let provider = provider(MockDialect::failing_create(), 5);
                 let h = reader("reader-a", 5432);
                 let props = Properties::new();
-                let key = pool_key("cluster-1", &h);
+                let key = pool_key("cluster-1", &h, &props);
 
                 for _ in 0..attempts {
                     let result = provider.connect(&h, &props).await;
