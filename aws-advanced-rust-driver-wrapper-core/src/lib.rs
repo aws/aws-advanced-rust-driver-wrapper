@@ -57,6 +57,7 @@ pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
 pub mod sql_classifier;
+pub mod sql_context;
 pub mod sql_method_analyzer;
 pub mod states;
 pub mod storage;
@@ -93,7 +94,7 @@ pub use monitoring::{MonitorService, MonitorServiceError};
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
-    build_plugin_chain, run_execute, run_open,
+    SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, build_plugin_chain, run_execute, run_open,
 };
 pub use profile::{ConfigurationProfile, ConnectionProviderFactory, DriverConfigurationProfiles};
 pub use properties::{Properties, WrapperProperty};
@@ -105,6 +106,7 @@ pub use service_container::FullServiceContainer;
 pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
 pub use sql_classifier::{StatementType, classify_statements};
+pub use sql_context::{RoutingHint, SqlContext};
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
     is_method_closing_sql_object,

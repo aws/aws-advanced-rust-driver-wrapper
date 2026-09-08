@@ -28,9 +28,9 @@ use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::properties::Properties;
-use std::sync::Arc;
-
+use crate::sql_context::SqlContext;
 use parking_lot::Mutex;
+use std::sync::Arc;
 
 /// Runtime context threaded through the plugin pipeline.
 ///
@@ -66,11 +66,15 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     #[cfg(feature = "iam")]
     pub credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
 
-    /// SQL statement being executed, if applicable.
-    /// Set by the user-facing API when the pipeline call involves a SQL query.
-    /// Used by `DefaultConnectionPlugin` for transaction state tracking via
-    /// `sql_method_analyzer`.
+    /// SQL statement being executed on this pipeline call, if any.
     pub sql: Option<&'a str>,
+
+    /// Per-operation SQL analysis shared between plugins.
+    ///
+    /// A producer plugin (the SQL parser) fills in individual values from the
+    /// current SQL; downstream plugins (routing, encryption) read them instead of
+    /// re-parsing.
+    sql_context: Mutex<SqlContext>,
 }
 
 impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> {
@@ -94,6 +98,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             #[cfg(feature = "iam")]
             credentials_handler,
             sql: None,
+            sql_context: Mutex::new(SqlContext::default()),
         }
     }
 
@@ -103,14 +108,15 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         self
     }
 
-    /// The SQL statement being executed on this pipeline call, if any.
-    ///
-    /// Plugins use this to read the current SQL (e.g. for classification via
-    /// [`crate::sql_classifier`]). Returns `None` for non-SQL operations and for
-    /// driver paths that cannot expose their SQL, including tokio-postgres generic
-    /// and prepared-statement paths.
-    pub fn current_sql(&self) -> Option<&str> {
-        self.sql
+    /// A snapshot of the shared SQL analysis for this operation.
+    pub fn sql_context(&self) -> SqlContext {
+        self.sql_context.lock().clone()
+    }
+
+    /// Update the shared SQL analysis for this operation.
+    pub fn update_sql_context(&self, f: impl FnOnce(&mut SqlContext)) {
+        let mut ctx = self.sql_context.lock();
+        f(&mut ctx);
     }
 
     /// Create a new context with different properties (clone-on-modify pattern).
@@ -128,6 +134,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             #[cfg(feature = "iam")]
             credentials_handler: self.credentials_handler,
             sql: self.sql,
+            sql_context: Mutex::new(SqlContext::default()),
         }
     }
 

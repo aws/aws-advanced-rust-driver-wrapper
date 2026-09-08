@@ -40,6 +40,7 @@ use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+use crate::plugins::sql_parser_plugin::SqlParserPlugin;
 use crate::properties::Properties;
 use enumset::EnumSet;
 use std::any::Any;
@@ -97,6 +98,7 @@ macro_rules! delegate {
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*),
         }
     };
 }
@@ -111,6 +113,7 @@ macro_rules! delegate_async {
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*).await,
         }
     };
 }
@@ -125,6 +128,7 @@ pub enum ConnectionPlugin {
     IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
     BlueGreenPlugin(BlueGreenPlugin),
+    SqlParserPlugin(SqlParserPlugin),
 }
 
 /// Whether the IAM authentication plugin is present in this chain.
@@ -170,6 +174,9 @@ impl ConnectionPlugin {
             ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
             ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
             ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
+            ConnectionPlugin::SqlParserPlugin(_) => {
+                Some(crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE)
+            }
         }
     }
 

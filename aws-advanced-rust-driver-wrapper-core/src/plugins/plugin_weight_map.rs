@@ -20,6 +20,7 @@
 //! earlier positions in the plugin chain.
 
 use crate::plugins::connection_plugin::ConnectionPlugin;
+use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 use std::collections::HashMap;
 
 /// Maps plugin codes to their sort weights.
@@ -35,22 +36,20 @@ use std::collections::HashMap;
 /// | `bg`                | 200    |
 /// | `initialConnection` | 500    |
 /// | `failover`          | 900    |
+/// | `sqlParser`         | 1050   |
+/// | `iam`               | 1800   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
 
 impl PluginWeightMap {
     /// Create the default weight map with built-in plugin weights.
-    ///
-    /// The default weights match the Java reference implementation:
-    /// - `bg` → 200 (blue/green deployment routing, ahead of host selection)
-    /// - `initialConnection` → 500 (Aurora initial connection strategy)
-    /// - `failover` → 900 (enhanced failover)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
         weights.insert(ConnectionPlugin::BLUE_GREEN_CODE, 200);
         weights.insert(ConnectionPlugin::INITIAL_CONNECTION_CODE, 500);
         weights.insert(ConnectionPlugin::FAILOVER_CODE, 900);
+        weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
         #[cfg(feature = "iam")]
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         Self { weights }
@@ -77,6 +76,7 @@ mod tests {
     #[case::blue_green(ConnectionPlugin::BLUE_GREEN_CODE, Some(200))]
     #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
+    #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {

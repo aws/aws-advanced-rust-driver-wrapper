@@ -33,7 +33,7 @@ use aws_advanced_rust_driver_wrapper_core::PluginError;
 /// ## SQL visibility
 /// The execute-family methods are generic over [`ToAwsStatement`] rather than
 /// tokio's sealed `ToStatement`. That lets the wrapper read a statement's SQL
-/// (`current_sql()`) whenever the text is available:
+/// (`ctx.sql`) whenever the text is available:
 /// - a raw `&str` / `String` — the SQL is the argument;
 /// - an [`AwsStatement`] from `prepare`/`prepare_typed` — it retains its origin SQL.
 ///

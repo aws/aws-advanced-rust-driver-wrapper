@@ -26,6 +26,7 @@ pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
+pub mod sql_parser_plugin;
 pub mod token_info;
 
 pub use crate::connection_plugin_service::PluginService;
@@ -35,3 +36,4 @@ pub use crate::plugin_manager::{
 };
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
+pub use sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};

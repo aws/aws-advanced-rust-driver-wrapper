@@ -17,7 +17,7 @@
 //! A native `tokio_postgres::Statement` is opaque: it exposes neither its origin
 //! SQL nor a stable public identifier. [`AwsStatement`] pairs the native handle
 //! with the SQL text it was prepared from, so the SQL is visible to the plugin
-//! pipeline when the statement is later executed (via `current_sql()`).
+//! pipeline when the statement is later executed (via `ctx.sql`).
 //!
 //! [`ToAwsStatement`] is the wrapper's parallel to tokio's sealed `ToStatement`.
 //! Because `ToStatement` cannot be implemented outside tokio-postgres, the
@@ -76,7 +76,7 @@ pub enum ToAwsStatementType<'a> {
 ///
 /// Anything executable through the wrapper's execute-family methods. In addition
 /// to producing a runnable [`ToAwsStatementType`], it can reveal its SQL text so
-/// the plugin pipeline sees it (`current_sql()`).
+/// the plugin pipeline sees it (`ctx.sql`).
 pub trait ToAwsStatement: Sync + Send {
     /// The SQL text, when the wrapper can see it. `None` for a bare native
     /// `Statement`, whose SQL the driver does not retain.
