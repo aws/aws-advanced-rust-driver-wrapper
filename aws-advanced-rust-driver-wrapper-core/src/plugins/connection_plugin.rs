@@ -51,7 +51,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 
@@ -63,9 +63,9 @@ pub type AnyResult = Box<dyn Any + Send>;
 /// The `PipelineContext` is captured in the closure's environment.
 pub type OpenFunc<'a, D> = dyn Fn(
         &HostSpec,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>,
-    > + Send
+    )
+        -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, Error>> + Send + 'a>>
+    + Send
     + Sync
     + 'a;
 
@@ -76,12 +76,8 @@ pub type ExecuteFunc<'a, D> = Box<
             <D as DriverDialect>::Wrapper,
         ) -> Pin<
             Box<
-                dyn Future<
-                        Output = (
-                            <D as DriverDialect>::Wrapper,
-                            Result<AnyResult, PluginError>,
-                        ),
-                    > + Send
+                dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, Error>)>
+                    + Send
                     + 'a,
             >,
         > + Send
@@ -200,7 +196,7 @@ impl ConnectionPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -218,7 +214,7 @@ impl ConnectionPlugin {
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> (D::Wrapper, Result<AnyResult, Error>)
     where
         D: DriverDialect + 'static,
         D::Wrapper: 'a,
@@ -233,7 +229,7 @@ impl ConnectionPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -260,7 +256,7 @@ impl ConnectionPlugin {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -281,8 +277,8 @@ impl ConnectionPlugin {
         initial_url: &str,
         props: &Properties,
         host_list_provider_service: &dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
+        init_host_provider_func: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         delegate!(
             self,
             init_host_provider,

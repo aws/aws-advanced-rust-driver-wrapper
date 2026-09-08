@@ -4,12 +4,12 @@
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_to_error;
 use crate::statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 use crate::transaction::AwsTransaction;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::App;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute, service_utility,
@@ -44,7 +44,7 @@ where
         conn_str: &str,
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         Self::open(conn_str, tls, app, None).await
     }
 
@@ -56,7 +56,7 @@ where
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,
         profile_name: &str,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         Self::open(conn_str, tls, app, Some(profile_name)).await
     }
 
@@ -65,7 +65,7 @@ where
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,
         profile_name: Option<&str>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
         let core_services = app.core_services();
@@ -93,7 +93,7 @@ where
         &self.container
     }
 
-    pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {
+    pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -104,7 +104,7 @@ where
                     .inner_mut()
                     .batch_execute("BEGIN")
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -122,10 +122,10 @@ where
             });
     }
 
-    pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, PluginError>
+    pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, Error>
     where
         F: FnOnce(&mut tokio_postgres::Client) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<R, PluginError>> + Send,
+        Fut: std::future::Future<Output = Result<R, Error>> + Send,
         R: Send + 'static,
     {
         let ctx = self.container.pipeline_context();
@@ -155,7 +155,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, PluginError>
+    ) -> Result<u64, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -173,7 +173,7 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().execute(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().execute(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -183,7 +183,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PluginError>
+    ) -> Result<Vec<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -201,7 +201,7 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().query(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().query(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -211,7 +211,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, PluginError>
+    ) -> Result<Row, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -229,7 +229,7 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().query_one(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().query_one(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -239,7 +239,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, PluginError>
+    ) -> Result<Option<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -257,20 +257,20 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().query_opt(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().query_opt(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
         .await
     }
-    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
             &ctx,
             &DBMethod::new(db_method::PREPARE, false, false, false, false),
             |mut w| async move {
-                let r = w.inner_mut().prepare(query).await.map_err(pg_plugin_error);
+                let r = w.inner_mut().prepare(query).await.map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -281,7 +281,7 @@ where
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<AwsStatement, PluginError> {
+    ) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -292,14 +292,14 @@ where
                     .inner_mut()
                     .prepare_typed(query, parameter_types)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
         .await
         .map(|stmt| AwsStatement::new(stmt, query))
     }
-    async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
+    async fn batch_execute(&mut self, query: &str) -> Result<(), Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -310,24 +310,20 @@ where
                     .inner_mut()
                     .batch_execute(query)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
         .await
     }
-    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
             &ctx,
             &DBMethod::new(db_method::SIMPLE_QUERY, false, false, false, false),
             |mut w| async move {
-                let r = w
-                    .inner_mut()
-                    .simple_query(query)
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = w.inner_mut().simple_query(query).await.map_err(pg_to_error);
                 (w, r)
             },
         )

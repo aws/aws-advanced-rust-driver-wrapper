@@ -21,7 +21,7 @@
 
 use async_trait::async_trait;
 
-use crate::PluginError;
+use crate::Error;
 
 use super::property_definitions::SecretsManagerConfig;
 
@@ -33,10 +33,7 @@ use super::property_definitions::SecretsManagerConfig;
 #[async_trait]
 pub trait SecretFetcher: Send + Sync {
     /// Retrieve the raw secret string for the secret described by `config`.
-    async fn fetch_secret_string(
-        &self,
-        config: &SecretsManagerConfig,
-    ) -> Result<String, PluginError>;
+    async fn fetch_secret_string(&self, config: &SecretsManagerConfig) -> Result<String, Error>;
 }
 
 /// Production [`SecretFetcher`] backed by the AWS SDK for Rust.
@@ -55,10 +52,7 @@ impl AwsSdkSecretFetcher {
 
 #[async_trait]
 impl SecretFetcher for AwsSdkSecretFetcher {
-    async fn fetch_secret_string(
-        &self,
-        config: &SecretsManagerConfig,
-    ) -> Result<String, PluginError> {
+    async fn fetch_secret_string(&self, config: &SecretsManagerConfig) -> Result<String, Error> {
         use aws_config::BehaviorVersion;
         use aws_sdk_secretsmanager::Client;
         use aws_sdk_secretsmanager::config::Region;
@@ -78,14 +72,14 @@ impl SecretFetcher for AwsSdkSecretFetcher {
             .send()
             .await
             .map_err(|e| {
-                PluginError::configuration(format!(
+                Error::configuration(format!(
                     "Failed to fetch database credentials from AWS Secrets Manager: {}",
                     aws_sdk_secretsmanager::error::DisplayErrorContext(e)
                 ))
             })?;
 
         response.secret_string().map(str::to_string).ok_or_else(|| {
-            PluginError::configuration(
+            Error::configuration(
                 "AWS Secrets Manager response did not contain a secret string".to_string(),
             )
         })

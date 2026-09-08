@@ -14,7 +14,7 @@
 
 use rand::seq::IndexedRandom;
 
-use crate::PluginError;
+use crate::Error;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
@@ -25,12 +25,12 @@ use super::traits::Strategy;
 pub struct RandomSelector;
 
 impl Strategy for RandomSelector {
-    fn select(&self, eligible: &[HostSpec], _props: &Properties) -> Result<HostSpec, PluginError> {
+    fn select(&self, eligible: &[HostSpec], _props: &Properties) -> Result<HostSpec, Error> {
         let mut rng = rand::rng();
         eligible
             .choose(&mut rng)
             .cloned()
-            .ok_or_else(|| PluginError::HostSelection("No eligible hosts".into()))
+            .ok_or_else(|| Error::HostSelection("No eligible hosts".into()))
     }
 }
 

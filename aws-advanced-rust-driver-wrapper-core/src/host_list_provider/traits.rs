@@ -18,7 +18,7 @@
 //! at construction time.
 
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::properties::Properties;
@@ -34,10 +34,10 @@ pub trait DynamicHostListProvider: HostListProvider {}
 pub trait HostListProvider: Send + Sync {
     /// Refresh the host list. Returns cached topology if still valid,
     /// or queries the database for fresh topology.
-    async fn refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
+    async fn refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, Error>;
 
     /// Force a topology refresh, ignoring any cached data.
-    async fn force_refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
+    async fn force_refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, Error>;
 
     /// Force a topology refresh with verification and timeout options.
     async fn force_refresh_with_timeout(
@@ -45,7 +45,7 @@ pub trait HostListProvider: Send + Sync {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError>;
+    ) -> Result<Vec<HostSpec>, Error>;
 
     /// Get the cluster identifier for this provider.
     fn cluster_id(&self) -> &str;
@@ -58,7 +58,7 @@ pub trait HostListProvider: Send + Sync {
         &self,
         executor: &mut dyn QueryExecutor,
         topology_utils: &dyn TopologyUtils,
-    ) -> Result<Vec<HostSpec>, PluginError>;
+    ) -> Result<Vec<HostSpec>, Error>;
 
     /// Stop the topology monitor. No-op for static providers.
     fn stop_monitor(&self) {}

@@ -31,7 +31,7 @@ use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 use crate::rds_utils::{self, RdsUrlType};
@@ -99,7 +99,7 @@ impl DatabaseDialect {
     // ─── Async methods (use QueryExecutor) ───
 
     /// Probe whether this dialect matches the connection.
-    pub async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    pub async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         if matches!(self, Self::Unknown) {
             return Ok(false);
         }
@@ -107,12 +107,9 @@ impl DatabaseDialect {
     }
 
     /// Determine the role of the connected host (Writer or Reader).
-    pub async fn host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    pub async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         if matches!(self, Self::Unknown) {
-            return Err(PluginError::Configuration(
+            return Err(Error::Configuration(
                 "Cannot determine host role: dialect has not been confirmed".to_string(),
             ));
         }
@@ -124,9 +121,9 @@ impl DatabaseDialect {
     pub async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         if matches!(self, Self::Unknown) {
-            return Err(PluginError::Configuration(
+            return Err(Error::Configuration(
                 "Cannot determine host ID: dialect has not been confirmed".to_string(),
             ));
         }
@@ -304,10 +301,7 @@ impl DatabaseDialect {
     }
 
     /// Try to upgrade to a more specific dialect by probing the connection.
-    pub async fn try_upgrade(
-        &self,
-        executor: &mut impl QueryExecutor,
-    ) -> Result<Self, PluginError> {
+    pub async fn try_upgrade(&self, executor: &mut impl QueryExecutor) -> Result<Self, Error> {
         let mut current = *self;
         loop {
             let candidates = current.dialect_update_candidates();

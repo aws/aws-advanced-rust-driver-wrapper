@@ -19,7 +19,7 @@
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
@@ -54,7 +54,7 @@ impl ConnectionPluginChainBuilder {
     /// construction. Factories with a fixed subscription ignore the argument.
     pub fn register_plugin<F>(&mut self, code: impl Into<String>, factory: F)
     where
-        F: Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync + 'static,
+        F: Fn(&[&'static str]) -> Result<ConnectionPlugin, Error> + Send + Sync + 'static,
     {
         self.registry.register(code, Box::new(factory));
     }
@@ -72,7 +72,7 @@ impl ConnectionPluginChainBuilder {
         &self,
         props: &Properties,
         network_bound_methods: &[&'static str],
-    ) -> Result<Vec<ConnectionPlugin>, PluginError> {
+    ) -> Result<Vec<ConnectionPlugin>, Error> {
         let mut codes = Self::get_plugin_codes(props);
 
         if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {

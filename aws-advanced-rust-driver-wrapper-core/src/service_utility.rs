@@ -29,7 +29,7 @@ use crate::connection_provider::{ConnectionProvider, ConnectionProviderManager};
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
 use crate::pipeline_context::PipelineContext;
@@ -74,7 +74,7 @@ pub async fn create_standard_service_container<D, P>(
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
     connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
-) -> Result<FullServiceContainer<D, P>, PluginError>
+) -> Result<FullServiceContainer<D, P>, Error>
 where
     D: DriverDialect + std::fmt::Debug + Clone + 'static,
     P: ConnectionStringParser + Clone + 'static,
@@ -233,7 +233,7 @@ pub fn create_monitor_service_container<D, P>(
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
-) -> Result<FullServiceContainer<D, P>, PluginError>
+) -> Result<FullServiceContainer<D, P>, Error>
 where
     D: DriverDialect + std::fmt::Debug + 'static,
     P: ConnectionStringParser + 'static,

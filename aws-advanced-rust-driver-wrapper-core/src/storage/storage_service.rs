@@ -137,7 +137,6 @@ pub struct StorageService {
     >,
     #[cfg(feature = "aws-secrets-manager")]
     secrets: CacheMap<String, Secret>,
-    // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
     #[allow(dead_code)]
     publisher: EventPublisher,
@@ -152,7 +151,6 @@ impl StorageService {
             blue_green_providers: parking_lot::Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "aws-secrets-manager")]
             secrets: CacheMap::new(),
-            // limitless_routers: SlidingExpirationCache::new(),
             // response_times: SlidingExpirationCache::new(),
             publisher,
         }
@@ -169,7 +167,6 @@ impl StorageService {
     define_cache_ops!(map: secrets, Secret, DataClass::Secret);
     define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
     // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
-    // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
     // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
     /// Get or create a BlueGreenStatusProvider for the given bgd_id.
@@ -199,7 +196,6 @@ impl StorageService {
         self.secrets.clear();
         self.token_info.clear();
         // self.blue_green_status.clear();
-        // self.limitless_routers.clear();
         // self.response_times.clear();
     }
 

@@ -84,7 +84,7 @@ pub use driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
     QueryExecutor, RecyclePooledFuture, WrapperInner,
 };
-pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
+pub use errors::{DriverError, Error, ErrorInfo};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
 pub use host_info::{

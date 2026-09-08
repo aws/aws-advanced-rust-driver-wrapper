@@ -19,10 +19,10 @@
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_to_error;
 use crate::statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute,
@@ -31,16 +31,16 @@ use std::marker::PhantomData;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage, Socket};
 
-fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
+fn transaction_state_error(state: TransactionState) -> Option<Error> {
     match state {
         TransactionState::Active => None,
-        TransactionState::Unknown => Some(PluginError::Failover(
+        TransactionState::Unknown => Some(Error::Failover(
             aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
                 cause: "transaction state unknown due to failover/disconnect".into(),
                 new_host: String::new(),
             },
         )),
-        TransactionState::None => Some(PluginError::configuration("transaction is not active")),
+        TransactionState::None => Some(Error::configuration("transaction is not active")),
     }
 }
 
@@ -75,7 +75,7 @@ where
         }
     }
 
-    pub async fn commit(self) -> Result<(), PluginError> {
+    pub async fn commit(self) -> Result<(), Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -84,7 +84,7 @@ where
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
-                    return (w, Err(PluginError::Failover(
+                    return (w, Err(Error::Failover(
                         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
                             cause: "transaction state unknown due to failover/disconnect".into(),
                             new_host: String::new(),
@@ -98,14 +98,14 @@ where
                     .inner_mut()
                     .batch_execute("COMMIT")
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
         .await
     }
 
-    pub async fn rollback(self) -> Result<(), PluginError> {
+    pub async fn rollback(self) -> Result<(), Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -114,7 +114,7 @@ where
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
-                    return (w, Err(PluginError::Failover(
+                    return (w, Err(Error::Failover(
                         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
                             cause: "transaction state unknown due to failover/disconnect".into(),
                             new_host: String::new(),
@@ -128,7 +128,7 @@ where
                     .inner_mut()
                     .batch_execute("ROLLBACK")
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -149,7 +149,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, PluginError>
+    ) -> Result<u64, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -170,7 +170,7 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().execute(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().execute(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -181,7 +181,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PluginError>
+    ) -> Result<Vec<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -202,7 +202,7 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().query(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().query(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -213,7 +213,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, PluginError>
+    ) -> Result<Row, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -234,7 +234,7 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().query_one(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().query_one(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -245,7 +245,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, PluginError>
+    ) -> Result<Option<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -266,14 +266,14 @@ where
                     ToAwsStatementType::Query(s) => w.inner_mut().query_opt(s, params).await,
                     ToAwsStatementType::Statement(s) => w.inner_mut().query_opt(s, params).await,
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_to_error);
                 (w, r)
             },
         )
         .await
     }
 
-    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -283,7 +283,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w.inner_mut().prepare(query).await.map_err(pg_plugin_error);
+                let r = w.inner_mut().prepare(query).await.map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -295,7 +295,7 @@ where
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<AwsStatement, PluginError> {
+    ) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -309,7 +309,7 @@ where
                     .inner_mut()
                     .prepare_typed(query, parameter_types)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -317,7 +317,7 @@ where
         .map(|stmt| AwsStatement::new(stmt, query))
     }
 
-    async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
+    async fn batch_execute(&mut self, query: &str) -> Result<(), Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -331,14 +331,14 @@ where
                     .inner_mut()
                     .batch_execute(query)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_to_error);
                 (w, r)
             },
         )
         .await
     }
 
-    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -348,11 +348,7 @@ where
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
-                    .simple_query(query)
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = w.inner_mut().simple_query(query).await.map_err(pg_to_error);
                 (w, r)
             },
         )
@@ -407,14 +403,14 @@ mod tests {
     #[rstest]
     fn unknown_state_returns_failover_variant() {
         let err = transaction_state_error(TransactionState::Unknown).unwrap();
-        assert!(matches!(err, PluginError::Failover(_)));
+        assert!(matches!(err, Error::Failover(_)));
     }
 
     #[rstest]
     fn unknown_state_returns_transaction_state_unknown() {
         let err = transaction_state_error(TransactionState::Unknown).unwrap();
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, new_host }) => {
+            Error::Failover(FailoverError::TransactionStateUnknown { cause, new_host }) => {
                 assert!(
                     cause.to_string().contains("unknown"),
                     "expected cause to mention 'unknown', got: {}",
@@ -439,14 +435,14 @@ mod tests {
     #[rstest]
     fn none_state_returns_configuration_variant() {
         let err = transaction_state_error(TransactionState::None).unwrap();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[rstest]
     fn none_state_message_mentions_not_active() {
         let err = transaction_state_error(TransactionState::None).unwrap();
         match err {
-            PluginError::Configuration(msg) => {
+            Error::Configuration(msg) => {
                 assert!(
                     msg.contains("not active"),
                     "expected message to mention 'not active', got: {}",
@@ -466,8 +462,8 @@ mod tests {
         let unknown_err = transaction_state_error(TransactionState::Unknown).unwrap();
         let none_err = transaction_state_error(TransactionState::None).unwrap();
 
-        let unknown_is_failover = matches!(unknown_err, PluginError::Failover(_));
-        let none_is_configuration = matches!(none_err, PluginError::Configuration(_));
+        let unknown_is_failover = matches!(unknown_err, Error::Failover(_));
+        let none_is_configuration = matches!(none_err, Error::Configuration(_));
 
         assert!(unknown_is_failover);
         assert!(none_is_configuration);

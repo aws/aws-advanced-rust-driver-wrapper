@@ -27,7 +27,7 @@ use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
-use crate::errors::plugin_error::DriverError;
+use crate::errors::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 

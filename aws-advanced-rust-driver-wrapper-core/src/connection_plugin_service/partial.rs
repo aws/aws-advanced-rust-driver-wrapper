@@ -29,8 +29,8 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_availability_cache::{
     CACHE as HOST_AVAILABILITY_CACHE, DEFAULT_EXPIRE as HOST_AVAILABILITY_CACHE_EXPIRE,
 };
@@ -112,7 +112,7 @@ impl PartialPluginService {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         log::debug!(
             "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
             host_spec.host,
@@ -126,7 +126,7 @@ impl PartialPluginService {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         log::debug!("[PartialPluginService] refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
@@ -169,7 +169,7 @@ impl PartialPluginService {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         self.force_refresh_host_list_with_timeout(
             plugins,
             props,
@@ -188,7 +188,7 @@ impl PartialPluginService {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         log::debug!("[PartialPluginService] force_refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
@@ -271,7 +271,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
         _skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -288,7 +288,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -381,7 +381,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _role: Option<&HostRole>,
         _strategy: &str,
         _ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -396,7 +396,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _role: Option<&HostRole>,
         _strategy: &str,
         _ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -479,7 +479,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         crate::error_manager::classify(self.dialect, sql_state, error_code)
     }
 
-    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+    fn classify(&self, error: &Error) -> ErrorCategory {
         let info = error.error_info();
         match info.sql_state.as_deref() {
             Some(sql_state) => {
@@ -489,20 +489,17 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         }
     }
 
-    async fn get_host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         self.dialect.host_role(executor).await
     }
 
     async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError> {
+    ) -> Result<Option<HostSpec>, Error> {
         let host_id_pair = self.dialect.host_id(executor).await?;
         let Some((instance_id, instance_name)) = host_id_pair else {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "identify_connection: dialect returned no host ID",
             ));
         };

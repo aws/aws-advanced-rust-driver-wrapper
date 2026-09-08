@@ -47,7 +47,7 @@
 //!   CLUSTER_ID    – pool cluster id (defaults to DB_HOST)
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_deadpool::PoolSizing;
 use aws_tokio_postgres::{App, AwsGenericClient, connect_with_profile, pooled_profile};
 use rustls::ClientConfig;
@@ -85,7 +85,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     dotenvy::dotenv().ok();
 
     env_logger::Builder::from_default_env()
@@ -106,7 +106,7 @@ async fn main() -> Result<(), PluginError> {
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
     );
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
 
     // Register one pooled profile. Its shared provider owns the per-host pool
     // that every `connect_with_profile` on this profile reuses.
@@ -132,9 +132,7 @@ async fn main() -> Result<(), PluginError> {
         let mut client = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
         let one: i32 = client.query_one("SELECT 1", &[]).await?.get(0);
         if one != 1 {
-            return Err(PluginError::configuration(
-                "Part 2: SELECT 1 did not return 1",
-            ));
+            return Err(Error::configuration("Part 2: SELECT 1 did not return 1"));
         }
         drop(client);
         println!("Part 2 (sequential reuse): cycle {i}/{CYCLES} connect+query+drop OK");
@@ -158,7 +156,7 @@ async fn main() -> Result<(), PluginError> {
         .await?
         .get(0);
     if set_value != "pool_probe" {
-        return Err(PluginError::configuration(
+        return Err(Error::configuration(
             "failed to set session application_name",
         ));
     }
@@ -179,7 +177,7 @@ async fn main() -> Result<(), PluginError> {
         }
     );
     if !reset_ok {
-        return Err(PluginError::configuration(
+        return Err(Error::configuration(
             "session state leaked across pooled reconnect",
         ));
     }
@@ -202,7 +200,7 @@ async fn main() -> Result<(), PluginError> {
         }
     );
     if !tx_ok {
-        return Err(PluginError::configuration(
+        return Err(Error::configuration(
             "connection unusable after pooled tx rollback",
         ));
     }
@@ -223,11 +221,11 @@ async fn main() -> Result<(), PluginError> {
             let mut client = connect_with_profile(app, conn_str, tls, PROFILE_NAME).await?;
             let v: i32 = client.query_one("SELECT 1", &[]).await?.get(0);
             if v != 1 {
-                return Err(PluginError::configuration(
+                return Err(Error::configuration(
                     "Part 4: concurrent SELECT 1 did not return 1",
                 ));
             }
-            Ok::<(), PluginError>(())
+            Ok::<(), Error>(())
         }
     };
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    PluginError, Properties, property_definition,
+    Error, Properties, property_definition,
     states::{
         session_state::{SessionState, SessionStateField},
         session_state_service::{BoxedClientWrapper, SessionStateFn, SessionStateService},
@@ -113,7 +113,7 @@ impl SessionStateServiceImpl {
 
 impl SessionStateService for SessionStateServiceImpl {
     // Begin session transfer process
-    fn begin(&mut self) -> Result<(), PluginError> {
+    fn begin(&mut self) -> Result<(), Error> {
         self.log_current_state();
 
         if !self.transfer_state_enabled_setting() && !self.reset_state_enabled_setting() {
@@ -121,7 +121,7 @@ impl SessionStateService for SessionStateServiceImpl {
         }
 
         if self.copy_session_state.is_some() {
-            return Err(PluginError::from(
+            return Err(Error::from(
                 "Previous session state transfer is not completed.",
             ));
         }

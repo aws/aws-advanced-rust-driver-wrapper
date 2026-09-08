@@ -25,7 +25,7 @@ use async_trait::async_trait;
 
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::topology_utils::TopologyUtils;
 
@@ -57,7 +57,7 @@ impl<D: DriverDialect + 'static> MonitoringConnection for MonitoringConnectionAd
         topology_utils: &dyn TopologyUtils,
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
         topology_utils
             .query_for_topology(&mut executor, initial_host_spec, instance_template)
@@ -67,12 +67,12 @@ impl<D: DriverDialect + 'static> MonitoringConnection for MonitoringConnectionAd
     async fn is_writer_instance(
         &mut self,
         topology_utils: &dyn TopologyUtils,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
         topology_utils.is_writer_instance(&mut executor).await
     }
 
-    async fn host_role(&mut self, dialect: DatabaseDialect) -> Result<HostRole, PluginError> {
+    async fn host_role(&mut self, dialect: DatabaseDialect) -> Result<HostRole, Error> {
         let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
         dialect.host_role(&mut executor).await
     }
@@ -80,7 +80,7 @@ impl<D: DriverDialect + 'static> MonitoringConnection for MonitoringConnectionAd
     async fn host_id(
         &mut self,
         dialect: DatabaseDialect,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         let mut executor = self.driver_dialect.query_executor(&mut self.wrapper);
         dialect.host_id(&mut executor).await
     }

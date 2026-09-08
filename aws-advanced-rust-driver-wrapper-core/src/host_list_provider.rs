@@ -41,7 +41,7 @@ use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::{DatabaseDialect, HostListProviderType};
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
@@ -118,9 +118,7 @@ where
                 Box::new(MonitoringConnectionAdapter::new(wrapper, dialect));
             Ok(conn)
         })
-            as Pin<
-                Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, PluginError>> + Send>,
-            >
+            as Pin<Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, Error>> + Send>>
     })
 }
 

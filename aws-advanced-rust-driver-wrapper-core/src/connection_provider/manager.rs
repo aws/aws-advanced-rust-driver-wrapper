@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use crate::connection_provider::{ConnectionProvider, DriverConnectionProvider};
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
@@ -74,7 +74,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
         protocol: &str,
         host_spec: &HostSpec,
         props: &Properties,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         if let Some(provider) = &self.connection_provider
             && provider.accepts_url(protocol, host_spec, props)
         {
@@ -92,7 +92,7 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
         dialect: &D,
         host_spec: &HostSpec,
         props: &Properties,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         DriverConnectionProvider::new(dialect)
             .connect(host_spec, props)
             .await

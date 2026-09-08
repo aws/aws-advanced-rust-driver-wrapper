@@ -24,7 +24,7 @@ use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_driver_wrapper_core::host_selector::HostSelector;
 use aws_advanced_rust_driver_wrapper_core::property_definition::{DATABASE, USER};
 use aws_advanced_rust_driver_wrapper_core::{
-    PluginError, PooledConn, PooledDialect, Properties, RdsUrlType, identify_rds_type,
+    Error, PooledConn, PooledDialect, Properties, RdsUrlType, identify_rds_type,
 };
 use dashmap::DashMap;
 use deadpool::Runtime;
@@ -161,7 +161,7 @@ impl<D: PooledDialect + Clone + 'static> DeadpoolConnectionProvider<D> {
         &self,
         host: &HostSpec,
         props: &Properties,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         let key = pool_key(&self.cluster_id, host, props);
 
         // Resolve the per-host pool. DashMap re-entrancy rule: never hold a `get`
@@ -186,9 +186,7 @@ impl<D: PooledDialect + Clone + 'static> DeadpoolConnectionProvider<D> {
                         .timeouts(timeouts)
                         .runtime(Runtime::Tokio1)
                         .build()
-                        .map_err(|e| {
-                            PluginError::configuration(format!("failed to build pool: {e}"))
-                        })?;
+                        .map_err(|e| Error::configuration(format!("failed to build pool: {e}")))?;
                     self.pools.insert(key.clone(), pool.clone());
                     pool
                 }
@@ -211,15 +209,13 @@ impl<D: PooledDialect + Clone + 'static> DeadpoolConnectionProvider<D> {
     }
 }
 
-/// Map a deadpool checkout error to a structured `PluginError`, preferring a timeout
+/// Map a deadpool checkout error to a structured `Error`, preferring a timeout
 /// variant when the pool timed out.
-fn map_pool_error(err: PoolError<PluginError>) -> PluginError {
+fn map_pool_error(err: PoolError<Error>) -> Error {
     match err {
-        PoolError::Timeout(kind) => {
-            PluginError::timeout(format!("pool checkout timed out: {kind:?}"))
-        }
+        PoolError::Timeout(kind) => Error::timeout(format!("pool checkout timed out: {kind:?}")),
         PoolError::Backend(inner) => inner,
-        other => PluginError::configuration(format!("pool checkout failed: {other}")),
+        other => Error::configuration(format!("pool checkout failed: {other}")),
     }
 }
 
@@ -244,9 +240,9 @@ impl<D: PooledDialect + Clone + 'static> ConnectionProvider<D> for DeadpoolConne
         role: Option<HostRole>,
         strategy: &str,
         props: &Properties,
-    ) -> Result<HostSpec, PluginError> {
+    ) -> Result<HostSpec, Error> {
         let selector = HostSelector::from_strategy_name(strategy).ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "Unsupported host selection strategy '{strategy}' for DeadpoolConnectionProvider"
             ))
         })?;
@@ -473,7 +469,7 @@ mod provider_tests {
     async fn wait_timeout_elapses_when_pool_is_exhausted() {
         // A single-slot pool with a short wait timeout: holding the only checkout
         // forces a second checkout to wait, and the configured `wait_timeout` fires,
-        // surfacing as a `PluginError::Timeout` via `map_pool_error`.
+        // surfacing as a `Error::Timeout` via `map_pool_error`.
         let provider = DeadpoolConnectionProvider::new(
             MockDialect::ok(),
             PoolSizing {
@@ -490,7 +486,7 @@ mod provider_tests {
         let _held = provider.connect(&h, &props).await.expect("first checkout");
 
         let result = provider.connect(&h, &props).await;
-        assert!(matches!(result, Err(PluginError::Timeout(_))));
+        assert!(matches!(result, Err(Error::Timeout(_))));
     }
 
     #[tokio::test]
@@ -577,7 +573,7 @@ mod provider_tests {
         let hosts = vec![reader("reader-a", 5432)];
         let result =
             provider.get_host_spec_by_strategy(&hosts, None, "unknown", &Properties::new());
-        assert!(matches!(result, Err(PluginError::Configuration(_))));
+        assert!(matches!(result, Err(Error::Configuration(_))));
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{ClientWrapper, PluginError, states::session_state::SessionState};
+use crate::{ClientWrapper, Error, states::session_state::SessionState};
 
 pub type BoxedClientWrapper =
     Box<dyn ClientWrapper<Inner = Box<dyn Send + std::fmt::Debug>> + Send>;
@@ -20,7 +20,7 @@ pub type SessionStateFn = Box<dyn Send + Sync + Fn(&SessionState, &mut BoxedClie
 
 pub trait SessionStateService {
     // Begin session transfer process
-    fn begin(&mut self) -> Result<(), PluginError>;
+    fn begin(&mut self) -> Result<(), Error>;
 
     // Complete session transfer process. This method should be called despite whether
     // session transfer is successful or not.

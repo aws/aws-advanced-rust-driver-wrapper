@@ -34,8 +34,8 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
@@ -151,7 +151,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -165,7 +165,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -251,7 +251,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -273,7 +273,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -341,18 +341,15 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, classify_error, sql_state, error_code)
     }
 
-    /// Classify a [`PluginError`] into an [`ErrorCategory`].
-    pub fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
-        delegate_trait!(self, classify_plugin_error, error)
+    /// Classify an [`Error`] into an [`ErrorCategory`].
+    pub fn classify(&self, error: &Error) -> ErrorCategory {
+        delegate_trait!(self, classify, error)
     }
 
     // ─── Connection identification (PluginServiceTrait) ───
 
     /// Determine the role (Writer or Reader) of the host backing the connection.
-    pub async fn get_host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    pub async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         delegate_trait_async!(self, get_host_role, executor)
     }
 
@@ -360,7 +357,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     pub async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError> {
+    ) -> Result<Option<HostSpec>, Error> {
         delegate_trait_async!(self, identify_connection, executor)
     }
 
@@ -388,7 +385,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
         core_services: Arc<CoreServicesContainer>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         full_only_async!(self, update_dialect, plugins, executor, core_services)
     }
 

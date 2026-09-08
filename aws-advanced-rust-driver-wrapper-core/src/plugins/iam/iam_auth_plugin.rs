@@ -30,8 +30,8 @@ use crate::authentication::{AwsCredentialsProviderHandler, DefaultAwsCredentials
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
@@ -106,7 +106,7 @@ impl ConnectionPlugin for IamAuthPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -120,7 +120,7 @@ impl ConnectionPlugin for IamAuthPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -152,7 +152,7 @@ impl IamAuthPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         let storage_service = &ctx.core_services.storage_service;
         let props = ctx.props();
         let host = self.resolve_host(host_spec, &props);
@@ -166,7 +166,7 @@ impl IamAuthPlugin {
             .to_string();
 
         if username.is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "IAM authentication requires a username. Set the 'user' or 'username' property.",
             ));
         }
@@ -215,8 +215,7 @@ impl IamAuthPlugin {
 
                 // Only retry when the failure is a login error AND the token we
                 // used was a cached one. Otherwise, propagate the error as-is.
-                let is_login_error =
-                    ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login;
+                let is_login_error = ctx.plugin_service.classify(&error) == ErrorCategory::Login;
                 if !is_login_error || !is_cached_token {
                     return Err(error);
                 }
@@ -242,7 +241,7 @@ impl IamAuthPlugin {
         ctx: &PipelineContext<'_, D, P>,
         props: &Properties,
         token_ctx: &IamTokenContext,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         let storage_service = &ctx.core_services.storage_service;
 
         // Clamped: `CacheMap::put` adds the TTL to `Instant::now()` unchecked, so an
@@ -285,9 +284,7 @@ impl IamAuthPlugin {
             &token_ctx.username,
         )
         .await
-        .map_err(|e| {
-            PluginError::configuration(format!("Failed to generate IAM auth token: {e}"))
-        })?;
+        .map_err(|e| Error::configuration(format!("Failed to generate IAM auth token: {e}")))?;
 
         // Cache the token.
         storage_service.set_token_info(
@@ -340,7 +337,7 @@ impl IamAuthPlugin {
 
     /// Resolve the AWS region for token generation.
     /// Priority: iamRegion property > extracted from hostname.
-    fn resolve_region(&self, host: &str, props: &Properties) -> Result<String, PluginError> {
+    fn resolve_region(&self, host: &str, props: &Properties) -> Result<String, Error> {
         if let Some(region) = IAM_REGION.get_string(props)
             && !region.is_empty()
         {
@@ -348,7 +345,7 @@ impl IamAuthPlugin {
         }
 
         rds_utils::get_rds_region(host).ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "Unable to determine the connection region for '{host}'. If you are using a \
                  non-standard RDS URL, please set the '{}' property.",
                 IAM_REGION.name
@@ -366,7 +363,7 @@ impl IamAuthPlugin {
         host_spec: &HostSpec,
         props: &Properties,
         credentials_handler: Option<&dyn AwsCredentialsProviderHandler>,
-    ) -> Result<SharedCredentialsProvider, PluginError> {
+    ) -> Result<SharedCredentialsProvider, Error> {
         // Try the user-supplied handler first.
         if let Some(handler) = credentials_handler
             && let Some(provider) = handler.get_aws_credentials_provider(host_spec, props).await
@@ -381,7 +378,7 @@ impl IamAuthPlugin {
             .get_aws_credentials_provider(host_spec, props)
             .await
             .ok_or_else(|| {
-                PluginError::configuration(
+                Error::configuration(
                     "No AWS credentials provider available. The default credential chain \
                      did not resolve any credentials. Ensure AWS credentials are configured \
                      (environment variables, ~/.aws/credentials, IMDS, etc.).",
@@ -450,27 +447,27 @@ mod tests {
             calls_clone.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { Ok(MockWrapper::new()) })
                 as std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<MockWrapper, PluginError>> + Send>,
+                    Box<dyn std::future::Future<Output = Result<MockWrapper, Error>> + Send>,
                 >
         });
         (func, calls)
     }
 
-    /// A `PluginError` that classifies as a login error for the Postgres dialect
+    /// A `Error` that classifies as a login error for the Postgres dialect
     /// (SQL state 28000 = invalid authorization).
-    fn login_error() -> PluginError {
-        PluginError::driver_with_info(
+    fn login_error() -> Error {
+        Error::driver_with_info(
             std::io::Error::other("access denied"),
-            crate::errors::plugin_error::ErrorInfo {
+            crate::errors::ErrorInfo {
                 sql_state: Some("28000".to_string()),
                 error_code: None,
             },
         )
     }
 
-    /// A `PluginError` that is NOT a login error (a plain configuration error).
-    fn non_login_error() -> PluginError {
-        PluginError::configuration("some non-login failure")
+    /// A `Error` that is NOT a login error (a plain configuration error).
+    fn non_login_error() -> Error {
+        Error::configuration("some non-login failure")
     }
 
     /// Build an `open_func` that returns `error` for its first `fail_times` calls,
@@ -478,7 +475,7 @@ mod tests {
     /// records the total number of invocations.
     fn make_failing_open_func(
         fail_times: u32,
-        error: fn() -> PluginError,
+        error: fn() -> Error,
     ) -> (Box<OpenFunc<'static, MockDialect>>, Arc<AtomicU32>) {
         let calls = Arc::new(AtomicU32::new(0));
         let calls_clone = calls.clone();
@@ -493,7 +490,7 @@ mod tests {
                 }
             })
                 as std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<MockWrapper, PluginError>> + Send>,
+                    Box<dyn std::future::Future<Output = Result<MockWrapper, Error>> + Send>,
                 >
         });
         (func, calls)

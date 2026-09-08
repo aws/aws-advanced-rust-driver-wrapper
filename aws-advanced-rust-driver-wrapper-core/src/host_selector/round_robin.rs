@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use dashmap::DashMap;
 use jiff::{Span, Timestamp};
 
-use crate::PluginError;
+use crate::Error;
 use crate::host_info::HostSpec;
 use crate::properties::{Properties, WrapperProperty};
 
@@ -126,12 +126,12 @@ impl RoundRobinSelector {
 }
 
 impl Strategy for RoundRobinSelector {
-    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, PluginError> {
+    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, Error> {
         let mut sorted = eligible.to_vec();
         sorted.sort_by(|a, b| a.host.cmp(&b.host));
 
         if sorted.is_empty() {
-            return Err(PluginError::HostSelection("No eligible hosts".into()));
+            return Err(Error::HostSelection("No eligible hosts".into()));
         }
 
         // Distinguish an *absent* weight-pairs property (None) from an *empty* one
@@ -144,13 +144,13 @@ impl Strategy for RoundRobinSelector {
             .to_string();
 
         let default_weight: i64 = default_weight_value.parse().map_err(|_| {
-            PluginError::HostSelection(format!(
+            Error::HostSelection(format!(
                 "Invalid roundRobinDefaultWeight: '{}'",
                 default_weight_value
             ))
         })?;
         if default_weight < 1 {
-            return Err(PluginError::HostSelection(format!(
+            return Err(Error::HostSelection(format!(
                 "Invalid roundRobinDefaultWeight: '{}'",
                 default_weight_value
             )));

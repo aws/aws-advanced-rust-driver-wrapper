@@ -26,7 +26,7 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 
-use crate::PluginError;
+use crate::Error;
 use crate::database_dialect::TopologyInfo;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
@@ -56,7 +56,7 @@ impl TopologyUtils for AuroraTopologyUtils {
         executor: &mut dyn QueryExecutor,
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         let topology_sql = self.topology_info.topology_query;
         let instance_host_pattern = &instance_template.host;
 
@@ -88,10 +88,7 @@ impl TopologyUtils for AuroraTopologyUtils {
         Ok(verify_writer(deduplicated))
     }
 
-    async fn is_writer_instance(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<bool, PluginError> {
+    async fn is_writer_instance(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         let writer_id_sql = self.topology_info.writer_id_query;
         Ok(executor.check_exists(writer_id_sql).await?)
     }

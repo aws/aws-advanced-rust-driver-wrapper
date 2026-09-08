@@ -39,7 +39,7 @@
 //!   CLUSTER_ID    – pool cluster id (defaults to DB_HOST)
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_deadpool::PoolSizing;
 use aws_tokio_postgres::{App, AwsGenericClient, connect_with_profile, pooled_profile};
 use rustls::ClientConfig;
@@ -80,7 +80,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     dotenvy::dotenv().ok();
 
     env_logger::Builder::from_default_env()
@@ -101,7 +101,7 @@ async fn main() -> Result<(), PluginError> {
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
     );
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
 
     // Register a pooled profile so every connection resolving it shares the same
     // per-host pools. The transaction API is identical to the non-pooled path.
@@ -175,7 +175,7 @@ async fn main() -> Result<(), PluginError> {
         println!("POOLED TRANSACTIONS CONFIRMED: commit persisted and rollback discarded.");
         Ok(())
     } else {
-        Err(PluginError::configuration(
+        Err(Error::configuration(
             "pooled transaction validation failed: commit/rollback did not behave as expected",
         ))
     }

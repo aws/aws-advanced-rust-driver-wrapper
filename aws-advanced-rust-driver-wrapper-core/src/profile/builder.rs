@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use crate::{
-    ConfigurationProfile, DatabaseDialect, PluginError, Properties,
+    ConfigurationProfile, DatabaseDialect, Error, Properties,
     connection_provider::ConnectionProvider, error_handler::ErrorHandler,
     plugins::plugin_registry::PluginFactory, profile::preset_codes,
 };
@@ -91,9 +91,9 @@ impl<D, S: State> Builder<D, S> {
 }
 
 impl<D> Builder<D, Named> {
-    pub fn build(self) -> Result<ConfigurationProfile<D>, PluginError> {
+    pub fn build(self) -> Result<ConfigurationProfile<D>, Error> {
         if preset_codes::is_known_preset(&self.state.name) {
-            return Err(PluginError::Configuration(
+            return Err(Error::Configuration(
                 "Can't add or update a built-in preset configuration profile.".to_string(),
             ));
         }

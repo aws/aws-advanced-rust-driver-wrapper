@@ -28,7 +28,7 @@ use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::{
-    CreatePooledFuture, PluginError, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
+    CreatePooledFuture, Error, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
     WrapperInner, property_definition,
 };
 use sqlx::postgres::PgConnection;
@@ -50,7 +50,7 @@ impl PooledDialect for SqlxPgDriverDialect {
         Box::pin(async move {
             PgConnection::connect(&url)
                 .await
-                .map_err(|e| PluginError::from(sqlx_driver_error(e)))
+                .map_err(|e| Error::from(sqlx_driver_error(e)))
         })
     }
 
@@ -58,7 +58,7 @@ impl PooledDialect for SqlxPgDriverDialect {
         Box::pin(async move {
             // Liveness check first: a closed connection is discarded.
             if conn.ping().await.is_err() {
-                return Err(PluginError::configuration("pooled connection is closed"));
+                return Err(Error::configuration("pooled connection is closed"));
             }
 
             // Roll back any active transaction. Harmless when none is active, so
@@ -76,9 +76,7 @@ impl PooledDialect for SqlxPgDriverDialect {
 
             // Re-check liveness after the resets; discard if it died.
             if conn.ping().await.is_err() {
-                return Err(PluginError::configuration(
-                    "pooled connection died during reset",
-                ));
+                return Err(Error::configuration("pooled connection died during reset"));
             }
 
             Ok(())

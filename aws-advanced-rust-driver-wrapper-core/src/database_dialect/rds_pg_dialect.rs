@@ -19,14 +19,14 @@ use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::{BlueGreenInfo, Dialect};
 use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RdsPgDialect;
 
 impl Dialect for RdsPgDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         // Step 1: Check it's PostgreSQL
         if !executor.check_exists(PG_PROC_EXISTS_QUERY).await? {
             return Ok(false);
@@ -46,7 +46,7 @@ impl Dialect for RdsPgDialect {
         }
     }
 
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         match executor.query_bool(PG_HOST_ROLE_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -57,7 +57,7 @@ impl Dialect for RdsPgDialect {
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         Ok(executor.query_string_pair(RDS_PG_HOST_ID_QUERY).await?)
     }
 

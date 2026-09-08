@@ -28,7 +28,7 @@ use crate::client_wrapper::{ClientWrapper as ClientWrapperTrait, TransactionStat
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_selector::HostSelector;
@@ -60,7 +60,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -77,7 +77,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         method_name: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> (D::Wrapper, Result<AnyResult, Error>)
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -140,7 +140,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -154,8 +154,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         _initial_url: &str,
         _props: &Properties,
         _host_list_provider_service: &dyn HostListProviderService,
-        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
+        _init_host_provider_func: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         // do nothing
         // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
         // can be omitted.
@@ -184,25 +184,25 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         if role.copied() == Some(HostRole::Unknown) {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "Host selection requires a Writer or Reader role, not Unknown.",
             ));
         }
 
         if hosts.is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "No hosts available for host selection.",
             ));
         }
 
         let selector = HostSelector::from_strategy_name(strategy).ok_or_else(|| {
-            PluginError::configuration(format!("Unsupported host selection strategy: {}", strategy))
+            Error::configuration(format!("Unsupported host selection strategy: {}", strategy))
         })?;
 
         selector.get_host(hosts, role.copied(), &ctx.props())
@@ -229,7 +229,7 @@ impl DefaultConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
         force: bool,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -246,9 +246,10 @@ impl DefaultConnectionPlugin {
         log::debug!(
             "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
         );
-        let connect_props = ctx.parser.parse(&url).map_err(|e| {
-            PluginError::configuration(format!("failed to parse connection URL: {e}"))
-        })?;
+        let connect_props = ctx
+            .parser
+            .parse(&url)
+            .map_err(|e| Error::configuration(format!("failed to parse connection URL: {e}")))?;
 
         let manager = ctx.connection_provider_manager;
         let mut wrapper = if force {

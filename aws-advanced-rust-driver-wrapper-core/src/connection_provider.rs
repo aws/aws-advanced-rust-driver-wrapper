@@ -31,7 +31,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 
@@ -42,7 +42,7 @@ pub use manager::ConnectionProviderManager;
 ///
 /// Enables dyn-compatibility of the [`ConnectionProvider`] trait while supporting
 /// async connection creation.
-pub type ConnectFuture<'a, W> = Pin<Box<dyn Future<Output = Result<W, PluginError>> + Send + 'a>>;
+pub type ConnectFuture<'a, W> = Pin<Box<dyn Future<Output = Result<W, Error>> + Send + 'a>>;
 
 /// Abstracts physical connection creation and host selection strategy support.
 ///
@@ -71,11 +71,11 @@ pub trait ConnectionProvider<D: DriverDialect>: Send + Sync {
         role: Option<HostRole>,
         strategy: &str,
         props: &Properties,
-    ) -> Result<HostSpec, PluginError>;
+    ) -> Result<HostSpec, Error>;
 
     /// Create a connection to the specified host.
     ///
-    /// Returns a boxed future resolving to `Result<D::Wrapper, PluginError>`.
+    /// Returns a boxed future resolving to `Result<D::Wrapper, Error>`.
     fn connect<'a>(
         &'a self,
         host_spec: &'a HostSpec,

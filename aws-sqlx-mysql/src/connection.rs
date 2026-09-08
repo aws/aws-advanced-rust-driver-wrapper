@@ -19,12 +19,12 @@
 
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
-use crate::query_executor::sqlx_plugin_error;
+use crate::query_executor::sqlx_to_error;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_url;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
+    ClientWrapper, Error, FullServiceContainer, run_execute, service_utility,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -32,27 +32,29 @@ use sqlx::mysql::{
     MySqlConnectOptions, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager,
     MySqlTypeInfo,
 };
-use sqlx::{ConnectOptions, Describe, Either, Error, Executor, MySql, TransactionManager};
+use sqlx::{
+    ConnectOptions, Describe, Either, Error as SqlxError, Executor, MySql, TransactionManager,
+};
 
 mod transaction;
 use transaction::AwsMySqlTransaction;
 
-/// Convert a PluginError back to sqlx::Error at the Executor trait boundary.
+/// Convert an Error back to sqlx::Error at the Executor trait boundary.
 ///
-/// The plugin chain operates on `PluginError` (driver-agnostic) so that plugins
+/// The plugin chain operates on `Error` (driver-agnostic) so that plugins
 /// like failover can classify errors via `ErrorInfo` without driver-specific types.
 /// However, sqlx's `Executor` trait requires `Result<T, sqlx::Error>` at the public
 /// API boundary. This function recovers the original `sqlx::Error` from the boxed
 /// source inside `DriverError` via downcast — this is safe because we know the sqlx
-/// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
-/// For non-driver errors (failover, config), falls back to `Error::Protocol`.
-pub fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
+/// crate is the one that boxed it in the first place (via `sqlx_to_error`).
+/// For non-driver errors (failover, config), falls back to `SqlxError::Protocol`.
+pub fn error_to_sqlx(e: Error) -> sqlx::Error {
     match e {
-        PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
+        Error::Driver(de) => match de.source.downcast::<sqlx::Error>() {
             Ok(sqlx_err) => *sqlx_err,
-            Err(other) => Error::Protocol(other.to_string()),
+            Err(other) => SqlxError::Protocol(other.to_string()),
         },
-        other => Error::Protocol(other.to_string()),
+        other => SqlxError::Protocol(other.to_string()),
     }
 }
 
@@ -154,7 +156,7 @@ impl AwsMySqlConnection {
         &self.container
     }
 
-    pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsMySqlTransaction<'a>, Error>> {
+    pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsMySqlTransaction<'a>, SqlxError>> {
         Box::pin(async move {
             log::debug!("[AwsMySqlConnection] begin() called");
             let ctx = self.container.pipeline_context();
@@ -165,12 +167,12 @@ impl AwsMySqlConnection {
                 |mut w| async move {
                     let r = MySqlTransactionManager::begin(w.inner_mut(), None)
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_to_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)?;
+            .map_err(error_to_sqlx)?;
 
             log::debug!("[AwsMySqlConnection] begin() completed");
             Ok(AwsMySqlTransaction {
@@ -186,7 +188,7 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
     fn fetch_many<'e, 'q, E>(
         self,
         query: E,
-    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, Error>>
+    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -206,7 +208,7 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
                         use futures_util::TryStreamExt;
                         let stream = w.inner_mut().fetch_many(query);
                         let r = stream.try_collect::<Vec<_>>().await
-                            .map_err(sqlx_plugin_error);
+                            .map_err(sqlx_to_error);
                         (w, r)
                     },
                 )
@@ -218,12 +220,15 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
                         yield Ok(item);
                     }
                 }
-                Err(e) => yield Err(plugin_error_to_sqlx(e)),
+                Err(e) => yield Err(error_to_sqlx(e)),
             }
         })
     }
 
-    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<MySqlRow>, Error>>
+    fn fetch_optional<'e, 'q, E>(
+        self,
+        query: E,
+    ) -> BoxFuture<'e, Result<Option<MySqlRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -244,12 +249,12 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
                         .inner_mut()
                         .fetch_optional(query)
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_to_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(error_to_sqlx)
         })
     }
 
@@ -257,7 +262,7 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
         self,
         sql: &'q str,
         parameters: &'e [MySqlTypeInfo],
-    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, Error>>
+    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -270,11 +275,11 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
                     (w, r)
                 })
                 .await
-                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
+                .ok_or_else(|| SqlxError::Protocol("connection wrapper not available".into()))?
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, Error>>
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -287,7 +292,7 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
                     (w, r)
                 })
                 .await
-                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
+                .ok_or_else(|| SqlxError::Protocol("connection wrapper not available".into()))?
         })
     }
 }
@@ -295,51 +300,51 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::{DriverError, ErrorInfo};
+    use aws_advanced_rust_driver_wrapper_core::errors::{DriverError, ErrorInfo};
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
     use rstest::*;
 
     // =========================================================================
-    // plugin_error_to_sqlx — Driver variant (downcast succeeds)
+    // error_to_sqlx — Driver variant (downcast succeeds)
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_recovers_row_not_found() {
+    fn error_to_sqlx_recovers_row_not_found() {
         let original = sqlx::Error::RowNotFound;
-        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+        let plugin_err = Error::Driver(DriverError::without_info(original));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::RowNotFound));
     }
 
     #[rstest]
-    fn plugin_error_to_sqlx_recovers_configuration_error() {
+    fn error_to_sqlx_recovers_configuration_error() {
         let original = sqlx::Error::Configuration("bad config".into());
-        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+        let plugin_err = Error::Driver(DriverError::without_info(original));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::Configuration(_)));
     }
 
     #[rstest]
-    fn plugin_error_to_sqlx_recovers_pool_timed_out() {
+    fn error_to_sqlx_recovers_pool_timed_out() {
         let original = sqlx::Error::PoolTimedOut;
-        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+        let plugin_err = Error::Driver(DriverError::without_info(original));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::PoolTimedOut));
     }
 
     // =========================================================================
-    // plugin_error_to_sqlx — Driver variant (downcast fails: non-sqlx source)
+    // error_to_sqlx — Driver variant (downcast fails: non-sqlx source)
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_falls_back_to_protocol_for_non_sqlx_error() {
+    fn error_to_sqlx_falls_back_to_protocol_for_non_sqlx_error() {
         let io_err = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broke");
-        let plugin_err = PluginError::Driver(DriverError::without_info(io_err));
+        let plugin_err = Error::Driver(DriverError::without_info(io_err));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         match recovered {
             sqlx::Error::Protocol(msg) => assert!(msg.contains("pipe broke")),
             other => panic!("expected Protocol, got: {:?}", other),
@@ -347,14 +352,14 @@ mod tests {
     }
 
     // =========================================================================
-    // plugin_error_to_sqlx — non-Driver variants
+    // error_to_sqlx — non-Driver variants
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_configuration_becomes_protocol() {
-        let plugin_err = PluginError::Configuration("something went wrong".into());
+    fn error_to_sqlx_configuration_becomes_protocol() {
+        let plugin_err = Error::Configuration("something went wrong".into());
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         match recovered {
             sqlx::Error::Protocol(msg) => assert!(msg.contains("something went wrong")),
             other => panic!("expected Protocol, got: {:?}", other),
@@ -362,13 +367,13 @@ mod tests {
     }
 
     #[rstest]
-    fn plugin_error_to_sqlx_failover_becomes_protocol() {
-        let plugin_err = PluginError::Failover(FailoverError::TransactionStateUnknown {
+    fn error_to_sqlx_failover_becomes_protocol() {
+        let plugin_err = Error::Failover(FailoverError::TransactionStateUnknown {
             cause: "connection reset".into(),
             new_host: "new-host.rds.amazonaws.com".into(),
         });
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         match recovered {
             sqlx::Error::Protocol(msg) => {
                 assert!(msg.contains("transaction outcome is unknown"));
@@ -378,19 +383,19 @@ mod tests {
     }
 
     // =========================================================================
-    // plugin_error_to_sqlx — with ErrorInfo (still recovers)
+    // error_to_sqlx — with ErrorInfo (still recovers)
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_with_error_info_still_downcasts() {
+    fn error_to_sqlx_with_error_info_still_downcasts() {
         let original = sqlx::Error::PoolTimedOut;
         let info = ErrorInfo {
             sql_state: Some("08001".into()),
             error_code: Some(1045),
         };
-        let plugin_err = PluginError::Driver(DriverError::new(original, info));
+        let plugin_err = Error::Driver(DriverError::new(original, info));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::PoolTimedOut));
     }
 

@@ -21,7 +21,7 @@
 //!
 //! In Rust, these become variants of a structured error enum. The failover plugin
 //! catches downstream network errors, performs failover, and returns the appropriate
-//! variant. The driver crate boundary downcasts `PluginError` into the user-facing
+//! variant. The driver crate boundary downcasts `Error` into the user-facing
 //! `WrapError` type.
 
 use thiserror::Error;

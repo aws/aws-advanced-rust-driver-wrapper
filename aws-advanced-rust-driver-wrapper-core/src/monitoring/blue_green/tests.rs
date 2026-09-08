@@ -33,7 +33,7 @@ use parking_lot::Mutex;
 use super::*;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::{MonitoringConnectFn, MonitoringConnection};
 use crate::properties::Properties;
@@ -138,12 +138,11 @@ pub(crate) fn recording_connect_fn(seen: Arc<Mutex<Vec<RecordedAttempt>>>) -> Mo
 /// keeps the monitor from reaching for a real `RdsHostListProvider`.
 pub(crate) fn noop_monitoring_connect_fn() -> MonitoringConnectFn {
     Arc::new(|_host: HostSpec, _props: Properties| {
-        Box::pin(async { Err(PluginError::configuration("noop monitoring connect")) })
+        Box::pin(async { Err(Error::configuration("noop monitoring connect")) })
             as Pin<
                 Box<
-                    dyn std::future::Future<
-                            Output = Result<Box<dyn MonitoringConnection>, PluginError>,
-                        > + Send,
+                    dyn std::future::Future<Output = Result<Box<dyn MonitoringConnection>, Error>>
+                        + Send,
                 >,
             >
     })

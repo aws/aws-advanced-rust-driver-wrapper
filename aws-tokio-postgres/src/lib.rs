@@ -19,7 +19,7 @@
 //! Use `aws_tokio_postgres::connect(conn_str, tls)` to get an `AwsClient`.
 //! The connection is driven inside the wrapper (background task).
 //!
-//! Query methods on `AwsClient` return `Result<T, PluginError>`.
+//! Query methods on `AwsClient` return `Result<T, Error>`.
 
 mod client;
 mod client_wrapper;
@@ -35,7 +35,7 @@ mod statement;
 mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
-pub use aws_advanced_rust_driver_wrapper_core::PluginError;
+pub use aws_advanced_rust_driver_wrapper_core::Error;
 #[cfg(feature = "iam")]
 pub use aws_advanced_rust_driver_wrapper_core::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
@@ -75,7 +75,7 @@ pub async fn connect<Tls>(
     app: &App<TokioDriverDialect<Tls>>,
     conn_str: &str,
     tls: Tls,
-) -> Result<AwsClient<Tls>, PluginError>
+) -> Result<AwsClient<Tls>, Error>
 where
     Tls:
         tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
@@ -95,7 +95,7 @@ pub async fn connect_with_profile<Tls>(
     conn_str: &str,
     tls: Tls,
     profile_name: &str,
-) -> Result<AwsClient<Tls>, PluginError>
+) -> Result<AwsClient<Tls>, Error>
 where
     Tls:
         tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,

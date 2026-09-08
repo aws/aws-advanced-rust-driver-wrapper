@@ -33,7 +33,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::parser::sql_analysis::{analyze_sql, parse_routing_hint};
 use crate::parser::sql_context::SqlContext;
 use crate::pipeline_context::PipelineContext;
@@ -128,7 +128,7 @@ impl ConnectionPlugin for SqlParserPlugin {
         _method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> (D::Wrapper, Result<AnyResult, Error>)
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

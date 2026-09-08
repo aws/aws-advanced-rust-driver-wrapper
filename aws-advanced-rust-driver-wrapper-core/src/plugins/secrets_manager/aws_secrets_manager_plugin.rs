@@ -41,9 +41,7 @@ use crate::plugins::secrets_manager::{
     AwsSdkSecretFetcher, RefreshStrategy, Secret, SecretFetcher, SecretsManagerCore,
 };
 use crate::property_definition::{PASSWORD, USER};
-use crate::{
-    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, db_method,
-};
+use crate::{ConnectionStringParser, DriverDialect, Error, HostSpec, PipelineContext, db_method};
 
 /// SWR (stale-while-revalidate) AWS Secrets Manager plugin.
 ///
@@ -115,7 +113,7 @@ impl AwsSecretsManagerPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -144,8 +142,7 @@ impl AwsSecretsManagerPlugin {
                 // credentials we used came from the cache (not freshly fetched).
                 // A freshly-fetched secret that still fails to log in is not
                 // retried. Mirrors Java's `isLoginException && !secretWasFetched`.
-                let is_login_error =
-                    ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login;
+                let is_login_error = ctx.plugin_service.classify(&error) == ErrorCategory::Login;
                 if !is_login_error || secret_was_fetched {
                     return Err(error);
                 }
@@ -180,7 +177,7 @@ impl ConnectionPlugin for AwsSecretsManagerPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -194,7 +191,7 @@ impl ConnectionPlugin for AwsSecretsManagerPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -245,7 +242,7 @@ mod tests {
         async fn fetch_secret_string(
             &self,
             _config: &SecretsManagerConfig,
-        ) -> Result<String, PluginError> {
+        ) -> Result<String, Error> {
             Ok(self.payload.clone())
         }
     }
@@ -268,7 +265,7 @@ mod tests {
             calls_clone.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { Ok(MockWrapper::new()) })
                 as std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<MockWrapper, PluginError>> + Send>,
+                    Box<dyn std::future::Future<Output = Result<MockWrapper, Error>> + Send>,
                 >
         });
         (func, calls)
@@ -349,7 +346,7 @@ mod tests {
 
     // ─── Login-failure retry ─────────────────────────────────────────────────
 
-    use crate::errors::plugin_error::ErrorInfo;
+    use crate::errors::ErrorInfo;
     use crate::plugins::secrets_manager::Secret;
     use std::sync::Mutex;
 
@@ -375,7 +372,7 @@ mod tests {
         async fn fetch_secret_string(
             &self,
             _config: &SecretsManagerConfig,
-        ) -> Result<String, PluginError> {
+        ) -> Result<String, Error> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let mut q = self.payloads.lock().unwrap();
             // Repeat the last payload once the queue is drained.
@@ -386,8 +383,8 @@ mod tests {
 
     /// A login error (SQL state 28000 = invalid authorization), classified as
     /// `ErrorCategory::Login` for the Postgres-family MockDialect.
-    fn login_error() -> PluginError {
-        PluginError::driver_with_info(
+    fn login_error() -> Error {
+        Error::driver_with_info(
             std::io::Error::other("invalid password"),
             ErrorInfo {
                 sql_state: Some("28000".to_string()),
@@ -397,15 +394,15 @@ mod tests {
     }
 
     /// A non-login error (plain configuration error) that must never trigger a retry.
-    fn non_login_error() -> PluginError {
-        PluginError::configuration("some non-login failure")
+    fn non_login_error() -> Error {
+        Error::configuration("some non-login failure")
     }
 
     /// An `open_func` that returns `error()` for its first `fail_times` calls,
     /// then succeeds. Returns the invocation counter.
     fn make_failing_open_func(
         fail_times: u32,
-        error: fn() -> PluginError,
+        error: fn() -> Error,
     ) -> (Box<OpenFunc<'static, MockDialect>>, Arc<AtomicU32>) {
         let calls = Arc::new(AtomicU32::new(0));
         let calls_clone = calls.clone();
@@ -420,7 +417,7 @@ mod tests {
                 }
             })
                 as std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<MockWrapper, PluginError>> + Send>,
+                    Box<dyn std::future::Future<Output = Result<MockWrapper, Error>> + Send>,
                 >
         });
         (func, calls)

@@ -25,8 +25,8 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
@@ -52,7 +52,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -65,7 +65,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -125,7 +125,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -137,7 +137,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -175,19 +175,16 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     /// error handler.
     fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory;
 
-    /// Convenience: classify a PluginError into an [`ErrorCategory`].
+    /// Convenience: classify an Error into an [`ErrorCategory`].
     /// Extracts ErrorInfo from the Driver variant and classifies.
-    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory;
+    fn classify(&self, error: &Error) -> ErrorCategory;
 
     // -- Connection identification --
 
     /// Determine the role (Writer or Reader) of the host backing the given
     /// connection by running the dialect's host-role query.
     #[allow(async_fn_in_trait)]
-    async fn get_host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError>;
+    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error>;
 
     /// Identify which host in the topology the given connection is connected to.
     ///
@@ -200,5 +197,5 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError>;
+    ) -> Result<Option<HostSpec>, Error>;
 }

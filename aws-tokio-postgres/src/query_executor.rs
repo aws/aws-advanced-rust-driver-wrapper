@@ -23,7 +23,7 @@ use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, Error, ErrorInfo};
 use jiff::Timestamp;
 use tokio_postgres::Row;
 
@@ -58,10 +58,10 @@ pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
     DriverError::new(err, info)
 }
 
-/// Convert a tokio_postgres::Error directly into a PluginError with extracted ErrorInfo.
-/// Convenience helper combining `pg_driver_error` + `PluginError::from`.
-pub fn pg_plugin_error(err: tokio_postgres::Error) -> PluginError {
-    PluginError::from(pg_driver_error(err))
+/// Convert a tokio_postgres::Error directly into an Error with extracted ErrorInfo.
+/// Convenience helper combining `pg_driver_error` + `Error::from`.
+pub fn pg_to_error(err: tokio_postgres::Error) -> Error {
+    Error::from(pg_driver_error(err))
 }
 
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
@@ -233,22 +233,22 @@ mod tests {
     }
 
     // =========================================================================
-    // pg_plugin_error — wraps into PluginError::Driver
+    // pg_to_error — wraps into Error::Driver
     // =========================================================================
 
     #[rstest]
-    fn pg_plugin_error_returns_driver_variant() {
+    fn pg_to_error_returns_driver_variant() {
         let err = tokio_postgres::Error::__private_api_timeout();
-        let plugin_err = pg_plugin_error(err);
-        assert!(matches!(plugin_err, PluginError::Driver(_)));
+        let plugin_err = pg_to_error(err);
+        assert!(matches!(plugin_err, Error::Driver(_)));
     }
 
     #[rstest]
-    fn pg_plugin_error_preserves_source() {
+    fn pg_to_error_preserves_source() {
         let err = tokio_postgres::Error::__private_api_timeout();
-        let plugin_err = pg_plugin_error(err);
+        let plugin_err = pg_to_error(err);
         match plugin_err {
-            PluginError::Driver(de) => {
+            Error::Driver(de) => {
                 let source = de.source.downcast::<tokio_postgres::Error>().unwrap();
                 // Verify it's a valid error
                 assert!(!format!("{}", source).is_empty());
@@ -258,9 +258,9 @@ mod tests {
     }
 
     #[rstest]
-    fn pg_plugin_error_default_error_info_for_non_db_error() {
+    fn pg_to_error_default_error_info_for_non_db_error() {
         let err = tokio_postgres::Error::__private_api_timeout();
-        let plugin_err = pg_plugin_error(err);
+        let plugin_err = pg_to_error(err);
         assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
     }
 }

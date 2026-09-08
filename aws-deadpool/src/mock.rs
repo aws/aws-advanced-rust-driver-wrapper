@@ -30,10 +30,10 @@ use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
     RecyclePooledFuture, SqlValue, WrapperInner,
 };
-use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::DriverError;
+use aws_advanced_rust_driver_wrapper_core::errors::DriverError;
 use aws_advanced_rust_driver_wrapper_core::host_info::HostSpec;
 use aws_advanced_rust_driver_wrapper_core::property_definition::PASSWORD;
-use aws_advanced_rust_driver_wrapper_core::{PluginError, PooledConn, PooledDialect, Properties};
+use aws_advanced_rust_driver_wrapper_core::{Error, PooledConn, PooledDialect, Properties};
 
 /// Recorder for the password a `create_pooled` call observed, shared with tests.
 pub type PasswordRecorder = Arc<Mutex<Option<String>>>;
@@ -196,7 +196,7 @@ impl PooledDialect for MockDialect {
         Box::pin(async move {
             *recorder.lock().unwrap() = observed.clone();
             if fail {
-                Err(PluginError::configuration("create failed"))
+                Err(Error::configuration("create failed"))
             } else {
                 Ok(MockUnit {
                     opened_password: observed,
@@ -213,7 +213,7 @@ impl PooledDialect for MockDialect {
         Box::pin(async move {
             conn.recycled = true;
             if conn.fail_recycle {
-                Err(PluginError::configuration("dead connection"))
+                Err(Error::configuration("dead connection"))
             } else {
                 Ok(())
             }

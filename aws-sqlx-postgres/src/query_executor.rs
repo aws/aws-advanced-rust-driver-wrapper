@@ -23,7 +23,7 @@ use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, Error, ErrorInfo};
 use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
@@ -60,10 +60,10 @@ pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
     DriverError::new(err, info)
 }
 
-/// Convert a sqlx::Error directly into a PluginError with extracted ErrorInfo.
-/// Convenience helper combining `sqlx_driver_error` + `PluginError::from`.
-pub fn sqlx_plugin_error(err: sqlx::Error) -> PluginError {
-    PluginError::from(sqlx_driver_error(err))
+/// Convert a sqlx::Error directly into an Error with extracted ErrorInfo.
+/// Convenience helper combining `sqlx_driver_error` + `Error::from`.
+pub fn sqlx_to_error(err: sqlx::Error) -> Error {
+    Error::from(sqlx_driver_error(err))
 }
 
 /// Zero-cost QueryExecutor wrapping a `sqlx::postgres::PgConnection` reference.
@@ -271,22 +271,22 @@ mod tests {
     }
 
     // =========================================================================
-    // sqlx_plugin_error — wraps into PluginError::Driver
+    // sqlx_to_error — wraps into Error::Driver
     // =========================================================================
 
     #[rstest]
-    fn sqlx_plugin_error_returns_driver_variant() {
+    fn sqlx_to_error_returns_driver_variant() {
         let err = sqlx::Error::RowNotFound;
-        let plugin_err = sqlx_plugin_error(err);
-        assert!(matches!(plugin_err, PluginError::Driver(_)));
+        let plugin_err = sqlx_to_error(err);
+        assert!(matches!(plugin_err, Error::Driver(_)));
     }
 
     #[rstest]
-    fn sqlx_plugin_error_preserves_source() {
+    fn sqlx_to_error_preserves_source() {
         let err = sqlx::Error::PoolTimedOut;
-        let plugin_err = sqlx_plugin_error(err);
+        let plugin_err = sqlx_to_error(err);
         match plugin_err {
-            PluginError::Driver(de) => {
+            Error::Driver(de) => {
                 let source = de.source.downcast::<sqlx::Error>().unwrap();
                 assert!(matches!(*source, sqlx::Error::PoolTimedOut));
             }
@@ -295,9 +295,9 @@ mod tests {
     }
 
     #[rstest]
-    fn sqlx_plugin_error_default_error_info_for_non_db_error() {
+    fn sqlx_to_error_default_error_info_for_non_db_error() {
         let err = sqlx::Error::RowNotFound;
-        let plugin_err = sqlx_plugin_error(err);
+        let plugin_err = sqlx_to_error(err);
         assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
     }
 }

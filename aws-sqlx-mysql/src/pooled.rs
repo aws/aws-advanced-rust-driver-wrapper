@@ -28,7 +28,7 @@ use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_driver_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::{
-    CreatePooledFuture, PluginError, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
+    CreatePooledFuture, Error, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
     WrapperInner, property_definition,
 };
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
@@ -60,7 +60,7 @@ impl PooledDialect for SqlxMySqlDriverDialect {
             } else {
                 MySqlConnection::connect(&url).await
             };
-            conn.map_err(|e| PluginError::from(sqlx_driver_error(e)))
+            conn.map_err(|e| Error::from(sqlx_driver_error(e)))
         })
     }
 
@@ -68,7 +68,7 @@ impl PooledDialect for SqlxMySqlDriverDialect {
         Box::pin(async move {
             // Liveness check first: a closed connection is discarded.
             if conn.ping().await.is_err() {
-                return Err(PluginError::configuration("pooled connection is closed"));
+                return Err(Error::configuration("pooled connection is closed"));
             }
 
             // Roll back any active transaction. Harmless when none is active, so
@@ -87,9 +87,7 @@ impl PooledDialect for SqlxMySqlDriverDialect {
 
             // Re-check liveness after the resets; discard if it died.
             if conn.ping().await.is_err() {
-                return Err(PluginError::configuration(
-                    "pooled connection died during reset",
-                ));
+                return Err(Error::configuration("pooled connection died during reset"));
             }
 
             Ok(())

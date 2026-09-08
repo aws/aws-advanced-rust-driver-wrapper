@@ -20,21 +20,21 @@ use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MysqlDialect;
 
 impl Dialect for MysqlDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         match executor.query_string(MYSQL_VERSION_QUERY).await? {
             Some(version) => Ok(version.to_lowercase().contains("mysql")),
             None => Ok(false),
         }
     }
 
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         match executor.query_bool(MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -45,7 +45,7 @@ impl Dialect for MysqlDialect {
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         Ok(executor.query_string_pair(MYSQL_HOST_ID_QUERY).await?)
     }
 

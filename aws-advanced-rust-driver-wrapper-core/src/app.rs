@@ -27,7 +27,7 @@ use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_provider::ConnectionProvider;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::profile::{ConfigurationProfile, DriverConfigurationProfiles};
 
 /// Top-level owner of shared services and the configuration profile registry.
@@ -131,12 +131,12 @@ where
     pub fn resolve_profile(
         &self,
         name: Option<&str>,
-    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, PluginError> {
+    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, Error> {
         match name {
             None => Ok(None),
             Some(name) => match self.profile(name) {
                 Some(profile) => Ok(Some(profile)),
-                None => Err(PluginError::Configuration(format!(
+                None => Err(Error::Configuration(format!(
                     "configuration profile '{name}' is not registered on the App"
                 ))),
             },

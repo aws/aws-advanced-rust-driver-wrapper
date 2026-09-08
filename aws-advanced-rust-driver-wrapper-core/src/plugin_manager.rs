@@ -35,7 +35,7 @@ use crate::ConfigurationProfile;
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
@@ -51,15 +51,7 @@ use std::pin::Pin;
 
 /// Boxed future for execute chain results.
 type ChainFuture<'a, D> = Pin<
-    Box<
-        dyn Future<
-                Output = (
-                    <D as DriverDialect>::Wrapper,
-                    Result<AnyResult, PluginError>,
-                ),
-            > + Send
-            + 'a,
-    >,
+    Box<dyn Future<Output = (<D as DriverDialect>::Wrapper, Result<AnyResult, Error>)> + Send + 'a>,
 >;
 
 /// The plugin chain — an owned list of plugins built once per connection (or
@@ -76,7 +68,7 @@ pub fn build_plugin_chain<D>(
     props: &Properties,
     configuration_profile: Option<&ConfigurationProfile<D>>,
     network_bound_methods: &[&'static str],
-) -> Result<PluginChain, PluginError> {
+) -> Result<PluginChain, Error> {
     log::debug!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
     let plugins = if let Some(profile) = configuration_profile
@@ -85,7 +77,7 @@ pub fn build_plugin_chain<D>(
         let mut plugins = factories
             .iter()
             .map(|factory| factory(network_bound_methods))
-            .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()?;
+            .collect::<Result<Vec<ConnectionPlugin>, Error>>()?;
         if crate::property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             plugins = builder.sort_plugins(plugins);
         }
@@ -124,7 +116,7 @@ pub async fn run_open<D, P>(
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<&ConnectionPlugin>,
-) -> Result<D::Wrapper, PluginError>
+) -> Result<D::Wrapper, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -158,7 +150,7 @@ pub async fn run_force_open<D, P>(
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<&ConnectionPlugin>,
-) -> Result<D::Wrapper, PluginError>
+) -> Result<D::Wrapper, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -186,12 +178,12 @@ pub async fn run_execute<'a, D, P, F, Fut, R>(
     ctx: &'a PipelineContext<'a, D, P>,
     method: &'a DBMethod,
     f: F,
-) -> Result<R, PluginError>
+) -> Result<R, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, Error>)> + Send + 'a,
     R: Send + 'static,
 {
     log::debug!("[pipeline] run_execute() called for method=\"{}\"", method);
@@ -214,9 +206,9 @@ where
         // No wrapper. Either the connection was never opened, or a plugin disposed
         // of it — the latter carries a reason worth surfacing instead.
         None => match ctx.plugin_service.dispose_reason() {
-            Some(reason) => return Err(PluginError::configuration(reason)),
+            Some(reason) => return Err(Error::configuration(reason)),
             None => {
-                return Err(PluginError::configuration(
+                return Err(Error::configuration(
                     "connection not established; call open first",
                 ));
             }
@@ -274,7 +266,7 @@ pub fn get_host_spec_by_strategy_from_hosts<D, P>(
     role: Option<&HostRole>,
     strategy: &str,
     ctx: &PipelineContext<'_, D, P>,
-) -> Result<HostSpec, PluginError>
+) -> Result<HostSpec, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -290,7 +282,7 @@ where
             }
         }
     }
-    Err(PluginError::configuration(format!(
+    Err(Error::configuration(format!(
         "No plugin supports the requested host selection strategy: {}",
         strategy
     )))
@@ -340,12 +332,12 @@ async fn execute_inner<'a, D, P, F, Fut, R>(
     ctx: &'a PipelineContext<'a, D, P>,
     f: F,
     wrapper: D::Wrapper,
-) -> (D::Wrapper, Result<R, PluginError>)
+) -> (D::Wrapper, Result<R, Error>)
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, Error>)> + Send + 'a,
     R: Send + 'static,
 {
     let subscribed: Vec<usize> = plugins
@@ -389,7 +381,7 @@ where
         Ok(b) => (wrapper, Ok(*b)),
         Err(_) => (
             wrapper,
-            Err(PluginError::configuration(
+            Err(Error::configuration(
                 "execute chain: failed to downcast result to expected type",
             )),
         ),
@@ -439,7 +431,7 @@ fn run_open_chain<'a, D, P>(
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
     skip: Option<&ConnectionPlugin>,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -470,7 +462,7 @@ fn call_open_at<'a, D, P>(
     pos: usize,
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -493,7 +485,7 @@ where
         );
 
         let next_func = |h: &HostSpec| -> Pin<
-            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+            Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + '_>,
         > {
             let h_clone = h.clone();
             Box::pin(async move {
@@ -510,7 +502,7 @@ fn run_force_open_chain<'a, D, P>(
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
     skip: Option<&ConnectionPlugin>,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -541,7 +533,7 @@ fn call_force_open_at<'a, D, P>(
     pos: usize,
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -564,7 +556,7 @@ where
         );
 
         let next_func = |h: &HostSpec| -> Pin<
-            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+            Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + '_>,
         > {
             let h_clone = h.clone();
             Box::pin(async move {

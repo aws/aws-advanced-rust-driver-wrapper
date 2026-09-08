@@ -17,7 +17,7 @@
 //! Each Rust database driver (tokio-postgres, sqlx, etc.) implements DriverDialect
 //! to create ClientWrapper instances. Both `create_client_wrapper` and `QueryExecutor`
 //! return `DriverError` directly — each driver impl converts native errors internally.
-//! The core converts `DriverError → PluginError::Driver` at the plugin chain boundary.
+//! The core converts `DriverError → Error::Driver` at the plugin chain boundary.
 
 pub mod query_executor;
 
@@ -25,7 +25,7 @@ pub use self::query_executor::{QueryExecutor, SqlValue};
 
 use crate::client_wrapper::ClientWrapper;
 use crate::db_method::DBMethod;
-use crate::errors::plugin_error::{DriverError, PluginError};
+use crate::errors::{DriverError, Error};
 use crate::pooled_conn::PooledConn;
 use crate::properties::Properties;
 use std::future::Future;
@@ -37,12 +37,10 @@ pub type CreateWrapperFuture<'a, W> =
 
 /// Future returned by `create_pooled`. Boxed to allow an async trait method
 /// while keeping the same style as `create_client_wrapper`.
-pub type CreatePooledFuture<'a, P> =
-    Pin<Box<dyn Future<Output = Result<P, PluginError>> + Send + 'a>>;
+pub type CreatePooledFuture<'a, P> = Pin<Box<dyn Future<Output = Result<P, Error>> + Send + 'a>>;
 
 /// Future returned by `recycle_pooled`. Boxed to match the crate's async-in-trait style.
-pub type RecyclePooledFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
+pub type RecyclePooledFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 
 /// Convenience alias for the inner connection type of a dialect's wrapper.
 pub type WrapperInner<D> = <<D as DriverDialect>::Wrapper as ClientWrapper>::Inner;
@@ -59,7 +57,7 @@ pub enum DatabaseFamily {
 /// Creates ClientWrapper instances from properties and provides QueryExecutor
 /// instances for executing queries against those connections.
 /// `create_client_wrapper` returns `Result<_, DriverError>` — the core auto-converts
-/// via `From<DriverError> for PluginError` at the plugin chain boundary.
+/// via `From<DriverError> for Error` at the plugin chain boundary.
 pub trait DriverDialect: Send + Sync + Clone {
     /// The ClientWrapper type for this driver.
     type Wrapper: ClientWrapper + Send;

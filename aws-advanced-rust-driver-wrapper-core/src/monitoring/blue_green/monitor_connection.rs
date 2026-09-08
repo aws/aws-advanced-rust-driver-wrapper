@@ -39,7 +39,7 @@ use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::{BlueGreenInfo, DatabaseDialect};
 use crate::driver_dialect::{DriverDialect, QueryExecutor, SqlValue};
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::host_list_provider::monitoring_connection_adapter::MonitoringConnectionAdapter;
 use crate::host_list_provider::{MonitoringConnectFn, MonitoringConnection};
@@ -60,9 +60,7 @@ const METADATA_UNAVAILABLE_ERROR_FRAGMENT: &str =
 /// error (missing function/table) or the Postgres metadata-retrieval error means the
 /// deployment metadata is absent, and the connection stays usable. Anything else is
 /// treated as a broken connection.
-fn classify_status_query_error(
-    error: crate::errors::plugin_error::DriverError,
-) -> StatusQueryError {
+fn classify_status_query_error(error: crate::errors::DriverError) -> StatusQueryError {
     let is_syntax_class = error
         .info
         .sql_state
@@ -161,7 +159,7 @@ where
         db_dialect: DatabaseDialect,
         host: &HostSpec,
         props: Properties,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         let partial =
             PartialPluginService::new(props.clone(), self.original_url.clone(), db_dialect);
         let holder = PluginServiceHolder::<D>::Partial(partial);
@@ -242,10 +240,7 @@ where
                 Ok(conn)
             })
                 as Pin<
-                    Box<
-                        dyn Future<Output = Result<Box<dyn MonitoringConnection>, PluginError>>
-                            + Send,
-                    >,
+                    Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, Error>> + Send>,
                 >
         })
     }

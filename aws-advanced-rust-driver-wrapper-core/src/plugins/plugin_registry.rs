@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use crate::PluginError;
+use crate::Error;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
 #[cfg(feature = "iam")]
@@ -35,7 +35,7 @@ use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin}
 /// is fully subscribed the moment it exists. Plugins with a fixed subscription
 /// ignore the argument.
 pub type PluginFactory =
-    Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
+    Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, Error> + Send + Sync>;
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]

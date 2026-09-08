@@ -25,7 +25,7 @@ use crate::connection_url_parser;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::events::DataClass;
 use crate::events::MonitorStopEvent;
 use crate::host_info::{HostRole, HostSpec, NO_PORT};
@@ -69,14 +69,14 @@ impl RdsHostListProvider {
         dialect_confirmed: Arc<AtomicBool>,
         dialect: DatabaseDialect,
         core_services: Arc<CoreServicesContainer>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         // 1. Resolve the initial host from the already-parsed connection
         //    properties.
         let host = property_definition::HOST
             .get_string(&props)
             .filter(|h| !h.is_empty())
             .ok_or_else(|| {
-                PluginError::configuration(
+                Error::configuration(
                     "Connection properties are missing the 'host' property required for the RDS host list provider",
                 )
             })?
@@ -110,7 +110,7 @@ impl RdsHostListProvider {
 
         // 3. Validate host pattern.
         if !rds_utils::is_dns_pattern_valid(&instance_template.host) {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Invalid host pattern: '{}'. Must contain a '?' placeholder.",
                 instance_template.host
             )));
@@ -120,7 +120,7 @@ impl RdsHostListProvider {
             pattern_type,
             RdsUrlType::RdsProxy | RdsUrlType::RdsProxyEndpoint | RdsUrlType::RdsCustomCluster
         ) {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Host pattern '{}' resolves to unsupported type: {:?}",
                 instance_template.host, pattern_type
             )));
@@ -175,7 +175,7 @@ impl RdsHostListProvider {
         *self.connect_fn.lock() = Some(connect_fn);
     }
 
-    async fn get_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
+    async fn get_topology(&self) -> Result<Vec<HostSpec>, Error> {
         if let Some(topology) = self.get_stored_topology() {
             return Ok(topology);
         }
@@ -222,7 +222,7 @@ impl RdsHostListProvider {
     /// Resolving each time lets a retired monitor be replaced transparently, and also
     /// renews its expiration, so an actively used monitor is far less likely to be
     /// retired in the first place.
-    async fn get_or_create_monitor(&self) -> Result<Arc<dyn ClusterTopologyMonitor>, PluginError> {
+    async fn get_or_create_monitor(&self) -> Result<Arc<dyn ClusterTopologyMonitor>, Error> {
         // Tests inject a monitor directly; nothing in production sets this.
         if let Some(injected) = self.monitor.get() {
             return Ok(Arc::clone(injected));
@@ -288,16 +288,14 @@ impl RdsHostListProvider {
                     )) as Arc<dyn Monitor>)
                 }),
             )
-            .map_err(|e| {
-                PluginError::configuration(format!("monitor registration failed: {}", e))
-            })?;
+            .map_err(|e| Error::configuration(format!("monitor registration failed: {}", e)))?;
 
         // Downcast to ClusterTopologyMonitor — safe because all monitors
         // at this key are ClusterTopologyMonitorImpl.
         let any = registered.as_any_arc();
         let concrete = any
             .downcast::<ClusterTopologyMonitorImpl>()
-            .map_err(|_| PluginError::configuration("ClusterTopologyMonitor downcast failed"))?;
+            .map_err(|_| Error::configuration("ClusterTopologyMonitor downcast failed"))?;
         Ok(concrete as Arc<dyn ClusterTopologyMonitor>)
     }
 
@@ -346,7 +344,7 @@ impl DynamicHostListProvider for RdsHostListProvider {}
 
 #[async_trait]
 impl HostListProvider for RdsHostListProvider {
-    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
         let hosts = self.get_topology().await?;
         if !hosts.is_empty() {
             return Ok(hosts);
@@ -355,7 +353,7 @@ impl HostListProvider for RdsHostListProvider {
         Ok(self.initial_host_list.clone())
     }
 
-    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
         if !self.dialect_confirmed.load(Ordering::Acquire) {
             return Ok(self.initial_host_list.clone());
         }
@@ -374,7 +372,7 @@ impl HostListProvider for RdsHostListProvider {
         _props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Vec<HostSpec>, Error> {
         if !self.dialect_confirmed.load(Ordering::Acquire) {
             return Ok(self.initial_host_list.clone());
         }
@@ -400,7 +398,7 @@ impl HostListProvider for RdsHostListProvider {
         &self,
         executor: &mut dyn QueryExecutor,
         topology_utils: &dyn TopologyUtils,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Vec<HostSpec>, Error> {
         let result = topology_utils
             .query_for_topology(executor, &self.initial_host_spec, &self.instance_template)
             .await?;
@@ -791,7 +789,7 @@ mod tests {
     async fn test_force_refresh_monitor_returns_none_on_error() {
         let mut mock = MockClusterTopologyMonitor::new();
         mock.expect_force_refresh()
-            .returning(|_, _| Err(PluginError::timeout("timed out")));
+            .returning(|_, _| Err(Error::timeout("timed out")));
         mock.expect_can_dispose().return_const(true);
         mock.expect_stop().return_const(());
 

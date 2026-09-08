@@ -33,8 +33,8 @@ use async_trait::async_trait;
 use enumset::EnumSet;
 
 use crate::{
-    AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
-    PluginError, Properties,
+    AnyResult, ConnectionStringParser, DriverDialect, Error, HostRole, HostSpec, PipelineContext,
+    Properties,
     db_method::DBMethod,
     host_list_provider::HostListProviderService,
     node_change_options::NodeChangeOptions,
@@ -63,7 +63,7 @@ pub trait ConnectionPlugin: Send + Sync {
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -81,7 +81,7 @@ pub trait ConnectionPlugin: Send + Sync {
         _method: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> (D::Wrapper, Result<AnyResult, Error>)
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -96,7 +96,7 @@ pub trait ConnectionPlugin: Send + Sync {
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -123,12 +123,12 @@ pub trait ConnectionPlugin: Send + Sync {
         _role: Option<&HostRole>,
         _strategy: &str,
         _ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        Err(PluginError::configuration(
+        Err(Error::configuration(
             "get_host_spec_by_strategy_from_hosts is not supported by this plugin.",
         ))
     }
@@ -138,8 +138,8 @@ pub trait ConnectionPlugin: Send + Sync {
         _initial_url: &str,
         _props: &Properties,
         _host_list_provider_service: &dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
+        init_host_provider_func: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         init_host_provider_func()
     }
 
