@@ -32,35 +32,91 @@ const NON_DML_PREFIXES: &[&str] = &[
     "SHOW ",
 ];
 
-/// Normalizes SQL for analysis: takes first statement (split on ";"),
-/// removes block comments, collapses whitespace, uppercases, trims.
-fn normalize_first_statement(sql: &str) -> String {
-    let first_segment = sql.split(';').next().unwrap_or("");
+/// Removes SQL comments so the leading keyword of a statement matches reliably.
+fn strip_comments(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut result = String::with_capacity(len);
+    let mut i = 0;
 
-    let mut collapsed = String::with_capacity(first_segment.len());
-    let mut prev_ws = false;
-    for ch in first_segment.chars() {
-        if ch.is_whitespace() {
-            if !prev_ws {
-                collapsed.push(' ');
+    while i < len {
+        let c = bytes[i];
+        if c == b'\'' || c == b'"' || c == b'`' {
+            let end = skip_quoted(sql, i);
+            result.push_str(&sql[i..end]);
+            i = end;
+        } else if c == b'#' || (c == b'-' && i + 1 < len && bytes[i + 1] == b'-') {
+            // Line comment: drop through the end of the line, but keep the line
+            // terminator as a whitespace boundary to the next statement.
+            i = skip_to_end_of_line(sql, i);
+            result.push(' ');
+        } else if c == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            match sql[i + 2..].find("*/") {
+                Some(off) => {
+                    i = i + 2 + off + 2;
+                    result.push(' ');
+                }
+                None => {
+                    // Unterminated block comment: leave it in place, as before.
+                    result.push_str(&sql[i..]);
+                    i = len;
+                }
             }
-            prev_ws = true;
         } else {
-            collapsed.push(ch);
-            prev_ws = false;
+            // Advance by a whole UTF-8 char. Comment/quote markers above are all
+            // ASCII, so they never fall inside a multibyte sequence.
+            let ch = sql[i..].chars().next().unwrap();
+            result.push(ch);
+            i += ch.len_utf8();
         }
     }
 
-    loop {
-        let start = collapsed.find("/*");
-        let end = start.and_then(|s| collapsed[s + 2..].find("*/").map(|e| s + 2 + e));
-        match (start, end) {
-            (Some(s), Some(e)) => collapsed.replace_range(s..e + 2, " "),
-            _ => break,
-        }
-    }
+    result
+}
 
-    let uppercased = collapsed.to_uppercase();
+/// Returns the byte index just past the quoted section starting at `start`. A
+/// doubled quote character escapes itself. An unterminated section extends to
+/// the end of the string.
+fn skip_quoted(sql: &str, start: usize) -> usize {
+    let bytes = sql.as_bytes();
+    let quote = bytes[start];
+    let len = bytes.len();
+    let mut i = start + 1;
+    while i < len {
+        if bytes[i] == quote {
+            if i + 1 < len && bytes[i + 1] == quote {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// Returns the byte index of the line terminator ending the current line, or the
+/// end of the string.
+fn skip_to_end_of_line(sql: &str, start: usize) -> usize {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+    while i < len {
+        if bytes[i] == b'\n' || bytes[i] == b'\r' {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// Normalizes SQL for analysis: strips comments, takes the first statement
+/// (split on ";"), collapses whitespace, uppercases, trims.
+fn normalize_first_statement(sql: &str) -> String {
+    let stripped = strip_comments(sql);
+    let first_segment = stripped.split(';').next().unwrap_or("");
+
+    let uppercased = first_segment.to_uppercase();
 
     let mut result = String::with_capacity(uppercased.len());
     let mut prev_ws = false;
@@ -194,6 +250,12 @@ pub fn does_close_transaction(
         || normalized.starts_with("ROLLBACK")
         || normalized.starts_with("END")
         || normalized.starts_with("ABORT")
+        // Two-phase commit control. "PREPARE TRANSACTION" detaches the current
+        // transaction from the session (the session leaves the active
+        // transaction); "COMMIT PREPARED"/"ROLLBACK PREPARED" already match the
+        // COMMIT/ROLLBACK prefixes above. This matches only "PREPARE
+        // TRANSACTION", not the unrelated "PREPARE <name> AS ..." command.
+        || normalized.starts_with("PREPARE TRANSACTION")
 }
 
 /// Returns true if autocommit switches from false to true.
@@ -287,6 +349,38 @@ mod tests {
         true
     )]
     #[case::exec_update_begin("executeUpdate", Some(" /*COMMENT*/ begin"), true, true)]
+    // Line comments on their own line: the DB honors the statement that follows.
+    #[case::line_comment_begin("execute", Some("-- COMMENT\nBEGIN"), true, true)]
+    #[case::line_comment_start_txn("execute", Some("--COMMENT\nSTART TRANSACTION;"), true, true)]
+    #[case::line_comment_crlf_begin("execute", Some("-- COMMENT\r\nbegin"), true, true)]
+    #[case::hash_comment_begin("execute", Some("# COMMENT\nbegin"), true, true)]
+    #[case::block_then_line_begin("execute", Some("/*COMMENT*/ -- COMMENT\n begin"), true, true)]
+    #[case::begin_trailing_line_comment("execute", Some("BEGIN -- COMMENT"), true, true)]
+    #[case::line_comment_semicolon_begin("execute", Some("-- COMMENT; MORE\nBEGIN"), true, true)]
+    // A keyword on the same line as a line comment stays commented out.
+    #[case::same_line_comment_begin("execute", Some("-- COMMENT BEGIN"), true, false)]
+    #[case::commented_begin_then_select("execute", Some("-- BEGIN\nSELECT 1"), true, false)]
+    // A leading line comment must not hide the SET/SHOW/USE exemption.
+    #[case::line_comment_set_autocommit(
+        "execute",
+        Some("-- COMMENT\nset autocommit = 1"),
+        false,
+        false
+    )]
+    #[case::line_comment_show_tables("execute", Some("-- COMMENT\nSHOW TABLES"), false, false)]
+    #[case::line_comment_select_autocommit_off(
+        "execute",
+        Some("-- COMMENT\nSELECT 1"),
+        false,
+        true
+    )]
+    // A "--" inside a string literal is not a comment.
+    #[case::comment_marker_in_literal(
+        "executeUpdate",
+        Some("INSERT INTO test_table VALUES ('-- 1')"),
+        false,
+        true
+    )]
     #[case::commit_autocommit_off("executeUpdate", Some("commit"), false, false)]
     #[case::select_autocommit_on("executeQuery", Some(" select 1"), true, false)]
     #[case::select_autocommit_off("executeQuery", Some(" SELECT 1"), false, true)]
@@ -325,6 +419,29 @@ mod tests {
     #[case::commit_sql("execute", Some("commit;"), false, true)]
     #[case::end_sql("executeUpdate", Some("end"), false, true)]
     #[case::abort_sql("executeUpdate", Some("abort;"), false, true)]
+    // Two-phase commit control statements.
+    #[case::prepare_transaction("execute", Some("PREPARE TRANSACTION 'gid-1'"), false, true)]
+    #[case::commit_prepared("execute", Some("COMMIT PREPARED 'gid-1'"), false, true)]
+    #[case::rollback_prepared("execute", Some("ROLLBACK PREPARED 'gid-1'"), false, true)]
+    // "PREPARE <name> AS ..." is a prepared statement, not transaction control.
+    #[case::prepare_named_plan("execute", Some("PREPARE myplan AS SELECT 1"), false, false)]
+    // Line comments on their own line: the DB honors the statement that follows.
+    #[case::line_comment_commit("execute", Some("-- COMMENT\ncommit;"), false, true)]
+    #[case::line_comment_rollback("execute", Some("--COMMENT\nROLLBACK"), false, true)]
+    #[case::line_comment_crlf_end("execute", Some("-- COMMENT\r\nend"), false, true)]
+    #[case::hash_comment_abort("execute", Some("# COMMENT\nabort"), false, true)]
+    #[case::block_then_line_commit("execute", Some("/*COMMENT*/ -- COMMENT\n commit"), false, true)]
+    // A ";" inside a line comment is not a statement separator.
+    #[case::line_comment_semicolon_commit("execute", Some("-- COMMENT; MORE\nCOMMIT"), false, true)]
+    #[case::line_comment_prepare_txn(
+        "execute",
+        Some("-- COMMENT\nPREPARE TRANSACTION 'gid-1'"),
+        false,
+        true
+    )]
+    // A keyword on the same line as a line comment stays commented out.
+    #[case::same_line_comment_commit("execute", Some("-- COMMENT COMMIT"), false, false)]
+    #[case::commented_commit_then_select("execute", Some("-- COMMIT\nSELECT 1"), false, false)]
     #[case::select_dml("execute", Some("select 1"), false, false)]
     #[case::close_method("close", None, false, true)]
     #[case::non_matching("isClosed", None, false, false)]
@@ -356,6 +473,8 @@ mod tests {
     #[case::start_transaction("execute", Some(" START  TRANSACTION   READ  ONLY"), false)]
     #[case::set_ac_equals("execute", Some("  set  autocommit = 1 ; "), true)]
     #[case::set_ac_to("executeUpdate", Some("SET AUTOCOMMIT TO OFF ;  "), true)]
+    #[case::line_comment_set_ac("execute", Some("-- COMMENT\nset autocommit = 1"), true)]
+    #[case::same_line_comment_set_ac("execute", Some("-- COMMENT set autocommit = 1"), false)]
     fn test_is_statement_setting_autocommit(
         #[case] method_name: &str,
         #[case] sql: Option<&str>,
@@ -377,6 +496,11 @@ mod tests {
     #[case::equals_on(Some("set autoCOMMIT = on"), Some(true))]
     #[case::to_true(Some("set autoCOMMIT TO trUE"), Some(true))]
     #[case::equals_one(Some("  SeT  aUtOcommIT  = 1"), Some(true))]
+    #[case::line_comment_around_value(
+        Some("-- COMMENT\nSET AUTOCOMMIT = 1 -- COMMENT"),
+        Some(true)
+    )]
+    #[case::hash_comment_after_value(Some("SET AUTOCOMMIT = 0 # COMMENT"), Some(false))]
     fn test_get_autocommit_value_from_sql(
         #[case] sql: Option<&str>,
         #[case] expected: Option<bool>,
