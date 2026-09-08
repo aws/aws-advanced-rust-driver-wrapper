@@ -18,11 +18,17 @@ version = "0.1.0"
 edition = "2024"
 description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
 
+[features]
+default = []
+# Enables the IAM authentication plugin and the AWS credential handling it
+# requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates.
+iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
+
 [dependencies]
 async-trait = "0.1"
-aws-config = { version = "1", features = ["behavior-version-latest", "credentials-login"] }
-aws-credential-types = { version = "1", features = ["hardcoded-credentials"] }
-aws-sigv4 = "1"
+aws-config = { version = "1", features = ["behavior-version-latest", "credentials-login"], optional = true }
+aws-credential-types = { version = "1", features = ["hardcoded-credentials"], optional = true }
+aws-sigv4 = { version = "1", optional = true }
 jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 log = "0.4"

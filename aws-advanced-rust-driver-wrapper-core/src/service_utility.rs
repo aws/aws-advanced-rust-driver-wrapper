@@ -20,6 +20,7 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
+#[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_plugin_service::{PartialPluginService, PluginService, PluginServiceHolder};
@@ -51,7 +52,7 @@ pub async fn create_standard_service_container<D, P>(
     parser: P,
     conn_str: &str,
     core_services: Arc<CoreServicesContainer>,
-    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     configuration_profile: Option<ConfigurationProfile>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
@@ -94,6 +95,7 @@ where
         dialect_enum,
         config_profile_arc.clone(),
         Arc::clone(&core_services),
+        #[cfg(feature = "iam")]
         credentials_handler.clone(),
     );
     let provider = host_list_provider::create_host_list_provider(
@@ -140,6 +142,7 @@ where
         &holder,
         Arc::clone(&core_services),
         &connection_provider_manager,
+        #[cfg(feature = "iam")]
         credentials_handler.as_deref(),
     );
 
@@ -163,6 +166,7 @@ where
         core_services,
         config_profile_arc,
         connection_provider_manager,
+        #[cfg(feature = "iam")]
         credentials_handler,
     ))
 }
@@ -179,7 +183,7 @@ pub fn create_monitor_service_container<D, P>(
     original_url: &str,
     dialect: DatabaseDialect,
     core_services: Arc<CoreServicesContainer>,
-    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
     configuration_profile: Option<ConfigurationProfile>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
@@ -217,6 +221,7 @@ where
         core_services,
         configuration_profile.map(Arc::new),
         connection_provider_manager,
+        #[cfg(feature = "iam")]
         credentials_handler,
     ))
 }

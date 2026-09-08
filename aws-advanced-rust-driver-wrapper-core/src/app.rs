@@ -23,6 +23,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+#[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
@@ -40,6 +41,7 @@ use crate::driver_dialect::DriverDialect;
 /// chain is used.
 pub struct App<D> {
     core_services: Arc<CoreServicesContainer>,
+    #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     _dialect: PhantomData<D>,
 }
@@ -52,6 +54,7 @@ where
     pub fn new() -> Self {
         Self {
             core_services: Arc::new(CoreServicesContainer::new()),
+            #[cfg(feature = "iam")]
             credentials_handler: None,
             _dialect: PhantomData,
         }
@@ -60,6 +63,7 @@ where
     /// Set a custom AWS credentials provider handler for IAM authentication.
     ///
     /// The handler is shared across every connection opened from this `App`.
+    #[cfg(feature = "iam")]
     pub fn with_credentials_handler(
         mut self,
         handler: impl AwsCredentialsProviderHandler + 'static,
@@ -75,6 +79,7 @@ where
 
     /// Clone of the configured credentials handle, if any, for injection into
     /// the service containers.
+    #[cfg(feature = "iam")]
     pub fn credentials_handler(&self) -> Option<Arc<dyn AwsCredentialsProviderHandler>> {
         self.credentials_handler.clone()
     }

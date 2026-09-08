@@ -20,6 +20,7 @@ pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover_plugin;
 
+#[cfg(feature = "iam")]
 pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;

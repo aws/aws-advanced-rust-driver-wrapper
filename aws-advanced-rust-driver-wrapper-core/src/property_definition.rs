@@ -25,6 +25,7 @@ use crate::host_selector::round_robin::{
     ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
 };
 use crate::host_selector::weighted_random::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS;
+#[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
@@ -165,10 +166,15 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
     CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
     // IAM plugin
+    #[cfg(feature = "iam")]
     IAM_HOST.name,
+    #[cfg(feature = "iam")]
     IAM_DEFAULT_PORT.name,
+    #[cfg(feature = "iam")]
     IAM_REGION.name,
+    #[cfg(feature = "iam")]
     IAM_EXPIRATION.name,
+    #[cfg(feature = "iam")]
     IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
     AWS_PROFILE.name,
     ALLOW_AWS_LOGIN_SESSION.name,

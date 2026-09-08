@@ -75,6 +75,7 @@ impl AwsPgConnection {
                 parser,
                 url,
                 app.core_services(),
+                #[cfg(feature = "iam")]
                 app.credentials_handler(),
                 None,
                 None,
