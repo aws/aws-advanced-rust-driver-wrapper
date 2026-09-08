@@ -20,6 +20,7 @@
 //! invocation. This keeps plugins lightweight and stateless while giving them
 //! access to everything they need at call time.
 
+#[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
@@ -62,6 +63,7 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     pub connection_provider_manager: &'a ConnectionProviderManager<D>,
 
     /// Optional AWS credentials provider handler for IAM authentication.
+    #[cfg(feature = "iam")]
     pub credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
 
     /// SQL statement being executed, if applicable.
@@ -80,7 +82,9 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         plugin_service: &'a PluginServiceHolder<D>,
         core_services: Arc<CoreServicesContainer>,
         connection_provider_manager: &'a ConnectionProviderManager<D>,
-        credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
+        #[cfg(feature = "iam")] credentials_handler: Option<
+            &'a dyn AwsCredentialsProviderHandler,
+        >,
     ) -> Self {
         Self {
             props_inner: Mutex::new(props),
@@ -89,6 +93,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             plugin_service,
             core_services,
             connection_provider_manager,
+            #[cfg(feature = "iam")]
             credentials_handler,
             sql: None,
         }
@@ -112,6 +117,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             plugin_service: self.plugin_service,
             core_services: Arc::clone(&self.core_services),
             connection_provider_manager: self.connection_provider_manager,
+            #[cfg(feature = "iam")]
             credentials_handler: self.credentials_handler,
             sql: self.sql,
         }

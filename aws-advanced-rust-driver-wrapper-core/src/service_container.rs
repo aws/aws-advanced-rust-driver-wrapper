@@ -26,6 +26,7 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
@@ -61,6 +62,7 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     // -- Per-connection (optional/configurable) --
     configuration_profile: Option<Arc<ConfigurationProfile>>,
     connection_provider_manager: ConnectionProviderManager<D>,
+    #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 }
 
@@ -100,7 +102,9 @@ where
         core_services: Arc<CoreServicesContainer>,
         configuration_profile: Option<Arc<ConfigurationProfile>>,
         connection_provider_manager: ConnectionProviderManager<D>,
-        credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+        #[cfg(feature = "iam")] credentials_handler: Option<
+            Arc<dyn AwsCredentialsProviderHandler>,
+        >,
     ) -> Self {
         Self {
             plugins,
@@ -110,6 +114,7 @@ where
             core_services,
             configuration_profile,
             connection_provider_manager,
+            #[cfg(feature = "iam")]
             credentials_handler,
         }
     }
@@ -128,6 +133,7 @@ where
             &self.plugin_service,
             Arc::clone(&self.core_services),
             &self.connection_provider_manager,
+            #[cfg(feature = "iam")]
             self.credentials_handler.as_deref(),
         )
     }
@@ -182,6 +188,7 @@ where
     }
 
     /// Get the AWS credentials provider handler, if one was configured.
+    #[cfg(feature = "iam")]
     pub fn credentials_handler(&self) -> Option<&dyn AwsCredentialsProviderHandler> {
         self.credentials_handler.as_deref()
     }
@@ -229,6 +236,7 @@ mod tests {
             core_services,
             profile.map(Arc::new),
             ConnectionProviderManager::new(),
+            #[cfg(feature = "iam")]
             None,
         )
     }

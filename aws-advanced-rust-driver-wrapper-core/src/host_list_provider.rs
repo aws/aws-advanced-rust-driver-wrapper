@@ -33,6 +33,7 @@ pub use rds_host_list_provider::RdsHostListProvider;
 pub use topology_utils::TopologyUtils;
 pub use traits::{DynamicHostListProvider, HostListProvider, StaticHostListProvider};
 
+#[cfg(feature = "iam")]
 use crate::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::{PartialPluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
@@ -70,7 +71,7 @@ pub fn build_monitoring_connect_fn<D, P>(
     db_dialect: DatabaseDialect,
     configuration_profile: Option<Arc<ConfigurationProfile>>,
     core_services: Arc<CoreServicesContainer>,
-    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 ) -> MonitoringConnectFn
 where
     D: DriverDialect + 'static,
@@ -83,6 +84,7 @@ where
         let db_dialect = db_dialect;
         let config_profile = configuration_profile.clone();
         let core_services = Arc::clone(&core_services);
+        #[cfg(feature = "iam")]
         let creds_handler = credentials_handler.clone();
 
         Box::pin(async move {
@@ -102,6 +104,7 @@ where
                 &holder,
                 Arc::clone(&core_services),
                 &cpm,
+                #[cfg(feature = "iam")]
                 creds_handler.as_deref(),
             );
 

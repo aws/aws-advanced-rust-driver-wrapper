@@ -50,6 +50,7 @@ where
             parser,
             conn_str,
             app.core_services(),
+            #[cfg(feature = "iam")]
             app.credentials_handler(),
             None,
             None,

@@ -48,6 +48,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::errors::plugin_error::PluginError;
+#[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 
 /// Type-erased return value flowing through the execute pipeline.
@@ -91,6 +92,7 @@ macro_rules! delegate {
         match $self {
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
+            #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
         }
@@ -103,6 +105,7 @@ macro_rules! delegate_async {
         match $self {
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
+            #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
         }
@@ -115,6 +118,7 @@ macro_rules! delegate_async {
 pub enum ConnectionPlugin {
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
+    #[cfg(feature = "iam")]
     IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
 }

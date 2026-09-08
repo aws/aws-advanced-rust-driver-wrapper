@@ -23,6 +23,7 @@
 
 pub mod allowed_blocked_hosts;
 pub mod app;
+#[cfg(feature = "iam")]
 pub mod authentication;
 pub mod client_wrapper;
 pub mod connection_props;
@@ -64,6 +65,7 @@ mod tests;
 
 pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
+#[cfg(feature = "iam")]
 pub use authentication::{
     AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
 };
