@@ -82,9 +82,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         plugin_service: &'a PluginServiceHolder<D>,
         core_services: Arc<CoreServicesContainer>,
         connection_provider_manager: &'a ConnectionProviderManager<D>,
-        #[cfg(feature = "iam")] credentials_handler: Option<
-            &'a dyn AwsCredentialsProviderHandler,
-        >,
+        #[cfg(feature = "iam")] credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
     ) -> Self {
         Self {
             props_inner: Mutex::new(props),

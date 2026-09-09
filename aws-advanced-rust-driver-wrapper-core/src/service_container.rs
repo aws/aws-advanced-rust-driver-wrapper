@@ -102,9 +102,7 @@ where
         core_services: Arc<CoreServicesContainer>,
         configuration_profile: Option<Arc<ConfigurationProfile>>,
         connection_provider_manager: ConnectionProviderManager<D>,
-        #[cfg(feature = "iam")] credentials_handler: Option<
-            Arc<dyn AwsCredentialsProviderHandler>,
-        >,
+        #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     ) -> Self {
         Self {
             plugins,

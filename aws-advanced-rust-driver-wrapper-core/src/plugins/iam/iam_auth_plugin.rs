@@ -26,7 +26,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use jiff::{Span, Timestamp};
 
-use crate::authentication::AwsCredentialsProviderHandler;
+use crate::authentication::{AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
@@ -40,11 +40,9 @@ use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 use crate::plugins::token_info::TokenInfo;
 use crate::properties::{Properties, WrapperProperty};
-use crate::property_definition::AWS_PROFILE;
 use crate::rds_utils;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-use aws_config::BehaviorVersion;
 use aws_credential_types::provider::SharedCredentialsProvider;
 
 // ─── Configuration Properties ───────────────────────────────────────────────
@@ -407,26 +405,24 @@ impl IamAuthPlugin {
     ) -> Result<SharedCredentialsProvider, PluginError> {
         // Try the user-supplied handler first.
         if let Some(handler) = credentials_handler
-            && let Some(provider) = handler.get_aws_credentials_provider(host_spec, props)
+            && let Some(provider) = handler.get_aws_credentials_provider(host_spec, props).await
         {
             return Ok(provider);
         }
 
-        // Fall back to the default credential chain, honoring an explicit
-        // profile (`awsProfile`) if one is configured. When the property is
-        // unset, this behaves identically to `load_defaults`.
-        let mut loader = aws_config::defaults(BehaviorVersion::latest());
-        if let Some(profile) = AWS_PROFILE.get_string(props) {
-            loader = loader.profile_name(profile);
-        }
-        let config = loader.load().await;
-        config.credentials_provider().ok_or_else(|| {
-            PluginError::configuration(
-                "No AWS credentials provider available. The default credential chain \
-                 did not resolve any credentials. Ensure AWS credentials are configured \
-                 (environment variables, ~/.aws/credentials, IMDS, etc.).",
-            )
-        })
+        // Fall back to the default credential chain (environment variables,
+        // profile, STS web identity, ECS/EKS container role, IMDS), honoring an
+        // explicit profile (`awsProfile`) if one is configured.
+        DefaultAwsCredentialsHandler
+            .get_aws_credentials_provider(host_spec, props)
+            .await
+            .ok_or_else(|| {
+                PluginError::configuration(
+                    "No AWS credentials provider available. The default credential chain \
+                     did not resolve any credentials. Ensure AWS credentials are configured \
+                     (environment variables, ~/.aws/credentials, IMDS, etc.).",
+                )
+            })
     }
 
     /// Get the property name to set the token on.
@@ -1309,16 +1305,22 @@ mod tests {
     // ─── AwsCredentialsProviderHandler trait tests ───────────────────────────
 
     #[rstest]
-    fn default_handler_returns_none() {
+    #[tokio::test]
+    async fn default_handler_resolves_from_default_chain() {
+        // The default handler now loads the AWS default credential chain. The
+        // result depends on the environment (env vars, profile, IMDS, etc.), so
+        // we only assert that the async resolution path runs to completion.
         let handler = crate::authentication::DefaultAwsCredentialsHandler;
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let props = Properties::new();
-        let result = handler.get_aws_credentials_provider(&host_spec, &props);
-        assert!(result.is_none());
+        let _result = handler
+            .get_aws_credentials_provider(&host_spec, &props)
+            .await;
     }
 
     #[rstest]
-    fn fn_credentials_handler_returns_custom_provider() {
+    #[tokio::test]
+    async fn fn_credentials_handler_returns_custom_provider() {
         let expected = make_test_credentials_provider();
         let expected_clone = expected.clone();
         let handler =
@@ -1326,7 +1328,9 @@ mod tests {
 
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
         let props = Properties::new();
-        let result = handler.get_aws_credentials_provider(&host_spec, &props);
+        let result = handler
+            .get_aws_credentials_provider(&host_spec, &props)
+            .await;
         assert!(result.is_some());
     }
 
