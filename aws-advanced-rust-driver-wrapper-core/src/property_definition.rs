@@ -65,16 +65,6 @@ pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
     "Name of the AWS Profile to use for IAM/SecretsManager auth.",
 );
 
-/// Allow resolving AWS credentials from a profile that authenticates via a
-/// `login_session` entry. When enabled, the connection region is used for the
-/// login/signin exchange so that the configured AWS profile is honored instead
-/// of falling back to the `default` profile.
-pub const ALLOW_AWS_LOGIN_SESSION: WrapperProperty = WrapperProperty::new(
-    "allowAwsLoginSession",
-    Some("false"),
-    "Allow resolving AWS credentials from a profile that authenticates via a login_session entry",
-);
-
 pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
     "allowsCleartextPassword",
     Some("false"),
@@ -177,7 +167,6 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     #[cfg(feature = "iam")]
     IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
     AWS_PROFILE.name,
-    ALLOW_AWS_LOGIN_SESSION.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,
