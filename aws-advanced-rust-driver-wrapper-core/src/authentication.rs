@@ -23,3 +23,9 @@ mod aws_credentials_provider_handler;
 pub use aws_credentials_provider_handler::{
     AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
 };
+
+/// The two `aws-credential-types` items that appear in
+/// [`AwsCredentialsProviderHandler`]'s signature, re-exported so implementing it
+/// needs nothing but this crate.
+pub use aws_credential_types::Credentials;
+pub use aws_credential_types::provider::SharedCredentialsProvider;

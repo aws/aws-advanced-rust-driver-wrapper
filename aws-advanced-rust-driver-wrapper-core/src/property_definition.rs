@@ -32,8 +32,7 @@ use crate::monitoring::blue_green::{
 use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
 };
-#[cfg(feature = "iam")]
-use crate::plugins::iam::iam_auth_plugin::{
+use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
 use crate::properties::WrapperProperty;
@@ -75,7 +74,9 @@ pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
 pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
     "allowsCleartextPassword",
     Some("false"),
-    "Enables mysql_clear_password plugin support.This may also be required for authentication plugins that store token information in the password field.",
+    "Enables mysql_clear_password plugin support. This may also be required for \
+     authentication plugins that store token information in the password field. \
+     MySQL only.",
 );
 
 pub const LOGIN_TIMEOUT: WrapperProperty =
@@ -139,11 +140,23 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
 /// Every property that is owned by the wrapper and must NOT be forwarded to the
 /// underlying driver when building its connection string.
 ///
-/// ⚠️ MAINTENANCE / CODEGEN: this list must stay in sync with the wrapper-owned
-/// `WrapperProperty` constants defined above. Whenever a new wrapper-owned
-/// property is added (here or by code generation), it MUST also be added to this
-/// array — otherwise it will leak into the underlying driver's connection string.
-/// Do not remove this note; it is the guard against that omission.
+/// ⚠️ MAINTENANCE / CODEGEN: this list must stay in sync with every wrapper-owned
+/// `WrapperProperty` constant, including the ones declared in plugin modules.
+/// Whenever a new wrapper-owned property is added (here, in a plugin module, or by
+/// code generation) it MUST also be added to this array; [`is_wrapper_only`] is the
+/// only thing the driver crates consult, and a property missing from here leaks
+/// into the underlying driver's connection string. A new **secret-valued** property
+/// must also go into [`crate::properties::MASKED_PROPERTIES`], or its value renders
+/// in full wherever `Properties` is formatted. Do not remove this note; it is the
+/// guard against those omissions.
+///
+/// This list is **unconditional**, including the entries for feature-gated plugins.
+/// A build without a plugin's Cargo feature can still be handed that plugin's
+/// property names — from a config template, or a connection string carried over from
+/// another deployment — and must strip them rather than forward them: the libpq
+/// `key=value` form rejects an unknown key outright, and sqlx-postgres logs one at
+/// `WARN` with its **value**, which for an authentication property is a credential
+/// in cleartext.
 pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     PLUGINS.name,
     AUTO_SORT_PLUGIN_ORDER.name,
@@ -159,17 +172,13 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
     CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
     // IAM plugin
-    #[cfg(feature = "iam")]
     IAM_HOST.name,
-    #[cfg(feature = "iam")]
     IAM_DEFAULT_PORT.name,
-    #[cfg(feature = "iam")]
     IAM_REGION.name,
-    #[cfg(feature = "iam")]
     IAM_EXPIRATION.name,
-    #[cfg(feature = "iam")]
     IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
     AWS_PROFILE.name,
+    ALLOWS_CLEARTEXT_PASSWORD.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,
@@ -193,8 +202,10 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped
 /// before building the underlying driver's connection string.
 ///
-/// See [`ALL_WRAPPER_PROPERTIES`] for the full set and the rationale for what is
-/// included and excluded.
+/// The full set is [`ALL_WRAPPER_PROPERTIES`] plus the `topology-monitoring-` prefix.
+/// It does **not** vary with the enabled Cargo features — see
+/// [`ALL_WRAPPER_PROPERTIES`] for why, and for the rationale on what is included
+/// and excluded.
 pub fn is_wrapper_only(name: &str) -> bool {
     ALL_WRAPPER_PROPERTIES.contains(&name)
         || name.starts_with("topology-monitoring-")
@@ -248,6 +259,36 @@ mod tests {
         assert!(is_wrapper_only(
             HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name
         ));
+    }
+
+    /// Every plugin-owned property name is stripped **on every build**, including one
+    /// where that plugin's Cargo feature is off.
+    /// Otherwise unknown wrapper properties reaching the target driver would cause an error.
+    #[test]
+    fn iam_properties_are_stripped_without_the_iam_feature() {
+        for name in [
+            "iamHost",
+            "iamDefaultPort",
+            "iamRegion",
+            "iamExpiration",
+            "iamAccessTokenPropertyName",
+        ] {
+            assert!(is_wrapper_only(name), "{name} would reach the driver");
+        }
+    }
+
+    /// Every property whose value is a secret must be in the `Debug` mask list, or
+    /// its value renders in full. A new secret-valued property must be added both
+    /// here and to `MASKED_PROPERTIES`.
+    #[test]
+    fn secret_properties_are_masked() {
+        use crate::properties::MASKED_PROPERTIES;
+
+        assert!(
+            MASKED_PROPERTIES.contains(&PASSWORD.name),
+            "{} is a secret but not in MASKED_PROPERTIES",
+            PASSWORD.name
+        );
     }
 
     /// The topology-monitoring-* prefix rule classifies dynamically-named
