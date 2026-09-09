@@ -45,8 +45,9 @@ impl DriverDialect for SqlxMySqlDriverDialect {
             .unwrap_or("localhost");
         let port = property_definition::PORT.get_i64(props).unwrap_or(3306) as u16;
         let url = parser.build_url(props, host, port);
+        let enable_cleartext = property_definition::ALLOWS_CLEARTEXT_PASSWORD.get_bool(props);
         Box::pin(async move {
-            SqlxMySqlConnectionWrapper::connect(&url)
+            SqlxMySqlConnectionWrapper::connect(&url, enable_cleartext)
                 .await
                 .map_err(sqlx_driver_error)
         })

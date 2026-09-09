@@ -24,19 +24,19 @@ jobs:
     - name: Run clippy
       run: cargo clippy --workspace -- -Dwarnings
     - name: Run aws-advanced-rust-driver-wrapper-core tests
-      run: cargo test -p aws-advanced-rust-driver-wrapper-core
+      run: cargo test -p aws-advanced-rust-driver-wrapper-core --all-features
     - name: Check formatting of aws-advanced-rust-driver-wrapper-core
       run: cargo fmt --check -p aws-advanced-rust-driver-wrapper-core
     - name: Run aws-sqlx-mysql tests
-      run: cargo test -p aws-sqlx-mysql --verbose
+      run: cargo test -p aws-sqlx-mysql --verbose --all-features
     - name: Check formatting of aws-sqlx-mysql
       run: cargo fmt --check -p aws-sqlx-mysql
     - name: Run aws-sqlx-postgres tests
-      run: cargo test -p aws-sqlx-postgres --verbose
+      run: cargo test -p aws-sqlx-postgres --verbose --all-features
     - name: Check formatting of aws-sqlx-postgres
       run: cargo fmt --check -p aws-sqlx-postgres
     - name: Run aws-tokio-postgres tests
-      run: cargo test -p aws-tokio-postgres
+      run: cargo test -p aws-tokio-postgres --verbose --all-features
     - name: Check formatting of aws-tokio-postgres
       run: cargo fmt --check -p aws-tokio-postgres
     - name: Install cargo-llvm-cov

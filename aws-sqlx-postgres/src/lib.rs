@@ -31,6 +31,10 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     build_plugin_chain, create_standard_service_container, database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect, run_execute, run_open,
 };
+#[cfg(feature = "iam")]
+pub use aws_advanced_rust_driver_wrapper_core::{
+    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+};
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;

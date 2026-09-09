@@ -45,12 +45,13 @@ where
     ) -> Result<Self, PluginError> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
-        let core_services = app.core_services();
         let container = service_utility::create_standard_service_container(
             dialect,
             parser,
             conn_str,
-            core_services,
+            app.core_services(),
+            #[cfg(feature = "iam")]
+            app.credentials_handler(),
             None,
             None,
         )

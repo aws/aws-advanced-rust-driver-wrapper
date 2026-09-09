@@ -25,6 +25,10 @@ use crate::host_selector::round_robin::{
     ROUND_ROBIN_DEFAULT_WEIGHT, ROUND_ROBIN_HOST_WEIGHT_PAIRS,
 };
 use crate::host_selector::weighted_random::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS;
+#[cfg(feature = "iam")]
+use crate::plugins::iam::iam_auth_plugin::{
+    IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
+};
 use crate::properties::WrapperProperty;
 
 pub const PLUGINS: WrapperProperty = WrapperProperty::new(
@@ -54,6 +58,18 @@ pub const DATABASE: WrapperProperty = WrapperProperty::new("database", None, "Da
 pub const HOST: WrapperProperty = WrapperProperty::new("host", None, "Database host");
 
 pub const PORT: WrapperProperty = WrapperProperty::new("port", None, "Database port");
+
+pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
+    "awsProfile",
+    None,
+    "Name of the AWS Profile to use for IAM/SecretsManager auth.",
+);
+
+pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
+    "allowsCleartextPassword",
+    Some("false"),
+    "Enables mysql_clear_password plugin support.This may also be required for authentication plugins that store token information in the password field.",
+);
 
 pub const LOGIN_TIMEOUT: WrapperProperty =
     WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
@@ -139,6 +155,18 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     CLUSTER_INSTANCE_HOST_PATTERN.name,
     CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
     CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
+    // IAM plugin
+    #[cfg(feature = "iam")]
+    IAM_HOST.name,
+    #[cfg(feature = "iam")]
+    IAM_DEFAULT_PORT.name,
+    #[cfg(feature = "iam")]
+    IAM_REGION.name,
+    #[cfg(feature = "iam")]
+    IAM_EXPIRATION.name,
+    #[cfg(feature = "iam")]
+    IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
+    AWS_PROFILE.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,

@@ -31,6 +31,10 @@ mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
+#[cfg(feature = "iam")]
+pub use aws_advanced_rust_driver_wrapper_core::{
+    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+};
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;

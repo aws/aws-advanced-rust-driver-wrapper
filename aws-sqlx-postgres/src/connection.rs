@@ -70,12 +70,13 @@ impl AwsPgConnection {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
-            let core_services = app.core_services();
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
                 url,
-                core_services,
+                app.core_services(),
+                #[cfg(feature = "iam")]
+                app.credentials_handler(),
                 None,
                 None,
             )

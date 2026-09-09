@@ -23,6 +23,8 @@
 
 pub mod allowed_blocked_hosts;
 pub mod app;
+#[cfg(feature = "iam")]
+pub mod authentication;
 pub mod client_wrapper;
 pub mod connection_props;
 pub mod connection_provider;
@@ -63,6 +65,10 @@ mod tests;
 
 pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
+#[cfg(feature = "iam")]
+pub use authentication::{
+    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+};
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,

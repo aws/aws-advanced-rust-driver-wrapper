@@ -19,9 +19,13 @@ pub mod connection_plugin_chain_builder;
 pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover_plugin;
+
+#[cfg(feature = "iam")]
+pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
+pub mod token_info;
 
 pub use crate::connection_plugin_service::PluginService;
 pub use crate::plugin_manager::{

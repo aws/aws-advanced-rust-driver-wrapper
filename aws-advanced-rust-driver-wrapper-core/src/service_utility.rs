@@ -20,6 +20,8 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
+#[cfg(feature = "iam")]
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_plugin_service::{PartialPluginService, PluginService, PluginServiceHolder};
 use crate::connection_props::ConnectionStringParser;
@@ -41,13 +43,16 @@ use std::sync::atomic::AtomicBool;
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
-/// Connections are created via the `driver_dialect` — it *is* the connection
-/// provider. There is no separate `ConnectionProvider` abstraction.
+/// `core_services` and `credentials_handler` are application-scoped handles from
+/// [`App`](crate::App). `configuration_profile` and `connection_provider` are
+/// optional per-connection settings.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
     core_services: Arc<CoreServicesContainer>,
+    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     configuration_profile: Option<ConfigurationProfile>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
@@ -75,6 +80,7 @@ where
     )?;
 
     log::debug!("[ServiceUtility] building plugin chain");
+
     let plugins = build_plugin_chain(&props, configuration_profile.as_ref())?;
 
     // Set up the host list provider.
@@ -89,6 +95,8 @@ where
         dialect_enum,
         config_profile_arc.clone(),
         Arc::clone(&core_services),
+        #[cfg(feature = "iam")]
+        credentials_handler.clone(),
     );
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
@@ -134,6 +142,8 @@ where
         &holder,
         Arc::clone(&core_services),
         &connection_provider_manager,
+        #[cfg(feature = "iam")]
+        credentials_handler.as_deref(),
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
@@ -156,6 +166,8 @@ where
         core_services,
         config_profile_arc,
         connection_provider_manager,
+        #[cfg(feature = "iam")]
+        credentials_handler,
     ))
 }
 
@@ -171,6 +183,7 @@ pub fn create_monitor_service_container<D, P>(
     original_url: &str,
     dialect: DatabaseDialect,
     core_services: Arc<CoreServicesContainer>,
+    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
     configuration_profile: Option<ConfigurationProfile>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
@@ -208,5 +221,7 @@ where
         core_services,
         configuration_profile.map(Arc::new),
         connection_provider_manager,
+        #[cfg(feature = "iam")]
+        credentials_handler,
     ))
 }

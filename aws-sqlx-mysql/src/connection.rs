@@ -73,12 +73,13 @@ impl AwsMySqlConnection {
         Box::pin(async move {
             log::debug!("[AwsMySqlConnection] connect() called with url={}", url);
             let parser = SqlxMySqlConnectionStringParser;
-            let core_services = app.core_services();
             let container = service_utility::create_standard_service_container(
                 SqlxMySqlDriverDialect,
                 parser,
                 url,
-                core_services,
+                app.core_services(),
+                #[cfg(feature = "iam")]
+                app.credentials_handler(),
                 None,
                 None,
             )
