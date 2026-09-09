@@ -40,6 +40,7 @@ use std::collections::HashMap;
 /// | `iam`                | 1800   |
 /// | `awsSecretsManager`  | 1900   |
 /// | `federatedAuth`      | 2000   |
+/// | `okta`               | 2000   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
@@ -66,6 +67,7 @@ impl PluginWeightMap {
         #[cfg(feature = "aws-secrets-manager")]
         weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1900);
         weights.insert("federatedAuth", 2000);
+        weights.insert("okta", 2000);
         Self { weights }
     }
 
@@ -92,6 +94,7 @@ mod tests {
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
     #[case::federated_auth("federatedAuth", Some(2000))]
+    #[case::okta("okta", Some(2000))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
