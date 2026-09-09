@@ -225,6 +225,7 @@ mod tests {
     }
 
     #[rstest]
+    #[case::idp_password("idpPassword")]
     #[case::password("password")]
     fn redact_masks_secret_query_parameters(#[case] key: &str) {
         let url = format!("mysql://u@db.example.com:3306/db?{key}=hunter2&sslmode=require");

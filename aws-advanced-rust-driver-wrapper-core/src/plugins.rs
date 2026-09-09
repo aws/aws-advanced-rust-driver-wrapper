@@ -21,6 +21,7 @@ pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover_plugin;
 
+pub mod federated_auth;
 pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;

@@ -22,6 +22,8 @@ use std::collections::HashMap;
 use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
+#[cfg(feature = "federated-auth")]
+use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
@@ -36,6 +38,24 @@ use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin}
 /// ignore the argument.
 pub type PluginFactory =
     Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
+
+/// A factory for a plugin whose Cargo feature is not enabled in this build.
+///
+/// Registered rather than omitted so the plugin code still resolves and the error
+/// names the feature to turn on, instead of reporting the code as unknown.
+// Not compiled when every gated plugin is in the build, or it would be dead code.
+#[cfg(not(feature = "federated-auth"))]
+fn feature_gated(code: &'static str, feature: &'static str) -> PluginFactory {
+    Box::new(move |_| {
+        Err(PluginError::configuration(format!(
+            "The '{code}' plugin is not available: this build was compiled without the \
+             '{feature}' feature. Enable it on the wrapper crate your project depends on, \
+             not on aws-advanced-rust-driver-wrapper-core (which you need not depend on \
+             directly). For example: aws-sqlx-postgres = {{ version = \"...\", \
+             features = [\"{feature}\"] }}"
+        )))
+    })
+}
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]
@@ -92,6 +112,21 @@ impl PluginRegistry {
                 ))
             }),
         );
+        #[cfg(feature = "federated-auth")]
+        registry.register(
+            "federatedAuth",
+            Box::new(|_| {
+                Ok(ConnectionPlugin::SamlAuthPlugin(
+                    SamlAuthPlugin::federated_auth(),
+                ))
+            }),
+        );
+        #[cfg(not(feature = "federated-auth"))]
+        registry.register(
+            "federatedAuth",
+            feature_gated("federatedAuth", "federated-auth"),
+        );
+
         registry
     }
 
@@ -126,6 +161,7 @@ mod tests {
         assert!(registry.get("sqlParser").is_some());
         #[cfg(feature = "aws-secrets-manager")]
         assert!(registry.get("awsSecretsManager").is_some());
+        assert!(registry.get("federatedAuth").is_some());
     }
 
     #[test]
@@ -134,6 +170,20 @@ mod tests {
         let factory = registry.get("sqlParser").expect("sqlParser registered");
         let plugin = factory(&[]).expect("factory builds plugin");
         assert!(matches!(plugin, ConnectionPlugin::SqlParserPlugin(_)));
+    }
+
+    /// A plugin left out of the build still resolves, and the error says which
+    /// feature to enable.
+    #[cfg(not(feature = "federated-auth"))]
+    #[test]
+    fn test_disabled_plugin_names_its_feature() {
+        let registry = PluginRegistry::new();
+        let factory = registry.get("federatedAuth").expect("code is registered");
+        let err = factory(&[])
+            .expect_err("plugin is not in this build")
+            .to_string();
+        assert!(err.contains("federatedAuth"), "{err}");
+        assert!(err.contains("'federated-auth' feature"), "{err}");
     }
 
     #[test]
@@ -168,8 +218,16 @@ mod tests {
 
         // The always-present codes, plus the feature-gated ones. Build the
         // expected set from the same cfgs that drive registration so this test
-        // holds for every feature permutation.
-        let mut expected = vec!["bg", "failover", "initialConnection", "sqlParser"];
+        // holds for every feature permutation. `federatedAuth` is always present:
+        // without its feature the code still resolves, to a factory that names
+        // the feature.
+        let mut expected = vec![
+            "bg",
+            "failover",
+            "federatedAuth",
+            "initialConnection",
+            "sqlParser",
+        ];
         #[cfg(feature = "iam")]
         expected.push("iam");
         #[cfg(feature = "aws-secrets-manager")]

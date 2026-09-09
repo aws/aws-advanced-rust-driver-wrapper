@@ -32,6 +32,11 @@ use crate::monitoring::blue_green::{
 use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
 };
+use crate::plugins::federated_auth::properties::{
+    DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,
+    IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_PORT,
+    IDP_USERNAME, RELAYING_PARTY_ID, SSL_INSECURE,
+};
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
@@ -161,8 +166,9 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
 /// property names — from a config template, or a connection string carried over from
 /// another deployment — and must strip them rather than forward them: the libpq
 /// `key=value` form rejects an unknown key outright, and sqlx-postgres logs one at
-/// `WARN` with its **value**, which for an authentication property is a credential
-/// in cleartext.
+/// `WARN` with its **value**, which for `idpPassword` is a credential in cleartext.
+/// `federated_auth_properties_are_wrapper_only` checks the gated names against the
+/// property constants whenever a plugin feature is enabled.
 pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     PLUGINS.name,
     AUTO_SORT_PLUGIN_ORDER.name,
@@ -198,6 +204,20 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     SECRET_PASSWORD.name,
     #[cfg(feature = "aws-secrets-manager")]
     EXPIRATION_SEC.name,
+    // SAML federated auth plugins
+    IDP_ENDPOINT.name,
+    IDP_USERNAME.name,
+    IDP_PASSWORD.name,
+    IAM_ROLE_ARN.name,
+    IAM_IDP_ARN.name,
+    IAM_TOKEN_EXPIRATION.name,
+    DB_USER.name,
+    HTTP_CLIENT_SOCKET_TIMEOUT.name,
+    HTTP_CLIENT_CONNECT_TIMEOUT.name,
+    SSL_INSECURE.name,
+    IDP_ALLOWED_REDIRECT_HOSTS.name,
+    IDP_PORT.name,
+    RELAYING_PARTY_ID.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,
@@ -280,6 +300,54 @@ mod tests {
         ));
     }
 
+    /// Every property the SAML plugins own must be stripped from the driver's
+    /// connection string. Enumerated from the property constants rather than from
+    /// the name lists, so a constant missing from its list fails here instead of
+    /// passing trivially.
+    #[cfg(feature = "federated-auth")]
+    #[test]
+    fn federated_auth_properties_are_wrapper_only() {
+        use crate::plugins::federated_auth::base_saml_auth_plugin as base;
+
+        // Only mutated when a plugin feature is on.
+        #[allow(unused_mut)]
+        let mut props: Vec<&WrapperProperty> = vec![
+            &base::IDP_ENDPOINT,
+            &base::IDP_USERNAME,
+            &base::IDP_PASSWORD,
+            &base::IAM_ROLE_ARN,
+            &base::IAM_IDP_ARN,
+            &base::IAM_TOKEN_EXPIRATION,
+            &base::DB_USER,
+            &base::HTTP_CLIENT_SOCKET_TIMEOUT,
+            &base::HTTP_CLIENT_CONNECT_TIMEOUT,
+            &base::SSL_INSECURE,
+            &base::IDP_ALLOWED_REDIRECT_HOSTS,
+        ];
+
+        #[cfg(feature = "federated-auth")]
+        {
+            use crate::plugins::federated_auth::federated_auth_plugin as fed;
+            props.extend([&fed::IDP_PORT, &fed::RELAYING_PARTY_ID]);
+        }
+
+        // Enumerates the property constants, not the list, so a name spelled into
+        // `ALL_WRAPPER_PROPERTIES` that no constant matches — or a constant whose
+        // name is absent from it — fails here rather than passing trivially.
+        for prop in props {
+            assert!(
+                ALL_WRAPPER_PROPERTIES.contains(&prop.name),
+                "{} is missing from ALL_WRAPPER_PROPERTIES",
+                prop.name
+            );
+            assert!(
+                is_wrapper_only(prop.name),
+                "{} is not wrapper-only",
+                prop.name
+            );
+        }
+    }
+
     /// Every plugin-owned property name is stripped **on every build**, including one
     /// where that plugin's Cargo feature is off.
     /// Otherwise unknown wrapper properties reaching the target driver would cause an error.
@@ -312,6 +380,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn saml_properties_are_stripped_without_the_plugin_features() {
+        for name in [
+            "idpEndpoint",
+            "idpUsername",
+            "idpPassword",
+            "iamRoleArn",
+            "iamIdpArn",
+            "iamTokenExpiration",
+            "dbUser",
+            "httpClientSocketTimeout",
+            "httpClientConnectTimeout",
+            "sslInsecure",
+            "idpAllowedRedirectHosts",
+            "idpPort",
+            "rpIdentifier",
+        ] {
+            assert!(is_wrapper_only(name), "{name} would reach the driver");
+        }
+    }
+
     /// Every property whose value is a secret must be in the `Debug` mask list, or
     /// its value renders in full. A new secret-valued property must be added both
     /// here and to `MASKED_PROPERTIES`.
@@ -319,11 +408,19 @@ mod tests {
     fn secret_properties_are_masked() {
         use crate::properties::MASKED_PROPERTIES;
 
-        assert!(
-            MASKED_PROPERTIES.contains(&PASSWORD.name),
-            "{} is a secret but not in MASKED_PROPERTIES",
-            PASSWORD.name
-        );
+        // Only mutated when a plugin feature is on.
+        #[allow(unused_mut)]
+        let mut props = vec![&PASSWORD];
+        #[cfg(feature = "federated-auth")]
+        props.push(&crate::plugins::federated_auth::base_saml_auth_plugin::IDP_PASSWORD);
+
+        for prop in props {
+            assert!(
+                MASKED_PROPERTIES.contains(&prop.name),
+                "{} is a secret but not in MASKED_PROPERTIES",
+                prop.name
+            );
+        }
     }
 
     /// The topology-monitoring-* prefix rule classifies dynamically-named

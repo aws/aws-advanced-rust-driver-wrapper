@@ -36,7 +36,7 @@ pub struct Properties {
 /// Matched whole-key, not by substring: `iamTokenExpiration` and
 /// `iamAccessTokenPropertyName` both contain "token" but are not secrets, and
 /// masking the latter would hide where the auth token was routed.
-pub const MASKED_PROPERTIES: &[&str] = &["password"];
+pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword"];
 
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

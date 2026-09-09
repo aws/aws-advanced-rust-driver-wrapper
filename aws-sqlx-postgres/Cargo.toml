@@ -31,6 +31,10 @@ aws-deadpool = ["dep:aws-deadpool"]
 # Forwards to the core crate's `aws-secrets-manager` feature, enabling the AWS
 # Secrets Manager plugin and pulling in the AWS SDK dependencies.
 aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manager"]
+# Forward to the core crate's SAML plugin features. They depend on the IAM token
+# generation, so each also turns on `iam` here — core enables its own `iam` under
+# these features, and this crate's `#[cfg(feature = "iam")]` has to agree with it.
+federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
 
 [dependencies]
 async-stream = "0.3"
@@ -67,3 +71,7 @@ required-features = ["aws-deadpool"]
 [[example]]
 name = "aws_secrets_manager"
 required-features = ["aws-secrets-manager"]
+
+[[example]]
+name = "aws_federated_auth"
+required-features = ["federated-auth"]

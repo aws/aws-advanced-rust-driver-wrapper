@@ -31,20 +31,30 @@ use std::collections::HashMap;
 ///
 /// # Default Weights
 ///
-/// | Plugin Code           | Weight |
-/// |-----------------------|--------|
-/// | `bg`                  | 200    |
-/// | `initialConnection`   | 500    |
-/// | `failover`            | 900    |
-/// | `sqlParser`           | 1050   |
-/// | `iam`                 | 1800   |
+/// | Plugin Code          | Weight |
+/// |----------------------|--------|
+/// | `bg`                 | 200    |
+/// | `initialConnection`  | 500    |
+/// | `failover`           | 900    |
+/// | `sqlParser`          | 1050   |
+/// | `iam`                | 1800   |
 /// | `awsSecretsManager`  | 1900   |
+/// | `federatedAuth`      | 2000   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
 
 impl PluginWeightMap {
     /// Create the default weight map with built-in plugin weights.
+    ///
+    /// The default weights match the Java reference implementation:
+    /// - `bg` → 200 (blue/green deployment routing, ahead of host selection)
+    /// - `initialConnection` → 500 (Aurora initial connection strategy)
+    /// - `failover` → 900 (enhanced failover)
+    /// - `sqlParser` → 1050 (SQL statement parsing)
+    /// - `iam` → 1800 (IAM authentication)
+    /// - `awsSecretsManager` → 1900 (AWS Secrets Manager credentials)
+    /// - `federatedAuth` → 2000 (SAML federated authentication)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
         weights.insert(ConnectionPlugin::BLUE_GREEN_CODE, 200);
@@ -55,6 +65,7 @@ impl PluginWeightMap {
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         #[cfg(feature = "aws-secrets-manager")]
         weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1900);
+        weights.insert("federatedAuth", 2000);
         Self { weights }
     }
 
@@ -80,6 +91,7 @@ mod tests {
     #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
+    #[case::federated_auth("federatedAuth", Some(2000))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
