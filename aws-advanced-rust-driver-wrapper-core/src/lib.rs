@@ -105,7 +105,7 @@ pub use rds_utils::{
 pub use service_container::FullServiceContainer;
 pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
-pub use sql_classifier::{StatementType, classify_statements};
+pub use sql_classifier::{StatementType, classify_statements, has_lock_clause, parse_routing_hint};
 pub use sql_context::{RoutingHint, SqlContext};
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,

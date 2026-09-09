@@ -50,6 +50,7 @@
 //!   it to the writer).
 
 use crate::driver_dialect::DatabaseFamily;
+use crate::sql_context::RoutingHint;
 use sqlparser::ast::{Query, SetExpr, Statement};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
@@ -242,6 +243,80 @@ fn set_expr_is_write(body: &SetExpr) -> bool {
     }
 }
 
+/// Whether `sql` contains a row-locking clause (`FOR UPDATE` / `FOR SHARE`).
+///
+/// Routing consumers treat a locking read as a write (it must run on the writer).
+/// Only a single parsed statement is inspected; multi-statement or unparseable
+/// input returns `false` (consumers already route those to the writer for other
+/// reasons).
+///
+/// Parser limitation (`sqlparser 0.62`, unchanged upstream): `FOR NO KEY UPDATE`,
+/// `FOR KEY SHARE`, and MySQL `LOCK IN SHARE MODE` do not parse and are not
+/// detected here; those statements classify as `Unknown` and route to the writer.
+pub fn has_lock_clause(sql: &str, family: DatabaseFamily) -> bool {
+    let parsed = match family {
+        DatabaseFamily::Postgres => Parser::parse_sql(&PostgreSqlDialect {}, sql),
+        DatabaseFamily::Mysql => Parser::parse_sql(&MySqlDialect {}, sql),
+    };
+    match parsed {
+        Ok(stmts) if stmts.len() == 1 => match &stmts[0] {
+            Statement::Query(query) => query_has_lock(query),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn query_has_lock(query: &Query) -> bool {
+    if !query.locks.is_empty() {
+        return true;
+    }
+    match &*query.body {
+        SetExpr::Query(inner) => query_has_lock(inner),
+        SetExpr::SetOperation { left, right, .. } => {
+            set_expr_has_lock(left) || set_expr_has_lock(right)
+        }
+        _ => false,
+    }
+}
+
+fn set_expr_has_lock(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Query(inner) => query_has_lock(inner),
+        SetExpr::SetOperation { left, right, .. } => {
+            set_expr_has_lock(left) || set_expr_has_lock(right)
+        }
+        _ => false,
+    }
+}
+
+/// Parse the first routing hint from a SQL comment, if any.
+///
+/// Recognizes a block comment of the form `/*@<keyword>*/` where `<keyword>` is
+/// `reader`, `writer`, or `keep` (case-insensitive, optional surrounding
+/// whitespace). Returns `None` when no such hint is present.
+///
+/// Note: hints are read from SQL text. Applications building SQL from untrusted
+/// input should parameterize it to avoid hint injection.
+pub fn parse_routing_hint(sql: &str) -> Option<RoutingHint> {
+    let mut rest = sql;
+    while let Some(start) = rest.find("/*") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("*/") else { break };
+        let body = after[..end].trim();
+        if let Some(keyword) = body.strip_prefix('@') {
+            match keyword.trim().to_ascii_lowercase().as_str() {
+                "reader" => return Some(RoutingHint::Reader),
+                "writer" => return Some(RoutingHint::Writer),
+                "keep" => return Some(RoutingHint::Keep),
+                _ => {}
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::StatementType::*;
@@ -337,6 +412,45 @@ mod tests {
         #[case] expected: Vec<StatementType>,
     ) {
         assert_eq!(classify_statements(sql, family), expected, "sql = {sql:?}");
+    }
+
+    #[rstest]
+    // Locking selects → detected.
+    #[case::for_update_pg(Postgres, "SELECT * FROM t FOR UPDATE", true)]
+    #[case::for_share_pg(Postgres, "SELECT * FROM t FOR SHARE", true)]
+    #[case::for_update_my(Mysql, "SELECT * FROM t FOR UPDATE", true)]
+    #[case::lock_in_setop(Postgres, "SELECT 1 UNION (SELECT * FROM t FOR UPDATE)", true)]
+    // Plain reads → not locking.
+    #[case::plain_select(Postgres, "SELECT * FROM t", false)]
+    #[case::insert(Postgres, "INSERT INTO t VALUES (1)", false)]
+    // Unparseable locking variants → not detected (documented parser gap).
+    #[case::for_no_key_update(Postgres, "SELECT * FROM t FOR NO KEY UPDATE", false)]
+    #[case::lock_in_share_mode(Mysql, "SELECT * FROM t LOCK IN SHARE MODE", false)]
+    // Multi-statement / unparseable → false.
+    #[case::multi(Postgres, "SELECT 1; SELECT * FROM t FOR UPDATE", false)]
+    #[case::garbage(Postgres, "!!! not sql", false)]
+    fn test_has_lock_clause(
+        #[case] family: DatabaseFamily,
+        #[case] sql: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(has_lock_clause(sql, family), expected, "sql = {sql:?}");
+    }
+
+    #[rstest]
+    #[case::reader("/*@reader*/ SELECT 1", Some(RoutingHint::Reader))]
+    #[case::writer("/*@writer*/ SELECT 1", Some(RoutingHint::Writer))]
+    #[case::keep("/*@keep*/ SELECT 1", Some(RoutingHint::Keep))]
+    #[case::uppercase("/*@READER*/ SELECT 1", Some(RoutingHint::Reader))]
+    #[case::inner_whitespace("/*  @writer  */ SELECT 1", Some(RoutingHint::Writer))]
+    #[case::trailing_hint("SELECT 1 /*@keep*/", Some(RoutingHint::Keep))]
+    #[case::first_hint_wins("/*@reader*/ /*@writer*/ SELECT 1", Some(RoutingHint::Reader))]
+    #[case::no_at("/* reader */ SELECT 1", None)]
+    #[case::unknown_keyword("/*@primary*/ SELECT 1", None)]
+    #[case::no_comment("SELECT 1", None)]
+    #[case::plain_block_comment("/* just a note */ SELECT 1", None)]
+    fn test_parse_routing_hint(#[case] sql: &str, #[case] expected: Option<RoutingHint>) {
+        assert_eq!(parse_routing_hint(sql), expected, "sql = {sql:?}");
     }
 
     /// Large input must classify without pathology (smoke test).

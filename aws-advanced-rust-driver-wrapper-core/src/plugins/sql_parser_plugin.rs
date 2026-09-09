@@ -36,7 +36,7 @@ use crate::errors::plugin_error::PluginError;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
-use crate::sql_classifier::classify_statements;
+use crate::sql_classifier::{classify_statements, has_lock_clause, parse_routing_hint};
 
 /// Plugin code used in `wrapperPlugins` to enable the SQL parser.
 pub const SQL_PARSER_PLUGIN_CODE: &str = "sqlParser";
@@ -85,7 +85,18 @@ impl ConnectionPlugin for SqlParserPlugin {
         if let Some(sql) = ctx.sql {
             let family = ctx.driver_dialect.database_family();
             let query_types = classify_statements(sql, family);
-            ctx.update_sql_context(|c| c.query_types = Some(query_types));
+            let for_update = has_lock_clause(sql, family);
+            let routing_hint = parse_routing_hint(sql);
+            ctx.update_sql_context(|c| {
+                c.query_types = Some(query_types);
+                c.for_update = Some(for_update);
+                c.routing_hint = routing_hint;
+                // TODO(KMS): populate `tables`, `param_mapping`, and `clean_sql`.
+                // JDBC extracts affected tables, parameter->column mappings, and
+                // strips `/*@encrypt:table.column*/` annotations here. Those
+                // require AST table/column walking and annotation parsing, and are
+                // only consumed by the KMS plugin; implement with that feature.
+            });
         }
         execute_func(wrapper).await
     }
