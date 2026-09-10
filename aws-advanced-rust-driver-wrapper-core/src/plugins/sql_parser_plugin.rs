@@ -25,6 +25,7 @@
 //! session/transaction state on top of the classification.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -36,16 +37,28 @@ use crate::errors::plugin_error::PluginError;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
-use crate::sql_classifier::{classify_statements, has_lock_clause, parse_routing_hint};
+use crate::sql_classifier::{analyze_sql, parse_routing_hint};
+use crate::sql_context::SqlContext;
+use crate::storage::CacheMap;
 
 /// Plugin code used in `wrapperPlugins` to enable the SQL parser.
 pub const SQL_PARSER_PLUGIN_CODE: &str = "sqlParser";
 
+/// How long a parsed result stays cached. SQL text is the cache key, so a TTL
+/// bounds growth under high query-text cardinality (`CacheMap` also evicts
+/// expired entries on a periodic sweep). Tunable if profiling motivates it.
+const PARSE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+
 /// Producer plugin that classifies the current SQL and shares the result via the
 /// pipeline `SqlContext`.
-#[derive(Debug, PartialEq, Eq)]
+///
+/// Parse results are cached by SQL text so a repeatedly-executed statement is
+/// parsed once. The cache lives on the plugin instance, which is per-connection
+/// (the chain is built per connection), mirroring the JDBC parser plugin's
+/// per-connection cache.
 pub struct SqlParserPlugin {
     subscribed_methods: HashSet<&'static str>,
+    parse_cache: CacheMap<String, SqlContext>,
 }
 
 impl Default for SqlParserPlugin {
@@ -58,7 +71,48 @@ impl SqlParserPlugin {
     pub fn new() -> Self {
         Self {
             subscribed_methods: HashSet::from([db_method::ALL]),
+            parse_cache: CacheMap::new(),
         }
+    }
+
+    /// Parse `sql` into a `SqlContext`, reusing a cached result when present.
+    fn analyze(&self, sql: &str, family: crate::driver_dialect::DatabaseFamily) -> SqlContext {
+        if let Some(cached) = self.parse_cache.get(&sql.to_string()) {
+            return cached;
+        }
+        let (query_types, for_update) = analyze_sql(sql, family);
+        let ctx = SqlContext {
+            query_types: Some(query_types),
+            for_update: Some(for_update),
+            routing_hint: parse_routing_hint(sql),
+            // TODO(KMS): populate `tables`, `param_mapping`, and `clean_sql`.
+            // JDBC extracts affected tables, parameter->column mappings, and
+            // strips `/*@encrypt:table.column*/` annotations here. Those require
+            // AST table/column walking and annotation parsing, and are only
+            // consumed by the KMS plugin; implement with that feature.
+            ..SqlContext::default()
+        };
+        self.parse_cache
+            .put(sql.to_string(), ctx.clone(), PARSE_CACHE_TTL);
+        ctx
+    }
+}
+
+/// The parse cache is runtime state, not part of the plugin's identity — compare
+/// only the subscribed methods.
+impl PartialEq for SqlParserPlugin {
+    fn eq(&self, other: &Self) -> bool {
+        self.subscribed_methods == other.subscribed_methods
+    }
+}
+
+impl Eq for SqlParserPlugin {}
+
+impl std::fmt::Debug for SqlParserPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlParserPlugin")
+            .field("subscribed_methods", &self.subscribed_methods)
+            .finish_non_exhaustive()
     }
 }
 
@@ -83,20 +137,8 @@ impl ConnectionPlugin for SqlParserPlugin {
         D::Wrapper: 'a,
     {
         if let Some(sql) = ctx.sql {
-            let family = ctx.driver_dialect.database_family();
-            let query_types = classify_statements(sql, family);
-            let for_update = has_lock_clause(sql, family);
-            let routing_hint = parse_routing_hint(sql);
-            ctx.update_sql_context(|c| {
-                c.query_types = Some(query_types);
-                c.for_update = Some(for_update);
-                c.routing_hint = routing_hint;
-                // TODO(KMS): populate `tables`, `param_mapping`, and `clean_sql`.
-                // JDBC extracts affected tables, parameter->column mappings, and
-                // strips `/*@encrypt:table.column*/` annotations here. Those
-                // require AST table/column walking and annotation parsing, and are
-                // only consumed by the KMS plugin; implement with that feature.
-            });
+            let analysis = self.analyze(sql, ctx.driver_dialect.database_family());
+            ctx.update_sql_context(|c| *c = analysis);
         }
         execute_func(wrapper).await
     }
@@ -105,6 +147,8 @@ impl ConnectionPlugin for SqlParserPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StatementType;
+    use crate::driver_dialect::DatabaseFamily::Postgres;
 
     #[test]
     fn subscribes_to_all_methods() {
@@ -115,5 +159,51 @@ mod tests {
     #[test]
     fn plugin_code_is_sql_parser() {
         assert_eq!(SQL_PARSER_PLUGIN_CODE, "sqlParser");
+    }
+
+    #[test]
+    fn analyze_populates_context_fields() {
+        let plugin = SqlParserPlugin::new();
+        let ctx = plugin.analyze("SELECT * FROM t FOR UPDATE", Postgres);
+        assert_eq!(
+            ctx.query_types.as_deref(),
+            Some(&[StatementType::Write][..])
+        );
+        assert_eq!(ctx.for_update, Some(true));
+        assert_eq!(ctx.routing_hint, None);
+    }
+
+    #[test]
+    fn analyze_parses_routing_hint() {
+        let plugin = SqlParserPlugin::new();
+        let ctx = plugin.analyze("/*@reader*/ SELECT 1", Postgres);
+        assert_eq!(ctx.routing_hint, Some(crate::RoutingHint::Reader));
+        assert_eq!(ctx.query_types.as_deref(), Some(&[StatementType::Read][..]));
+    }
+
+    #[test]
+    fn analyze_caches_by_sql_text() {
+        let plugin = SqlParserPlugin::new();
+        let sql = "SELECT 1";
+        assert_eq!(plugin.parse_cache.size(), 0);
+        let first = plugin.analyze(sql, Postgres);
+        assert_eq!(
+            plugin.parse_cache.size(),
+            1,
+            "first call populates the cache"
+        );
+        // Second call returns the cached value and does not grow the cache.
+        let second = plugin.analyze(sql, Postgres);
+        assert_eq!(plugin.parse_cache.size(), 1, "second call reuses the cache");
+        assert_eq!(first.query_types, second.query_types);
+    }
+
+    #[test]
+    fn plugins_are_equal_ignoring_cache() {
+        let a = SqlParserPlugin::new();
+        let b = SqlParserPlugin::new();
+        // Populating one plugin's cache must not affect identity comparison.
+        let _ = a.analyze("SELECT 1", Postgres);
+        assert_eq!(a, b);
     }
 }
