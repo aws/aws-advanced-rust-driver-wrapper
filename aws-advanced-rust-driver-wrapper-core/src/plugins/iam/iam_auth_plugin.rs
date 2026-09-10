@@ -860,6 +860,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -906,6 +907,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -971,6 +973,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -1024,6 +1027,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -1091,6 +1095,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -1143,6 +1148,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -1207,6 +1213,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
@@ -1270,6 +1277,7 @@ mod tests {
             props.clone(),
             "mock://mydb:5432".to_string(),
             DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let holder = PluginServiceHolder::Full(plugin_service);
