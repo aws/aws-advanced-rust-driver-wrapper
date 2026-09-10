@@ -23,7 +23,9 @@ use aws_advanced_rust_driver_wrapper_core::driver_dialect::WrapperInner;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_driver_wrapper_core::host_selector::HostSelector;
 use aws_advanced_rust_driver_wrapper_core::property_definition::{DATABASE, USER};
-use aws_advanced_rust_driver_wrapper_core::{PluginError, PooledConn, PooledDialect, Properties};
+use aws_advanced_rust_driver_wrapper_core::{
+    PluginError, PooledConn, PooledDialect, Properties, RdsUrlType, identify_rds_type,
+};
 use dashmap::DashMap;
 use deadpool::Runtime;
 use deadpool::managed::{Pool, PoolError, Timeouts};
@@ -222,9 +224,14 @@ fn map_pool_error(err: PoolError<PluginError>) -> PluginError {
 }
 
 impl<D: PooledDialect + Clone + 'static> ConnectionProvider<D> for DeadpoolConnectionProvider<D> {
-    fn accepts_url(&self, _protocol: &str, _host_spec: &HostSpec, _props: &Properties) -> bool {
-        // Accepts instance URLs within its cluster scope.
-        true
+    fn accepts_url(&self, _protocol: &str, host_spec: &HostSpec, _props: &Properties) -> bool {
+        // Pool only instance endpoints, which map to a single physical node.
+        // Cluster endpoints repoint to the current writer on failover, and reader
+        // endpoints load-balance via round-robin DNS across replicas. Pooling
+        // either would pin reused connections to whichever node the first
+        // resolution happened to hit, so those endpoints are declined here and
+        // fall through to the default (non-pooled) provider.
+        identify_rds_type(&host_spec.host) == RdsUrlType::RdsInstance
     }
 
     fn accepts_strategy(&self, _role: Option<HostRole>, strategy: &str) -> bool {
@@ -539,12 +546,21 @@ mod provider_tests {
         assert_eq!(provider.pools.len(), 2);
     }
 
-    #[test]
-    fn accepts_url_is_true_within_cluster_scope() {
-        // The provider is constructed per-cluster-scope and accepts any URL within
-        // that scope; scope selection happens above the provider.
+    // Only RDS instance endpoints are pooled. Cluster, reader, custom, and
+    // non-RDS hosts are declined so the connection falls through to the default
+    // provider.
+    #[rstest::rstest]
+    #[case::instance("my-instance.abc123.us-east-1.rds.amazonaws.com", true)]
+    #[case::writer_cluster("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com", false)]
+    #[case::reader_cluster("my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com", false)]
+    #[case::custom_cluster("my-cluster.cluster-custom-abc123.us-east-1.rds.amazonaws.com", false)]
+    #[case::non_rds("localhost", false)]
+    fn accepts_url_only_for_instance_endpoints(#[case] host: &str, #[case] expected: bool) {
         let provider = provider(MockDialect::ok(), 5);
-        assert!(provider.accepts_url("postgresql", &reader("reader-a", 5432), &Properties::new()));
+        assert_eq!(
+            provider.accepts_url("postgresql", &reader(host, 5432), &Properties::new()),
+            expected
+        );
     }
 
     #[test]

@@ -220,6 +220,7 @@ dependencies = [
  "dashmap",
  "deadpool",
  "proptest",
+ "rstest",
  "thiserror",
  "tokio",
 ]
