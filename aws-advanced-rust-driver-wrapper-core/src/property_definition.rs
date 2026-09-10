@@ -77,9 +77,6 @@ pub const LOGIN_TIMEOUT: WrapperProperty =
 pub const CONNECT_TIMEOUT: WrapperProperty =
     WrapperProperty::new("connectTimeout", None, "Socket connect timeout in msec");
 
-pub const SOCKET_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("socketTimeout", None, "Socket timeout in msec");
-
 pub const TCP_KEEP_ALIVE: WrapperProperty = WrapperProperty::with_choices(
     "tcpKeepAlive",
     Some("false"),
@@ -146,7 +143,6 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     PROFILE_NAME.name,
     LOGIN_TIMEOUT.name,
     CONNECT_TIMEOUT.name,
-    SOCKET_TIMEOUT.name,
     TCP_KEEP_ALIVE.name,
     TRANSFER_SESSION_STATE_ON_SWITCH.name,
     RESET_SESSION_STATE_ON_CLOSE.name,
@@ -240,6 +236,6 @@ mod tests {
     #[test]
     fn is_wrapper_only_matches_topology_monitoring_prefix() {
         assert!(is_wrapper_only("topology-monitoring-connectTimeout"));
-        assert!(is_wrapper_only("topology-monitoring-socketTimeout"));
+        assert!(is_wrapper_only("topology-monitoring-anySuffix"));
     }
 }

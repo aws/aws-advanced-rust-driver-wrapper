@@ -63,7 +63,6 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
             property_presets: Some(get_properties(&[
                 (property_definition::CONNECT_TIMEOUT.name, "10000"),
-                (property_definition::SOCKET_TIMEOUT.name, "5000"),
                 (property_definition::LOGIN_TIMEOUT.name, "10000"),
                 (property_definition::TCP_KEEP_ALIVE.name, "false"),
             ])),
@@ -79,7 +78,6 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
             property_presets: Some(get_properties(&[
                 (property_definition::CONNECT_TIMEOUT.name, "30000"),
-                (property_definition::SOCKET_TIMEOUT.name, "30000"),
                 (property_definition::LOGIN_TIMEOUT.name, "30000"),
                 (property_definition::TCP_KEEP_ALIVE.name, "false"),
             ])),
@@ -95,7 +93,6 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
             property_presets: Some(get_properties(&[
                 (property_definition::CONNECT_TIMEOUT.name, "3000"),
-                (property_definition::SOCKET_TIMEOUT.name, "3000"),
                 (property_definition::LOGIN_TIMEOUT.name, "3000"),
                 (property_definition::TCP_KEEP_ALIVE.name, "false"),
             ])),
@@ -111,7 +108,6 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
             plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
             property_presets: Some(get_properties(&[
                 (property_definition::CONNECT_TIMEOUT.name, "10000"),
-                (property_definition::SOCKET_TIMEOUT.name, "0"),
                 (property_definition::LOGIN_TIMEOUT.name, "10000"),
                 (property_definition::TCP_KEEP_ALIVE.name, "true"),
             ])),
@@ -139,20 +135,11 @@ pub fn get_configuration_profile_presets() -> DashMap<String, ConfigurationProfi
                     &format!(
                         "{}{}",
                         MONITORING_CONNECTION_PREFIX,
-                        property_definition::SOCKET_TIMEOUT.name
-                    ),
-                    "5000",
-                ),
-                (
-                    &format!(
-                        "{}{}",
-                        MONITORING_CONNECTION_PREFIX,
                         property_definition::LOGIN_TIMEOUT.name
                     ),
                     "10000",
                 ),
                 (property_definition::CONNECT_TIMEOUT.name, "10000"),
-                (property_definition::SOCKET_TIMEOUT.name, "0"),
                 (property_definition::LOGIN_TIMEOUT.name, "10000"),
                 (property_definition::TCP_KEEP_ALIVE.name, "false"),
             ])),
