@@ -28,7 +28,7 @@
 //!
 //! If pooling were not happening, step 3 would open a second connection (size 2).
 //!
-//! Run with: cargo run -p aws-tokio-postgres --example basic_usage_pooled
+//! Run with: cargo run -p aws-tokio-postgres --features aws-deadpool --example basic_usage_pooled
 //!
 //! Required env vars:
 //!   DB_HOST     – RDS instance endpoint (an instance host, not the cluster URL)
