@@ -25,7 +25,8 @@ use aws_advanced_rust_driver_wrapper_core::host_selector::HostSelector;
 use aws_advanced_rust_driver_wrapper_core::property_definition::{DATABASE, USER};
 use aws_advanced_rust_driver_wrapper_core::{PluginError, PooledConn, PooledDialect, Properties};
 use dashmap::DashMap;
-use deadpool::managed::{Pool, PoolError};
+use deadpool::Runtime;
+use deadpool::managed::{Pool, PoolError, Timeouts};
 
 use crate::guard_adapter::DeadpoolGuardAdapter;
 use crate::manager::WrapperManager;
@@ -173,8 +174,15 @@ impl<D: PooledDialect + Clone + 'static> DeadpoolConnectionProvider<D> {
                 Some(pool) => pool,
                 None => {
                     let manager = WrapperManager::new(self.dialect.clone(), props.clone());
+                    let timeouts = Timeouts {
+                        wait: Some(self.config.wait_timeout),
+                        create: Some(self.config.create_timeout),
+                        recycle: Some(self.config.recycle_timeout),
+                    };
                     let pool = Pool::builder(manager)
                         .max_size(self.config.max_per_reader)
+                        .timeouts(timeouts)
+                        .runtime(Runtime::Tokio1)
                         .build()
                         .map_err(|e| {
                             PluginError::configuration(format!("failed to build pool: {e}"))
@@ -455,6 +463,30 @@ mod provider_tests {
     }
 
     #[tokio::test]
+    async fn wait_timeout_elapses_when_pool_is_exhausted() {
+        // A single-slot pool with a short wait timeout: holding the only checkout
+        // forces a second checkout to wait, and the configured `wait_timeout` fires,
+        // surfacing as a `PluginError::Timeout` via `map_pool_error`.
+        let provider = DeadpoolConnectionProvider::new(
+            MockDialect::ok(),
+            PoolSizing {
+                max_per_reader: 1,
+                wait_timeout: Duration::from_millis(50),
+                ..PoolSizing::default()
+            },
+            "cluster-1",
+        );
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+
+        // Hold the only slot.
+        let _held = provider.connect(&h, &props).await.expect("first checkout");
+
+        let result = provider.connect(&h, &props).await;
+        assert!(matches!(result, Err(PluginError::Timeout(_))));
+    }
+
+    #[tokio::test]
     async fn connect_twice_same_host_reuses_one_pool() {
         let provider = provider(MockDialect::ok(), 5);
         let h = reader("reader-a", 5432);
@@ -546,6 +578,7 @@ mod provider_tests {
         #[test]
         fn checkout_conservation(ops in prop::collection::vec(any::<bool>(), 0..40)) {
             let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .unwrap();
             rt.block_on(async {
@@ -590,6 +623,7 @@ mod provider_tests {
         #[test]
         fn failed_connect_conserves_counts(attempts in 1usize..8) {
             let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .unwrap();
             rt.block_on(async {

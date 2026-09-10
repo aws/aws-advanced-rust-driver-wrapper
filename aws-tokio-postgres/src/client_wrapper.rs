@@ -35,7 +35,10 @@ pub enum TokioPgClientWrapper {
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut tokio_postgres::Client` and returns the connection on drop.
-    Pooled(Box<dyn PooledConn<tokio_postgres::Client>>),
+    Pooled {
+        guard: Box<dyn PooledConn<tokio_postgres::Client>>,
+        tx_state: TransactionState,
+    },
 }
 
 impl TokioPgClientWrapper {
@@ -60,7 +63,10 @@ impl TokioPgClientWrapper {
 
     /// Build the `Pooled` variant from a checked-out pool-neutral guard.
     pub fn from_pool_guard(guard: Box<dyn PooledConn<tokio_postgres::Client>>) -> Self {
-        Self::Pooled(guard)
+        Self::Pooled {
+            guard,
+            tx_state: TransactionState::None,
+        }
     }
 }
 
@@ -70,23 +76,19 @@ impl ClientWrapper for TokioPgClientWrapper {
     fn inner_mut(&mut self) -> &mut Self::Inner {
         match self {
             Self::Direct { client, .. } => client,
-            Self::Pooled(guard) => guard.inner_mut(),
+            Self::Pooled { guard, .. } => guard.inner_mut(),
         }
     }
 
     fn transaction_state(&self) -> TransactionState {
         match self {
-            Self::Direct { tx_state, .. } => *tx_state,
-            // Pooled transaction state is handled via recycle rollback on checkout.
-            Self::Pooled(_) => TransactionState::None,
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state,
         }
     }
 
     fn set_transaction_state(&mut self, state: TransactionState) {
         match self {
-            Self::Direct { tx_state, .. } => *tx_state = state,
-            // No-op on pooled connections; recycle rolls back on the next checkout.
-            Self::Pooled(_) => {}
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
         }
     }
 }
@@ -101,8 +103,11 @@ impl std::fmt::Debug for TokioPgClientWrapper {
                 .field("client", client)
                 .field("tx_state", tx_state)
                 .finish(),
-            // The boxed guard is not Debug; identify the variant only.
-            Self::Pooled(_) => f.write_str("TokioPgClientWrapper::Pooled"),
+            // The boxed guard is not Debug; show the variant and tx state only.
+            Self::Pooled { tx_state, .. } => f
+                .debug_struct("TokioPgClientWrapper::Pooled")
+                .field("tx_state", tx_state)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -116,13 +121,12 @@ mod tests {
     // Offline tests never touch `inner_mut()` (that would require a live
     // `tokio_postgres::Client`, which cannot be constructed without a real
     // connection). The paths under test — `transaction_state`,
-    // `set_transaction_state`, and `Debug` — never call it, so an
-    // `unreachable!()` body is sound here.
+    // `set_transaction_state`, and `Debug` — never call it.
     struct FakeGuard;
 
     impl PooledConn<tokio_postgres::Client> for FakeGuard {
         fn inner_mut(&mut self) -> &mut tokio_postgres::Client {
-            unreachable!("offline tests never dereference the pooled guard")
+            unimplemented!("offline tests never dereference the pooled guard")
         }
     }
 
@@ -137,17 +141,24 @@ mod tests {
     }
 
     #[test]
-    fn pooled_set_transaction_state_is_noop() {
+    fn pooled_set_transaction_state_round_trips() {
+        // A pooled connection tracks its own transaction state for the lifetime of
+        // the checkout, so the pipeline can gate in-transaction statements. Recycle
+        // rollback cleans up on return; it does not replace this per-checkout state.
         let mut wrapper = pooled_wrapper();
         wrapper.set_transaction_state(TransactionState::Active);
-        // Pooled tx state is reset via recycle rollback, so it stays None.
+        assert_eq!(wrapper.transaction_state(), TransactionState::Active);
+
+        wrapper.set_transaction_state(TransactionState::None);
         assert_eq!(wrapper.transaction_state(), TransactionState::None);
     }
 
     #[test]
-    fn pooled_debug_names_the_variant() {
+    fn pooled_debug_names_the_variant_and_tx_state() {
         let wrapper = pooled_wrapper();
-        assert_eq!(format!("{wrapper:?}"), "TokioPgClientWrapper::Pooled");
+        let repr = format!("{wrapper:?}");
+        assert!(repr.contains("TokioPgClientWrapper::Pooled"));
+        assert!(repr.contains("tx_state"));
     }
 
     // The `Direct` variant and the pooled `inner_mut()`/`create_pooled`/
