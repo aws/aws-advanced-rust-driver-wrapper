@@ -113,7 +113,8 @@ mod tests {
 
         // The Debug output identifies the Pooled variant without dereferencing
         // the guard.
-        assert_eq!(format!("{wrapper:?}"), "SqlxMySqlConnectionWrapper::Pooled");
+        let repr = format!("{wrapper:?}");
+        assert!(repr.contains("SqlxMySqlConnectionWrapper::Pooled"));
     }
 
     // `pooled_inner_mut(unit)` is the identity projection: it returns the unit

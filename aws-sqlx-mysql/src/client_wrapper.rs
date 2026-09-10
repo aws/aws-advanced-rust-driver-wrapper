@@ -35,7 +35,15 @@ pub enum SqlxMySqlConnectionWrapper {
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut MySqlConnection` and returns the connection on drop.
-    Pooled(Box<dyn PooledConn<MySqlConnection>>),
+    ///
+    /// `tx_state` is per-checkout transaction bookkeeping the pipeline reads to
+    /// gate in-transaction statements. Recycle-on-checkout rolls back any leftover
+    /// transaction when the connection returns to the pool; this field tracks the
+    /// state only for the lifetime of the current checkout.
+    Pooled {
+        guard: Box<dyn PooledConn<MySqlConnection>>,
+        tx_state: TransactionState,
+    },
 }
 
 impl SqlxMySqlConnectionWrapper {
@@ -65,7 +73,10 @@ impl SqlxMySqlConnectionWrapper {
 
     /// Build the `Pooled` variant from a checked-out pool-neutral guard.
     pub fn from_pool_guard(guard: Box<dyn PooledConn<MySqlConnection>>) -> Self {
-        Self::Pooled(guard)
+        Self::Pooled {
+            guard,
+            tx_state: TransactionState::None,
+        }
     }
 }
 
@@ -75,23 +86,19 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
     fn inner_mut(&mut self) -> &mut Self::Inner {
         match self {
             Self::Direct { conn, .. } => conn,
-            Self::Pooled(guard) => guard.inner_mut(),
+            Self::Pooled { guard, .. } => guard.inner_mut(),
         }
     }
 
     fn transaction_state(&self) -> TransactionState {
         match self {
-            Self::Direct { tx_state, .. } => *tx_state,
-            // Pooled transaction state is handled via recycle rollback on checkout.
-            Self::Pooled(_) => TransactionState::None,
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state,
         }
     }
 
     fn set_transaction_state(&mut self, state: TransactionState) {
         match self {
-            Self::Direct { tx_state, .. } => *tx_state = state,
-            // No-op on pooled connections; recycle rolls back on the next checkout.
-            Self::Pooled(_) => {}
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
         }
     }
 }
@@ -104,8 +111,11 @@ impl std::fmt::Debug for SqlxMySqlConnectionWrapper {
                 .field("conn", conn)
                 .field("tx_state", tx_state)
                 .finish(),
-            // The boxed guard is not Debug; identify the variant only.
-            Self::Pooled(_) => f.write_str("SqlxMySqlConnectionWrapper::Pooled"),
+            // The boxed guard is not Debug; show the variant and tx state only.
+            Self::Pooled { tx_state, .. } => f
+                .debug_struct("SqlxMySqlConnectionWrapper::Pooled")
+                .field("tx_state", tx_state)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -140,17 +150,24 @@ mod tests {
     }
 
     #[test]
-    fn pooled_set_transaction_state_is_noop() {
+    fn pooled_set_transaction_state_round_trips() {
+        // A pooled connection tracks its own transaction state for the lifetime of
+        // the checkout, so the pipeline can gate in-transaction statements. Recycle
+        // rollback cleans up on return; it does not replace this per-checkout state.
         let mut wrapper = pooled_wrapper();
         wrapper.set_transaction_state(TransactionState::Active);
-        // Pooled tx state is reset via recycle rollback, so it stays None.
+        assert_eq!(wrapper.transaction_state(), TransactionState::Active);
+
+        wrapper.set_transaction_state(TransactionState::None);
         assert_eq!(wrapper.transaction_state(), TransactionState::None);
     }
 
     #[test]
-    fn pooled_debug_names_the_variant() {
+    fn pooled_debug_names_the_variant_and_tx_state() {
         let wrapper = pooled_wrapper();
-        assert_eq!(format!("{wrapper:?}"), "SqlxMySqlConnectionWrapper::Pooled");
+        let repr = format!("{wrapper:?}");
+        assert!(repr.contains("SqlxMySqlConnectionWrapper::Pooled"));
+        assert!(repr.contains("tx_state"));
     }
 
     // A generic in-memory guard whose inner type stands in for the connection.

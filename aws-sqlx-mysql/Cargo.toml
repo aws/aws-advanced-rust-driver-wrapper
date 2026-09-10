@@ -24,6 +24,10 @@ default = []
 # Forwards to the core crate's `iam` feature, enabling IAM authentication and
 # pulling in the AWS SDK dependencies.
 iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
+# Enables connection pooling via the aws-deadpool provider. Pulls in the
+# aws-deadpool dependency and the crate's pooling seam (`pooled_profile`,
+# `PoolSizing`, and the `PooledDialect` impl).
+aws-deadpool = ["dep:aws-deadpool"]
 # Forwards to the core crate's `aws-secrets-manager` feature, enabling the AWS
 # Secrets Manager plugin and pulling in the AWS SDK dependencies.
 aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manager"]
@@ -32,7 +36,7 @@ aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manage
 async-stream = "0.3"
 async-trait = "0.1"
 aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
-aws-deadpool = { path = "../aws-deadpool" }
+aws-deadpool = { path = "../aws-deadpool", optional = true }
 url = "2"
 percent-encoding = "2"
 futures-core = "0.3"
@@ -57,6 +61,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 [[example]]
 name = "aws_iam_auth"
 required-features = ["iam"]
+
+[[example]]
+name = "basic_usage_pooled"
+required-features = ["aws-deadpool"]
+
+[[example]]
+name = "pooled_transaction"
+required-features = ["aws-deadpool"]
 
 [[example]]
 name = "aws_secrets_manager"

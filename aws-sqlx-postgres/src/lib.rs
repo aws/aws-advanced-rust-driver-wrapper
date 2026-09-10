@@ -23,7 +23,9 @@ pub mod client_wrapper;
 pub mod connection;
 pub mod connection_props;
 pub mod dialect;
+#[cfg(feature = "aws-deadpool")]
 pub mod pooled;
+#[cfg(feature = "aws-deadpool")]
 pub mod pooled_profile;
 pub mod query_executor;
 
@@ -38,10 +40,12 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
     SharedCredentialsProvider,
 };
+#[cfg(feature = "aws-deadpool")]
 pub use aws_deadpool::PoolSizing;
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;
 pub use connection_props::SqlxPgConnectionStringParser;
 pub use dialect::SqlxPgDriverDialect;
+#[cfg(feature = "aws-deadpool")]
 pub use pooled_profile::pooled_profile;
 pub use query_executor::SqlxPgQueryExecutor;
