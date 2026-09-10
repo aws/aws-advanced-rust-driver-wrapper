@@ -71,6 +71,8 @@ pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
     "Name of the AWS Profile to use for IAM/SecretsManager auth.",
 );
 
+/// Wrapper-owned despite naming a MySQL authentication plugin: it is consumed by
+/// the sqlx-mysql dialect, not forwarded. See [`ALL_WRAPPER_PROPERTIES`].
 pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
     "allowsCleartextPassword",
     Some("false"),
@@ -275,6 +277,22 @@ mod tests {
         ] {
             assert!(is_wrapper_only(name), "{name} would reach the driver");
         }
+    }
+
+    /// `allowsCleartextPassword` is wrapper-owned and needs to be passed to the driver dialect.
+    /// So it must not be stripped out of the URL.
+    #[test]
+    fn allows_cleartext_password_is_wrapper_owned_but_readable_from_the_bag() {
+        use crate::properties::Properties;
+
+        assert!(is_wrapper_only(ALLOWS_CLEARTEXT_PASSWORD.name));
+
+        let mut props = Properties::new();
+        ALLOWS_CLEARTEXT_PASSWORD.set(&mut props, "true");
+        assert!(
+            ALLOWS_CLEARTEXT_PASSWORD.get_bool(&props),
+            "the dialect reads this to enable the cleartext plugin"
+        );
     }
 
     /// Every property whose value is a secret must be in the `Debug` mask list, or

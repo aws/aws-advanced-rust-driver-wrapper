@@ -29,11 +29,17 @@ name = "aws_rust_integration_tests"
 path = "src/lib.rs"
 
 [dependencies]
-# The wrapper crates under test.
-aws-tokio-postgres = { path = "../../../aws-tokio-postgres" }
-aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres" }
-aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql" }
-aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core" }
+# The wrapper crates under test. `iam` is a non-default feature on all of them,
+# and the IAM plugin is only registered under `#[cfg(feature = "iam")]` — without
+# it, `wrapperPlugins=iam` fails with `Unknown plugin code "iam"`. The host runner
+# invokes plain `cargo build --tests` / `cargo test`, so the feature has to be
+# requested here.
+aws-tokio-postgres = { path = "../../../aws-tokio-postgres", features = ["iam"] }
+aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres", features = ["iam"] }
+aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = ["iam"] }
+aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
+    "iam",
+] }
 
 # sqlx is used directly for the sqlx driver paths (query builder + Row).
 sqlx = { version = "0.8", features = [

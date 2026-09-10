@@ -76,10 +76,18 @@ impl ConnectionStringParser for SqlxMySqlConnectionStringParser {
         // Forward only real driver parameters. Drop the driver keys handled
         // explicitly above, and drop wrapper-owned props (e.g. wrapperPlugins,
         // clusterId) so they never reach the underlying MySQL connection.
+        //
+        // `allowsCleartextPassword` is wrapper owned, but we need to pass it to driver dialect's
+        // `create_client_wrapper` method so we could call the correct target driver connect method.
+        // sqlx's own MySQL parser ignores query keys it does not know
+        // (`sqlx-mysql/src/options/parse.rs`), so passing it to through is fine.
         let extra: String = props
             .iter()
             .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))
-            .filter(|(k, _)| !property_definition::is_wrapper_only(k))
+            .filter(|(k, _)| {
+                !property_definition::is_wrapper_only(k)
+                    || *k == property_definition::ALLOWS_CLEARTEXT_PASSWORD.name
+            })
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("&");
@@ -119,6 +127,49 @@ mod tests {
             "url leaked wrapperPlugins: {url}"
         );
         assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+    }
+
+    /// The MySQL + IAM path end to end at the parser level, including the
+    /// build-then-re-parse hop the connection pipeline performs before the dialect
+    /// reads the bag. The earlier version of this test asserted only that the flag
+    /// was in the parse output and absent from the URL — both true while MySQL IAM
+    /// was nonetheless broken, because the round trip in between dropped it.
+    #[test]
+    fn cleartext_flag_survives_the_build_and_reparse_round_trip() {
+        let parser = SqlxMySqlConnectionStringParser;
+        let props = parser
+            .parse("mysql://dbadmin@db.example.com:3306/mydb?allowsCleartextPassword=true")
+            .unwrap();
+        assert!(property_definition::ALLOWS_CLEARTEXT_PASSWORD.get_bool(&props));
+
+        // What `DefaultConnectionPlugin::open` does: build a URL, re-parse it, and
+        // hand that bag to `create_client_wrapper`.
+        let url = parser.build_url(&props, "db.example.com", 3306);
+        let reparsed = parser.parse(&url).unwrap();
+
+        assert!(
+            property_definition::ALLOWS_CLEARTEXT_PASSWORD.get_bool(&reparsed),
+            "the dialect would not enable the cleartext plugin, so MySQL IAM \
+             authentication cannot work: {url}"
+        );
+    }
+
+    /// The flag reaches sqlx in the URL, so sqlx must tolerate it. It ignores query
+    /// keys it does not recognise, but that is its behaviour and not ours, so it is
+    /// worth pinning.
+    #[test]
+    fn sqlx_accepts_a_url_carrying_the_cleartext_flag() {
+        use std::str::FromStr;
+
+        let mut props = base_props();
+        property_definition::ALLOWS_CLEARTEXT_PASSWORD.set(&mut props, "true");
+
+        let url = SqlxMySqlConnectionStringParser.build_url(&props, "db.example.com", 3306);
+        assert!(url.contains("allowsCleartextPassword=true"), "url: {url}");
+
+        let options = sqlx::mysql::MySqlConnectOptions::from_str(&url)
+            .unwrap_or_else(|e| panic!("sqlx rejected build_url output: {url}: {e}"));
+        assert_eq!(options.get_database(), Some("test_db"));
     }
 
     #[test]
