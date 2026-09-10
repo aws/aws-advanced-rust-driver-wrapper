@@ -41,7 +41,7 @@ impl PluginRegistry {
             factories: HashMap::new(),
         };
         registry.register(
-            "initialConnection",
+            ConnectionPlugin::INITIAL_CONNECTION_CODE,
             Box::new(|| {
                 Ok(ConnectionPlugin::InitialConnectionPlugin(
                     InitialConnectionPlugin::new(),
@@ -49,12 +49,12 @@ impl PluginRegistry {
             }),
         );
         registry.register(
-            "failover",
+            ConnectionPlugin::FAILOVER_CODE,
             Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
         );
         #[cfg(feature = "iam")]
         registry.register(
-            "iam",
+            ConnectionPlugin::IAM_CODE,
             Box::new(|| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
         );
         registry

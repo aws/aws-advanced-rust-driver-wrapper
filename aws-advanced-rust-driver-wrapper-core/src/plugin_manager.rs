@@ -85,6 +85,9 @@ pub fn build_plugin_chain<D>(
             .iter()
             .map(|factory| factory())
             .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()?;
+        if crate::property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
+            plugins = builder.sort_plugins(plugins);
+        }
         plugins.push(ConnectionPlugin::DefaultConnectionPlugin(
             DefaultConnectionPlugin::new(),
         ));

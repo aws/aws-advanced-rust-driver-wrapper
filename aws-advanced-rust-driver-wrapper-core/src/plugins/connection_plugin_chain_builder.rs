@@ -142,6 +142,32 @@ impl ConnectionPluginChainBuilder {
         weighted.sort_by_key(|(_, w)| *w);
         weighted.into_iter().map(|(code, _)| code).collect()
     }
+
+    /// Sort built plugin instances by weight (stable sort, ascending).
+    pub(crate) fn sort_plugins(&self, plugins: Vec<ConnectionPlugin>) -> Vec<ConnectionPlugin> {
+        let mut last_weight: i32 = 0;
+        let mut weighted: Vec<(ConnectionPlugin, i32)> = Vec::with_capacity(plugins.len());
+
+        for plugin in plugins {
+            let assigned = match plugin
+                .plugin_code()
+                .and_then(|code| self.weight_map.get(code))
+            {
+                Some(w) => {
+                    last_weight = w;
+                    w
+                }
+                None => {
+                    last_weight += 1;
+                    last_weight
+                }
+            };
+            weighted.push((plugin, assigned));
+        }
+
+        weighted.sort_by_key(|(_, w)| *w);
+        weighted.into_iter().map(|(plugin, _)| plugin).collect()
+    }
 }
 
 #[cfg(test)]
@@ -191,6 +217,23 @@ mod tests {
         let sorted = builder.sort_plugin_codes(codes);
         // initialConnection=500, failover=900 → initialConnection first
         assert_eq!(sorted, vec!["initialConnection", "failover"]);
+    }
+
+    #[test]
+    fn test_sort_plugins_ascending() {
+        use crate::plugins::failover_plugin::FailoverPlugin;
+        use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+
+        // failover=900, initialConnection=500 → initialConnection first after sort
+        let plugins = vec![
+            ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()),
+            ConnectionPlugin::InitialConnectionPlugin(InitialConnectionPlugin::new()),
+        ];
+        let builder = ConnectionPluginChainBuilder::new();
+        let sorted = builder.sort_plugins(plugins);
+
+        assert_eq!(sorted[0].plugin_code(), Some("initialConnection"));
+        assert_eq!(sorted[1].plugin_code(), Some("failover"));
     }
 
     #[test]

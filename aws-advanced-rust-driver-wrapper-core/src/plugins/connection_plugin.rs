@@ -124,9 +124,29 @@ pub enum ConnectionPlugin {
 }
 
 impl ConnectionPlugin {
+    /// Canonical plugin codes. These are the single source of truth for the
+    /// string codes, shared by the registry, weight map, and `plugin_code()`.
+    pub const INITIAL_CONNECTION_CODE: &'static str = "initialConnection";
+    pub const FAILOVER_CODE: &'static str = "failover";
+    #[cfg(feature = "iam")]
+    pub const IAM_CODE: &'static str = "iam";
+
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
         delegate!(self, subscribed_methods)
+    }
+
+    /// The canonical plugin code for this plugin, used to look up its sort
+    /// weight when auto-sorting the chain. The terminal `DefaultConnectionPlugin`
+    /// is appended after sorting and has no code.
+    pub(crate) fn plugin_code(&self) -> Option<&'static str> {
+        match self {
+            ConnectionPlugin::DefaultConnectionPlugin(_) => None,
+            ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
+            #[cfg(feature = "iam")]
+            ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
+            ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
+        }
     }
 
     /// Open pipeline: create a new connection (ClientWrapper) to the given host.
