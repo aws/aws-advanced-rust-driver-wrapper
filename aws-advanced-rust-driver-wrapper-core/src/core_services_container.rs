@@ -29,6 +29,10 @@
 //! - TICKET-019: MonitorService (background monitor lifecycle)
 //! - TICKET-026: EventPublisher (pub/sub event bus)
 
+use std::sync::Arc;
+
+use dashmap::DashSet;
+
 use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
 use crate::storage::StorageService;
@@ -44,6 +48,13 @@ pub struct CoreServicesContainer {
     pub storage_service: StorageService,
     pub monitor_service: MonitorService,
     pub event_publisher: EventPublisher,
+    /// Cache keys with an in-flight background secret refresh.
+    ///
+    /// Shared across all connections so the SWR AWS Secrets Manager plugin can
+    /// guarantee at most one concurrent background refresh per secret key, even
+    /// though a fresh plugin core is built on every open. Mirrors the dedup role
+    /// of Java's per-key async-refresh guard in `triggerAsyncRefresh`.
+    pub secrets_refresh_in_flight: Arc<DashSet<String>>,
 }
 
 impl CoreServicesContainer {
@@ -58,6 +69,7 @@ impl CoreServicesContainer {
             storage_service: StorageService::default(),
             monitor_service,
             event_publisher,
+            secrets_refresh_in_flight: Arc::new(DashSet::new()),
         }
     }
 }

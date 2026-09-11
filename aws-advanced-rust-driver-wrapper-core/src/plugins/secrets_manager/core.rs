@@ -31,7 +31,6 @@ use serde_json::Value;
 use crate::PluginError;
 use crate::core_services_container::CoreServicesContainer;
 use crate::properties::Properties;
-use crate::property_definition::{PASSWORD, USER};
 
 use super::property_definitions::{CACHE_DISPOSAL_TIME, SecretsManagerConfig};
 use super::fetcher::SecretFetcher;
@@ -171,7 +170,7 @@ impl SecretsManagerCore {
     /// override.
     pub async fn update_secret(
         &self,
-        core_services: &CoreServicesContainer,
+        core_services: &Arc<CoreServicesContainer>,
         force_refetch: bool,
     ) -> Result<SecretOutcome, PluginError> {
         let cache_key = self.config.key.cache_key();
@@ -180,19 +179,19 @@ impl SecretsManagerCore {
             .get_secrets(&cache_key, true);
 
         if force_refetch {
-            let fetched = self.fetch_and_store_secret(core_services).await?;
+            let fetched = self.fetch_and_store_secret(core_services.as_ref()).await?;
             return Ok(SecretOutcome::Fetched(fetched));
         }
 
         match cached {
             None => {
                 // Cache miss (first connection): fetch synchronously.
-                let fetched = self.fetch_and_store_secret(core_services).await?;
+                let fetched = self.fetch_and_store_secret(core_services.as_ref()).await?;
                 Ok(SecretOutcome::Fetched(fetched))
             }
             Some(secret) if secret.is_expired() => match self.strategy {
                 RefreshStrategy::Synchronous => {
-                    let fetched = self.fetch_and_store_secret(core_services).await?;
+                    let fetched = self.fetch_and_store_secret(core_services.as_ref()).await?;
                     Ok(SecretOutcome::Fetched(fetched))
                 }
                 RefreshStrategy::StaleWhileRevalidate => {
@@ -219,10 +218,21 @@ impl SecretsManagerCore {
         &self,
         core_services: &CoreServicesContainer,
     ) -> Result<Secret, PluginError> {
-        let secret_string = self.fetcher.fetch_secret_string(&self.config).await?;
-        let secret = self.parse_secret(&secret_string)?;
+        let secret = Self::fetch_parse_store(&self.fetcher, &self.config, core_services).await?;
+        Ok(secret)
+    }
+
+    /// Fetch → parse → store, using only borrowed collaborators (no `&self`), so
+    /// both the synchronous path and the spawned background refresh can share it.
+    async fn fetch_parse_store(
+        fetcher: &Arc<dyn SecretFetcher>,
+        config: &SecretsManagerConfig,
+        core_services: &CoreServicesContainer,
+    ) -> Result<Secret, PluginError> {
+        let secret_string = fetcher.fetch_secret_string(config).await?;
+        let secret = Self::parse_secret(config, &secret_string)?;
         core_services.storage_service.set_secrets(
-            self.config.key.cache_key(),
+            config.key.cache_key(),
             secret.clone(),
             CACHE_DISPOSAL_TIME,
         );
@@ -232,27 +242,26 @@ impl SecretsManagerCore {
     /// Parse the raw JSON secret payload into a [`Secret`], reading the
     /// configured username/password keys and stamping the expiration.
     /// Mirrors the JSON handling in Java's `fetchLatestCredentials`.
-    fn parse_secret(&self, secret_string: &str) -> Result<Secret, PluginError> {
+    fn parse_secret(
+        config: &SecretsManagerConfig,
+        secret_string: &str,
+    ) -> Result<Secret, PluginError> {
         let json: Value = serde_json::from_str(secret_string).map_err(|e| {
             PluginError::configuration(format!("Failed to parse secret JSON: {e}"))
         })?;
 
-        let username = json
-            .get(&self.config.secret_username_key)
-            .and_then(Value::as_str);
-        let password = json
-            .get(&self.config.secret_password_key)
-            .and_then(Value::as_str);
+        let username = json.get(&config.secret_username_key).and_then(Value::as_str);
+        let password = json.get(&config.secret_password_key).and_then(Value::as_str);
 
         let (Some(username), Some(password)) = (username, password) else {
             return Err(PluginError::configuration(format!(
                 "Secret is missing the configured keys '{}' and/or '{}'",
-                self.config.secret_username_key, self.config.secret_password_key
+                config.secret_username_key, config.secret_password_key
             )));
         };
 
         let expiration = jiff::Timestamp::now()
-            .checked_add(jiff::Span::new().seconds(self.config.expiration.as_secs() as i64))
+            .checked_add(jiff::Span::new().seconds(config.expiration.as_secs() as i64))
             .map_err(|e| {
                 PluginError::configuration(format!("Failed to compute secret expiration: {e}"))
             })?;
@@ -260,33 +269,47 @@ impl SecretsManagerCore {
         Ok(Secret::new(username, password, expiration))
     }
 
-    /// Inject the secret's username/password into `props` as the `user`/`password`
-    /// driver keys. Mirrors Java's `applySecretToProperties`.
+    /// Trigger a single deduplicated background refresh for this secret's key.
     ///
-    /// Returns the modified copy. NOTE: making the downstream connect use these
-    /// values requires the pipeline to thread the modified `Properties` to the
-    /// terminal plugin — that mechanism is being introduced on the IAM plugin
-    /// branch and will be wired in here once it lands.
-    pub fn apply_secret_to_props(&self, props: &Properties, secret: &Secret) -> Properties {
-        let mut updated = props.clone();
-        USER.set(&mut updated, secret.username());
-        PASSWORD.set(&mut updated, secret.password());
-        updated
-    }
+    /// Serves the SWR contract: at most one in-flight refresh per `(secret_id,
+    /// region)` key across all connections. The in-flight set lives in the
+    /// shared [`CoreServicesContainer`], so concurrent stale-serves for the same
+    /// key collapse to a single fetch. Mirrors Java's `triggerAsyncRefresh`.
+    ///
+    /// The spawned task fetches the latest credentials, stores them in the
+    /// shared cache, and clears the in-flight marker on completion (success or
+    /// failure) so a later staleness can trigger a fresh refresh.
+    fn trigger_async_refresh(&self, core_services: &Arc<CoreServicesContainer>) {
+        let cache_key = self.config.key.cache_key();
+        let in_flight = Arc::clone(&core_services.secrets_refresh_in_flight);
 
-    /// Trigger a single background refresh for this secret's key.
-    ///
-    /// Placeholder for the SWR background refresh. The full implementation
-    /// (single in-flight refresh per key via a shared pending-refresh map, as in
-    /// Java's `triggerAsyncRefresh`) will be added together with the async
-    /// spawn wiring. Kept as a no-op seam so the SWR control flow above is
-    /// already exercised and the follow-up is isolated.
-    fn trigger_async_refresh(&self, _core_services: &CoreServicesContainer) {
-        // TODO(secrets-manager): spawn a deduplicated background refresh task.
-        log::debug!(
-            "[SecretsManager] background refresh requested for '{}' (not yet implemented)",
-            self.config.key.secret_id()
-        );
+        // Claim the key. `insert` returns false if it was already present, in
+        // which case a refresh is already running and we do nothing.
+        if !in_flight.insert(cache_key.clone()) {
+            log::debug!(
+                "[SecretsManager] background refresh already in flight for '{}'; skipping",
+                self.config.key.secret_id()
+            );
+            return;
+        }
+
+        let fetcher = Arc::clone(&self.fetcher);
+        let config = self.config.clone();
+        let core_services = Arc::clone(core_services);
+        let secret_id = self.config.key.secret_id().to_string();
+
+        tokio::spawn(async move {
+            match Self::fetch_parse_store(&fetcher, &config, &core_services).await {
+                Ok(_) => log::debug!(
+                    "[SecretsManager] background refresh completed for '{secret_id}'"
+                ),
+                Err(e) => log::warn!(
+                    "[SecretsManager] background refresh failed for '{secret_id}': {e}"
+                ),
+            }
+            // Always clear the marker so future staleness can re-trigger.
+            in_flight.remove(&cache_key);
+        });
     }
 }
 
@@ -324,6 +347,68 @@ mod tests {
         }
     }
 
+    /// A fetcher whose first `fetch_secret_string` call blocks until released,
+    /// so a test can observe the in-flight refresh marker while the background
+    /// task is mid-flight. Counts calls.
+    struct GatedFetcher {
+        payload: String,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        gate: Arc<tokio::sync::Notify>,
+    }
+
+    impl GatedFetcher {
+        fn new(payload: impl Into<String>) -> Self {
+            Self {
+                payload: payload.into(),
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                gate: Arc::new(tokio::sync::Notify::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SecretFetcher for GatedFetcher {
+        async fn fetch_secret_string(
+            &self,
+            _config: &SecretsManagerConfig,
+        ) -> Result<String, PluginError> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.gate.notified().await;
+            Ok(self.payload.clone())
+        }
+    }
+
+    /// A fetcher that always fails, to verify the in-flight marker is cleared
+    /// even when the background refresh errors.
+    struct FailingFetcher {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl SecretFetcher for FailingFetcher {
+        async fn fetch_secret_string(
+            &self,
+            _config: &SecretsManagerConfig,
+        ) -> Result<String, PluginError> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(PluginError::configuration("boom"))
+        }
+    }
+
+    /// Poll `cond` up to ~2s, yielding between checks, so tests can wait for a
+    /// spawned background task without racing.
+    async fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        cond()
+    }
+
     fn props() -> Properties {
         let mut p = Properties::new();
         p.set(SECRET_ID.name, "my-secret");
@@ -350,9 +435,9 @@ mod tests {
     #[test]
     fn parse_secret_reads_default_keys() {
         let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
-        let secret = core
-            .parse_secret(r#"{"username":"alice","password":"hunter2"}"#)
-            .unwrap();
+        let secret =
+            SecretsManagerCore::parse_secret(core.config(), r#"{"username":"alice","password":"hunter2"}"#)
+                .unwrap();
         assert_eq!(secret.username(), "alice");
         assert_eq!(secret.password(), "hunter2");
         assert!(!secret.is_expired());
@@ -361,24 +446,15 @@ mod tests {
     #[test]
     fn parse_secret_missing_keys_errors() {
         let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
-        let err = core.parse_secret(r#"{"user":"alice"}"#).unwrap_err();
+        let err =
+            SecretsManagerCore::parse_secret(core.config(), r#"{"user":"alice"}"#).unwrap_err();
         assert!(matches!(err, PluginError::Configuration(_)));
     }
 
     #[test]
     fn parse_secret_invalid_json_errors() {
         let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
-        assert!(core.parse_secret("not json").is_err());
-    }
-
-    #[test]
-    fn apply_secret_sets_user_and_password() {
-        let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
-        let secret = Secret::new("alice", "hunter2", jiff::Timestamp::now());
-        let base = Properties::new();
-        let updated = core.apply_secret_to_props(&base, &secret);
-        assert_eq!(USER.get_string(&updated), Some("alice"));
-        assert_eq!(PASSWORD.get_string(&updated), Some("hunter2"));
+        assert!(SecretsManagerCore::parse_secret(core.config(), "not json").is_err());
     }
 
     #[tokio::test]
@@ -387,7 +463,7 @@ mod tests {
             r#"{"username":"alice","password":"hunter2"}"#,
         ));
         let core = core_with(fetcher.clone(), RefreshStrategy::Synchronous);
-        let services = CoreServicesContainer::new();
+        let services = Arc::new(CoreServicesContainer::new());
 
         let outcome = core.update_secret(&services, false).await.unwrap();
         assert!(outcome.was_fetched());
@@ -401,7 +477,7 @@ mod tests {
             r#"{"username":"alice","password":"hunter2"}"#,
         ));
         let core = core_with(fetcher.clone(), RefreshStrategy::Synchronous);
-        let services = CoreServicesContainer::new();
+        let services = Arc::new(CoreServicesContainer::new());
 
         // First call populates the cache.
         core.update_secret(&services, false).await.unwrap();
@@ -417,7 +493,7 @@ mod tests {
             r#"{"username":"alice","password":"hunter2"}"#,
         ));
         let core = core_with(fetcher.clone(), RefreshStrategy::Synchronous);
-        let services = CoreServicesContainer::new();
+        let services = Arc::new(CoreServicesContainer::new());
 
         core.update_secret(&services, false).await.unwrap();
         let outcome = core.update_secret(&services, true).await.unwrap();
@@ -445,10 +521,124 @@ mod tests {
         .unwrap();
         // SWR clamps expiration to the 300s minimum, so the secret will NOT be
         // expired on the second call; this verifies the clamp is in effect.
-        let services = CoreServicesContainer::new();
+        let services = Arc::new(CoreServicesContainer::new());
         core.update_secret(&services, false).await.unwrap();
         let outcome = core.update_secret(&services, false).await.unwrap();
         assert!(!outcome.was_fetched());
         assert_eq!(*fetcher.calls.lock().unwrap(), 1);
+    }
+
+    // ─── SWR background refresh (trigger_async_refresh) ──────────────────────
+
+    use std::sync::atomic::Ordering;
+
+    /// Build an SWR core over the given fetcher, sharing the same `my-secret`
+    /// config as `props()`, so its cache key matches a seeded stale entry.
+    fn swr_core(fetcher: Arc<dyn SecretFetcher>) -> SecretsManagerCore {
+        SecretsManagerCore::from_props(&props(), fetcher, RefreshStrategy::StaleWhileRevalidate)
+            .unwrap()
+    }
+
+    /// Seed the shared cache with an already-expired secret for the core's key,
+    /// so the next `update_secret` hits the SWR stale-serve branch.
+    fn seed_expired(core: &SecretsManagerCore, services: &CoreServicesContainer) {
+        let expired = Secret::new("stale-user", "stale-pass", jiff::Timestamp::from_second(0).unwrap());
+        services.storage_service.set_secrets(
+            core.config().key.cache_key(),
+            expired,
+            CACHE_DISPOSAL_TIME,
+        );
+    }
+
+    #[tokio::test]
+    async fn swr_stale_serve_triggers_background_refresh_and_clears_marker() {
+        let fetcher = Arc::new(FakeFetcher::new(
+            r#"{"username":"fresh","password":"fresh-pass"}"#,
+        ));
+        let core = swr_core(fetcher.clone());
+        let services = Arc::new(CoreServicesContainer::new());
+        seed_expired(&core, &services);
+
+        // Stale hit: returns the cached (stale) secret immediately and spawns a
+        // background refresh (no synchronous fetch on this path).
+        let outcome = core.update_secret(&services, false).await.unwrap();
+        assert!(!outcome.was_fetched());
+        assert_eq!(outcome.secret().username(), "stale-user");
+
+        // The background task eventually fetches and updates the cache…
+        let cache_key = core.config().key.cache_key();
+        let updated = wait_until(|| {
+            services
+                .storage_service
+                .get_secrets(&cache_key, false)
+                .map(|s| s.username() == "fresh")
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(updated, "background refresh should update the cached secret");
+        assert_eq!(*fetcher.calls.lock().unwrap(), 1);
+
+        // …and clears the in-flight marker so a future staleness can re-trigger.
+        let cleared =
+            wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
+        assert!(cleared, "in-flight marker should be cleared after refresh");
+    }
+
+    #[tokio::test]
+    async fn concurrent_triggers_dedup_to_single_in_flight_refresh() {
+        let gated = Arc::new(GatedFetcher::new(
+            r#"{"username":"fresh","password":"fresh-pass"}"#,
+        ));
+        let calls = Arc::clone(&gated.calls);
+        let gate = Arc::clone(&gated.gate);
+        let core = swr_core(gated);
+        let services = Arc::new(CoreServicesContainer::new());
+        let cache_key = core.config().key.cache_key();
+
+        // Fire three concurrent refreshes for the same key. The gated fetcher
+        // blocks the first one mid-flight, so the marker stays set and the other
+        // two must be deduped away.
+        core.trigger_async_refresh(&services);
+        core.trigger_async_refresh(&services);
+        core.trigger_async_refresh(&services);
+
+        // Wait until the single in-flight fetch has started.
+        let started = wait_until(|| calls.load(Ordering::SeqCst) >= 1).await;
+        assert!(started, "one refresh should have started");
+        // Exactly one fetch is in flight; the marker is held.
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(services.secrets_refresh_in_flight.contains(&cache_key));
+
+        // Release the fetch and let it complete.
+        gate.notify_waiters();
+        let cleared =
+            wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
+        assert!(cleared, "marker should clear after the single refresh completes");
+        // Still exactly one fetch total — the duplicates were skipped.
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn marker_clears_after_failed_refresh_allowing_retry() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let core = swr_core(Arc::new(FailingFetcher {
+            calls: Arc::clone(&calls),
+        }));
+        let services = Arc::new(CoreServicesContainer::new());
+
+        // First refresh fails; the marker must still be cleared.
+        core.trigger_async_refresh(&services);
+        let cleared_once = wait_until(|| {
+            calls.load(Ordering::SeqCst) >= 1 && services.secrets_refresh_in_flight.is_empty()
+        })
+        .await;
+        assert!(cleared_once, "marker should clear even when the fetch errors");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // A subsequent trigger is not blocked by a stuck marker.
+        core.trigger_async_refresh(&services);
+        let retried = wait_until(|| calls.load(Ordering::SeqCst) >= 2).await;
+        assert!(retried, "a later trigger should start a fresh refresh");
+        wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
     }
 }
