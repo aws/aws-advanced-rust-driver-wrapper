@@ -101,8 +101,11 @@ pub use parser::{
 };
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
-    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
-    SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, build_plugin_chain, run_execute, run_open,
+    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE,
+    INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
+    OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS, PluginChain,
+    PluginService, SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, VERIFY_OPENED_CONNECTION_ROLE,
+    WAIT_FOR_INITIAL_TOPOLOGY_MS, build_plugin_chain, run_execute, run_open,
 };
 pub use pooled_conn::PooledConn;
 pub use profile::{ConfigurationProfile, DriverConfigurationProfiles};

@@ -56,6 +56,7 @@ struct PartialState {
     hosts: Vec<HostSpec>,
     host_list_provider: Option<Arc<dyn HostListProvider>>,
     initial_connection_host: Option<HostSpec>,
+    routed_host: Option<HostSpec>,
 }
 
 /// A stripped-down PluginService for use by monitors.
@@ -96,6 +97,7 @@ impl PartialPluginService {
                 hosts: Vec::new(),
                 host_list_provider: None,
                 initial_connection_host: None,
+                routed_host: None,
             }),
             dialect,
             original_url,
@@ -263,6 +265,14 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
 
     fn set_current_host(&self, host: HostSpec) {
         self.state.lock().unwrap().current_host = Some(host);
+    }
+
+    fn routed_host_spec(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().routed_host.clone()
+    }
+
+    fn set_routed_host_spec(&self, host_spec: Option<HostSpec>) {
+        self.state.lock().unwrap().routed_host = host_spec;
     }
 
     async fn connect<P>(

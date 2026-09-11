@@ -30,6 +30,8 @@ use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, 
 use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 // ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
 
@@ -131,6 +133,114 @@ impl DriverDialect for MockDialect {
 
     fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
         vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
+    }
+
+    fn network_bound_methods(&self) -> &'static [&'static str] {
+        &[
+            db_method::EXECUTE,
+            db_method::BEGIN,
+            db_method::COMMIT,
+            db_method::ROLLBACK,
+        ]
+    }
+}
+
+// ─── Scripted DriverDialect (drives host-role queries in plugin tests) ───────
+
+/// Queue of answers handed to `query_bool`, which is what every dialect's
+/// `host_role` calls: `true` means the connection is on a reader, `false` a writer.
+pub type BoolScript = Arc<Mutex<VecDeque<bool>>>;
+
+/// A [`DriverDialect`] whose executor replays a scripted sequence of `query_bool`
+/// answers, letting tests control what role a connection reports.
+///
+/// Separate from [`MockDialect`] so that unit struct stays usable as a plain value.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedDialect {
+    pub query_bool_script: BoolScript,
+}
+
+impl ScriptedDialect {
+    /// Create a dialect that reports the given roles, in order, one per `host_role` call.
+    pub fn with_roles(is_reader: impl IntoIterator<Item = bool>) -> Self {
+        Self {
+            query_bool_script: Arc::new(Mutex::new(is_reader.into_iter().collect())),
+        }
+    }
+}
+
+pub struct ScriptedExecutor {
+    script: BoolScript,
+}
+
+#[async_trait::async_trait]
+impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
+    async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
+        Ok(true)
+    }
+    async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
+        Ok(self.script.lock().unwrap().pop_front())
+    }
+    async fn query_int(&mut self, _sql: &str) -> Result<Option<i64>, DriverError> {
+        Ok(None)
+    }
+    async fn query_string(&mut self, _sql: &str) -> Result<Option<String>, DriverError> {
+        Ok(None)
+    }
+    async fn query_string_pair(
+        &mut self,
+        _sql: &str,
+    ) -> Result<Option<(String, String)>, DriverError> {
+        Ok(None)
+    }
+    async fn query_rows(&mut self, _sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
+        Ok(Vec::new())
+    }
+    async fn query_topology(
+        &mut self,
+        _sql: &str,
+        _pattern: &str,
+        _port: u16,
+    ) -> Result<Vec<HostSpec>, DriverError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DriverDialect for ScriptedDialect {
+    type Wrapper = MockWrapper;
+    type Executor<'a> = ScriptedExecutor;
+
+    fn database_family(&self) -> DatabaseFamily {
+        DatabaseFamily::Postgres
+    }
+
+    fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
+        Box::pin(async { Ok(MockWrapper::new()) })
+    }
+
+    fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
+        ScriptedExecutor {
+            script: Arc::clone(&self.query_bool_script),
+        }
+    }
+
+    fn execute_sql_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("execute", false, false, false, false)]
+    }
+
+    fn open_transaction_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("begin", false, false, false, false)]
+    }
+
+    fn close_transaction_methods(&self) -> Vec<DBMethod> {
+        vec![
+            DBMethod::new("commit", false, false, false, false),
+            DBMethod::new("rollback", false, false, false, false),
+        ]
+    }
+
+    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
+        vec![DBMethod::new("close", false, false, false, false)]
     }
 
     fn network_bound_methods(&self) -> &'static [&'static str] {

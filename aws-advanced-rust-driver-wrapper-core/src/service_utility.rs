@@ -36,6 +36,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
+use crate::rds_utils;
 use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -146,6 +147,22 @@ where
     plugin_service.set_host_list_provider(provider);
     plugin_service.set_monitoring_connect_fn(connect_fn);
 
+    // The host from the connection URL, handed to the open pipeline as-is. Plugins
+    // decide where the connection actually goes — substituting a cluster endpoint
+    // with an instance endpoint from the topology, for example — and the host that
+    // was reached is read back after the pipeline returns. Resolving a host from the
+    // topology here would hide the endpoint type from those plugins and send every
+    // connection to the writer.
+    let mut url_host = HostSpecBuilder::from_properties(&props).build()?;
+    url_host.role = rds_utils::default_role_for_endpoint(&url_host.host);
+    log::debug!(
+        "[ServiceUtility] connection URL host: {}:{} role={:?}",
+        url_host.host,
+        url_host.port,
+        url_host.role
+    );
+    plugin_service.set_initial_connection_host_spec(url_host.clone());
+
     log::debug!("[ServiceUtility] refreshing host list (topology discovery)");
     // Kept non-fatal: topology is not reachable until a connection exists, and the
     // connection string host is a usable starting point. Reported at warning level
@@ -159,20 +176,6 @@ where
              (reader routing, failover, blue/green discovery) will be limited: {e}"
         );
     }
-
-    // Resolve the initial host to connect to: prefer writer from topology,
-    // fall back to HOST/PORT from the original connection string.
-    let initial_host = plugin_service
-        .writer()
-        .or_else(|| plugin_service.hosts(&core_services).into_iter().next())
-        .unwrap_or_else(|| HostSpecBuilder::from_properties(&props).build().unwrap());
-    log::debug!(
-        "[ServiceUtility] resolved initial host: {}:{} role={:?}",
-        initial_host.host,
-        initial_host.port,
-        initial_host.role
-    );
-    plugin_service.set_initial_connection_host_spec(initial_host.clone());
 
     let connection_provider_manager =
         resolve_connection_provider_manager(connection_provider, configuration_profile.as_deref());
@@ -194,12 +197,25 @@ where
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx, None).await?;
+    let wrapper = run_open::<D, P>(&plugins, &url_host, &ctx, None).await?;
     drop(ctx);
 
     log::debug!("[ServiceUtility] post-connect: registering initial connection");
+    // A plugin may have routed the connection to a different host than the one the
+    // open pipeline was called with. Register the connection against the host it
+    // actually landed on.
+    let connected_host = holder.routed_host_spec().unwrap_or(url_host);
     let plugin_service = holder.expect_full();
-    let _switch = plugin_service.set_current_connection(&plugins, wrapper, initial_host, None);
+    log::debug!(
+        "[ServiceUtility] connection routed to {}:{} role={:?}",
+        connected_host.host,
+        connected_host.port,
+        connected_host.role
+    );
+    let _switch = plugin_service.set_current_connection(&plugins, wrapper, connected_host, None);
+    // The routing record has been consumed. Clear it so a later reader cannot mistake a
+    // stale entry for a host the open pipeline just routed to.
+    holder.set_routed_host_spec(None);
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
     plugin_service.refresh_host_list(&plugins, &props).await?;
