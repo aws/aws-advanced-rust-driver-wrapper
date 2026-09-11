@@ -62,22 +62,46 @@ pub struct AwsPgConnection {
 }
 
 impl AwsPgConnection {
-    /// Open a connection using the shared `App` for cluster-scoped services.
+    /// Open a connection using the shared `App` for cluster-scoped services,
+    /// applying the default configuration (no named profile).
     pub fn connect<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         url: &'a str,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, None)
+    }
+
+    /// Open a connection using the shared `App`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, Some(profile_name))
+    }
+
+    fn open<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+        profile_name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] connect() called with url={}", url);
             let parser = SqlxPgConnectionStringParser;
+            let core_services = app.core_services();
+            let configuration_profile = app
+                .resolve_profile(profile_name)
+                .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
                 url,
-                app.core_services(),
+                core_services,
                 #[cfg(feature = "iam")]
                 app.credentials_handler(),
-                None,
+                configuration_profile,
                 None,
             )
             .await
@@ -88,13 +112,29 @@ impl AwsPgConnection {
         })
     }
 
+    /// Open a connection from `PgConnectOptions`, applying the default
+    /// configuration (no named profile).
     pub fn connect_with<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         options: &'a PgConnectOptions,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
-            Self::connect(app, &url).await
+            Self::open(app, &url, None).await
+        })
+    }
+
+    /// Open a connection from `PgConnectOptions`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile_options<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        options: &'a PgConnectOptions,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Box::pin(async move {
+            let url = options.to_url_lossy().to_string();
+            Self::open(app, &url, Some(profile_name)).await
         })
     }
 

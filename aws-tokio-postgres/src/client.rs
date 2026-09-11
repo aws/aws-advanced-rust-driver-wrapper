@@ -37,26 +37,51 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    /// Open a connection using the shared [`App`] for cluster-scoped services.
+    /// Open a connection using the shared `App` for cluster-scoped services,
+    /// applying the default configuration (no named profile).
     pub async fn connect(
-        app: &App<TokioDriverDialect<Tls>>,
         conn_str: &str,
         tls: Tls,
+        app: &App<TokioDriverDialect<Tls>>,
+    ) -> Result<Self, PluginError> {
+        Self::open(conn_str, tls, app, None).await
+    }
+
+    /// Open a connection using the shared `App`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub async fn connect_with_profile(
+        conn_str: &str,
+        tls: Tls,
+        app: &App<TokioDriverDialect<Tls>>,
+        profile_name: &str,
+    ) -> Result<Self, PluginError> {
+        Self::open(conn_str, tls, app, Some(profile_name)).await
+    }
+
+    async fn open(
+        conn_str: &str,
+        tls: Tls,
+        app: &App<TokioDriverDialect<Tls>>,
+        profile_name: Option<&str>,
     ) -> Result<Self, PluginError> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
+        let core_services = app.core_services();
+        let configuration_profile = app.resolve_profile(profile_name)?;
+
         let container = service_utility::create_standard_service_container(
             dialect,
             parser,
             conn_str,
-            app.core_services(),
+            core_services,
             #[cfg(feature = "iam")]
             app.credentials_handler(),
-            None,
+            configuration_profile,
             None,
         )
         .await?;
-        Ok(Self { container })
+        Ok(AwsClient { container })
     }
 
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {

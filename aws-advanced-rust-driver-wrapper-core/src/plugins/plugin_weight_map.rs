@@ -19,6 +19,7 @@
 //! when `autoSortWrapperPluginOrder` is enabled. Lower weight values indicate
 //! earlier positions in the plugin chain.
 
+use crate::plugins::connection_plugin::ConnectionPlugin;
 use std::collections::HashMap;
 
 /// Maps plugin codes to their sort weights.
@@ -45,9 +46,10 @@ impl PluginWeightMap {
     /// - `failover` → 900 (enhanced failover)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
-        weights.insert("initialConnection", 500);
-        weights.insert("failover", 900);
-        weights.insert("iam", 1800);
+        weights.insert(ConnectionPlugin::INITIAL_CONNECTION_CODE, 500);
+        weights.insert(ConnectionPlugin::FAILOVER_CODE, 900);
+        #[cfg(feature = "iam")]
+        weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         Self { weights }
     }
 
@@ -69,13 +71,19 @@ mod tests {
     use rstest::*;
 
     #[rstest]
-    #[case::initial_connection("initialConnection", Some(500))]
-    #[case::failover("failover", Some(900))]
-    #[case::iam("iam", Some(1800))]
+    #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
+    #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(code), expected);
+    }
+
+    #[cfg(feature = "iam")]
+    #[test]
+    fn test_weight_lookup_iam() {
+        let map = PluginWeightMap::new();
+        assert_eq!(map.get(ConnectionPlugin::IAM_CODE), Some(1800));
     }
 }

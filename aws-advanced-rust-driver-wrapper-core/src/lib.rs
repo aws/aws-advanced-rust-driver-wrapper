@@ -90,7 +90,7 @@ pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
     build_plugin_chain, run_execute, run_open,
 };
-pub use profile::ConfigurationProfile;
+pub use profile::{ConfigurationProfile, ConnectionProviderFactory, DriverConfigurationProfiles};
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{
     RdsUrlType, get_rds_cluster_id, get_rds_instance_host_pattern, get_rds_instance_id,

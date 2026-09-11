@@ -16,24 +16,25 @@
 //!
 //! Replaces the `&'static CoreServicesContainer` singleton. An `App` owns the
 //! `Arc<CoreServicesContainer>` (shared with per-connection containers and
-//! monitors) and an optional application-scoped credentials handler. Consumers
-//! construct an `App` once, then pass `&App<D>` into each driver crate's
-//! `connect` method.
+//! monitors), the configuration profile registry, and an optional
+//! application-scoped credentials handler. Consumers construct an `App` once,
+//! then pass `&App<D>` into each driver crate's `connect` method.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 #[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
+use crate::profile::{ConfigurationProfile, DriverConfigurationProfiles};
 
-/// Top-level owner of shared services.
+/// Top-level owner of shared services and the configuration profile registry.
 ///
-/// Generic over `D: DriverDialect` so driver crates can tie an `App` to their
-/// concrete dialect. It holds no connection-string-parser type: the driver
-/// crates already hold their concrete parser, so `App` does not need to carry
-/// it. Trait bounds are kept off the struct definition.
+/// Generic over `D: DriverDialect` because the profile registry stores
+/// `ConfigurationProfile<D>`. It holds no connection-string-parser type: the
+/// driver crates already hold their concrete parser, so `App` does not need to
+/// carry it. Trait bounds are kept off the struct definition.
 ///
 /// The `App` also owns an optional [`AwsCredentialsProviderHandler`]. It is
 /// application-scoped: configure it once, and every connection opened from this
@@ -41,22 +42,23 @@ use crate::driver_dialect::DriverDialect;
 /// chain is used.
 pub struct App<D> {
     core_services: Arc<CoreServicesContainer>,
+    profiles: DriverConfigurationProfiles<D>,
     #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
-    _dialect: PhantomData<D>,
 }
 
 impl<D> App<D>
 where
     D: DriverDialect,
 {
-    /// Construct an `App`: create the shared `CoreServicesContainer`.
+    /// Construct an `App`: create the `CoreServicesContainer` and seed the
+    /// profile presets.
     pub fn new() -> Self {
         Self {
             core_services: Arc::new(CoreServicesContainer::new()),
+            profiles: DriverConfigurationProfiles::new(),
             #[cfg(feature = "iam")]
             credentials_handler: None,
-            _dialect: PhantomData,
         }
     }
 
@@ -82,6 +84,44 @@ where
     #[cfg(feature = "iam")]
     pub fn credentials_handler(&self) -> Option<Arc<dyn AwsCredentialsProviderHandler>> {
         self.credentials_handler.clone()
+    }
+
+    /// Register or replace a named profile.
+    pub fn add_or_replace_profile(&mut self, profile: ConfigurationProfile<D>) {
+        self.profiles.add_or_replace_profile(profile);
+    }
+
+    /// Resolve a registered profile by name (active profiles first, then presets).
+    ///
+    /// Returns a clone of the shared `Arc` so the resolved profile can be passed
+    /// to `create_standard_service_container` and applied to the connection.
+    pub fn profile(&self, name: &str) -> Option<Arc<ConfigurationProfile<D>>> {
+        self.profiles.get_profile_configuration(name)
+    }
+
+    /// Resolve an optional profile name for a connection.
+    ///
+    /// `None` yields `None`. A `Some(name)` that is not registered is a
+    /// configuration error (rather than a silent fallback), so a typo in a
+    /// profile name surfaces at connect time.
+    pub fn resolve_profile(
+        &self,
+        name: Option<&str>,
+    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, PluginError> {
+        match name {
+            None => Ok(None),
+            Some(name) => match self.profile(name) {
+                Some(profile) => Ok(Some(profile)),
+                None => Err(PluginError::Configuration(format!(
+                    "configuration profile '{name}' is not registered on the App"
+                ))),
+            },
+        }
+    }
+
+    /// Remove a registered active profile by name.
+    pub fn remove_profile(&mut self, name: &str) {
+        self.profiles.remove(name);
     }
 }
 

@@ -18,4 +18,5 @@ pub mod driver_configuration_profiles;
 pub mod preset_codes;
 
 pub use builder::{Builder, Named, Unnamed};
-pub use configuration_profile::ConfigurationProfile;
+pub use configuration_profile::{ConfigurationProfile, ConnectionProviderFactory};
+pub use driver_configuration_profiles::DriverConfigurationProfiles;
