@@ -197,10 +197,7 @@ impl SecretsManagerCore {
                 RefreshStrategy::StaleWhileRevalidate => {
                     // Serve the stale credentials immediately; refresh in the
                     // background so the connection is never blocked.
-                    log::debug!(
-                        "[SecretsManager] serving stale credentials for '{}' while refreshing",
-                        self.config.key.secret_id()
-                    );
+                    log::debug!("[SecretsManager] serving stale credentials while refreshing");
                     self.trigger_async_refresh(core_services);
                     Ok(SecretOutcome::Cached(secret))
                 }
@@ -286,26 +283,18 @@ impl SecretsManagerCore {
         // Claim the key. `insert` returns false if it was already present, in
         // which case a refresh is already running and we do nothing.
         if !in_flight.insert(cache_key.clone()) {
-            log::debug!(
-                "[SecretsManager] background refresh already in flight for '{}'; skipping",
-                self.config.key.secret_id()
-            );
+            log::debug!("[SecretsManager] background refresh already in flight; skipping");
             return;
         }
 
         let fetcher = Arc::clone(&self.fetcher);
         let config = self.config.clone();
         let core_services = Arc::clone(core_services);
-        let secret_id = self.config.key.secret_id().to_string();
 
         tokio::spawn(async move {
             match Self::fetch_parse_store(&fetcher, &config, &core_services).await {
-                Ok(_) => log::debug!(
-                    "[SecretsManager] background refresh completed for '{secret_id}'"
-                ),
-                Err(e) => log::warn!(
-                    "[SecretsManager] background refresh failed for '{secret_id}': {e}"
-                ),
+                Ok(_) => log::debug!("[SecretsManager] background refresh completed"),
+                Err(e) => log::warn!("[SecretsManager] background refresh failed: {e}"),
             }
             // Always clear the marker so future staleness can re-trigger.
             in_flight.remove(&cache_key);
