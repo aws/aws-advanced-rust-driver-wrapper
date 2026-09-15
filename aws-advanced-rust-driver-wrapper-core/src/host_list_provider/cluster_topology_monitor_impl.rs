@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use rand::Rng;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use crate::core_services_container::CoreServicesContainer;
@@ -203,8 +203,8 @@ pub struct ClusterTopologyMonitorImpl {
 
     request_to_update: Arc<AtomicBool>,
     wake_notify: Arc<Notify>,
-    topology_updated_notify: Arc<Notify>,
-    topology_generation: Arc<AtomicU64>,
+    topology_watch_tx: Arc<watch::Sender<u64>>,
+    topology_watch_rx: watch::Receiver<u64>,
 
     task_handle: Mutex<Option<JoinHandle<()>>>,
 
@@ -214,6 +214,7 @@ pub struct ClusterTopologyMonitorImpl {
 impl ClusterTopologyMonitorImpl {
     pub fn new(config: ClusterTopologyMonitorConfig) -> Self {
         let monitoring_props = build_monitoring_properties(&config.props);
+        let (watch_tx, watch_rx) = watch::channel(0u64);
 
         Self {
             core_services: config.core_services,
@@ -230,8 +231,8 @@ impl ClusterTopologyMonitorImpl {
             last_activity: Arc::new(Mutex::new(Instant::now())),
             request_to_update: Arc::new(AtomicBool::new(false)),
             wake_notify: Arc::new(Notify::new()),
-            topology_updated_notify: Arc::new(Notify::new()),
-            topology_generation: Arc::new(AtomicU64::new(0)),
+            topology_watch_tx: Arc::new(watch_tx),
+            topology_watch_rx: watch_rx,
             task_handle: Mutex::new(None),
             shared: Arc::new(MonitorSharedState::new()),
         }
@@ -256,18 +257,16 @@ impl ClusterTopologyMonitorImpl {
             },
             ttl,
         );
-        self.topology_generation.fetch_add(1, Ordering::SeqCst);
         self.request_to_update.store(false, Ordering::SeqCst);
-        self.topology_updated_notify.notify_waiters();
+        self.topology_watch_tx.send_modify(|g| *g += 1);
     }
 
     fn clear_topology_cache(&self) {
         self.core_services
             .storage_service
             .remove_cluster_topology(&self.cluster_id);
-        self.topology_generation.fetch_add(1, Ordering::SeqCst);
         self.request_to_update.store(false, Ordering::SeqCst);
-        self.topology_updated_notify.notify_waiters();
+        self.topology_watch_tx.send_modify(|g| *g += 1);
     }
 
     fn reset(&self) {
@@ -300,8 +299,7 @@ impl Monitor for ClusterTopologyMonitorImpl {
             last_activity: Arc::clone(&self.last_activity),
             request_to_update: Arc::clone(&self.request_to_update),
             wake_notify: Arc::clone(&self.wake_notify),
-            topology_updated_notify: Arc::clone(&self.topology_updated_notify),
-            topology_generation: Arc::clone(&self.topology_generation),
+            topology_watch_tx: Arc::clone(&self.topology_watch_tx),
             shared: Arc::clone(&self.shared),
         };
 
@@ -371,10 +369,10 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
             return Err(PluginError::configuration(msg.clone()));
         }
 
-        // Capture generation BEFORE setting any flags. Any topology update that
-        // completes after this point will produce a different generation value,
-        // which is what the wait loop checks for.
-        let gen_before = self.topology_generation.load(Ordering::SeqCst);
+        // Sample the generation before signalling the monitor, so a refresh that
+        // completes before the wait starts is not absorbed into the baseline.
+        let mut rx = self.topology_watch_rx.clone();
+        let gen_before = *rx.borrow_and_update();
 
         if verify_writer {
             // Enter panic mode, which will verify the topology by re-probing all
@@ -408,13 +406,31 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
                 return Err(PluginError::configuration(msg.clone()));
             }
 
-            tokio::select! {
-                _ = self.topology_updated_notify.notified() => {
-                    if self.topology_generation.load(Ordering::SeqCst) != gen_before {
+            // Check if topology was already updated before we start waiting.
+            if *rx.borrow_and_update() != gen_before {
+                return Ok(self.get_stored_hosts());
+            }
+
+            // Wait for the watch value to change. Unlike Notify, watch::changed()
+            // never misses updates — it returns immediately if the value changed
+            // since the last borrow_and_update/changed call.
+            match tokio::time::timeout(remaining, rx.changed()).await {
+                Ok(Ok(())) => {
+                    // An unrecoverable error also bumps the generation in order to wake
+                    // this wait, so re-check it before treating the wake as a topology
+                    // update and reporting success.
+                    if let Some(ref msg) = *self.shared.fatal_error.lock() {
+                        return Err(PluginError::configuration(msg.clone()));
+                    }
+                    if *rx.borrow_and_update() != gen_before {
                         return Ok(self.get_stored_hosts());
                     }
                 }
-                _ = tokio::time::sleep(remaining) => {
+                Ok(Err(_)) => {
+                    // Sender dropped — monitor stopped
+                    return Ok(self.get_stored_hosts());
+                }
+                Err(_) => {
                     return Err(PluginError::timeout(format!(
                         "topology not updated within {}ms",
                         timeout_ms
@@ -441,8 +457,7 @@ struct MonitorLoopContext {
     last_activity: Arc<Mutex<Instant>>,
     request_to_update: Arc<AtomicBool>,
     wake_notify: Arc<Notify>,
-    topology_updated_notify: Arc<Notify>,
-    topology_generation: Arc<AtomicU64>,
+    topology_watch_tx: Arc<watch::Sender<u64>>,
     shared: Arc<MonitorSharedState>,
 }
 
@@ -457,8 +472,7 @@ struct TopologyRefreshContext<'a> {
     refresh_rate_ns: u64,
     dialect: DatabaseDialect,
     request_to_update: &'a AtomicBool,
-    topology_updated_notify: &'a Notify,
-    topology_generation: &'a AtomicU64,
+    topology_watch_tx: &'a watch::Sender<u64>,
 }
 
 // ─── Monitor loop ─────────────────────────────────────────────────────────────
@@ -486,8 +500,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
         refresh_rate_ns: ctx.refresh_rate_ns,
         dialect: ctx.dialect,
         request_to_update: &ctx.request_to_update,
-        topology_updated_notify: &ctx.topology_updated_notify,
-        topology_generation: &ctx.topology_generation,
+        topology_watch_tx: &ctx.topology_watch_tx,
     };
 
     let mut monitoring_conn: Option<Box<dyn MonitoringConnection>> = None;
@@ -596,9 +609,8 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         core_services: Arc::clone(&ctx.core_services),
                         cluster_id: ctx.cluster_id.clone(),
                         refresh_rate_ns: ctx.refresh_rate_ns,
-                        topology_generation: Arc::clone(&ctx.topology_generation),
+                        topology_watch_tx: Arc::clone(&ctx.topology_watch_tx),
                         request_to_update: Arc::clone(&ctx.request_to_update),
-                        topology_updated_notify: Arc::clone(&ctx.topology_updated_notify),
                     };
 
                     let handle = tokio::spawn(worker.run());
@@ -673,9 +685,8 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                             core_services: Arc::clone(&ctx.core_services),
                             cluster_id: ctx.cluster_id.clone(),
                             refresh_rate_ns: ctx.refresh_rate_ns,
-                            topology_generation: Arc::clone(&ctx.topology_generation),
+                            topology_watch_tx: Arc::clone(&ctx.topology_watch_tx),
                             request_to_update: Arc::clone(&ctx.request_to_update),
-                            topology_updated_notify: Arc::clone(&ctx.topology_updated_notify),
                         };
 
                         let handle = tokio::spawn(worker.run());
@@ -936,6 +947,10 @@ async fn open_any_connection_and_update_topology(
         .await
     {
         Ok(Some(hosts)) if !hosts.is_empty() => {
+            log::debug!(
+                "[ClusterTopologyMonitor] topology query returned {} hosts",
+                hosts.len()
+            );
             // If we haven't identified the writer yet (connected via cluster/custom endpoint), derive it from topology.
             if shared.writer_host_spec.lock().is_none()
                 && let Some(writer) = hosts.iter().find(|h| h.role == HostRole::Writer)
@@ -956,12 +971,22 @@ async fn open_any_connection_and_update_topology(
                 },
                 ttl,
             );
-            topo_ctx.topology_generation.fetch_add(1, Ordering::SeqCst);
             topo_ctx.request_to_update.store(false, Ordering::SeqCst);
-            topo_ctx.topology_updated_notify.notify_waiters();
+            topo_ctx.topology_watch_tx.send_modify(|g| *g += 1);
             Some(hosts)
         }
-        _ => None,
+        Ok(Some(_hosts)) => {
+            log::debug!("[ClusterTopologyMonitor] topology query returned empty hosts list");
+            None
+        }
+        Ok(None) => {
+            log::debug!("[ClusterTopologyMonitor] topology query returned None (no writer found)");
+            None
+        }
+        Err(e) => {
+            log::debug!("[ClusterTopologyMonitor] topology query failed: {e}");
+            None
+        }
     };
 
     Some((conn, hosts))
@@ -1028,16 +1053,15 @@ async fn fetch_topology_and_update_cache(
                 },
                 ttl,
             );
-            topo_ctx.topology_generation.fetch_add(1, Ordering::SeqCst);
             topo_ctx.request_to_update.store(false, Ordering::SeqCst);
-            topo_ctx.topology_updated_notify.notify_waiters();
+            topo_ctx.topology_watch_tx.send_modify(|g| *g += 1);
             Some(hosts)
         }
         Ok(_) => {
             // Empty or None topology result — treat as a successful query that
             // returned no useful data. The connection is still alive so return
             // Some to avoid triggering panic mode, but do NOT increment
-            // topology_generation or notify waiters — no actual topology update
+            // topology_watch_tx — no actual topology update
             // occurred and force_refresh callers should not unblock with stale data.
             Some(Vec::new())
         }
@@ -1068,9 +1092,8 @@ fn check_stable_reader_topologies(
     let cluster_id = &ctx.cluster_id;
     let refresh_rate_ns = ctx.refresh_rate_ns;
     let shared = &ctx.shared;
-    let topology_generation = &ctx.topology_generation;
+    let topology_watch_tx = &ctx.topology_watch_tx;
     let request_to_update = &ctx.request_to_update;
-    let topology_updated_notify = &ctx.topology_updated_notify;
 
     // Lock ordering: always acquire completed_one_cycle (B) before
     // reader_topologies_by_id (A) to match the order used by NodeMonitoringWorker.
@@ -1173,9 +1196,8 @@ fn check_stable_reader_topologies(
                 },
                 ttl,
             );
-            topology_generation.fetch_add(1, Ordering::SeqCst);
+            topology_watch_tx.send_modify(|g| *g += 1);
             request_to_update.store(false, Ordering::SeqCst);
-            topology_updated_notify.notify_waiters();
 
             return true;
         }
@@ -1237,9 +1259,8 @@ struct NodeMonitoringWorker {
     core_services: Arc<CoreServicesContainer>,
     cluster_id: String,
     refresh_rate_ns: u64,
-    topology_generation: Arc<AtomicU64>,
+    topology_watch_tx: Arc<watch::Sender<u64>>,
     request_to_update: Arc<AtomicBool>,
-    topology_updated_notify: Arc<Notify>,
 }
 
 impl NodeMonitoringWorker {
@@ -1280,7 +1301,7 @@ impl NodeMonitoringWorker {
                                  Set 'clusterInstanceHostPattern' to a pattern containing '?'.",
                                 self.initial_host_spec.host
                             ));
-                            self.topology_updated_notify.notify_waiters();
+                            self.topology_watch_tx.send_modify(|g| *g += 1);
                             break;
                         }
 
@@ -1469,9 +1490,8 @@ impl NodeMonitoringWorker {
                 },
                 ttl,
             );
-            self.topology_generation.fetch_add(1, Ordering::SeqCst);
             self.request_to_update.store(false, Ordering::SeqCst);
-            self.topology_updated_notify.notify_waiters();
+            self.topology_watch_tx.send_modify(|g| *g += 1);
             return;
         }
 
@@ -1498,9 +1518,8 @@ impl NodeMonitoringWorker {
                 },
                 ttl,
             );
-            self.topology_generation.fetch_add(1, Ordering::SeqCst);
             self.request_to_update.store(false, Ordering::SeqCst);
-            self.topology_updated_notify.notify_waiters();
+            self.topology_watch_tx.send_modify(|g| *g += 1);
 
             // Signal the main loop that the writer has changed so it can exit
             // panic mode. Only do this when some regions are inaccessible — in
@@ -2008,9 +2027,9 @@ mod tests {
     #[test]
     fn update_topology_cache_increments_generation() {
         let monitor = make_monitor();
-        let gen_before = monitor.topology_generation.load(Ordering::SeqCst);
+        let gen_before = *monitor.topology_watch_rx.borrow();
         monitor.update_topology_cache(&[test_host_spec()]);
-        let gen_after = monitor.topology_generation.load(Ordering::SeqCst);
+        let gen_after = *monitor.topology_watch_rx.borrow();
         assert_eq!(gen_after, gen_before + 1);
     }
 
@@ -2047,6 +2066,30 @@ mod tests {
             .record_fatal_error("DNS misconfiguration".to_string());
 
         let result = monitor.force_refresh(false, 1000).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("DNS misconfiguration"));
+    }
+
+    #[tokio::test]
+    async fn force_refresh_returns_error_when_fatal_error_recorded_while_waiting() {
+        let monitor = Arc::new(make_monitor());
+        // A stored topology makes the failure mode visible: without the post-wake
+        // check the wait returns these hosts instead of surfacing the error.
+        monitor.update_topology_cache(&[test_host_spec()]);
+
+        let waiter = {
+            let m = Arc::clone(&monitor);
+            tokio::spawn(async move { m.force_refresh(false, 5_000).await })
+        };
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        monitor
+            .shared
+            .record_fatal_error("DNS misconfiguration".to_string());
+        monitor.topology_watch_tx.send_modify(|g| *g += 1);
+
+        let result = waiter.await.unwrap();
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("DNS misconfiguration"));

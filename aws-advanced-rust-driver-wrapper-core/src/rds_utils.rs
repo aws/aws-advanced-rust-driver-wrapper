@@ -562,6 +562,17 @@ pub fn is_global_db_writer_cluster_dns(host: &str) -> bool {
     matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("global-"))
 }
 
+/// Returns true if `host` is a literal IP address rather than a hostname.
+///
+/// The whole string is tried first, so a bare IPv6 literal is recognised, then again
+/// with a trailing `:port` stripped. A bracketed form (`[::1]`, `[::1]:5432`) returns
+/// false, because [`remove_port`] splits on the first colon; substitution targets come
+/// from DNS resolution and are always bare addresses, so that form does not arise here.
+pub fn is_ip(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_ok()
+        || remove_port(host).parse::<std::net::IpAddr>().is_ok()
+}
+
 // --- Utility and comparison methods ---
 
 /// Returns true if the pattern contains at least one `?` character.
@@ -616,6 +627,22 @@ mod tests {
     )]
     fn test_remove_port(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(remove_port(input), expected);
+    }
+
+    #[rstest]
+    #[case::ipv4("10.0.0.1", true)]
+    #[case::ipv4_with_port("10.0.0.1:5432", true)]
+    #[case::ipv6_loopback("::1", true)]
+    #[case::ipv6_full("2001:0db8:85a3:0000:0000:8a2e:0370:7334", true)]
+    #[case::hostname("db.example.com", false)]
+    #[case::hostname_with_port("db.example.com:5432", false)]
+    #[case::empty("", false)]
+    #[case::rds_endpoint("my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com", false)]
+    // The bracketed form is not recognised. Documented on `is_ip`: substitution
+    // targets arrive as bare addresses from DNS resolution.
+    #[case::ipv6_bracketed("[::1]", false)]
+    fn test_is_ip(#[case] host: &str, #[case] expected: bool) {
+        assert_eq!(is_ip(host), expected);
     }
 
     #[rstest]

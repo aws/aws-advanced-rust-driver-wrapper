@@ -21,7 +21,7 @@ use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::App;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
@@ -157,7 +157,7 @@ impl AwsMySqlConnection {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("begin", false, false, false, false),
+                &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
                     let r = MySqlTransactionManager::begin(w.inner_mut(), None)
                         .await
@@ -194,7 +194,7 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
-                    &DBMethod::new("fetch_many", false, false, false, false),
+                    &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
                         let stream = w.inner_mut().fetch_many(query);
@@ -228,7 +228,7 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("fetch_optional", false, false, false, false),
+                &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
                     let r = w
                         .inner_mut()

@@ -20,7 +20,7 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
-    QueryExecutor, SqlValue,
+    ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
@@ -85,11 +85,34 @@ impl<'a> SqlxPgQueryExecutor<'a> {
 #[async_trait]
 impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError> {
-        let rows = sqlx::query(sql)
-            .fetch_all(&mut *self.conn)
-            .await
-            .map_err(sqlx_driver_error)?;
-        Ok(!rows.is_empty())
+        match sqlx::query(sql).fetch_all(&mut *self.conn).await {
+            Ok(rows) => Ok(!rows.is_empty()),
+            Err(e) => {
+                match classify_probe_failure(
+                    e.as_database_error().and_then(|db| db.code()).as_deref(),
+                ) {
+                    // Logged because a false here is indistinguishable from a genuine
+                    // "not found", and a probe aimed at the wrong object would otherwise
+                    // disable a whole feature with no trace of why.
+                    ProbeOutcome::Absent => {
+                        log::debug!("check_exists({sql}) reported the object as absent: {e}");
+                        Ok(false)
+                    }
+                    // Answered as "no" like absence, but louder: the object exists as far as
+                    // the probe can tell and still cannot be used, which points at privileges
+                    // or at the probe query itself rather than at the deployment.
+                    ProbeOutcome::Unusable => {
+                        log::warn!(
+                            "check_exists({sql}) is answering \"no\" because the object could \
+                             not be used, which is not the same as it being absent — check \
+                             privileges and the probe query: {e}"
+                        );
+                        Ok(false)
+                    }
+                    ProbeOutcome::Failure => Err(sqlx_driver_error(e)),
+                }
+            }
+        }
     }
 
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {

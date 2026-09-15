@@ -92,6 +92,11 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
             // reach tokio_postgres::connect.
             match k {
                 "host" | "port" | "user" | "password" | "database" => {}
+                // `hostaddr` names the address tokio-postgres actually dials, leaving
+                // `host` as no more than the TLS name. Forwarding it would pin every
+                // rebuild to the original address and silently defeat the `host`
+                // argument this function exists to honour.
+                "hostaddr" => {}
                 _ if property_definition::is_wrapper_only(k) => {}
                 _ => parts.push(format!("{}={}", k, encode_libpq_value(v))),
             }
@@ -464,6 +469,57 @@ mod tests {
             .unwrap();
         assert_eq!(props.get("roundRobinDefaultWeight"), Some("3"));
         assert_eq!(props.get("hostAvailabilityStrategyMaxRetries"), Some("7"));
+    }
+
+    /// `build_url` takes `host` separately so the wrapper can redirect a connection —
+    /// failover, and blue/green substitution. tokio-postgres dials `hostaddr` when it is
+    /// present and demotes `host` to the TLS name, so a props-resident `hostaddr` would
+    /// send every rebuilt connection back to the original address.
+    #[rstest]
+    fn build_url_does_not_forward_hostaddr_over_the_redirect_host() {
+        let mut props = Properties::new();
+        property_definition::HOST.set(&mut props, "original-host.example.com");
+        property_definition::USER.set(&mut props, "u");
+        props.set("hostaddr", "10.0.0.1");
+
+        let url =
+            TokioPgConnectionStringParser.build_url(&props, "redirect-target.example.com", 5432);
+
+        assert!(
+            !url.contains("hostaddr"),
+            "hostaddr would override the redirect host: {url}"
+        );
+        assert!(url.contains("host=redirect-target.example.com"), "{url}");
+    }
+
+    /// A URL-supplied `hostaddr` must not reach `props` at all: `is_config_normalized_key`
+    /// excludes it on both the URL and key-value paths, and nothing re-adds it afterward.
+    #[rstest]
+    #[case("postgres://u:pw@original-host.example.com:5432/mydb?hostaddr=10.0.0.1")]
+    #[case("host=original-host.example.com port=5432 user=u dbname=mydb hostaddr=10.0.0.1")]
+    fn hostaddr_is_never_recorded_in_props(#[case] input: &str) {
+        let props = TokioPgConnectionStringParser
+            .parse(input)
+            .expect("parse should succeed");
+
+        assert!(
+            !props.contains_key("hostaddr"),
+            "hostaddr leaked into props from {input:?}"
+        );
+    }
+
+    /// `dbname` is `Config`'s spelling of the database; the canonical prop is `database`.
+    /// Recording both made `build_url` emit `dbname=` twice.
+    #[rstest]
+    fn build_url_emits_dbname_once() {
+        let props = TokioPgConnectionStringParser
+            .parse("postgres://u:pw@h.example.com:5432/pathdb?dbname=querydb")
+            .expect("parse should succeed");
+
+        assert!(!props.contains_key("dbname"), "props: {props:?}");
+
+        let url = TokioPgConnectionStringParser.build_url(&props, "h.example.com", 5432);
+        assert_eq!(url.matches("dbname=").count(), 1, "{url}");
     }
 
     /// Drift guard for `is_config_normalized_key`.

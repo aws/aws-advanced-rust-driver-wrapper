@@ -32,6 +32,16 @@ pub struct TopologyInfo {
     pub writer_id_query: &'static str,
 }
 
+/// Blue/Green deployment information — the SQL queries needed for BG status checking.
+/// Returned by `Dialect::blue_green_info()` for dialects that support Blue/Green deployments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlueGreenInfo {
+    /// SQL query to check whether BG metadata is available.
+    pub status_exists_query: &'static str,
+    /// SQL query to fetch the BG deployment status.
+    pub status_query: String,
+}
+
 /// Identifies which host list provider a dialect uses.
 ///
 /// Returned by `Dialect::host_list_provider_type()`. The `DatabaseDialect` enum
@@ -80,6 +90,12 @@ pub(crate) trait Dialect {
     /// Get topology info if this dialect supports topology discovery.
     /// Returns `None` for non-topology dialects.
     fn topology_info(&self) -> Option<TopologyInfo> {
+        None
+    }
+
+    /// Get Blue/Green deployment info if this dialect supports it.
+    /// Returns `None` for dialects that don't support Blue/Green deployments.
+    fn blue_green_info(&self) -> Option<BlueGreenInfo> {
         None
     }
 

@@ -30,5 +30,6 @@ pub(crate) mod rds_mysql_dialect;
 pub(crate) mod rds_pg_dialect;
 
 pub use self::dialect::DatabaseDialect;
+pub use self::dialect_trait::BlueGreenInfo;
 pub use self::dialect_trait::HostListProviderType;
 pub use self::dialect_trait::TopologyInfo;

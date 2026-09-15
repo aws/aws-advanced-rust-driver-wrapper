@@ -20,13 +20,14 @@
 
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
-    QueryExecutor, SqlValue,
+    ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
 use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
+use sqlx::types::time::PrimitiveDateTime;
 
 /// Decode a single column into a `SqlValue` by attempting typed decodes in order.
 /// MySQL returns boolean-style columns as integers, so integers are captured as
@@ -83,11 +84,34 @@ impl<'a> SqlxMySqlQueryExecutor<'a> {
 #[async_trait]
 impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError> {
-        let rows = sqlx::query(sql)
-            .fetch_all(&mut *self.conn)
-            .await
-            .map_err(sqlx_driver_error)?;
-        Ok(!rows.is_empty())
+        match sqlx::query(sql).fetch_all(&mut *self.conn).await {
+            Ok(rows) => Ok(!rows.is_empty()),
+            Err(e) => {
+                match classify_probe_failure(
+                    e.as_database_error().and_then(|db| db.code()).as_deref(),
+                ) {
+                    // Logged because a false here is indistinguishable from a genuine
+                    // "not found", and a probe aimed at the wrong object would otherwise
+                    // disable a whole feature with no trace of why.
+                    ProbeOutcome::Absent => {
+                        log::debug!("check_exists({sql}) reported the object as absent: {e}");
+                        Ok(false)
+                    }
+                    // Answered as "no" like absence, but louder: MySQL reports insufficient
+                    // privilege and malformed SQL alike under the 42000 catch-all, so this
+                    // points at privileges or at the probe query rather than the deployment.
+                    ProbeOutcome::Unusable => {
+                        log::warn!(
+                            "check_exists({sql}) is answering \"no\" because the object could \
+                             not be used, which is not the same as it being absent — check \
+                             privileges and the probe query: {e}"
+                        );
+                        Ok(false)
+                    }
+                    ProbeOutcome::Failure => Err(sqlx_driver_error(e)),
+                }
+            }
+        }
     }
 
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
@@ -177,14 +201,12 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
                 .map_err(sqlx_driver_error)?
                 .unwrap_or(0.0);
             let last_update_time: Timestamp = row
-                .try_get::<String, _>(4)
+                .try_get::<Option<PrimitiveDateTime>, _>(4)
                 .ok()
-                .and_then(|s| {
+                .flatten()
+                .and_then(|dt| {
                     // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
-                    let dt: jiff::civil::DateTime = s.parse().ok()?;
-                    dt.to_zoned(jiff::tz::TimeZone::UTC)
-                        .ok()
-                        .map(|z| z.timestamp())
+                    Timestamp::from_nanosecond(dt.assume_utc().unix_timestamp_nanos()).ok()
                 })
                 .unwrap_or_else(|| {
                     log::warn!(

@@ -409,4 +409,36 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     {
         full_only_async!(self, with_client_wrapper_async, f)
     }
+
+    /// Mark the current connection as unusable, closing it once the in-flight call
+    /// returns. `reason` is reported to the caller on every subsequent call.
+    ///
+    /// A no-op for monitors, which own no client wrapper.
+    pub fn request_dispose(&self, reason: impl Into<String>) {
+        match self {
+            Self::Full(p) => p.request_dispose(reason),
+            Self::Partial(_) => {}
+        }
+    }
+
+    /// Why the connection was disposed, if it was. Always `None` for monitors.
+    pub fn dispose_reason(&self) -> Option<String> {
+        match self {
+            Self::Full(p) => p.dispose_reason(),
+            Self::Partial(_) => None,
+        }
+    }
+
+    /// The blue/green monitor connection factory, if one was installed.
+    ///
+    /// Always `None` for monitors: a monitor's own chain has no handles to hand out,
+    /// and the blue/green plugin does not initialize monitors from one.
+    pub fn bg_connect_factory(
+        &self,
+    ) -> Option<crate::monitoring::blue_green::BlueGreenConnectFactory> {
+        match self {
+            Self::Full(p) => p.bg_connect_factory(),
+            Self::Partial(_) => None,
+        }
+    }
 }

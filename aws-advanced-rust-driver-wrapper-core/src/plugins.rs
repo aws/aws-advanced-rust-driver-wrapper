@@ -14,6 +14,7 @@
 
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
+pub mod blue_green_plugin;
 pub mod connection_plugin;
 pub mod connection_plugin_chain_builder;
 pub mod connection_plugin_trait;

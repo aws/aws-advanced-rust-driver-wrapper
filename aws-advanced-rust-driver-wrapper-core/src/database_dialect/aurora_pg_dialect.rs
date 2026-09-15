@@ -16,7 +16,9 @@
 
 use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::{Dialect, HostListProviderType, TopologyInfo};
+use crate::database_dialect::dialect_trait::{
+    BlueGreenInfo, Dialect, HostListProviderType, TopologyInfo,
+};
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
@@ -84,5 +86,15 @@ impl Dialect for AuroraPgDialect {
 
     fn host_list_provider_type(&self) -> HostListProviderType {
         HostListProviderType::Rds
+    }
+
+    fn blue_green_info(&self) -> Option<BlueGreenInfo> {
+        Some(BlueGreenInfo {
+            status_exists_query: BG_AURORA_PG_STATUS_EXISTS_QUERY,
+            status_query: format!(
+                "SELECT version, endpoint, port, status, role FROM pg_catalog.get_blue_green_fast_switchover_metadata('aws_rust_driver-{}')",
+                env!("CARGO_PKG_VERSION")
+            ),
+        })
     }
 }

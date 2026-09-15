@@ -15,7 +15,7 @@
 use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::Dialect;
+use crate::database_dialect::dialect_trait::{BlueGreenInfo, Dialect};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
@@ -68,5 +68,12 @@ impl Dialect for RdsMysqlDialect {
 
     fn server_version_query(&self) -> &'static str {
         MYSQL_VERSION_QUERY
+    }
+
+    fn blue_green_info(&self) -> Option<BlueGreenInfo> {
+        Some(BlueGreenInfo {
+            status_exists_query: BG_MYSQL_STATUS_EXISTS_QUERY,
+            status_query: BG_MYSQL_STATUS_QUERY.to_string(),
+        })
     }
 }

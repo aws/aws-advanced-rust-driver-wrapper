@@ -47,7 +47,7 @@ pub enum DatabaseFamily {
 /// instances for executing queries against those connections.
 /// `create_client_wrapper` returns `Result<_, DriverError>` — the core auto-converts
 /// via `From<DriverError> for PluginError` at the plugin chain boundary.
-pub trait DriverDialect: Send + Sync {
+pub trait DriverDialect: Send + Sync + Clone {
     /// The ClientWrapper type for this driver.
     type Wrapper: ClientWrapper + Send;
 
@@ -85,4 +85,14 @@ pub trait DriverDialect: Send + Sync {
     /// Method names that close a SQL object (e.g., "close", "abort").
     /// Used by `sql_method_analyzer` to detect resource cleanup calls.
     fn closing_sql_object_methods(&self) -> Vec<DBMethod>;
+
+    /// Method names that require a round trip to the server. Plugins that must
+    /// observe every network call subscribe to this set plus their own connect
+    /// methods, rather than restating the driver's vocabulary themselves.
+    ///
+    /// This list is only complete while every wrapped call fully materializes
+    /// its results inside the execute pipeline. A method that hands a live
+    /// stream back to the caller would continue doing network I/O after the
+    /// pipeline returns, and could not be covered by a subscription alone.
+    fn network_bound_methods(&self) -> &'static [&'static str];
 }

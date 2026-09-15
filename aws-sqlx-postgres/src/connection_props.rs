@@ -69,7 +69,15 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         // clusterId) so they never reach PgConnection::connect.
         let extra: String = props
             .iter()
-            .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))
+            // `hostaddr` is dropped alongside `host`: sqlx applies it by overwriting the
+            // host outright, so forwarding it would pin every rebuild to the original
+            // address and silently defeat the `host` argument this function honours.
+            .filter(|(k, _)| {
+                !matches!(
+                    *k,
+                    "host" | "hostaddr" | "port" | "user" | "password" | "database"
+                )
+            })
             .filter(|(k, _)| !property_definition::is_wrapper_only(k))
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
@@ -95,6 +103,26 @@ mod tests {
         property_definition::PASSWORD.set(&mut props, "secret");
         property_definition::DATABASE.set(&mut props, "test_db");
         props
+    }
+
+    /// `build_url` takes `host` separately so the wrapper can redirect a connection —
+    /// failover, and blue/green substitution. sqlx applies a `hostaddr` query parameter
+    /// by overwriting the host, so forwarding it would send every rebuilt connection
+    /// back to the original address.
+    #[test]
+    fn build_url_does_not_forward_hostaddr_over_the_redirect_host() {
+        let mut props = base_props();
+        property_definition::HOST.set(&mut props, "original-host.example.com");
+        props.set("hostaddr", "10.0.0.1");
+
+        let url =
+            SqlxPgConnectionStringParser.build_url(&props, "redirect-target.example.com", 5432);
+
+        assert!(
+            !url.contains("hostaddr"),
+            "hostaddr would override the redirect host: {url}"
+        );
+        assert!(url.contains("@redirect-target.example.com:5432"), "{url}");
     }
 
     #[test]
