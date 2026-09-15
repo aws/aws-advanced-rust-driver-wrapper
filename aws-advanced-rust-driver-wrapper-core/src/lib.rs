@@ -48,6 +48,7 @@ pub mod monitoring;
 pub mod node_change_options;
 pub mod node_list_diff;
 pub mod old_connection_suggested_action;
+pub mod parser;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugins;
@@ -56,8 +57,6 @@ pub mod property_definition;
 pub mod rds_utils;
 pub mod service_container;
 pub mod service_utility;
-pub mod sql_classifier;
-pub mod sql_context;
 pub mod sql_method_analyzer;
 pub mod states;
 pub mod storage;
@@ -91,6 +90,10 @@ pub use monitoring::blue_green::{
     StatusProvider, TokioDnsResolver,
 };
 pub use monitoring::{MonitorService, MonitorServiceError};
+pub use parser::{
+    RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements, has_lock_clause,
+    parse_routing_hint,
+};
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
@@ -105,10 +108,6 @@ pub use rds_utils::{
 pub use service_container::FullServiceContainer;
 pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
-pub use sql_classifier::{
-    StatementType, analyze_sql, classify_statements, has_lock_clause, parse_routing_hint,
-};
-pub use sql_context::{RoutingHint, SqlContext};
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
     is_method_closing_sql_object,

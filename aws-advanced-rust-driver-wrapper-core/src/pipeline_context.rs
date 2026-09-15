@@ -27,8 +27,8 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
+use crate::parser::SqlContext;
 use crate::properties::Properties;
-use crate::sql_context::SqlContext;
 use parking_lot::Mutex;
 use std::sync::Arc;
 

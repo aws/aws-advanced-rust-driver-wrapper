@@ -16,27 +16,16 @@
 //!
 //! An upstream producer (the SQL parser plugin) analyzes the current SQL once and
 //! records the results here; downstream plugins (read/write routing, encryption)
-//! read them instead of re-parsing. This is the wrapper's analog of the JDBC
-//! per-call attribute context, but strongly typed rather than an untyped map.
+//! read them instead of re-parsing. This is the wrapper's strongly-typed analog
+//! of a per-call attribute context.
 //!
 //! One [`SqlContext`] belongs to a single pipeline call, owned by the
 //! `PipelineContext`. It is read through a shared `&PipelineContext`, so the
 //! field is wrapped in a `Mutex` to allow plugins to fill in individual values.
 
-use crate::sql_classifier::StatementType;
+use crate::parser::query_type::StatementType;
+use crate::parser::routing_hint::RoutingHint;
 use std::collections::HashMap;
-
-/// Where a statement should be routed, parsed from a SQL comment hint.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutingHint {
-    /// Route to a reader.
-    Reader,
-    /// Route to the writer.
-    Writer,
-    /// Keep the current connection.
-    Keep,
-}
 
 /// SQL analysis results for the current operation.
 ///
@@ -79,9 +68,11 @@ mod tests {
 
     #[test]
     fn fields_are_independently_settable() {
-        let mut ctx = SqlContext::default();
-        ctx.query_types = Some(vec![StatementType::Read]);
-        ctx.for_update = Some(false);
+        let ctx = SqlContext {
+            query_types: Some(vec![StatementType::Read]),
+            for_update: Some(false),
+            ..Default::default()
+        };
         assert_eq!(ctx.query_types.as_deref(), Some(&[StatementType::Read][..]));
         assert_eq!(ctx.for_update, Some(false));
         // Unset fields remain absent.

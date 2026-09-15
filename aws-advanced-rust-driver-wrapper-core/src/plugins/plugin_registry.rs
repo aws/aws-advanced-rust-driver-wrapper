@@ -116,7 +116,7 @@ mod tests {
     fn test_sql_parser_factory_builds_plugin() {
         let registry = PluginRegistry::new();
         let factory = registry.get("sqlParser").expect("sqlParser registered");
-        let plugin = factory().expect("factory builds plugin");
+        let plugin = factory(&[]).expect("factory builds plugin");
         assert!(matches!(plugin, ConnectionPlugin::SqlParserPlugin(_)));
     }
 
@@ -155,6 +155,9 @@ mod tests {
             vec!["bg", "failover", "iam", "initialConnection", "sqlParser"]
         );
         #[cfg(not(feature = "iam"))]
-        assert_eq!(codes, vec!["bg", "failover", "initialConnection", "sqlParser"]);
+        assert_eq!(
+            codes,
+            vec!["bg", "failover", "initialConnection", "sqlParser"]
+        );
     }
 }

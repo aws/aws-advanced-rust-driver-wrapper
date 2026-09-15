@@ -50,27 +50,12 @@
 //!   it to the writer).
 
 use crate::driver_dialect::DatabaseFamily;
-use crate::sql_context::RoutingHint;
+use crate::parser::query_type::StatementType;
+use crate::parser::routing_hint::RoutingHint;
 use sqlparser::ast::{Query, SetExpr, Statement};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
-
-/// The category of a single SQL statement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatementType {
-    /// Reads only (e.g. `SELECT` without locking or `INTO`).
-    Read,
-    /// Modifies data/schema or takes locks (DML, DDL, `SELECT ... FOR UPDATE`,
-    /// `SELECT ... INTO`, mutating CTE, ...).
-    Write,
-    /// Transaction boundary control (`BEGIN`, `COMMIT`, `ROLLBACK`, ...).
-    TransactionControl,
-    /// Connection/session configuration (`SET`, `USE`, `SHOW`).
-    SessionControl,
-    /// Could not be classified (parse failure or unsupported statement).
-    Unknown,
-}
 
 /// Classify each statement in `sql` under the given database family.
 ///
@@ -304,9 +289,8 @@ fn set_expr_has_lock(body: &SetExpr) -> bool {
     }
 }
 
-/// Parse the first routing hint from a SQL comment, if any.
+/// Parse a routing hint from a SQL comment.
 ///
-/// Recognizes a block comment of the form `/*@<keyword>*/` where `<keyword>` is
 /// `reader`, `writer`, or `keep` (case-insensitive, optional surrounding
 /// whitespace). Returns `None` when no such hint is present.
 ///

@@ -16,7 +16,7 @@
 //!
 //! Ordered before consumers (read/write routing, encryption). Before delegating
 //! downstream, it classifies the current SQL once and records the result in the
-//! pipeline's [`SqlContext`](crate::sql_context::SqlContext), so consumers read
+//! pipeline's [`SqlContext`](crate::parser::SqlContext), so consumers read
 //! `ctx.sql_context()` instead of re-parsing.
 //!
 //! The plugin is stateless and side-effect free with respect to the connection:
@@ -34,11 +34,11 @@ use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
+use crate::parser::sql_analysis::{analyze_sql, parse_routing_hint};
+use crate::parser::sql_context::SqlContext;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
-use crate::sql_classifier::{analyze_sql, parse_routing_hint};
-use crate::sql_context::SqlContext;
 use crate::storage::CacheMap;
 
 /// Plugin code used in `wrapperPlugins` to enable the SQL parser.

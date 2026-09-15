@@ -289,12 +289,12 @@ mod tests {
     #[test]
     fn test_sql_parser_plugin_included_and_ordered_before_terminal() {
         let mut props = Properties::new();
-        // sqlParser (950) sorts after failover (900); DefaultConnectionPlugin is
+        // sqlParser (1050) sorts after failover (900); DefaultConnectionPlugin is
         // always appended last as the terminal.
         props.set("wrapperPlugins", "failover,sqlParser");
         let builder = ConnectionPluginChainBuilder::new();
 
-        let plugins = builder.get_plugins(&props).unwrap();
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
 
         // failover, sqlParser, default
         assert_eq!(plugins.len(), 3);
