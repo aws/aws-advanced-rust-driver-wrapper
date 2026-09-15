@@ -27,6 +27,7 @@
 
 use std::io::BufReader;
 
+use aws_advanced_rust_driver_wrapper_core::connection_props::encode_userinfo;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 
@@ -38,7 +39,7 @@ pub mod toxiproxy;
 // with Jackson, whose getters produce camelCase keys, so every struct uses
 // `#[serde(rename_all = "camelCase")]`. Unknown fields are ignored by default,
 // so we only model the subset the tests need (the host sends many more fields:
-// AWS creds, telemetry, region, etc.).
+// AWS creds, telemetry, the RDS endpoint, etc.).
 //
 // Field names verified against the Java host model classes
 // (`test/integration/host/src/test/java/integration/host/Test*.java`) and
@@ -50,6 +51,16 @@ pub mod toxiproxy;
 pub struct TestEnvironmentInfo {
     /// The request that produced this environment (engine, deployment, features).
     pub request: TestEnvironmentRequest,
+    /// AWS region the database was provisioned in. `None` for deployments the host
+    /// does not provision in AWS (e.g. `DOCKER`), where it is emitted as JSON
+    /// `null` — the host serializes with a bare `ObjectMapper`, so the key is
+    /// always present.
+    #[serde(default)]
+    pub region: Option<String>,
+    /// Database user configured for IAM authentication. Set only when the `IAM`
+    /// feature is enabled; `None` otherwise.
+    #[serde(default)]
+    pub iam_username: Option<String>,
     /// Primary (non-proxied) database connection info.
     pub database_info: TestDatabaseInfo,
     /// Toxiproxy-fronted connection info. Present only when the
@@ -257,7 +268,18 @@ impl Target {
 
 /// Build a rustls `ClientConfig` trusting the RDS CA bundle. Used by the
 /// tokio-postgres path (sqlx handles TLS via the connection URL).
+///
+/// Installs the ring provider first. With the `iam` feature on, `aws-config` pulls
+/// `aws-lc-rs` into the graph alongside our `ring`, and rustls then refuses to pick a
+/// process-level provider on its own — `ClientConfig::builder()` panics. The driver
+/// crates' own examples install a provider for the same reason.
 pub fn rustls_config() -> Result<ClientConfig, BoxError> {
+    static INSTALL_CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
+    INSTALL_CRYPTO_PROVIDER.call_once(|| {
+        // Errs only if another provider is already installed, which is equally fine.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+
     let mut root_store = RootCertStore::empty();
     let pem = std::fs::read(RDS_CA_BUNDLE)?;
     let mut reader = BufReader::new(pem.as_slice());
@@ -297,6 +319,195 @@ pub fn sqlx_mysql_url(target: &Target) -> String {
         "mysql://{}:{}@{}:{}/{}?wrapperPlugins=",
         target.user, target.password, target.host, target.port, target.dbname
     )
+}
+
+// ===== IAM authentication =====
+
+/// Quote a libpq `key=value` value the way the tokio-postgres parser expects.
+///
+/// Mirrors `aws-tokio-postgres`'s private `encode_libpq_value`. Quoting is not
+/// optional: a bare empty value swallows the following token, so `password= dbname=d`
+/// parses as the password `"dbname=d"` with no database set.
+fn encode_libpq_value(value: &str) -> String {
+    let needs_quotes = value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c == '\'' || c == '\\');
+    if !needs_quotes {
+        return value.to_string();
+    }
+    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("'{escaped}'")
+}
+
+#[derive(Debug, Clone)]
+pub struct AwsIamProps {
+    pub user: String,
+    pub password: String,
+    pub iam_region: String,
+    pub iam_host: Option<String>,
+}
+
+impl AwsIamProps {
+    pub fn new(info: &TestEnvironmentInfo, user: &str, password: &str) -> Self {
+        Self {
+            user: user.to_string(),
+            password: password.to_string(),
+            iam_region: info
+                .region
+                .clone()
+                .expect("region is required when the IAM feature is enabled"),
+            iam_host: None,
+        }
+    }
+
+    /// The wrapper-owned properties every IAM case adds.
+    fn wrapper_props(&self) -> Vec<(&'static str, &str)> {
+        let mut props = vec![
+            ("wrapperPlugins", "iam"),
+            ("iamRegion", self.iam_region.as_str()),
+        ];
+        if let Some(iam_host) = &self.iam_host {
+            props.push(("iamHost", iam_host.as_str()));
+        }
+        props
+    }
+
+    /// libpq `key=value` connection string for the tokio-postgres wrapper.
+    pub fn tokio_conn_str(&self, target: &Target) -> String {
+        let mut parts = vec![
+            format!("host={}", encode_libpq_value(&target.host)),
+            format!("port={}", target.port),
+            format!("user={}", encode_libpq_value(&self.user)),
+            format!("password={}", encode_libpq_value(&self.password)),
+            format!("dbname={}", encode_libpq_value(&target.dbname)),
+            "sslmode=require".to_string(),
+        ];
+        parts.extend(
+            self.wrapper_props()
+                .iter()
+                .map(|(k, v)| format!("{k}={}", encode_libpq_value(v))),
+        );
+        parts.join(" ")
+    }
+
+    /// `postgres://` URL for the sqlx-postgres wrapper.
+    pub fn sqlx_pg_url(&self, target: &Target) -> String {
+        format!(
+            "postgres://{}:{}@{}:{}/{}?sslmode=require&{}",
+            encode_userinfo(&self.user),
+            encode_userinfo(&self.password),
+            target.host,
+            target.port,
+            target.dbname,
+            self.url_query(),
+        )
+    }
+
+    /// `mysql://` URL for the sqlx-mysql wrapper. `allowsCleartextPassword` is
+    /// required: the IAM token travels in the password field and RDS answers with an
+    /// auth switch to `mysql_clear_password`, which sqlx refuses otherwise.
+    /// `ssl-mode=required` is explicit because that password is sent in the clear.
+    pub fn sqlx_mysql_url(&self, target: &Target) -> String {
+        format!(
+            "mysql://{}:{}@{}:{}/{}?ssl-mode=required&allowsCleartextPassword=true&{}",
+            encode_userinfo(&self.user),
+            encode_userinfo(&self.password),
+            target.host,
+            target.port,
+            target.dbname,
+            self.url_query(),
+        )
+    }
+
+    fn url_query(&self) -> String {
+        self.wrapper_props()
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+}
+
+/// The IAM user the host granted database access to.
+pub fn iam_username(info: &TestEnvironmentInfo) -> String {
+    info.iam_username
+        .clone()
+        .expect("iamUsername is required when the IAM feature is enabled")
+}
+
+/// Mirrors the JDBC IAM suite's class-level `@EnableOnTestFeature(IAM)` plus
+/// `@DisableOnTestFeature({PERFORMANCE, BLUE_GREEN_DEPLOYMENT, ...})`. Logs and
+/// returns false when the environment does not carry IAM.
+pub fn iam_enabled(info: &TestEnvironmentInfo) -> bool {
+    let guards = [
+        require_feature(info, TestEnvironmentFeatures::Iam),
+        skip_for_feature(info, TestEnvironmentFeatures::Performance),
+        skip_for_feature(info, TestEnvironmentFeatures::BlueGreenDeployment),
+    ];
+    for guard in guards {
+        if let GuardOutcome::Skip(reason) = guard {
+            eprintln!("[skip] {reason}");
+            return false;
+        }
+    }
+    true
+}
+
+/// Resolve a hostname to its first IPv4 address. Mirrors the JDBC suite's `hostToIP`,
+/// minus its dual-stack ambiguity — an AAAA answer would fail for unrelated reasons.
+pub fn host_to_ip(hostname: &str) -> String {
+    use std::net::ToSocketAddrs;
+    (hostname, 0u16)
+        .to_socket_addrs()
+        .unwrap_or_else(|e| panic!("resolve {hostname}: {e}"))
+        .find(|addr| addr.is_ipv4())
+        .unwrap_or_else(|| panic!("no IPv4 address for {hostname}"))
+        .ip()
+        .to_string()
+}
+
+/// Render an error with its whole cause chain — the top-level `Display` of the
+/// drivers' error enums omits the underlying auth or signing failure.
+pub fn describe_error(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        out.push_str(&format!("\n    caused by: {cause}"));
+        source = cause.source();
+    }
+    out
+}
+
+/// Assert a failed IAM connection was rejected by the database, not by local
+/// configuration. Without this an IAM test passes on any error at all — a missing
+/// `iam` cargo feature makes every connection fail with `Unknown plugin code`.
+pub fn assert_rejected_by_server(error: &BoxError) {
+    let described = describe_error(error.as_ref());
+    assert_iam_plugin_present(&described);
+    assert!(
+        !described.contains("username"),
+        "expected a server-side rejection, not a username configuration error: {described}"
+    );
+}
+
+/// Assert a failed IAM connection was rejected by the plugin's own username guard,
+/// before any token was generated.
+pub fn assert_rejected_for_missing_username(error: &BoxError) {
+    let described = describe_error(error.as_ref());
+    assert_iam_plugin_present(&described);
+    assert!(
+        described.contains("username"),
+        "expected the plugin's missing-username error: {described}"
+    );
+}
+
+fn assert_iam_plugin_present(described: &str) {
+    assert!(
+        !described.contains("Unknown plugin code"),
+        "the IAM plugin is not compiled in — the integration-test crate needs the \
+         `iam` cargo feature: {described}"
+    );
 }
 
 // ===== Instance-id SQL (Go-style connectivity assertion) =====
@@ -410,7 +621,8 @@ mod tests {
                 "controlPort": 8474
             },
             "awsAccessKeyId": "ignored-unknown-field",
-            "region": "us-east-2"
+            "region": "us-east-2",
+            "iamUsername": "jane_doe"
         }"#
     }
 
@@ -421,6 +633,8 @@ mod tests {
         assert_eq!(info.request.deployment, DatabaseEngineDeployment::Aurora);
         assert_eq!(info.request.num_of_instances, 1);
         assert!(info.has_feature(TestEnvironmentFeatures::NetworkOutagesEnabled));
+        assert_eq!(info.region.as_deref(), Some("us-east-2"));
+        assert_eq!(info.iam_username.as_deref(), Some("jane_doe"));
         assert_eq!(info.database_info.username, "test_user");
         assert_eq!(
             info.database_info.cluster_endpoint.as_deref(),
@@ -468,12 +682,38 @@ mod tests {
         );
         assert_eq!(info.database_info.cluster_endpoint, None);
         assert_eq!(info.database_info.cluster_read_only_endpoint, None);
+        assert_eq!(info.region, None);
+        assert_eq!(info.iam_username, None);
         assert_eq!(info.database_info.cluster_endpoint_port, 0);
         assert_eq!(info.database_info.instances.len(), 1);
         assert_eq!(
             info.database_info.instances[0].instance_id,
             "rds-instance-1"
         );
+    }
+
+    /// The host serializes with a bare `ObjectMapper` (inclusion `ALWAYS`), so a
+    /// field it never set arrives as an explicit `null`, not as an absent key.
+    /// `#[serde(default)]` only covers the absent case, so the `null` shape needs
+    /// its own coverage.
+    #[test]
+    fn deserializes_explicit_nulls_for_region_and_iam_username() {
+        let json = r#"{
+            "request": {"engine": "PG", "deployment": "AURORA", "features": [], "numOfInstances": 1},
+            "region": null,
+            "iamUsername": null,
+            "databaseInfo": {
+                "username": "test_user",
+                "password": "secret",
+                "defaultDbName": "test_db",
+                "clusterEndpoint": "c.rds.amazonaws.com",
+                "clusterEndpointPort": 5432,
+                "instances": []
+            }
+        }"#;
+        let info: TestEnvironmentInfo = serde_json::from_str(json).unwrap();
+        assert_eq!(info.region, None);
+        assert_eq!(info.iam_username, None);
     }
 
     #[test]
@@ -550,6 +790,112 @@ mod tests {
         assert!(sqlx_mysql_url(&target).contains("wrapperPlugins="));
         assert!(!tokio_conn_str(&target).contains("wrapperPlugins"));
         assert!(tokio_conn_str(&target).contains("sslmode=require"));
+    }
+
+    fn iam_target() -> Target {
+        Target {
+            host: "instance-1.xyz.us-east-2.rds.amazonaws.com".into(),
+            port: 5432,
+            user: "test_user".into(),
+            password: "secret".into(),
+            dbname: "test_db".into(),
+        }
+    }
+
+    fn iam_props(password: &str) -> AwsIamProps {
+        AwsIamProps {
+            user: "jane_doe".into(),
+            password: password.into(),
+            iam_region: "us-east-2".into(),
+            iam_host: None,
+        }
+    }
+
+    /// The libpq scanner skips whitespace after `=` and reads to the next whitespace,
+    /// so an unquoted empty value consumes the key that follows it: `password= dbname=d`
+    /// yields the password `"dbname=d"` and no database at all. Both empty-value cases
+    /// the IAM suite exercises must therefore be quoted.
+    #[test]
+    fn tokio_iam_conn_str_quotes_empty_values() {
+        let conn_str = iam_props("").tokio_conn_str(&iam_target());
+        assert!(conn_str.contains("password=''"), "{conn_str}");
+        assert!(conn_str.contains("dbname=test_db"), "{conn_str}");
+
+        let no_user = AwsIamProps {
+            user: String::new(),
+            ..iam_props("secret")
+        };
+        let conn_str = no_user.tokio_conn_str(&iam_target());
+        assert!(conn_str.contains("user=''"), "{conn_str}");
+        assert!(conn_str.contains("password=secret"), "{conn_str}");
+    }
+
+    #[test]
+    fn iam_conn_strings_carry_the_plugin_and_region() {
+        let target = iam_target();
+        let props = iam_props("anypassword");
+        for conn_str in [
+            props.tokio_conn_str(&target),
+            props.sqlx_pg_url(&target),
+            props.sqlx_mysql_url(&target),
+        ] {
+            assert!(conn_str.contains("wrapperPlugins=iam"), "{conn_str}");
+            assert!(conn_str.contains("iamRegion=us-east-2"), "{conn_str}");
+            assert!(!conn_str.contains("iamHost"), "{conn_str}");
+        }
+        // The MySQL path needs both, or the token is refused or sent unencrypted.
+        assert!(
+            props
+                .sqlx_mysql_url(&target)
+                .contains("allowsCleartextPassword=true")
+        );
+        assert!(props.sqlx_mysql_url(&target).contains("ssl-mode=required"));
+    }
+
+    /// The IP-address case connects to an address while the token must be signed for
+    /// the hostname, so `iamHost` has to reach every driver's string.
+    #[test]
+    fn iam_host_override_is_rendered_for_every_driver() {
+        let mut props = iam_props("anypassword");
+        props.iam_host = Some("instance-1.xyz.us-east-2.rds.amazonaws.com".into());
+        let target = Target {
+            host: "10.0.0.1".into(),
+            ..iam_target()
+        };
+
+        assert!(
+            props
+                .tokio_conn_str(&target)
+                .contains("iamHost=instance-1.xyz.us-east-2.rds.amazonaws.com")
+        );
+        assert!(
+            props
+                .sqlx_pg_url(&target)
+                .contains("iamHost=instance-1.xyz.us-east-2.rds.amazonaws.com")
+        );
+        assert!(
+            props
+                .sqlx_mysql_url(&target)
+                .contains("iamHost=instance-1.xyz.us-east-2.rds.amazonaws.com")
+        );
+    }
+
+    /// An IAM token is a presigned URL, and the harness stores passwords raw, so the
+    /// URL builders must escape what would otherwise terminate the userinfo component.
+    #[test]
+    fn iam_urls_escape_the_userinfo() {
+        let props = AwsIamProps {
+            user: "jane_doe".into(),
+            password: "tok/en?a=b&c=d".into(),
+            iam_region: "us-east-2".into(),
+            iam_host: None,
+        };
+        let url = props.sqlx_pg_url(&iam_target());
+        assert!(!url.contains("tok/en"), "{url}");
+        assert!(url.contains("%2F"), "{url}");
+        // One `@` only: an unescaped `/` or `?` in the password would otherwise end
+        // the authority and split the URL somewhere else entirely.
+        assert_eq!(url.matches('@').count(), 1, "{url}");
     }
 
     #[test]

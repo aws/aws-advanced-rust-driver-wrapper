@@ -12,5 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod properties;
+
+#[cfg(feature = "iam")]
 pub mod iam_auth_plugin;
+#[cfg(feature = "iam")]
+pub(crate) mod iam_auth_utils;
+#[cfg(feature = "iam")]
 pub mod iam_token_utility;

@@ -99,6 +99,14 @@ macro_rules! define_cache_ops {
     };
 }
 
+fn mask_token_cache_key(key: &str) -> String {
+    // The IAM plugin's format: host:port then the identity.
+    match key.split_once('/') {
+        Some((target, _)) if !target.contains('|') => format!("{target}/***"),
+        _ => "***".to_string(),
+    }
+}
+
 // ─── StorageService ─────────────────────────────────────────────────────────
 
 /// Typed key-value cache with TTL, shared across connections.
@@ -176,6 +184,7 @@ impl StorageService {
     }
 
     /// Return a diagnostic snapshot of all cached entries across all classes.
+    /// Cached authentication tokens are masked.
     /// Values are rendered to their `Debug` string representation.
     pub fn snapshot_state(&self) -> StateSnapshot {
         // Will be populated as item types are implemented:
@@ -198,7 +207,11 @@ impl StorageService {
         }
 
         for (key, value) in self.token_info.get_entries() {
-            state.push((DataClass::TokenInfo, key, format!("{:?}", value)));
+            state.push((
+                DataClass::TokenInfo,
+                mask_token_cache_key(&key),
+                format!("{:?}", value),
+            ));
         }
 
         for (bgd_id, provider) in self.blue_green_providers.lock().iter() {
@@ -229,7 +242,10 @@ mod tests {
     use crate::monitoring::blue_green::get_or_create_provider;
     use crate::monitoring::blue_green::tests::{noop_connect_fn, noop_monitoring_connect_fn};
     use crate::properties::Properties;
+    use jiff::{Span, Timestamp};
+    use rstest::*;
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn register_provider(storage: &StorageService, bgd_id: &str) {
         let initial_host = HostSpecBuilder::new()
@@ -311,5 +327,71 @@ mod tests {
 
         storage.clear_all();
         assert!(blue_green_entries(&storage).is_empty());
+    }
+
+    /// The IAM plugin's format, `host:port/username/region`.
+    const IAM_KEY: &str = "db.us-east-1.rds.amazonaws.com:5432/dbadmin/us-east-1";
+
+    // ─── mask_token_cache_key ───────────────────────────────────────────────
+
+    /// The IAM branch: `host:port` is the target, the rest is the identity.
+    #[rstest]
+    fn an_iam_key_keeps_the_target_and_drops_the_identity() {
+        let masked = mask_token_cache_key(IAM_KEY);
+        assert_eq!(masked, "db.us-east-1.rds.amazonaws.com:5432/***");
+        assert!(!masked.contains("dbadmin"), "{masked}");
+    }
+
+    /// Anything the known shape does not cover is dropped whole. Failing closed is
+    /// the point: an unrecognised key may be entirely identity.
+    #[rstest]
+    #[case::no_delimiter("opaque-key")]
+    #[case::empty("")]
+    #[case::pipe_before_slash("a|b/c")]
+    fn an_unrecognised_key_is_dropped_whole(#[case] key: &str) {
+        assert_eq!(mask_token_cache_key(key), "***");
+    }
+
+    // ─── snapshot_state, the only caller ────────────────────────────────────
+
+    /// `snapshot_state` is the production path the masking exists for, so it is
+    /// asserted end to end: neither the key's identity nor the token value may
+    /// appear in a diagnostic snapshot.
+    #[rstest]
+    fn snapshot_state_masks_both_the_key_and_the_token() {
+        let storage = StorageService::default();
+        storage.set_token_info(
+            IAM_KEY.to_string(),
+            TokenInfo::new(
+                "super-secret-token-value",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+
+        let snapshot = storage.snapshot_state();
+        let entry = snapshot
+            .iter()
+            .find(|(class, _, _)| *class == DataClass::TokenInfo)
+            .expect("the token entry should be in the snapshot");
+
+        assert!(!entry.1.contains("dbadmin"), "key leaked: {}", entry.1);
+        assert!(
+            !entry.2.contains("super-secret-token-value"),
+            "token leaked: {}",
+            entry.2
+        );
+        assert!(
+            entry.1.contains("db.us-east-1.rds.amazonaws.com:5432"),
+            "the target should survive for diagnostics: {}",
+            entry.1
+        );
+    }
+
+    #[rstest]
+    fn snapshot_state_is_empty_when_nothing_is_cached() {
+        assert!(StorageService::default().snapshot_state().is_empty());
     }
 }

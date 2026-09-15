@@ -121,11 +121,9 @@ tasks.register<Test>("test-all-pg-aurora") {
         // TEMPORARY: these features have no Rust wrapper support / tests yet, so they
         // are disabled to save provisioning time/cost. REMOVE each line below once the
         // corresponding capability lands in the wrapper (and its self-gating tests exist):
-        //   test-no-iam             -> remove when IAM auth is supported
         //   test-no-secrets-manager -> remove when Secrets Manager auth is supported
         //   test-no-failover        -> remove when the failover plugin is implemented
         //   test-no-*-telemetry     -> remove when telemetry (traces/metrics) is supported
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
@@ -150,7 +148,6 @@ tasks.register<Test>("test-all-pg-multi-az-cluster") {
         // provisioned with 3 instances (the deployment's fixed instance count).
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-pg-aurora for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
@@ -175,7 +172,6 @@ tasks.register<Test>("test-all-pg-multi-az-instance") {
         // is provisioned (this deployment is fixed at 1 instance, with no cluster endpoint).
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-pg-aurora for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
@@ -204,7 +200,6 @@ tasks.register<Test>("test-all-mysql-aurora") {
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-pg-aurora for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
@@ -228,7 +223,6 @@ tasks.register<Test>("test-all-mysql-multi-az-cluster") {
         // stay ENABLED (default). 3-instance multi-az cluster.
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-pg-aurora for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
@@ -252,7 +246,6 @@ tasks.register<Test>("test-all-mysql-multi-az-instance") {
         // stay ENABLED (default). Single RDS instance.
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-pg-aurora for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")

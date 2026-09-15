@@ -119,8 +119,10 @@ public class ContainerHelper {
     // the Go/Python host runners. When unset, all non-ignored tests run.
     final String filter = System.getenv("FILTER");
 
+    // --no-fail-fast: without it cargo stops at the first failing test binary, so one
+    // broken suite hides the results of every later one.
     final java.util.List<String> command = new java.util.ArrayList<>(java.util.List.of(
-        "cargo", "test", "--manifest-path", CONTAINER_TEST_MANIFEST));
+        "cargo", "test", "--no-fail-fast", "--manifest-path", CONTAINER_TEST_MANIFEST));
     if (!StringUtils.isNullOrEmpty(filter)) {
       command.add(filter);
     }

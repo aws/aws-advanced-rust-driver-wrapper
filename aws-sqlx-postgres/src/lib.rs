@@ -33,7 +33,8 @@ pub use aws_advanced_rust_driver_wrapper_core::{
 };
 #[cfg(feature = "iam")]
 pub use aws_advanced_rust_driver_wrapper_core::{
-    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
 };
 pub use client_wrapper::SqlxPgConnectionWrapper;
 pub use connection::AwsPgConnection;

@@ -67,7 +67,8 @@ pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
 #[cfg(feature = "iam")]
 pub use authentication::{
-    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
 };
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_plugin_service::{
