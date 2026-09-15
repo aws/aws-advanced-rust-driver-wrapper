@@ -185,25 +185,28 @@ impl SecretsManagerCore {
 
         match cached {
             None => {
+                log::debug!("[SecretsManager] Cached secret not found. Fetching synchronously.");
                 // Cache miss (first connection): fetch synchronously.
                 let fetched = self.fetch_and_store_secret(core_services.as_ref()).await?;
                 Ok(SecretOutcome::Fetched(fetched))
             }
             Some(secret) if secret.is_expired() => match self.strategy {
                 RefreshStrategy::Synchronous => {
+                    log::debug!("[SecretsManager] Cached secret expired. Fetching secret.");
                     let fetched = self.fetch_and_store_secret(core_services.as_ref()).await?;
                     Ok(SecretOutcome::Fetched(fetched))
                 }
                 RefreshStrategy::StaleWhileRevalidate => {
                     // Serve the stale credentials immediately; refresh in the
                     // background so the connection is never blocked.
-                    log::debug!("[SecretsManager] serving stale credentials while refreshing");
+                    log::debug!("[SecretsManager] Cached secret expired. Serving stale credentials while refreshing");
                     self.trigger_async_refresh(core_services);
                     Ok(SecretOutcome::Cached(secret))
                 }
             },
             Some(secret) => {
                 // Cache fresh: use as-is.
+                log::debug!("[SecretsManager] Cached secret found. Serving credentials.");
                 Ok(SecretOutcome::Cached(secret))
             }
         }
@@ -226,6 +229,7 @@ impl SecretsManagerCore {
         config: &SecretsManagerConfig,
         core_services: &CoreServicesContainer,
     ) -> Result<Secret, PluginError> {
+        log::debug!("[SecretsManager] Fetching, parsing, and storing secret.");
         let secret_string = fetcher.fetch_secret_string(config).await?;
         let secret = Self::parse_secret(config, &secret_string)?;
         core_services.storage_service.set_secrets(

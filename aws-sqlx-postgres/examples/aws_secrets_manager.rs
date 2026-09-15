@@ -40,6 +40,7 @@
 //!   SECRETS_MANAGER_PASSWORD_PROPERTY   – JSON key for the password (defaults to "password")
 //!   SECRETS_MANAGER_EXPIRATION_SEC      – credential cache expiration in seconds (defaults to "870")
 
+use std::thread;
 use aws_sqlx_postgres::{App, AwsPgConnection};
 use sqlx::Row;
 
@@ -62,27 +63,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
     let secret_id =
-        std::env::var("SECRETS_MANAGER_SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
+        std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
     let region =
-        std::env::var("SECRETS_MANAGER_REGION").unwrap_or_else(|_| "us-east-1".to_string());
+        std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-2".to_string());
 
     // Optional AWS Secrets Manager Plugin properties
-    // let endpoint = std::env::var("SECRETS_MANAGER_ENDPOINT").unwrap_or_default();
-    // let username_property =
-    //     std::env::var("SECRETS_MANAGER_USERNAME_PROPERTY").unwrap_or_else(|_| "username".to_string());
-    // let password_property =
-    //     std::env::var("SECRETS_MANAGER_PASSWORD_PROPERTY").unwrap_or_else(|_| "password".to_string());
-    // let expiration_sec =
-    //     std::env::var("SECRETS_MANAGER_EXPIRATION_SEC").unwrap_or_else(|_| "870".to_string());
+    // let endpoint = std::env::var("SECRET_ENDPOINT").unwrap_or_default();
+    let username_property =
+        std::env::var("SECRET_USERNAME_PROPERTY").unwrap_or_else(|_| "username".to_string());
+    let password_property =
+        std::env::var("SECRET_PASSWORD_PROPERTY").unwrap_or_else(|_| "password".to_string());
+    let expiration_sec =
+        std::env::var("SECRET_EXPIRATION_SEC").unwrap_or_else(|_| "870".to_string());
 
     // No user/password in the URL — the Secrets Manager plugin injects the
     // credentials fetched from the secret before the connection is opened.
-    let url = format!(
-        "postgres://{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&secretsManagerSecretId={secret_id}&secretsManagerRegion={region}&sslmode=require"
-    );
+    // let url = format!(
+    //     "postgres://{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&secretsManagerSecretId={secret_id}&secretsManagerRegion={region}&sslmode=require"
+    // );
 
     // Alternative URL using optional AWS Secrets Manager Plugin properties
     // let url = format!("postgres://{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&secretsManagerSecretId={secret_id}&secretsManagerRegion={region}&secretsManagerEndpoint={endpoint}&secretsManagerSecretUsernameProperty={username_property}&secretsManagerSecretPasswordProperty={password_property}&secretsManagerExpirationTimeSec={expiration_sec}&sslmode=require");
+    let url = format!("postgres://{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&secretsManagerSecretId={secret_id}&secretsManagerRegion={region}&secretsManagerSecretUsernameProperty={username_property}&secretsManagerSecretPasswordProperty={password_property}&secretsManagerExpirationTimeSec={expiration_sec}&sslmode=require");
 
     // Construct the App once. The App owns the shared CoreServicesContainer
     // (and therefore the Secrets Manager credential cache), so every connection
@@ -90,7 +92,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // the secret again each time.
     let app = App::new();
     let mut conn = AwsPgConnection::connect(&app, &url).await?;
-
     // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
 
@@ -110,6 +111,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let server_id: String = row.get("server_id");
         println!("  {}", server_id);
     }
-
     Ok(())
 }
