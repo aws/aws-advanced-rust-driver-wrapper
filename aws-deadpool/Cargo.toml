@@ -16,6 +16,7 @@
 name = "aws-deadpool"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 description = "Deadpool-backed connection provider for the AWS Advanced Rust Wrapper"
 
 [dependencies]
