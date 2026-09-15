@@ -180,6 +180,9 @@ impl DriverDialect for MockDialect {
     fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
         Vec::new()
     }
+    fn network_bound_methods(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 impl PooledDialect for MockDialect {
