@@ -32,10 +32,21 @@ use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 /// Cloned out from under the lock before opening so the lock is never held across
 /// the raw connect. Kept minimal: the user and the password/token that a plugin
 /// running above the pool stamps into `props` before each checkout.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Credentials {
     user: Option<String>,
     password: Option<String>,
+}
+
+impl std::fmt::Debug for Credentials {
+    // Redact the password so it never reaches logs or panic messages; show only
+    // whether one is set.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl Credentials {

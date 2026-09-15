@@ -84,11 +84,12 @@ where
 
             // Roll back any active transaction. Harmless when none is active
             // (Postgres emits a warning, not an error), so any error here that
-            // is not a connection failure is swallowed and reset continues.
-            if let Err(err) = conn.client.batch_execute("ROLLBACK").await
-                && conn.client.is_closed()
-            {
-                return Err(pg_plugin_error(err));
+            // is not a connection failure is logged and reset continues.
+            if let Err(err) = conn.client.batch_execute("ROLLBACK").await {
+                if conn.client.is_closed() {
+                    return Err(pg_plugin_error(err));
+                }
+                log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
             }
 
             // Reset the net session-state baseline to the as-opened defaults:
@@ -97,10 +98,11 @@ where
             // search_path, default_transaction_read_only, and
             // default_transaction_isolation) to the server/session defaults.
             // Per-attribute pristine capture can refine this later.
-            if let Err(err) = conn.client.batch_execute("RESET ALL").await
-                && conn.client.is_closed()
-            {
-                return Err(pg_plugin_error(err));
+            if let Err(err) = conn.client.batch_execute("RESET ALL").await {
+                if conn.client.is_closed() {
+                    return Err(pg_plugin_error(err));
+                }
+                log::warn!("RESET ALL during pooled connection recycle failed: {err}");
             }
 
             Ok(())
