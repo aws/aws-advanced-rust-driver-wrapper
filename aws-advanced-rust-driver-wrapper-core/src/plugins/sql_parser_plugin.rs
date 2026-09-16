@@ -54,8 +54,7 @@ const PARSE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 ///
 /// Parse results are cached by SQL text so a repeatedly-executed statement is
 /// parsed once. The cache lives on the plugin instance, which is per-connection
-/// (the chain is built per connection), mirroring the JDBC parser plugin's
-/// per-connection cache.
+/// because the plugin chain is built per connection.
 pub struct SqlParserPlugin {
     subscribed_methods: HashSet<&'static str>,
     parse_cache: CacheMap<String, SqlContext>,
@@ -86,10 +85,9 @@ impl SqlParserPlugin {
             for_update: Some(for_update),
             routing_hint: parse_routing_hint(sql),
             // TODO(KMS): populate `tables`, `param_mapping`, and `clean_sql`.
-            // JDBC extracts affected tables, parameter->column mappings, and
-            // strips `/*@encrypt:table.column*/` annotations here. Those require
-            // AST table/column walking and annotation parsing, and are only
-            // consumed by the KMS plugin; implement with that feature.
+            // These require AST table/column walking and parsing of
+            // `/*@encrypt:table.column*/` annotations, and are only consumed by
+            // the KMS plugin; implement with that feature.
             ..SqlContext::default()
         };
         self.parse_cache

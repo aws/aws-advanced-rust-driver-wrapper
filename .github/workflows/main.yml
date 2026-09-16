@@ -67,6 +67,19 @@ jobs:
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
     - name: Generate code coverage
+      # `--all-features` enables every feature our workspace crates declare
+      # (`iam` today; new ones like `deadpool` are picked up automatically). It
+      # activates only our crates' own features, not arbitrary dependency
+      # features, so coverage tracks all first-party feature code as it grows.
+      #
+      # The env vars keep the link step within the runner's memory: coverage
+      # instrumentation plus full debuginfo across every workspace test binary
+      # was OOM-killing `ld` (bus error / signal 7). Line-table debuginfo is
+      # enough for line/region coverage, incremental is useless in CI, and a
+      # single codegen unit avoids many heavy linker invocations at once.
+      env:
+        CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        CARGO_INCREMENTAL: "0"
       run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
     - name: Upload Rust coverage results
       if: always()
