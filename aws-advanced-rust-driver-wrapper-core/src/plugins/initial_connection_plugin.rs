@@ -52,14 +52,23 @@ pub const ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty = WrapperProperty::with_ch
     None,
     "Whether the initial connection URL should be replaced with an instance URL from the \
      topology when one is available, and if so the role of the instance to select. \
+     \"any\" selects any instance and is valid only for a custom cluster endpoint. \
      Overrides the role derived from the endpoint type.",
-    &["writer", "reader", "none"],
+    &["writer", "reader", "any", "none"],
 );
 
 pub const INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
     "initialConnectionHostSelectorStrategy",
     Some(host_selector::STRATEGY_RANDOM),
     "The host selection strategy used to pick a host when opening a new connection.",
+);
+
+pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
+    "readerInitialConnectionHostSelectorStrategy",
+    Some(host_selector::STRATEGY_RANDOM),
+    "Deprecated. Use \"initialConnectionHostSelectorStrategy\" instead. The host selection \
+     strategy used to pick a reader host when opening a new connection. Honored only when \
+     \"initialConnectionHostSelectorStrategy\" is not set.",
 );
 
 pub const VERIFY_OPENED_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
@@ -106,28 +115,32 @@ pub(crate) enum InstanceSubstitutionStrategy {
     /// Replace the endpoint with a reader instance endpoint chosen by the configured
     /// host selection strategy.
     SubstituteWithReader,
+    /// Replace the endpoint with any instance endpoint chosen by the configured host
+    /// selection strategy, regardless of role. Valid only for a custom cluster endpoint.
+    SubstituteWithAny,
     /// Keep the endpoint from the connection URL.
     DoNotSubstitute,
 }
 
 impl InstanceSubstitutionStrategy {
-    /// Parse a property value (`writer`, `reader`, or `none`), case-insensitively.
-    // TODO: accept "any" for custom cluster endpoints once a custom endpoint plugin exists.
+    /// Parse a property value (`writer`, `reader`, `any`, or `none`), case-insensitively.
     pub fn from_property_value(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "writer" => Some(Self::SubstituteWithWriter),
             "reader" => Some(Self::SubstituteWithReader),
+            "any" => Some(Self::SubstituteWithAny),
             "none" => Some(Self::DoNotSubstitute),
             _ => None,
         }
     }
 
-    /// The role a substituted host must have, or `None` when no substitution happens.
+    /// The role a substituted host must have. `None` when no substitution happens, and
+    /// also for `SubstituteWithAny`, which selects a host of any role.
     pub fn target_role(&self) -> Option<HostRole> {
         match self {
             Self::SubstituteWithWriter => Some(HostRole::Writer),
             Self::SubstituteWithReader => Some(HostRole::Reader),
-            Self::DoNotSubstitute => None,
+            Self::SubstituteWithAny | Self::DoNotSubstitute => None,
         }
     }
 }
@@ -225,7 +238,7 @@ fn validate_substitution_strategy(
     url_type: RdsUrlType,
 ) -> Result<(), PluginError> {
     use InstanceSubstitutionStrategy::{
-        DoNotSubstitute, SubstituteWithReader, SubstituteWithWriter,
+        DoNotSubstitute, SubstituteWithAny, SubstituteWithReader, SubstituteWithWriter,
     };
 
     if strategy == DoNotSubstitute {
@@ -238,6 +251,8 @@ fn validate_substitution_strategy(
         ));
     }
 
+    // Non-cluster endpoints (proxy, proxy endpoint, limitless shard group, IP addresses and
+    // unrecognized hosts) are used as given, so any configured strategy is left alone.
     if !url_type.is_rds_cluster() {
         return Ok(());
     }
@@ -255,6 +270,14 @@ fn validate_substitution_strategy(
             &ENDPOINT_SUBSTITUTION_ROLE,
             "reader",
             "writer cluster",
+        )),
+        // A custom cluster is the only cluster endpoint that can select any instance; every
+        // other cluster endpoint has a fixed role.
+        (SubstituteWithAny, RdsUrlType::RdsCustomCluster) => Ok(()),
+        (SubstituteWithAny, _) => Err(invalid_setting_for_endpoint(
+            &ENDPOINT_SUBSTITUTION_ROLE,
+            "any",
+            "writer cluster, reader cluster, or global cluster",
         )),
         _ => Ok(()),
     }
@@ -343,6 +366,48 @@ fn resolve_role_to_verify(
 /// Whether the topology contains any host that is not the writer.
 fn has_readers(hosts: &[HostSpec]) -> bool {
     hosts.iter().any(|host| host.role != HostRole::Writer)
+}
+
+/// The host selection strategy to use when opening a connection.
+///
+/// An explicitly set `initialConnectionHostSelectorStrategy` wins. Otherwise the deprecated
+/// `readerInitialConnectionHostSelectorStrategy` is honored. When neither is set the random
+/// strategy is used. Presence is checked on the raw key so a property's default value does
+/// not mask a value set on the deprecated one.
+fn resolve_selection_strategy(props: &Properties) -> &str {
+    let selected = if props.contains_key(INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name) {
+        INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.get_string(props)
+    } else {
+        READER_HOST_SELECTOR_STRATEGY.get_string(props)
+    };
+    selected.unwrap_or(host_selector::STRATEGY_RANDOM)
+}
+
+/// Restrict candidate hosts to those the connection should consider before applying a host
+/// selection strategy.
+///
+/// When the connect endpoint carries a region, only hosts in that same region are kept, so a
+/// regional endpoint selects an instance in its own region. Endpoints without a region, or a
+/// connect host whose region cannot be extracted, leave the list unchanged. An empty result
+/// is left for the caller to treat as "no instance available" (fall back to the endpoint).
+fn filter_candidate_hosts(
+    hosts: &[HostSpec],
+    connect_host: &str,
+    url_type: RdsUrlType,
+) -> Vec<HostSpec> {
+    if !url_type.has_region() {
+        return hosts.to_vec();
+    }
+    let Some(region) = rds_utils::get_rds_region(connect_host) else {
+        return hosts.to_vec();
+    };
+    hosts
+        .iter()
+        .filter(|host| {
+            rds_utils::get_rds_region(&host.host).is_some_and(|r| r.eq_ignore_ascii_case(&region))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Read a millisecond-valued property.
@@ -442,7 +507,8 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
         // The deadline is checked at the end of each pass so that at least one
         // connection attempt is always made, even with a zero retry timeout.
         loop {
-            let candidate = self.get_candidate_host(plugins, substitution, &props, ctx)?;
+            let candidate =
+                self.get_candidate_host(plugins, substitution, &host_spec.host, &props, ctx)?;
             let mut target = candidate.clone().unwrap_or_else(|| host_spec.clone());
 
             let mut wrapper = match open_func(&target).await {
@@ -483,7 +549,7 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
                     .refresh_topology_after_fallback(plugins, wait_for_topology_ms, &props, ctx)
                     .await
                 && let Some(instance) =
-                    self.get_candidate_host(plugins, substitution, &props, ctx)?
+                    self.get_candidate_host(plugins, substitution, &host_spec.host, &props, ctx)?
             {
                 // The topology arrived while waiting, so connect to an instance endpoint
                 // rather than the one DNS resolved. A single re-selection keeps the failure
@@ -628,6 +694,7 @@ impl InitialConnectionPlugin {
         &self,
         plugins: &[ConnectionPlugin],
         substitution: InstanceSubstitutionStrategy,
+        connect_host: &str,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<Option<HostSpec>, PluginError>
@@ -635,27 +702,31 @@ impl InitialConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let Some(target_role) = substitution.target_role() else {
-            return Ok(None);
+        // The writer is taken straight from the topology; only the reader and any-role
+        // cases run a host selection strategy.
+        let target_role = match substitution {
+            InstanceSubstitutionStrategy::DoNotSubstitute => return Ok(None),
+            InstanceSubstitutionStrategy::SubstituteWithWriter => {
+                // Only instance endpoints are worth substituting. A topology that still
+                // holds the endpoint from the connection URL (for example before the first
+                // refresh, or with a connection-string host list provider) would otherwise
+                // resolve to itself.
+                return Ok(ctx
+                    .plugin_service
+                    .writer()
+                    .filter(|host| rds_utils::is_rds_instance(&host.host)));
+            }
+            // Reader selects a reader; any selects a host of any role (target role `None`).
+            InstanceSubstitutionStrategy::SubstituteWithReader
+            | InstanceSubstitutionStrategy::SubstituteWithAny => substitution.target_role(),
         };
 
-        // Only instance endpoints are worth substituting. A topology that still holds the
-        // endpoint from the connection URL (for example before the first refresh, or with
-        // a connection-string host list provider) would otherwise resolve to itself.
-        if target_role == HostRole::Writer {
-            return Ok(ctx
-                .plugin_service
-                .writer()
-                .filter(|host| rds_utils::is_rds_instance(&host.host)));
-        }
-
-        let strategy = INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY
-            .get_string(props)
-            .unwrap_or(host_selector::STRATEGY_RANDOM);
+        let url_type = rds_utils::identify_rds_type(connect_host);
+        let strategy = resolve_selection_strategy(props);
 
         if !ctx
             .plugin_service
-            .accepts_strategy(plugins, Some(&target_role), strategy, ctx)
+            .accepts_strategy(plugins, target_role.as_ref(), strategy, ctx)
         {
             return Err(PluginError::configuration(format!(
                 "Unsupported host selection strategy \"{}\" for property \"{}\".",
@@ -664,10 +735,11 @@ impl InitialConnectionPlugin {
         }
 
         let hosts = ctx.plugin_service.hosts(&ctx.core_services);
+        let hosts = filter_candidate_hosts(&hosts, connect_host, url_type);
         match ctx.plugin_service.get_host_spec_by_strategy_from_hosts(
             plugins,
             &hosts,
-            Some(&target_role),
+            target_role.as_ref(),
             strategy,
             ctx,
         ) {
@@ -907,6 +979,10 @@ mod tests {
     )]
     #[case::writer_on_instance(InstanceSubstitutionStrategy::SubstituteWithWriter, INSTANCE_1)]
     #[case::reader_on_instance(InstanceSubstitutionStrategy::SubstituteWithReader, INSTANCE_1)]
+    // "any" is valid only for a custom cluster endpoint.
+    #[case::any_on_writer_cluster(InstanceSubstitutionStrategy::SubstituteWithAny, WRITER_CLUSTER)]
+    #[case::any_on_reader_cluster(InstanceSubstitutionStrategy::SubstituteWithAny, READER_CLUSTER)]
+    #[case::any_on_instance(InstanceSubstitutionStrategy::SubstituteWithAny, INSTANCE_1)]
     fn unsupported_substitution_for_endpoint_is_rejected(
         #[case] strategy: InstanceSubstitutionStrategy,
         #[case] host_name: &str,
@@ -928,8 +1004,10 @@ mod tests {
         InstanceSubstitutionStrategy::SubstituteWithReader,
         CUSTOM_CLUSTER
     )]
+    #[case::any_on_custom_cluster(InstanceSubstitutionStrategy::SubstituteWithAny, CUSTOM_CLUSTER)]
     // Non-cluster endpoints are left alone rather than rejected.
     #[case::writer_on_proxy(InstanceSubstitutionStrategy::SubstituteWithWriter, PROXY)]
+    #[case::any_on_proxy(InstanceSubstitutionStrategy::SubstituteWithAny, PROXY)]
     #[case::none_on_instance(InstanceSubstitutionStrategy::DoNotSubstitute, INSTANCE_1)]
     #[case::none_on_proxy(InstanceSubstitutionStrategy::DoNotSubstitute, PROXY)]
     fn supported_substitution_for_endpoint_is_accepted(
@@ -943,9 +1021,7 @@ mod tests {
     #[test]
     fn invalid_substitution_value_is_rejected() {
         let mut props = Properties::new();
-        // "any" is a valid setting in the reference implementation but is not supported
-        // here yet, so it is treated as an unrecognized value.
-        props.set(ENDPOINT_SUBSTITUTION_ROLE.name, "any");
+        props.set(ENDPOINT_SUBSTITUTION_ROLE.name, "bogus");
         let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
         let error = resolve_substitution_strategy(&props, url_type, true).unwrap_err();
         assert!(matches!(error, PluginError::Configuration(_)));
@@ -1058,8 +1134,10 @@ mod tests {
     #[rstest]
     #[case::writer("writer", Some(InstanceSubstitutionStrategy::SubstituteWithWriter))]
     #[case::reader("reader", Some(InstanceSubstitutionStrategy::SubstituteWithReader))]
+    #[case::any("any", Some(InstanceSubstitutionStrategy::SubstituteWithAny))]
+    #[case::any_mixed_case("Any", Some(InstanceSubstitutionStrategy::SubstituteWithAny))]
     #[case::none("none", Some(InstanceSubstitutionStrategy::DoNotSubstitute))]
-    #[case::any("any", None)]
+    #[case::bogus("bogus", None)]
     #[case::empty("", None)]
     fn substitution_from_property_value(
         #[case] value: &str,
@@ -1080,6 +1158,7 @@ mod tests {
         InstanceSubstitutionStrategy::SubstituteWithReader,
         Some(HostRole::Reader)
     )]
+    #[case::any(InstanceSubstitutionStrategy::SubstituteWithAny, None)]
     #[case::none(InstanceSubstitutionStrategy::DoNotSubstitute, None)]
     fn substitution_target_role(
         #[case] strategy: InstanceSubstitutionStrategy,
@@ -1123,6 +1202,96 @@ mod tests {
             host(INSTANCE_2, HostRole::Reader),
         ]));
         assert!(has_readers(&[host(INSTANCE_1, HostRole::Unknown)]));
+    }
+
+    // ─── Selection strategy alias precedence ─────────────────────────────────
+
+    // The new property, when set, wins over the deprecated alias.
+    #[test]
+    fn selection_strategy_prefers_the_new_property() {
+        let mut props = Properties::new();
+        props.set(INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name, "roundRobin");
+        props.set(READER_HOST_SELECTOR_STRATEGY.name, "weightedRandom");
+        assert_eq!(resolve_selection_strategy(&props), "roundRobin");
+    }
+
+    // With only the deprecated alias set, it is honored.
+    #[test]
+    fn selection_strategy_falls_back_to_the_deprecated_alias() {
+        let mut props = Properties::new();
+        props.set(READER_HOST_SELECTOR_STRATEGY.name, "weightedRandom");
+        assert_eq!(resolve_selection_strategy(&props), "weightedRandom");
+    }
+
+    // Only the new property set: used directly.
+    #[test]
+    fn selection_strategy_uses_the_new_property_when_alias_absent() {
+        let mut props = Properties::new();
+        props.set(
+            INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name,
+            "highestWeight",
+        );
+        assert_eq!(resolve_selection_strategy(&props), "highestWeight");
+    }
+
+    // Neither set: the random default.
+    #[test]
+    fn selection_strategy_defaults_to_random() {
+        assert_eq!(
+            resolve_selection_strategy(&Properties::new()),
+            host_selector::STRATEGY_RANDOM
+        );
+    }
+
+    // ─── Region-scoped candidate filtering ───────────────────────────────────
+
+    fn host_in_region(id: &str, region: &str, role: HostRole) -> HostSpec {
+        let name = format!("{id}.xyz.{region}.rds.amazonaws.com");
+        HostSpec::new(id.to_string(), name, 5432, role, 0)
+    }
+
+    // A regional cluster endpoint keeps only hosts in its own region.
+    #[test]
+    fn candidate_filter_keeps_only_same_region_hosts() {
+        let hosts = vec![
+            host_in_region("east-1", "us-east-1", HostRole::Reader),
+            host_in_region("west-1", "us-west-2", HostRole::Reader),
+            host_in_region("east-2", "us-east-1", HostRole::Reader),
+        ];
+        let connect_host = "db.cluster-ro-xyz.us-east-1.rds.amazonaws.com";
+        let url_type = rds_utils::identify_rds_type(connect_host);
+        let filtered = filter_candidate_hosts(&hosts, connect_host, url_type);
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered.iter().all(|h| h.host.contains("us-east-1")));
+    }
+
+    // No region on the endpoint type: the list is left unchanged.
+    #[test]
+    fn candidate_filter_is_a_noop_for_a_region_less_endpoint() {
+        let hosts = vec![
+            host_in_region("east-1", "us-east-1", HostRole::Reader),
+            host_in_region("west-1", "us-west-2", HostRole::Reader),
+        ];
+        let filtered = filter_candidate_hosts(&hosts, "localhost", RdsUrlType::Other);
+        assert_eq!(filtered.len(), 2);
+    }
+
+    // Connect host with no extractable region: the list is left unchanged.
+    #[test]
+    fn candidate_filter_is_a_noop_when_connect_region_is_unknown() {
+        let hosts = vec![host_in_region("east-1", "us-east-1", HostRole::Reader)];
+        // A writer cluster url_type has a region, but an IP connect host yields no region.
+        let filtered = filter_candidate_hosts(&hosts, "10.0.0.1", RdsUrlType::RdsWriterCluster);
+        assert_eq!(filtered.len(), 1);
+    }
+
+    // No same-region host: the filter empties the list (caller falls back to the endpoint).
+    #[test]
+    fn candidate_filter_can_empty_the_list() {
+        let hosts = vec![host_in_region("west-1", "us-west-2", HostRole::Reader)];
+        let connect_host = "db.cluster-ro-xyz.us-east-1.rds.amazonaws.com";
+        let url_type = rds_utils::identify_rds_type(connect_host);
+        assert!(filter_candidate_hosts(&hosts, connect_host, url_type).is_empty());
     }
 
     #[test]
