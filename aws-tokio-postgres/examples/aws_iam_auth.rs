@@ -17,7 +17,7 @@
 //! API matches tokio-postgres: `client.transaction().await?`, then
 //! `tx.query()` / `tx.query_one()` / `tx.execute()` / `tx.commit().await?`.
 //!
-//! Run with: cargo run -p aws-tokio-postgres --example aws_iam_auth
+//! Run with: cargo run -p aws-tokio-postgres --features iam --example aws_iam_auth
 //!
 //! Required env vars:
 //!   DB_HOST          – RDS cluster endpoint

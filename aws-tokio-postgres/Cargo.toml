@@ -24,10 +24,15 @@ default = []
 # Forwards to the core crate's `iam` feature, enabling IAM authentication and
 # pulling in the AWS SDK dependencies.
 iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
+# Enables connection pooling via the aws-deadpool provider. Pulls in the
+# aws-deadpool dependency and the crate's pooling seam (`pooled_profile`,
+# `PoolSizing`, `TokioPooledConn`, and the `PooledDialect` impl).
+aws-deadpool = ["dep:aws-deadpool"]
 
 [dependencies]
 async-trait = "0.1"
 aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
+aws-deadpool = { path = "../aws-deadpool", optional = true }
 jiff = "0.2"
 env_logger = "0.11"
 log = "0.4"
@@ -49,3 +54,11 @@ rstest = "0.26"
 [[example]]
 name = "aws_iam_auth"
 required-features = ["iam"]
+
+[[example]]
+name = "basic_usage_pooled"
+required-features = ["aws-deadpool"]
+
+[[example]]
+name = "pooled_transaction"
+required-features = ["aws-deadpool"]

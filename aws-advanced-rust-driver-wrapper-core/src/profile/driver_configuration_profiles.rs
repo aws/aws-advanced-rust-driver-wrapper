@@ -94,7 +94,7 @@ impl<D: DriverDialect> DriverConfigurationProfiles<D> {
     }
 }
 
-/// Build the built-in preset profiles. Presets carry no connection provider factory.
+/// Build the built-in preset profiles. Presets carry no connection provider.
 ///
 /// Each preset is wrapped in an `Arc` so it can be shared out on resolution
 /// alongside the active profiles.
@@ -113,7 +113,7 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
             ])),
             dialect: None,
             error_handler: None,
-            connection_provider_factory: None,
+            connection_provider: None,
         }),
     );
 
@@ -129,7 +129,7 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
             ])),
             dialect: None,
             error_handler: None,
-            connection_provider_factory: None,
+            connection_provider: None,
         }),
     );
 
@@ -145,7 +145,7 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
             ])),
             dialect: None,
             error_handler: None,
-            connection_provider_factory: None,
+            connection_provider: None,
         }),
     );
 
@@ -161,7 +161,7 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
             ])),
             dialect: None,
             error_handler: None,
-            connection_provider_factory: None,
+            connection_provider: None,
         }),
     );
 
@@ -194,7 +194,7 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
             ])),
             dialect: None,
             error_handler: None,
-            connection_provider_factory: None,
+            connection_provider: None,
         }),
     );
 

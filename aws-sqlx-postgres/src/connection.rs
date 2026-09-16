@@ -109,7 +109,7 @@ impl AwsPgConnection {
                 #[cfg(feature = "iam")]
                 app.credentials_handler(),
                 configuration_profile,
-                None,
+                app.connection_provider(),
             )
             .await
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;

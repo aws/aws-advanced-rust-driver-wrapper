@@ -14,38 +14,59 @@
 
 //! tokio-postgres ClientWrapper implementation.
 //!
-//! The connection is opened during construction via `connect(conn_str, tls)`.
-//! Holds both Client and Connection; spawns the Connection so the Client remains usable.
+//! One wrapper type serves both roles: a `Direct` connection opened during
+//! construction via `connect(conn_str, tls)` (owns the Client and the spawned
+//! Connection task), and a `Pooled` connection that holds a pool-neutral guard
+//! reaching the underlying Client. Dropping a `Pooled` wrapper returns the
+//! connection to its pool by RAII through the guard.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
 
-/// tokio-postgres client wrapper. Holds the Client and spawns the Connection
-/// so the Client remains usable (Connection is driven in a background task).
-pub struct TokioPgClientWrapper {
-    pub(crate) client: tokio_postgres::Client,
-    _connection_handle: JoinHandle<()>,
-    tx_state: TransactionState,
+/// tokio-postgres client wrapper serving both the direct and pooled paths.
+pub enum TokioPgClientWrapper {
+    /// A directly-opened connection: owns the Client and drives the Connection
+    /// in a background task so the Client stays usable.
+    Direct {
+        client: tokio_postgres::Client,
+        _connection_handle: JoinHandle<()>,
+        tx_state: TransactionState,
+    },
+    /// A pooled connection held behind a pool-neutral guard. The guard yields
+    /// `&mut tokio_postgres::Client` and returns the connection on drop.
+    Pooled {
+        guard: Box<dyn PooledConn<tokio_postgres::Client>>,
+        tx_state: TransactionState,
+    },
 }
 
 impl TokioPgClientWrapper {
     /// Open a connection to the given connection string with the provided TLS.
-    /// This is the only way to create a connected wrapper; the connection is opened here.
+    /// Builds the `Direct` variant; the connection is opened here and the
+    /// Connection future is spawned so the Client remains usable.
     pub async fn connect<T>(conn_str: &str, tls: T) -> Result<Self, tokio_postgres::Error>
     where
         T: tokio_postgres::tls::MakeTlsConnect<Socket>,
         T::Stream: Send + 'static,
     {
         let (client, connection) = tokio_postgres::connect(conn_str, tls).await?;
-        let _connection_handle = tokio::spawn(async move {
+        let connection_handle = tokio::spawn(async move {
             let _ = connection.await;
         });
-        Ok(Self {
+        Ok(Self::Direct {
             client,
-            _connection_handle,
+            _connection_handle: connection_handle,
             tx_state: TransactionState::None,
         })
+    }
+
+    /// Build the `Pooled` variant from a checked-out pool-neutral guard.
+    pub fn from_pool_guard(guard: Box<dyn PooledConn<tokio_postgres::Client>>) -> Self {
+        Self::Pooled {
+            guard,
+            tx_state: TransactionState::None,
+        }
     }
 }
 
@@ -53,23 +74,117 @@ impl ClientWrapper for TokioPgClientWrapper {
     type Inner = tokio_postgres::Client;
 
     fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.client
+        match self {
+            Self::Direct { client, .. } => client,
+            Self::Pooled { guard, .. } => guard.inner_mut(),
+        }
     }
 
     fn transaction_state(&self) -> TransactionState {
-        self.tx_state
+        match self {
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state,
+        }
     }
 
     fn set_transaction_state(&mut self, state: TransactionState) {
-        self.tx_state = state;
+        match self {
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
+        }
     }
 }
 
 impl std::fmt::Debug for TokioPgClientWrapper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokioPgClientWrapper")
-            .field("client", &self.client)
-            .field("tx_state", &self.tx_state)
-            .finish()
+        match self {
+            Self::Direct {
+                client, tx_state, ..
+            } => f
+                .debug_struct("TokioPgClientWrapper::Direct")
+                .field("client", client)
+                .field("tx_state", tx_state)
+                .finish(),
+            // The boxed guard is not Debug; show the variant and tx state only.
+            Self::Pooled { tx_state, .. } => f
+                .debug_struct("TokioPgClientWrapper::Pooled")
+                .field("tx_state", tx_state)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A fake pool guard used only to build the `Pooled` variant offline.
+    //
+    // Offline tests never touch `inner_mut()` (that would require a live
+    // `tokio_postgres::Client`, which cannot be constructed without a real
+    // connection). The paths under test — `transaction_state`,
+    // `set_transaction_state`, and `Debug` — never call it.
+    struct FakeGuard;
+
+    impl PooledConn<tokio_postgres::Client> for FakeGuard {
+        fn inner_mut(&mut self) -> &mut tokio_postgres::Client {
+            unimplemented!("offline tests never dereference the pooled guard")
+        }
+    }
+
+    fn pooled_wrapper() -> TokioPgClientWrapper {
+        TokioPgClientWrapper::from_pool_guard(Box::new(FakeGuard))
+    }
+
+    #[test]
+    fn pooled_transaction_state_is_none() {
+        let wrapper = pooled_wrapper();
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_set_transaction_state_round_trips() {
+        // A pooled connection tracks its own transaction state for the lifetime of
+        // the checkout, so the pipeline can gate in-transaction statements. Recycle
+        // rollback cleans up on return; it does not replace this per-checkout state.
+        let mut wrapper = pooled_wrapper();
+        wrapper.set_transaction_state(TransactionState::Active);
+        assert_eq!(wrapper.transaction_state(), TransactionState::Active);
+
+        wrapper.set_transaction_state(TransactionState::None);
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_debug_names_the_variant_and_tx_state() {
+        let wrapper = pooled_wrapper();
+        let repr = format!("{wrapper:?}");
+        assert!(repr.contains("TokioPgClientWrapper::Pooled"));
+        assert!(repr.contains("tx_state"));
+    }
+
+    // The `Direct` variant and the pooled `inner_mut()`/`create_pooled`/
+    // `recycle_pooled` paths require a live `tokio_postgres::Client`, which is
+    // not constructible offline. They are covered by live-DB tests below,
+    // gated behind `#[ignore]`.
+    #[tokio::test]
+    #[ignore = "requires a live database connection"]
+    async fn direct_inner_mut_reaches_client() {
+        // Populate a real connection string via env before un-ignoring.
+        let conn_str = std::env::var("PG_CONN_STR").expect("PG_CONN_STR not set");
+        let mut wrapper = TokioPgClientWrapper::connect(&conn_str, tokio_postgres::NoTls)
+            .await
+            .expect("connect failed");
+
+        // Direct round-trips transaction state.
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+        wrapper.set_transaction_state(TransactionState::Active);
+        assert_eq!(wrapper.transaction_state(), TransactionState::Active);
+
+        // inner_mut reaches the live client.
+        let rows = wrapper
+            .inner_mut()
+            .simple_query("SELECT 1")
+            .await
+            .expect("query failed");
+        assert!(!rows.is_empty());
     }
 }

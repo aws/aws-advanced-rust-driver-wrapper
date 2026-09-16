@@ -24,6 +24,8 @@
 //! borrows the dialect, so it is constructed transiently at connect time — the
 //! manager receives the dialect by reference on each call.
 
+use std::sync::Arc;
+
 use crate::connection_provider::{ConnectionProvider, DriverConnectionProvider};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
@@ -34,9 +36,10 @@ use crate::properties::Properties;
 /// to use when opening a connection.
 pub struct ConnectionProviderManager<D> {
     /// Optional non-default connection provider (e.g. an internal connection pool).
-    // TODO: add a process-global "custom" provider slot (user-supplied) checked
-    // ahead of this one, giving priority custom > non-default > default.
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    ///
+    /// A shared `Arc` so a pooling provider retains its per-host pools across the
+    /// many logical connections that resolve the same App/profile.
+    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
 }
 
 impl<D: DriverDialect> Default for ConnectionProviderManager<D> {
@@ -55,7 +58,10 @@ impl<D: DriverDialect> ConnectionProviderManager<D> {
     }
 
     /// Create a manager with a non-default provider (e.g. a connection pool).
-    pub fn with_connection_provider(connection_provider: Box<dyn ConnectionProvider<D>>) -> Self {
+    ///
+    /// Takes a shared `Arc` so all connections resolving the same provider share
+    /// its pools.
+    pub fn with_connection_provider(connection_provider: Arc<dyn ConnectionProvider<D>>) -> Self {
         Self {
             connection_provider: Some(connection_provider),
         }

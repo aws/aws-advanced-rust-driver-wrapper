@@ -40,21 +40,18 @@ use crate::service_container::FullServiceContainer;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// Resolve the connection provider manager: an explicitly supplied provider
-/// takes precedence, otherwise fall back to the profile's provider factory.
-/// With neither, the default driver-backed provider is used.
+/// Resolve the connection provider manager. Precedence: the App custom-slot
+/// provider takes priority, else the resolved profile's effective-slot provider,
+/// else the default driver-backed provider. All slots are shared `Arc` instances.
 fn resolve_connection_provider_manager<D>(
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
     configuration_profile: Option<&ConfigurationProfile<D>>,
 ) -> ConnectionProviderManager<D>
 where
     D: DriverDialect,
 {
-    let provider = connection_provider.or_else(|| {
-        configuration_profile
-            .and_then(|profile| profile.connection_provider_factory.as_ref())
-            .map(|factory| factory())
-    });
+    let provider = connection_provider
+        .or_else(|| configuration_profile.and_then(|profile| profile.connection_provider()));
 
     match provider {
         Some(provider) => ConnectionProviderManager::<D>::with_connection_provider(provider),
@@ -76,7 +73,7 @@ pub async fn create_standard_service_container<D, P>(
     core_services: Arc<CoreServicesContainer>,
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
     D: DriverDialect + std::fmt::Debug + Clone + 'static,
@@ -234,7 +231,7 @@ pub fn create_monitor_service_container<D, P>(
     dialect: DatabaseDialect,
     core_services: Arc<CoreServicesContainer>,
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
-    connection_provider: Option<Box<dyn ConnectionProvider<D>>>,
+    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
 ) -> Result<FullServiceContainer<D, P>, PluginError>
 where
