@@ -31,6 +31,7 @@ mod pooled;
 #[cfg(feature = "aws-deadpool")]
 mod pooled_profile;
 pub mod query_executor;
+mod statement;
 mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
@@ -52,6 +53,7 @@ pub use pooled::TokioPooledConn;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
+pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 
 pub use tokio_postgres::NoTls;

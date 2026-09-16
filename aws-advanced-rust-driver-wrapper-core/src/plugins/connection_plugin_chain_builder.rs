@@ -287,6 +287,27 @@ mod tests {
     }
 
     #[test]
+    fn test_sql_parser_plugin_included_and_ordered_before_terminal() {
+        let mut props = Properties::new();
+        // sqlParser (1050) sorts after failover (900); DefaultConnectionPlugin is
+        // always appended last as the terminal.
+        props.set("wrapperPlugins", "failover,sqlParser");
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
+
+        // failover, sqlParser, default
+        assert_eq!(plugins.len(), 3);
+        assert!(matches!(plugins[1], ConnectionPlugin::SqlParserPlugin(_)));
+        // The producer must precede the terminal so its analysis is available to
+        // any consumer between it and the terminal.
+        assert!(matches!(
+            plugins[2],
+            ConnectionPlugin::DefaultConnectionPlugin(_)
+        ));
+    }
+
+    #[test]
     fn test_get_plugins_auto_sort_disabled_preserves_order() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");

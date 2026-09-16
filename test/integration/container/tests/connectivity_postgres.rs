@@ -35,8 +35,8 @@ use aws_rust_integration_tests::{
     DatabaseEngine, Target, TestEnvironmentInfo, instance_id_sql, rustls_config, sqlx_pg_url,
     tokio_conn_str,
 };
-use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::{App, AwsGenericClient, connect};
+use aws_sqlx_postgres::{App as SqlxApp, AwsPgConnection};
+use aws_tokio_postgres::{App as TokioApp, AwsGenericClient, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Assert the environment is Postgres, or soft-skip. The PG CI cells only
@@ -58,7 +58,7 @@ fn require_pg(info: &TestEnvironmentInfo) -> bool {
 /// deployments without an instance-id query (RDS_MULTI_AZ_INSTANCE).
 async fn assert_tokio_connectivity(info: &TestEnvironmentInfo, target: &Target) {
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
-    let app = App::new();
+    let app = TokioApp::new();
     let mut client = connect(&app, &tokio_conn_str(target), tls)
         .await
         .expect("tokio-postgres connect");
@@ -83,7 +83,7 @@ async fn assert_tokio_connectivity(info: &TestEnvironmentInfo, target: &Target) 
 /// Run the deployment-appropriate connectivity query on a sqlx connection.
 async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
     use sqlx::Row;
-    let app = App::new();
+    let app = SqlxApp::new();
     let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target))
         .await
         .expect("sqlx-postgres connect");
@@ -137,7 +137,7 @@ async fn tokio_postgres_parameterized_query() {
     }
     let target = Target::from_env_info(&info).expect("resolve target");
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
-    let app = App::new();
+    let app = TokioApp::new();
     let mut client = connect(&app, &tokio_conn_str(&target), tls)
         .await
         .expect("tokio-postgres connect");
@@ -150,6 +150,95 @@ async fn tokio_postgres_parameterized_query() {
     assert_eq!(value, 42);
 }
 
+/// SQL-visibility regression check (sqlx): the SQL a query carries must reach the
+/// plugin chain (`Execute::sql()` → `with_sql()` → `ctx.current_sql()`), which the
+/// transaction analyzer consumes to track state.
+///
+/// Covers both `Execute::sql()` variants:
+/// - raw path (`Either::Left`) — an intentional assertion, so dropping `with_sql`
+///   fails a test instead of passing silently via the incidental connectivity coverage;
+/// - statement-backed path (`Either::Right`) — a *prepared* `BEGIN` executed through
+///   the wrapper. This is the only artifact pinning the (unpinned) upstream
+///   `Execute::sql()` behavior for prepared statements.
+#[tokio::test]
+async fn sqlx_postgres_sql_visibility_transaction_state() {
+    use sqlx::{Executor, Statement};
+    let info = common::env_info();
+    if !require_pg(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = SqlxApp::new();
+    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(&target))
+        .await
+        .expect("sqlx-postgres connect");
+
+    // Raw path (Either::Left): the SQL text is the query itself.
+    conn.execute("BEGIN").await.expect("raw BEGIN");
+    assert!(
+        conn.container().plugin_service().is_in_transaction(),
+        "raw BEGIN must mark the wrapper in-transaction"
+    );
+    conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
+    assert!(
+        !conn.container().plugin_service().is_in_transaction(),
+        "raw ROLLBACK must clear the in-transaction flag"
+    );
+
+    // Statement-backed path (Either::Right): SQL comes from the prepared statement.
+    let stmt = conn.prepare("BEGIN").await.expect("prepare BEGIN");
+    stmt.query()
+        .execute(&mut conn)
+        .await
+        .expect("execute prepared BEGIN");
+    assert!(
+        conn.container().plugin_service().is_in_transaction(),
+        "statement-backed BEGIN must mark the wrapper in-transaction"
+    );
+    conn.execute("ROLLBACK").await.expect("cleanup ROLLBACK");
+}
+
+/// SQL-visibility regression check (tokio-postgres): SQL must reach the plugin
+/// chain and drive transaction tracking on both the raw and prepared paths.
+///
+/// - Raw `&str`: `client.execute("BEGIN", ...)` exposes SQL via `str: ToAwsStatement`.
+/// - Prepared: `client.prepare("BEGIN")` returns an `AwsStatement` that retains its
+///   SQL; executing it exposes that SQL at execute time (the `AwsStatement` path).
+#[tokio::test]
+async fn tokio_postgres_sql_visibility_transaction_state() {
+    let info = common::env_info();
+    if !require_pg(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    // Raw path: SQL is the &str argument.
+    client.execute("BEGIN", &[]).await.expect("raw BEGIN");
+    assert!(
+        client.container().plugin_service().is_in_transaction(),
+        "raw BEGIN must mark the wrapper in-transaction"
+    );
+    client.execute("ROLLBACK", &[]).await.expect("raw ROLLBACK");
+    assert!(
+        !client.container().plugin_service().is_in_transaction(),
+        "raw ROLLBACK must clear the in-transaction flag"
+    );
+
+    // Prepared path: AwsStatement retains its origin SQL, visible at execute time.
+    let stmt = client.prepare("BEGIN").await.expect("prepare BEGIN");
+    client.execute(&stmt, &[]).await.expect("execute prepared BEGIN");
+    assert!(
+        client.container().plugin_service().is_in_transaction(),
+        "prepared BEGIN must mark the wrapper in-transaction"
+    );
+    client.execute("ROLLBACK", &[]).await.expect("cleanup ROLLBACK");
+}
+
 /// Parameterized query via sqlx-postgres.
 #[tokio::test]
 async fn sqlx_postgres_parameterized_query() {
@@ -159,7 +248,7 @@ async fn sqlx_postgres_parameterized_query() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-    let app = App::new();
+    let app = SqlxApp::new();
     let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(&target))
         .await
         .expect("sqlx-postgres connect");

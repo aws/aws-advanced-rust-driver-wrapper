@@ -48,6 +48,7 @@ pub mod monitoring;
 pub mod node_change_options;
 pub mod node_list_diff;
 pub mod old_connection_suggested_action;
+pub mod parser;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugins;
@@ -94,10 +95,14 @@ pub use monitoring::blue_green::{
     StatusProvider, TokioDnsResolver,
 };
 pub use monitoring::{MonitorService, MonitorServiceError};
+pub use parser::{
+    RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements, has_lock_clause,
+    parse_routing_hint,
+};
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
-    build_plugin_chain, run_execute, run_open,
+    SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, build_plugin_chain, run_execute, run_open,
 };
 pub use pooled_conn::PooledConn;
 pub use profile::{ConfigurationProfile, DriverConfigurationProfiles};
@@ -111,6 +116,7 @@ pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
+    is_method_closing_sql_object,
 };
 pub use storage::StorageService;
 

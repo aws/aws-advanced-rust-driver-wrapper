@@ -25,6 +25,7 @@ use crate::plugins::failover_plugin::FailoverPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
 
 /// Constructs a plugin, given the target driver's network-bound method names.
 ///
@@ -73,6 +74,10 @@ impl PluginRegistry {
             ConnectionPlugin::IAM_CODE,
             Box::new(|_| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
         );
+        registry.register(
+            SQL_PARSER_PLUGIN_CODE,
+            Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
+        );
         registry
     }
 
@@ -104,6 +109,15 @@ mod tests {
         assert!(registry.get("bg").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
+        assert!(registry.get("sqlParser").is_some());
+    }
+
+    #[test]
+    fn test_sql_parser_factory_builds_plugin() {
+        let registry = PluginRegistry::new();
+        let factory = registry.get("sqlParser").expect("sqlParser registered");
+        let plugin = factory(&[]).expect("factory builds plugin");
+        assert!(matches!(plugin, ConnectionPlugin::SqlParserPlugin(_)));
     }
 
     #[test]
@@ -136,8 +150,14 @@ mod tests {
         let mut codes = registry.codes();
         codes.sort();
         #[cfg(feature = "iam")]
-        assert_eq!(codes, vec!["bg", "failover", "iam", "initialConnection"]);
+        assert_eq!(
+            codes,
+            vec!["bg", "failover", "iam", "initialConnection", "sqlParser"]
+        );
         #[cfg(not(feature = "iam"))]
-        assert_eq!(codes, vec!["bg", "failover", "initialConnection"]);
+        assert_eq!(
+            codes,
+            vec!["bg", "failover", "initialConnection", "sqlParser"]
+        );
     }
 }
