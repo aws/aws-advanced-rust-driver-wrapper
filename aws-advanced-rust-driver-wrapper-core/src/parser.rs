@@ -19,17 +19,17 @@
 //! encryption). Nothing here is a `ConnectionPlugin`; the plugin lives under
 //! [`crate::plugins::sql_parser`].
 //!
-//! - [`query_type`] — the [`StatementType`] classification enum.
+//! - [`statement_type`] — the [`StatementType`] classification enum.
 //! - [`routing_hint`] — the [`RoutingHint`] parsed from SQL comments.
 //! - [`sql_context`] — the [`SqlContext`] shared analysis result.
 //! - [`sql_analysis`] — classification and lock/hint extraction over the SQL AST.
 
-pub mod query_type;
 pub mod routing_hint;
 pub mod sql_analysis;
 pub mod sql_context;
+pub mod statement_type;
 
-pub use query_type::StatementType;
 pub use routing_hint::RoutingHint;
 pub use sql_analysis::{analyze_sql, classify_statements, has_lock_clause, parse_routing_hint};
 pub use sql_context::SqlContext;
+pub use statement_type::StatementType;

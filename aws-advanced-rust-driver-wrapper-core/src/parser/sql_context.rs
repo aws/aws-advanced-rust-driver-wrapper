@@ -23,8 +23,8 @@
 //! `PipelineContext`. It is read through a shared `&PipelineContext`, so the
 //! field is wrapped in a `Mutex` to allow plugins to fill in individual values.
 
-use crate::parser::query_type::StatementType;
 use crate::parser::routing_hint::RoutingHint;
+use crate::parser::statement_type::StatementType;
 use std::collections::HashMap;
 
 /// SQL analysis results for the current operation.
@@ -38,7 +38,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default)]
 pub struct SqlContext {
     /// Per-statement classification from `classify_statements`.
-    pub query_types: Option<Vec<StatementType>>,
+    pub statement_types: Option<Vec<StatementType>>,
     /// Whether the statement takes a row lock (`FOR UPDATE` / `FOR SHARE`).
     pub for_update: Option<bool>,
     /// Routing hint parsed from a SQL comment.
@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn default_is_all_absent() {
         let ctx = SqlContext::default();
-        assert!(ctx.query_types.is_none());
+        assert!(ctx.statement_types.is_none());
         assert!(ctx.for_update.is_none());
         assert!(ctx.routing_hint.is_none());
         assert!(ctx.tables.is_none());
@@ -69,11 +69,14 @@ mod tests {
     #[test]
     fn fields_are_independently_settable() {
         let ctx = SqlContext {
-            query_types: Some(vec![StatementType::Read]),
+            statement_types: Some(vec![StatementType::Read]),
             for_update: Some(false),
             ..Default::default()
         };
-        assert_eq!(ctx.query_types.as_deref(), Some(&[StatementType::Read][..]));
+        assert_eq!(
+            ctx.statement_types.as_deref(),
+            Some(&[StatementType::Read][..])
+        );
         assert_eq!(ctx.for_update, Some(false));
         // Unset fields remain absent.
         assert!(ctx.routing_hint.is_none());

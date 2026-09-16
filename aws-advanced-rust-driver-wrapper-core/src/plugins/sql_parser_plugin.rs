@@ -80,9 +80,9 @@ impl SqlParserPlugin {
         if let Some(cached) = self.parse_cache.get(&sql.to_string()) {
             return cached;
         }
-        let (query_types, for_update) = analyze_sql(sql, family);
+        let (statement_types, for_update) = analyze_sql(sql, family);
         let ctx = SqlContext {
-            query_types: Some(query_types),
+            statement_types: Some(statement_types),
             for_update: Some(for_update),
             routing_hint: parse_routing_hint(sql),
             // TODO(KMS): populate `tables`, `param_mapping`, and `clean_sql`.
@@ -166,7 +166,7 @@ mod tests {
         let plugin = SqlParserPlugin::new();
         let ctx = plugin.analyze("SELECT * FROM t FOR UPDATE", Postgres);
         assert_eq!(
-            ctx.query_types.as_deref(),
+            ctx.statement_types.as_deref(),
             Some(&[StatementType::Write][..])
         );
         assert_eq!(ctx.for_update, Some(true));
@@ -178,7 +178,10 @@ mod tests {
         let plugin = SqlParserPlugin::new();
         let ctx = plugin.analyze("/*@reader*/ SELECT 1", Postgres);
         assert_eq!(ctx.routing_hint, Some(crate::RoutingHint::Reader));
-        assert_eq!(ctx.query_types.as_deref(), Some(&[StatementType::Read][..]));
+        assert_eq!(
+            ctx.statement_types.as_deref(),
+            Some(&[StatementType::Read][..])
+        );
     }
 
     #[test]
@@ -195,7 +198,7 @@ mod tests {
         // Second call returns the cached value and does not grow the cache.
         let second = plugin.analyze(sql, Postgres);
         assert_eq!(plugin.parse_cache.size(), 1, "second call reuses the cache");
-        assert_eq!(first.query_types, second.query_types);
+        assert_eq!(first.statement_types, second.statement_types);
     }
 
     #[test]

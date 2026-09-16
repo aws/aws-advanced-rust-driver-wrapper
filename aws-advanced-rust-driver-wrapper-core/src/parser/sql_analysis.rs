@@ -50,8 +50,8 @@
 //!   it to the writer).
 
 use crate::driver_dialect::DatabaseFamily;
-use crate::parser::query_type::StatementType;
 use crate::parser::routing_hint::RoutingHint;
+use crate::parser::statement_type::StatementType;
 use sqlparser::ast::{Query, SetExpr, Statement};
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
@@ -231,7 +231,7 @@ fn set_expr_is_write(body: &SetExpr) -> bool {
 /// Classify each statement and detect a row-locking clause in a single parse.
 ///
 /// Equivalent to calling [`classify_statements`] and [`has_lock_clause`] but
-/// parses the SQL only once. Returns `(query_types, for_update)`, where
+/// parses the SQL only once. Returns `(statement_types, for_update)`, where
 /// `for_update` is `true` when a single parsed query carries a lock clause (see
 /// [`has_lock_clause`] for the parser limitation on `FOR NO KEY UPDATE` etc.).
 pub fn analyze_sql(sql: &str, family: DatabaseFamily) -> (Vec<StatementType>, bool) {
@@ -242,10 +242,11 @@ pub fn analyze_sql(sql: &str, family: DatabaseFamily) -> (Vec<StatementType>, bo
     match parsed {
         Ok(stmts) if stmts.is_empty() => (vec![StatementType::Unknown], false),
         Ok(stmts) => {
-            let query_types: Vec<StatementType> = stmts.iter().map(classify_statement).collect();
+            let statement_types: Vec<StatementType> =
+                stmts.iter().map(classify_statement).collect();
             let for_update =
                 stmts.len() == 1 && matches!(&stmts[0], Statement::Query(q) if query_has_lock(q));
-            (query_types, for_update)
+            (statement_types, for_update)
         }
         Err(_) => (vec![abort_fallback(sql, family)], false),
     }
