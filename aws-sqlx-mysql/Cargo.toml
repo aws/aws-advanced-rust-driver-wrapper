@@ -24,6 +24,9 @@ default = []
 # Forwards to the core crate's `iam` feature, enabling IAM authentication and
 # pulling in the AWS SDK dependencies.
 iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
+# Forwards to the core crate's `aws-secrets-manager` feature, enabling the AWS
+# Secrets Manager plugin and pulling in the AWS SDK dependencies.
+aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manager"]
 
 [dependencies]
 async-stream = "0.3"
@@ -43,7 +46,16 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 dotenvy = "0.15"
 rstest = "0.26"
+# Used by the aws_secrets_manager example to install a default rustls crypto
+# provider. When the `aws-secrets-manager` feature is on, the AWS SDK adds the
+# aws-lc-rs rustls backend alongside sqlx's ring backend, leaving rustls without
+# an unambiguous default provider; the example installs `ring` explicitly.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [[example]]
 name = "aws_iam_auth"
 required-features = ["iam"]
+
+[[example]]
+name = "aws_secrets_manager"
+required-features = ["aws-secrets-manager"]

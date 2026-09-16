@@ -29,8 +29,10 @@
 //! - TICKET-019: MonitorService (background monitor lifecycle)
 //! - TICKET-026: EventPublisher (pub/sub event bus)
 
+#[cfg(feature = "aws-secrets-manager")]
 use std::sync::Arc;
 
+#[cfg(feature = "aws-secrets-manager")]
 use dashmap::DashSet;
 
 use crate::events::EventPublisher;
@@ -54,6 +56,7 @@ pub struct CoreServicesContainer {
     /// guarantee at most one concurrent background refresh per secret key, even
     /// though a fresh plugin core is built on every open. Mirrors the dedup role
     /// of Java's per-key async-refresh guard in `triggerAsyncRefresh`.
+    #[cfg(feature = "aws-secrets-manager")]
     pub secrets_refresh_in_flight: Arc<DashSet<String>>,
 }
 
@@ -69,6 +72,7 @@ impl CoreServicesContainer {
             storage_service: StorageService::default(),
             monitor_service,
             event_publisher,
+            #[cfg(feature = "aws-secrets-manager")]
             secrets_refresh_in_flight: Arc::new(DashSet::new()),
         }
     }

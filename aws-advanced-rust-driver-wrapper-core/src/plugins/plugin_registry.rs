@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 use crate::PluginError;
+#[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::aws_secrets_manager_plugin2::AwsSecretsManagerPlugin2;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
@@ -82,6 +83,7 @@ impl PluginRegistry {
         // The SWR Secrets Manager plugin is registered under `awsSecretsManager2`,
         // matching the Java reference. The `awsSecretsManager` code is reserved
         // for the future synchronous base plugin.
+        #[cfg(feature = "aws-secrets-manager")]
         registry.register(
             "awsSecretsManager2",
             Box::new(|_| {
@@ -122,6 +124,7 @@ mod tests {
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sqlParser").is_some());
+        #[cfg(feature = "aws-secrets-manager")]
         assert!(registry.get("awsSecretsManager2").is_some());
     }
 
@@ -162,28 +165,17 @@ mod tests {
         let registry = PluginRegistry::new();
         let mut codes = registry.codes();
         codes.sort();
+
+        // The always-present codes, plus the feature-gated ones. Build the
+        // expected set from the same cfgs that drive registration so this test
+        // holds for every feature permutation.
+        let mut expected = vec!["bg", "failover", "initialConnection", "sqlParser"];
         #[cfg(feature = "iam")]
-        assert_eq!(
-            codes,
-            vec![
-                "awsSecretsManager2",
-                "bg",
-                "failover",
-                "iam",
-                "initialConnection",
-                "sqlParser"
-            ]
-        );
-        #[cfg(not(feature = "iam"))]
-        assert_eq!(
-            codes,
-            vec![
-                "awsSecretsManager2",
-                "bg",
-                "failover",
-                "initialConnection",
-                "sqlParser"
-            ]
-        );
+        expected.push("iam");
+        #[cfg(feature = "aws-secrets-manager")]
+        expected.push("awsSecretsManager2");
+        expected.sort();
+
+        assert_eq!(codes, expected);
     }
 }

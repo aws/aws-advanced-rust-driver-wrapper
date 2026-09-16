@@ -35,6 +35,7 @@ use crate::plugins::blue_green_plugin::{
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
+#[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::property_definitions::{
     ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
 };
@@ -185,11 +186,17 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     AWS_PROFILE.name,
     ALLOWS_CLEARTEXT_PASSWORD.name,
     // AWS Secrets Manager Plugin config
+    #[cfg(feature = "aws-secrets-manager")]
     SECRET_ID.name,
+    #[cfg(feature = "aws-secrets-manager")]
     REGION.name,
+    #[cfg(feature = "aws-secrets-manager")]
     ENDPOINT.name,
+    #[cfg(feature = "aws-secrets-manager")]
     SECRET_USERNAME.name,
+    #[cfg(feature = "aws-secrets-manager")]
     SECRET_PASSWORD.name,
+    #[cfg(feature = "aws-secrets-manager")]
     EXPIRATION_SEC.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,

@@ -24,6 +24,9 @@ default = []
 # Forwards to the core crate's `iam` feature, enabling IAM authentication and
 # pulling in the AWS SDK dependencies.
 iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
+# Forwards to the core crate's `aws-secrets-manager` feature, enabling the AWS
+# Secrets Manager plugin and pulling in the AWS SDK dependencies.
+aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manager"]
 
 [dependencies]
 async-stream = "0.3"
@@ -47,3 +50,7 @@ rstest = "0.26"
 [[example]]
 name = "aws_iam_auth"
 required-features = ["iam"]
+
+[[example]]
+name = "aws_secrets_manager"
+required-features = ["aws-secrets-manager"]

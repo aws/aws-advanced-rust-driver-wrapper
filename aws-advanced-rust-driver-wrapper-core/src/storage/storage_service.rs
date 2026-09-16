@@ -30,6 +30,7 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
+#[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::Secret;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
@@ -122,6 +123,7 @@ pub struct StorageService {
     blue_green_providers: parking_lot::Mutex<
         std::collections::HashMap<String, std::sync::Arc<BlueGreenStatusProvider>>,
     >,
+    #[cfg(feature = "aws-secrets-manager")]
     secrets: CacheMap<String, Secret>,
     // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
@@ -136,6 +138,7 @@ impl StorageService {
             allowed_and_blocked_hosts: CacheMap::new(),
             token_info: CacheMap::new(),
             blue_green_providers: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            #[cfg(feature = "aws-secrets-manager")]
             secrets: CacheMap::new(),
             // limitless_routers: SlidingExpirationCache::new(),
             // response_times: SlidingExpirationCache::new(),
@@ -150,6 +153,7 @@ impl StorageService {
     // publishes it on a watch channel where the value and its change notification
     // are one primitive. A TTL cache cannot serve as that notification channel,
     // because reads return clones with no identity to wait on.
+    #[cfg(feature = "aws-secrets-manager")]
     define_cache_ops!(map: secrets, Secret, DataClass::Secret);
     define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
     // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
@@ -179,6 +183,7 @@ impl StorageService {
         self.cluster_topology.clear();
         self.allowed_and_blocked_hosts.clear();
         self.blue_green_providers.lock().clear();
+        #[cfg(feature = "aws-secrets-manager")]
         self.secrets.clear();
         self.token_info.clear();
         // self.blue_green_status.clear();

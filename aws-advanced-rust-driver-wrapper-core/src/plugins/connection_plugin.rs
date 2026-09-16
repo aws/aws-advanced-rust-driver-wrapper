@@ -36,6 +36,7 @@ use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
+#[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::aws_secrets_manager_plugin2::AwsSecretsManagerPlugin2;
 use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
@@ -93,6 +94,7 @@ pub type ExecuteFunc<'a, D> = Box<
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
+            #[cfg(feature = "aws-secrets-manager")]
             ConnectionPlugin::AwsSecretsManagerPlugin2(d) => d.$method($($arg),*),
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
@@ -109,6 +111,7 @@ macro_rules! delegate {
 macro_rules! delegate_async {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
+            #[cfg(feature = "aws-secrets-manager")]
             ConnectionPlugin::AwsSecretsManagerPlugin2(d) => d.$method($($arg),*).await,
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
@@ -125,6 +128,7 @@ macro_rules! delegate_async {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConnectionPlugin {
+    #[cfg(feature = "aws-secrets-manager")]
     AwsSecretsManagerPlugin2(AwsSecretsManagerPlugin2),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),

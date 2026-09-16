@@ -23,16 +23,19 @@ description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers
 default = []
 # Enables the IAM authentication plugin and the AWS credential handling it
 # requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates.
-iam = ["dep:aws-credential-types", "dep:aws-sigv4"]
+iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
+# Enables the AWS Secrets Manager plugin (`awsSecretsManager2`). Pulls in the
+# aws-config / aws-sdk-secretsmanager crates.
+aws-secrets-manager = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
 
 [dependencies]
 async-trait = "0.1"
-# aws-config is required unconditionally by the AWS Secrets Manager plugin and
-# is also used (with the credentials-login feature) by the IAM plugin.
-aws-config = { version = "1.11.0", features = ["behavior-version-latest", "credentials-login"] }
+# aws-config is shared by the IAM plugin (credentials-login) and the AWS Secrets
+# Manager plugin; it is enabled by either the `iam` or `aws-secrets-manager` feature.
+aws-config = { version = "1.11.0", features = ["behavior-version-latest", "credentials-login"], optional = true }
 aws-credential-types = { version = "1", features = ["hardcoded-credentials"], optional = true }
 aws-sigv4 = { version = "1", optional = true }
-aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"] }
+aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"], optional = true }
 jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 log = "0.4"
