@@ -79,7 +79,7 @@ where
             #[cfg(feature = "iam")]
             app.credentials_handler(),
             configuration_profile,
-            None,
+            app.connection_provider(),
         )
         .await?;
         Ok(AwsClient { container })

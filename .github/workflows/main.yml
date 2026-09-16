@@ -31,6 +31,8 @@ jobs:
       run: cargo msrv verify --path aws-sqlx-postgres
     - name: Verify MSRV of aws-tokio-postgres
       run: cargo msrv verify --path aws-tokio-postgres
+    - name: Verify MSRV of aws-deadpool
+      run: cargo msrv verify --path aws-deadpool
 
   build:
 
@@ -58,6 +60,10 @@ jobs:
       run: cargo test -p aws-tokio-postgres --verbose --all-features
     - name: Check formatting of aws-tokio-postgres
       run: cargo fmt --check -p aws-tokio-postgres
+    - name: Run aws-deadpool tests
+      run: cargo test -p aws-deadpool --verbose --all-features
+    - name: Check formatting of aws-deadpool
+      run: cargo fmt --check -p aws-deadpool
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
     - name: Generate code coverage

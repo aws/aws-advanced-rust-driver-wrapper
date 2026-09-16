@@ -21,14 +21,10 @@ use crate::{
     plugins::plugin_registry::PluginFactory, properties::Properties,
 };
 
-/// Factory that produces a connection provider for this profile.
-pub type ConnectionProviderFactory<D> =
-    Arc<dyn Fn() -> Box<dyn ConnectionProvider<D>> + Send + Sync>;
-
 /// A named configuration profile that bundles plugin factories and property presets.
 ///
 /// Generic over `D: DriverDialect` because it holds a driver-specific
-/// connection provider factory. Trait bounds are kept off the struct definition
+/// connection provider instance. Trait bounds are kept off the struct definition
 /// (placed on impl blocks) per project conventions.
 pub struct ConfigurationProfile<D> {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").
@@ -46,6 +42,15 @@ pub struct ConfigurationProfile<D> {
     #[allow(dead_code)]
     pub(crate) error_handler: Option<Box<dyn ErrorHandler>>,
 
-    /// Factory producing a driver-specific connection provider for this profile.
-    pub(crate) connection_provider_factory: Option<ConnectionProviderFactory<D>>,
+    /// The shared connection provider instance for this profile (the effective
+    /// slot). A single `Arc` shared by every connection resolving this profile,
+    /// so they all reuse the same per-host pools — not a per-connection factory.
+    pub(crate) connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
+}
+
+impl<D> ConfigurationProfile<D> {
+    /// Clone of the effective-slot provider handle, or `None` when absent.
+    pub fn connection_provider(&self) -> Option<Arc<dyn ConnectionProvider<D>>> {
+        self.connection_provider.clone()
+    }
 }

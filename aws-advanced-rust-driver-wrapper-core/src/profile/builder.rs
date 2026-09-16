@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::Arc;
+
 use crate::{
     ConfigurationProfile, DatabaseDialect, PluginError, Properties,
-    error_handler::ErrorHandler,
-    plugins::plugin_registry::PluginFactory,
-    profile::{configuration_profile::ConnectionProviderFactory, preset_codes},
+    connection_provider::ConnectionProvider, error_handler::ErrorHandler,
+    plugins::plugin_registry::PluginFactory, profile::preset_codes,
 };
 
 struct ProfileState<D> {
@@ -24,7 +25,7 @@ struct ProfileState<D> {
     plugin_factories: Option<Vec<PluginFactory>>,
     dialect: Option<DatabaseDialect>,
     error_handler: Option<Box<dyn ErrorHandler>>,
-    connection_provider_factory: Option<ConnectionProviderFactory<D>>,
+    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
 }
 
 pub struct Builder<D, S: State> {
@@ -46,7 +47,7 @@ impl<D> Builder<D, Unnamed> {
                 plugin_factories: None,
                 dialect: None,
                 error_handler: None,
-                connection_provider_factory: None,
+                connection_provider: None,
             },
             state: Unnamed,
         }
@@ -81,8 +82,10 @@ impl<D, S: State> Builder<D, S> {
         self
     }
 
-    pub fn connection_provider(mut self, factory: ConnectionProviderFactory<D>) -> Self {
-        self.profile_state.connection_provider_factory = Some(factory);
+    /// Set the shared connection provider instance (the effective slot). One
+    /// `Arc` is shared by every connection resolving this profile.
+    pub fn with_connection_provider(mut self, provider: Arc<dyn ConnectionProvider<D>>) -> Self {
+        self.profile_state.connection_provider = Some(provider);
         self
     }
 }
@@ -100,7 +103,7 @@ impl<D> Builder<D, Named> {
             plugin_factories: self.profile_state.plugin_factories,
             dialect: self.profile_state.dialect,
             error_handler: self.profile_state.error_handler,
-            connection_provider_factory: self.profile_state.connection_provider_factory,
+            connection_provider: self.profile_state.connection_provider,
         })
     }
 }

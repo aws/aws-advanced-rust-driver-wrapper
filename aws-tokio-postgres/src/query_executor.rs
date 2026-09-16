@@ -222,6 +222,8 @@ mod tests {
         let expected = err.to_string();
         let driver_err = pg_driver_error(err);
         // Source should be a tokio_postgres::Error
+        // Downcasting the boxed source back to a tokio_postgres::Error proves the
+        // original error is preserved through DriverError.
         let source = driver_err
             .source
             .downcast::<tokio_postgres::Error>()

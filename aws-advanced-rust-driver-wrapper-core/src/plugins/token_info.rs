@@ -64,3 +64,56 @@ impl TokenInfo {
         Timestamp::now() > self.expiration
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::Span;
+    use rstest::*;
+
+    fn token_info(token: &str) -> TokenInfo {
+        TokenInfo::new(
+            token,
+            Timestamp::now()
+                .checked_add(Span::new().seconds(870))
+                .unwrap(),
+        )
+    }
+
+    #[rstest]
+    fn debug_does_not_render_the_token() {
+        let rendered = format!("{:?}", token_info("super-secret-token-value"));
+        assert!(
+            !rendered.contains("super-secret-token-value"),
+            "token leaked through Debug: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+    }
+
+    #[rstest]
+    fn debug_keeps_the_expiration() {
+        let info = token_info("t");
+        assert!(
+            format!("{info:?}").contains(&info.expiration().to_string()),
+            "{info:?}"
+        );
+    }
+
+    #[rstest]
+    fn accessors_return_what_was_stored() {
+        let info = token_info("tok");
+        assert_eq!(info.token(), "tok");
+        assert!(!info.is_expired());
+    }
+
+    #[rstest]
+    fn a_past_expiration_is_expired() {
+        let info = TokenInfo::new(
+            "tok",
+            Timestamp::now()
+                .checked_sub(Span::new().seconds(1))
+                .unwrap(),
+        );
+        assert!(info.is_expired());
+    }
+}

@@ -26,6 +26,10 @@ mod client_wrapper;
 mod connection_props;
 mod dialect;
 mod generic_client;
+#[cfg(feature = "aws-deadpool")]
+mod pooled;
+#[cfg(feature = "aws-deadpool")]
+mod pooled_profile;
 pub mod query_executor;
 mod statement;
 mod transaction;
@@ -34,13 +38,20 @@ pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
 #[cfg(feature = "iam")]
 pub use aws_advanced_rust_driver_wrapper_core::{
-    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
 };
+#[cfg(feature = "aws-deadpool")]
+pub use aws_deadpool::PoolSizing;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
 pub use generic_client::AwsGenericClient;
+#[cfg(feature = "aws-deadpool")]
+pub use pooled::TokioPooledConn;
+#[cfg(feature = "aws-deadpool")]
+pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
 pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;

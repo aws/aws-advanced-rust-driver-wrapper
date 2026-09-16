@@ -59,6 +59,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // let iam_access_token_property_name =
     //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
+    // `allowsCleartextPassword=true` is required: the IAM token is carried in the
+    // password field, and RDS answers with an auth switch to `mysql_clear_password`,
+    // which sqlx refuses unless the plugin is enabled. The wrapper consumes this
+    // property and turns it into `MySqlConnectOptions::enable_cleartext_plugin` —
+    // it is not forwarded to sqlx as a query parameter, which has no key for it.
     let url = format!(
         "mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&allowsCleartextPassword=true"
     );

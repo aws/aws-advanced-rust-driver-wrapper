@@ -37,56 +37,21 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
 use crate::plugins::connection_plugin::OpenFunc;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
+use crate::plugins::iam::iam_auth_utils;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
+pub use crate::plugins::iam::properties::{
+    IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
+};
 use crate::plugins::token_info::TokenInfo;
-use crate::properties::{Properties, WrapperProperty};
+use crate::properties::Properties;
 use crate::rds_utils;
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use aws_credential_types::provider::SharedCredentialsProvider;
 
+pub(crate) const DEFAULT_TOKEN_EXPIRATION_SEC: i64 = 870;
+pub(crate) const MAX_TOKEN_EXPIRATION_SEC: i64 = 86_400;
+
 // ─── Configuration Properties ───────────────────────────────────────────────
-
-/// Overrides the host that is used to generate the IAM token.
-pub const IAM_HOST: WrapperProperty = WrapperProperty::new(
-    "iamHost",
-    None,
-    "Overrides the host that is used to generate the IAM token",
-);
-
-/// Overrides the default port for IAM token generation when port is not provided.
-pub const IAM_DEFAULT_PORT: WrapperProperty = WrapperProperty::new(
-    "iamDefaultPort",
-    None,
-    "Overrides the default port for IAM token generation when port is not provided",
-);
-
-/// Overrides the AWS region used for IAM token generation.
-/// If not set, the region is extracted from the RDS hostname.
-pub const IAM_REGION: WrapperProperty = WrapperProperty::new(
-    "iamRegion",
-    None,
-    "Overrides the AWS region used for IAM token generation",
-);
-
-/// IAM token cache expiration in seconds.
-/// Tokens are cached for this duration to avoid re-signing on every connection.
-/// Default: 870 seconds (14.5 minutes), leaving a 30-second buffer before the
-/// token's hard 15-minute expiry.
-pub const IAM_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "iamExpiration",
-    Some("870"),
-    "IAM token cache expiration in seconds",
-);
-
-/// The property name on which to set the generated token.
-/// Default: "password". Change this if your driver uses a different property name
-/// for the connection password.
-pub const IAM_ACCESS_TOKEN_PROPERTY_NAME: WrapperProperty = WrapperProperty::new(
-    "iamAccessTokenPropertyName",
-    Some("password"),
-    "The property name to set the token on (default: password)",
-);
 
 // ─── IamTokenContext ────────────────────────────────────────────────────────
 
@@ -280,7 +245,19 @@ impl IamAuthPlugin {
     ) -> Result<(), PluginError> {
         let storage_service = &ctx.core_services.storage_service;
 
-        let iam_expiration_secs = IAM_EXPIRATION.get_i64(props).unwrap_or(870).max(0);
+        // Clamped: `CacheMap::put` adds the TTL to `Instant::now()` unchecked, so an
+        // unbounded value panics.
+        let configured_expiration = IAM_EXPIRATION
+            .get_i64(props)
+            .unwrap_or(DEFAULT_TOKEN_EXPIRATION_SEC);
+        let iam_expiration_secs = configured_expiration.clamp(0, MAX_TOKEN_EXPIRATION_SEC);
+        if iam_expiration_secs != configured_expiration {
+            log::warn!(
+                "[IamAuthPlugin] '{}' of {configured_expiration} is outside \
+                 0..={MAX_TOKEN_EXPIRATION_SEC} seconds and was capped at {iam_expiration_secs}.",
+                IAM_EXPIRATION.name
+            );
+        }
         let expiration_duration = Duration::from_secs(iam_expiration_secs as u64);
         // Absolute time at which the token expires: now + iamExpiration seconds.
         let expiration = Timestamp::now()
@@ -324,32 +301,26 @@ impl IamAuthPlugin {
         Ok(())
     }
 
-    /// Inject the (percent-encoded) token into the shared properties under
-    /// `property_name` so downstream plugins use it as the connection password.
+    /// Inject the token into the shared properties under `property_name` so
+    /// downstream plugins use it as the connection password.
+    ///
+    /// Stored **raw**. Escaping it here would be wrong for any parser whose format
+    /// does not percent-decode — the libpq `key=value` form does not — and the
+    /// escaped text would be sent as the password. Each parser escapes for its own
+    /// format; see [`crate::connection_props`].
     fn set_token_property<D: DriverDialect, P: ConnectionStringParser>(
         &self,
         ctx: &PipelineContext<'_, D, P>,
         property_name: &str,
         token: &str,
     ) {
-        ctx.with_props_mut(|p| {
-            p.set(
-                property_name,
-                utf8_percent_encode(token, NON_ALPHANUMERIC).to_string(),
-            )
-        });
+        ctx.with_props_mut(|p| p.set(property_name, token));
     }
 
     /// Resolve the host to use for IAM token generation.
     /// Priority: iamHost property > host_spec host.
     fn resolve_host(&self, host_spec: &HostSpec, props: &Properties) -> String {
-        if let Some(iam_host) = IAM_HOST.get_string(props)
-            && !iam_host.is_empty()
-        {
-            return iam_host.to_string();
-        }
-
-        host_spec.host.clone()
+        iam_auth_utils::get_iam_host(IAM_HOST.get_string(props), host_spec)
     }
 
     /// Resolve the port to use for token generation.
@@ -360,18 +331,11 @@ impl IamAuthPlugin {
         props: &Properties,
         dialect_default_port: u16,
     ) -> u16 {
-        if let Some(default_port) = IAM_DEFAULT_PORT.get_i64(props)
-            && default_port > 0
-            && default_port <= u16::MAX as i64
-        {
-            return default_port as u16;
-        }
-
-        if host_spec.is_port_specified() {
-            return host_spec.port;
-        }
-
-        dialect_default_port
+        iam_auth_utils::get_iam_port(
+            IAM_DEFAULT_PORT.get_i64(props),
+            host_spec,
+            dialect_default_port,
+        )
     }
 
     /// Resolve the AWS region for token generation.
@@ -385,9 +349,9 @@ impl IamAuthPlugin {
 
         rds_utils::get_rds_region(host).ok_or_else(|| {
             PluginError::configuration(format!(
-                "Unable to determine AWS region from hostname '{}'. \
-                 Set the '{}' property explicitly.",
-                host, IAM_REGION.name
+                "Unable to determine the connection region for '{host}'. If you are using a \
+                 non-standard RDS URL, please set the '{}' property.",
+                IAM_REGION.name
             ))
         })
     }
@@ -435,7 +399,7 @@ impl IamAuthPlugin {
 
     /// Build the cache key for a token.
     /// Format: `host:port/username/region`
-    fn build_cache_key(host: &str, port: u16, username: &str, region: &str) -> String {
+    pub(crate) fn build_cache_key(host: &str, port: u16, username: &str, region: &str) -> String {
         format!("{}:{}/{}/{}", host, port, username, region)
     }
 
@@ -567,6 +531,51 @@ mod tests {
             cpm,
             credentials_handler,
         )
+    }
+
+    /// The token must be stored raw, so each parser can escape it for its own
+    /// format. Percent-encoding it here instead sends the escaped text as the
+    /// password on `aws-tokio-postgres`, whose libpq `key=value` form does not
+    /// decode, and double-escapes it on the URL-format parsers, which do.
+    #[rstest]
+    #[tokio::test]
+    async fn set_token_property_stores_the_token_raw() {
+        // The shape of an RDS token: a presigned URL, almost entirely characters an
+        // encoder would escape.
+        const TOKEN: &str = "mydb.cluster-abc.us-east-1.rds.amazonaws.com:5432/?Action=connect\
+             &DBUser=dbadmin&X-Amz-Signature=9f8e%2F7d6";
+
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+            None,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::new(CoreServicesContainer::new()),
+            &cpm,
+            None,
+        );
+
+        make_plugin().set_token_property(&ctx, "password", TOKEN);
+
+        assert_eq!(
+            ctx.props().get("password"),
+            Some(TOKEN),
+            "the token was transformed on the way into the property bag"
+        );
     }
 
     // ─── new() and subscribed_methods() ─────────────────────────────────────
@@ -714,8 +723,9 @@ mod tests {
         let result = plugin.resolve_region("localhost", &props);
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Unable to determine AWS region"));
+        assert!(err_msg.contains("Unable to determine the connection region"));
         assert!(err_msg.contains("localhost"));
+        assert!(err_msg.contains("iamRegion"));
     }
 
     #[rstest]
@@ -884,6 +894,54 @@ mod tests {
         assert!(err_msg.contains("username"));
         // The downstream open should not be reached when auth setup fails.
         assert_eq!(open_calls.load(Ordering::Relaxed), 0);
+    }
+
+    /// `CacheMap::put` adds the TTL to `Instant::now()` unchecked, so an unbounded
+    /// `iamExpiration` panics rather than erroring. Asserting only `is_ok()` is
+    /// enough to make the clamp load-bearing: without it these values panic.
+    #[rstest]
+    #[case::huge("999999999999")]
+    #[case::i64_max("9223372036854775807")]
+    #[case::negative("-1")]
+    #[tokio::test]
+    async fn the_iam_expiration_is_clamped(#[case] expiration: &str) {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let plugin = make_plugin();
+        let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", "clamped_user");
+        props.set("iamRegion", "us-east-1");
+        props.set("iamExpiration", expiration);
+
+        let test_provider = make_test_credentials_provider();
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+            None,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            Arc::clone(&core_services),
+            &cpm,
+            Some(&handler),
+        );
+
+        let (open_func, _) = make_open_func();
+        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[rstest]

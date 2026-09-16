@@ -52,6 +52,7 @@ pub mod parser;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugins;
+pub mod pooled_conn;
 pub mod properties;
 pub mod property_definition;
 pub mod rds_utils;
@@ -68,7 +69,8 @@ pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
 #[cfg(feature = "iam")]
 pub use authentication::{
-    AwsCredentialsProviderHandler, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
 };
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_plugin_service::{
@@ -78,7 +80,10 @@ pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
-pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};
+pub use driver_dialect::{
+    CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
+    QueryExecutor, RecyclePooledFuture, WrapperInner,
+};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
@@ -99,7 +104,8 @@ pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
     SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, build_plugin_chain, run_execute, run_open,
 };
-pub use profile::{ConfigurationProfile, ConnectionProviderFactory, DriverConfigurationProfiles};
+pub use pooled_conn::PooledConn;
+pub use profile::{ConfigurationProfile, DriverConfigurationProfiles};
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{
     RdsUrlType, get_rds_cluster_id, get_rds_instance_host_pattern, get_rds_instance_id,
