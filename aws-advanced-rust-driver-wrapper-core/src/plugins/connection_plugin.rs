@@ -165,6 +165,8 @@ impl ConnectionPlugin {
     pub const BLUE_GREEN_CODE: &'static str = "bg";
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
+    #[cfg(feature = "aws-secrets-manager")]
+    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager2";
 
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
@@ -176,7 +178,8 @@ impl ConnectionPlugin {
     /// is appended after sorting and has no code.
     pub(crate) fn plugin_code(&self) -> Option<&'static str> {
         match self {
-            ConnectionPlugin::AwsSecretsManagerPlugin2(_) => Some("awsSecretsManager2"),
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin2(_) => Some(Self::AWS_SECRETS_MANAGER_CODE),
             ConnectionPlugin::DefaultConnectionPlugin(_) => None,
             ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
             #[cfg(feature = "iam")]
