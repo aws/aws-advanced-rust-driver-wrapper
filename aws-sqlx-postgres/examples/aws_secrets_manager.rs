@@ -40,7 +40,6 @@
 //!   SECRETS_MANAGER_PASSWORD_PROPERTY   – JSON key for the password (defaults to "password")
 //!   SECRETS_MANAGER_EXPIRATION_SEC      – credential cache expiration in seconds (defaults to "870")
 
-use std::thread;
 use aws_sqlx_postgres::{App, AwsPgConnection};
 use sqlx::Row;
 

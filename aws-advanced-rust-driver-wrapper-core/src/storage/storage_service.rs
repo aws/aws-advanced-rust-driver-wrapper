@@ -109,6 +109,18 @@ fn mask_token_cache_key(key: &str) -> String {
     }
 }
 
+/// Render a diagnostic string for a cached [`Secret`] with the username and
+/// password redacted. The credentials themselves must never appear in a
+/// snapshot, so both fields are replaced with `***`; only the non-sensitive
+/// expiration is shown for diagnostics.
+#[cfg(feature = "aws-secrets-manager")]
+fn mask_secret(secret: &Secret) -> String {
+    format!(
+        "Secret {{ username: ***, password: ***, expiration: {:?} }}",
+        secret.expiration()
+    )
+}
+
 // ─── StorageService ─────────────────────────────────────────────────────────
 
 /// Typed key-value cache with TTL, shared across connections.
@@ -220,6 +232,11 @@ impl StorageService {
                 mask_token_cache_key(&key),
                 format!("{:?}", value),
             ));
+        }
+
+        #[cfg(feature = "aws-secrets-manager")]
+        for (key, value) in self.secrets.get_entries() {
+            state.push((DataClass::Secret, key, mask_secret(&value)));
         }
 
         for (bgd_id, provider) in self.blue_green_providers.lock().iter() {
@@ -401,5 +418,48 @@ mod tests {
     #[rstest]
     fn snapshot_state_is_empty_when_nothing_is_cached() {
         assert!(StorageService::default().snapshot_state().is_empty());
+    }
+
+    // ─── snapshot_state: secrets masking ────────────────────────────────────
+
+    /// A cached secret must appear in the snapshot for diagnostics, but its
+    /// username and password must be redacted — mirroring how the token value is
+    /// masked. The non-sensitive key and expiration are allowed to show.
+    #[cfg(feature = "aws-secrets-manager")]
+    #[rstest]
+    fn snapshot_state_masks_the_secret_username_and_password() {
+        use crate::plugins::secrets_manager::Secret;
+
+        let storage = StorageService::default();
+        storage.set_secrets(
+            "my-secret/us-east-1".to_string(),
+            Secret::new(
+                "secret-admin",
+                "super-secret-password",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+
+        let snapshot = storage.snapshot_state();
+        let entry = snapshot
+            .iter()
+            .find(|(class, _, _)| *class == DataClass::Secret)
+            .expect("the secret entry should be in the snapshot");
+
+        assert!(
+            !entry.2.contains("secret-admin"),
+            "username leaked: {}",
+            entry.2
+        );
+        assert!(
+            !entry.2.contains("super-secret-password"),
+            "password leaked: {}",
+            entry.2
+        );
+        // The (non-sensitive) cache key survives for diagnostics.
+        assert_eq!(entry.1, "my-secret/us-east-1");
     }
 }
