@@ -117,14 +117,13 @@ tasks.register<Test>("test-all-aurora-tokio-postgres") {
         systemProperty("test-no-sqlx-postgres-driver", "true")
         systemProperty("test-no-sqlx-mysql-driver", "true")
 
-        // Basic-connectivity scope: run a single-instance PG/Aurora cell with Toxiproxy
-        // network outages ENABLED (so the proxied connectivity test runs and
-        // proxyDatabaseInfo is emitted). Restricting to a single instance count (excluding
-        // the 2- and 5-instance cells) keeps exactly one cell, which also avoids the
-        // pre-created next-cell cluster that can be orphaned on failure. AWS_CREDENTIALS_ENABLED
-        // stays on for Aurora regardless, so creds still reach the container.
+        // Provision two PG/Aurora cells with Toxiproxy network outages ENABLED (so the
+        // proxied connectivity test runs and proxyDatabaseInfo is emitted):
+        //   - a single-instance cell (basic connectivity), and
+        //   - a 5-instance cell so tests that need multiple readers actually run instead of
+        //     self-skipping (e.g. the initial connection strategy plugin's reader routing and
+        //     roundRobin distribution).
         systemProperty("test-no-instances-2", "true")
-        systemProperty("test-no-instances-5", "true")
 
         // TEMPORARY: these features have no Rust wrapper support / tests yet, so they
         // are disabled to save provisioning time/cost. REMOVE each line below once the
