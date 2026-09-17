@@ -23,15 +23,15 @@
 //! implemented today. The synchronous base plugin is future work and will reuse
 //! this same core with [`RefreshStrategy::Synchronous`].
 
-pub mod property_definitions;
 pub mod core;
 pub mod fetcher;
+pub mod property_definitions;
 pub mod secret;
 
-pub use property_definitions::{
-    ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
-    SecretKey, SecretsManagerConfig,
-};
 pub use core::{RefreshStrategy, SecretOutcome, SecretsManagerCore};
 pub use fetcher::{AwsSdkSecretFetcher, SecretFetcher};
+pub use property_definitions::{
+    ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME, SecretKey,
+    SecretsManagerConfig,
+};
 pub use secret::Secret;

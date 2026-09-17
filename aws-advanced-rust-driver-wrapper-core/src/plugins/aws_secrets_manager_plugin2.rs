@@ -41,7 +41,9 @@ use crate::plugins::secrets_manager::{
     AwsSdkSecretFetcher, RefreshStrategy, SecretFetcher, SecretsManagerCore,
 };
 use crate::property_definition::{PASSWORD, USER};
-use crate::{ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, db_method};
+use crate::{
+    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, db_method,
+};
 
 /// SWR (stale-while-revalidate) AWS Secrets Manager plugin.
 ///

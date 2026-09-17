@@ -65,8 +65,7 @@ impl SecretFetcher for AwsSdkSecretFetcher {
 
         let region = Region::new(config.key.region().to_string());
 
-        let mut loader =
-            aws_config::defaults(BehaviorVersion::latest()).region(region);
+        let mut loader = aws_config::defaults(BehaviorVersion::latest()).region(region);
         if let Some(endpoint) = &config.endpoint {
             loader = loader.endpoint_url(endpoint.clone());
         }

@@ -21,6 +21,8 @@ use crate::monitoring::blue_green::BlueGreenStatusProvider;
 // `define_cache_ops!` macro invocations are uncommented.
 #[allow(unused_imports)]
 use crate::events::{DataAccessEvent, Event};
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::Secret;
 use crate::plugins::token_info::TokenInfo;
 #[allow(unused_imports)]
 use crate::storage::CacheMap;
@@ -30,8 +32,6 @@ use crate::storage::SlidingExpirationCache;
 use paste::paste;
 #[allow(unused_imports)]
 use std::time::Duration;
-#[cfg(feature = "aws-secrets-manager")]
-use crate::plugins::secrets_manager::Secret;
 // ─── Diagnostic snapshot ────────────────────────────────────────────────────
 
 /// A diagnostic snapshot: list of (item_class, key, debug_string) entries.

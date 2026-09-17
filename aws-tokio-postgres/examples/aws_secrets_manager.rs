@@ -89,10 +89,8 @@ async fn main() -> Result<(), PluginError> {
     let port = std::env::var("DB_PORT").unwrap_or_else(|_| "5432".to_string());
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
-    let secret_id =
-        std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
-    let region =
-        std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-1".to_string());
+    let secret_id = std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
+    let region = std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-1".to_string());
 
     // Optional AWS Secrets Manager Plugin properties
     // let endpoint = std::env::var("SECRET_ENDPOINT").unwrap_or_default();

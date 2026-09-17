@@ -32,8 +32,8 @@ use crate::PluginError;
 use crate::core_services_container::CoreServicesContainer;
 use crate::properties::Properties;
 
-use super::property_definitions::{CACHE_DISPOSAL_TIME, SecretsManagerConfig};
 use super::fetcher::SecretFetcher;
+use super::property_definitions::{CACHE_DISPOSAL_TIME, SecretsManagerConfig};
 use super::secret::Secret;
 
 /// The minimum credential expiration (in seconds) enforced by the SWR variant,
@@ -140,9 +140,8 @@ impl SecretsManagerCore {
         fetcher: Arc<dyn SecretFetcher>,
         strategy: RefreshStrategy,
     ) -> Result<Self, PluginError> {
-        let config = SecretsManagerConfig::from_props(props, |secs| {
-            strategy.resolve_expiration_secs(secs)
-        })?;
+        let config =
+            SecretsManagerConfig::from_props(props, |secs| strategy.resolve_expiration_secs(secs))?;
         Ok(Self {
             config,
             fetcher,
@@ -174,9 +173,7 @@ impl SecretsManagerCore {
         force_refetch: bool,
     ) -> Result<SecretOutcome, PluginError> {
         let cache_key = self.config.key.cache_key();
-        let cached = core_services
-            .storage_service
-            .get_secrets(&cache_key, true);
+        let cached = core_services.storage_service.get_secrets(&cache_key, true);
 
         if force_refetch {
             let fetched = self.fetch_and_store_secret(core_services.as_ref()).await?;
@@ -199,7 +196,9 @@ impl SecretsManagerCore {
                 RefreshStrategy::StaleWhileRevalidate => {
                     // Serve the stale credentials immediately; refresh in the
                     // background so the connection is never blocked.
-                    log::debug!("[SecretsManager] Cached secret expired. Serving stale credentials while refreshing");
+                    log::debug!(
+                        "[SecretsManager] Cached secret expired. Serving stale credentials while refreshing"
+                    );
                     self.trigger_async_refresh(core_services);
                     Ok(SecretOutcome::Cached(secret))
                 }
@@ -247,12 +246,15 @@ impl SecretsManagerCore {
         config: &SecretsManagerConfig,
         secret_string: &str,
     ) -> Result<Secret, PluginError> {
-        let json: Value = serde_json::from_str(secret_string).map_err(|e| {
-            PluginError::configuration(format!("Failed to parse secret JSON: {e}"))
-        })?;
+        let json: Value = serde_json::from_str(secret_string)
+            .map_err(|e| PluginError::configuration(format!("Failed to parse secret JSON: {e}")))?;
 
-        let username = json.get(&config.secret_username_key).and_then(Value::as_str);
-        let password = json.get(&config.secret_password_key).and_then(Value::as_str);
+        let username = json
+            .get(&config.secret_username_key)
+            .and_then(Value::as_str);
+        let password = json
+            .get(&config.secret_password_key)
+            .and_then(Value::as_str);
 
         let (Some(username), Some(password)) = (username, password) else {
             return Err(PluginError::configuration(format!(
@@ -365,8 +367,7 @@ mod tests {
             &self,
             _config: &SecretsManagerConfig,
         ) -> Result<String, PluginError> {
-            self.calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.gate.notified().await;
             Ok(self.payload.clone())
         }
@@ -384,8 +385,7 @@ mod tests {
             &self,
             _config: &SecretsManagerConfig,
         ) -> Result<String, PluginError> {
-            self.calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(PluginError::configuration("boom"))
         }
     }
@@ -427,10 +427,15 @@ mod tests {
 
     #[test]
     fn parse_secret_reads_default_keys() {
-        let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
-        let secret =
-            SecretsManagerCore::parse_secret(core.config(), r#"{"username":"alice","password":"hunter2"}"#)
-                .unwrap();
+        let core = core_with(
+            Arc::new(FakeFetcher::new("{}")),
+            RefreshStrategy::Synchronous,
+        );
+        let secret = SecretsManagerCore::parse_secret(
+            core.config(),
+            r#"{"username":"alice","password":"hunter2"}"#,
+        )
+        .unwrap();
         assert_eq!(secret.username(), "alice");
         assert_eq!(secret.password(), "hunter2");
         assert!(!secret.is_expired());
@@ -438,7 +443,10 @@ mod tests {
 
     #[test]
     fn parse_secret_missing_keys_errors() {
-        let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
+        let core = core_with(
+            Arc::new(FakeFetcher::new("{}")),
+            RefreshStrategy::Synchronous,
+        );
         let err =
             SecretsManagerCore::parse_secret(core.config(), r#"{"user":"alice"}"#).unwrap_err();
         assert!(matches!(err, PluginError::Configuration(_)));
@@ -446,7 +454,10 @@ mod tests {
 
     #[test]
     fn parse_secret_invalid_json_errors() {
-        let core = core_with(Arc::new(FakeFetcher::new("{}")), RefreshStrategy::Synchronous);
+        let core = core_with(
+            Arc::new(FakeFetcher::new("{}")),
+            RefreshStrategy::Synchronous,
+        );
         assert!(SecretsManagerCore::parse_secret(core.config(), "not json").is_err());
     }
 
@@ -535,7 +546,11 @@ mod tests {
     /// Seed the shared cache with an already-expired secret for the core's key,
     /// so the next `update_secret` hits the SWR stale-serve branch.
     fn seed_expired(core: &SecretsManagerCore, services: &CoreServicesContainer) {
-        let expired = Secret::new("stale-user", "stale-pass", jiff::Timestamp::from_second(0).unwrap());
+        let expired = Secret::new(
+            "stale-user",
+            "stale-pass",
+            jiff::Timestamp::from_second(0).unwrap(),
+        );
         services.storage_service.set_secrets(
             core.config().key.cache_key(),
             expired,
@@ -568,12 +583,14 @@ mod tests {
                 .unwrap_or(false)
         })
         .await;
-        assert!(updated, "background refresh should update the cached secret");
+        assert!(
+            updated,
+            "background refresh should update the cached secret"
+        );
         assert_eq!(*fetcher.calls.lock().unwrap(), 1);
 
         // …and clears the in-flight marker so a future staleness can re-trigger.
-        let cleared =
-            wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
+        let cleared = wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
         assert!(cleared, "in-flight marker should be cleared after refresh");
     }
 
@@ -604,9 +621,11 @@ mod tests {
 
         // Release the fetch and let it complete.
         gate.notify_waiters();
-        let cleared =
-            wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
-        assert!(cleared, "marker should clear after the single refresh completes");
+        let cleared = wait_until(|| services.secrets_refresh_in_flight.is_empty()).await;
+        assert!(
+            cleared,
+            "marker should clear after the single refresh completes"
+        );
         // Still exactly one fetch total — the duplicates were skipped.
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -625,7 +644,10 @@ mod tests {
             calls.load(Ordering::SeqCst) >= 1 && services.secrets_refresh_in_flight.is_empty()
         })
         .await;
-        assert!(cleared_once, "marker should clear even when the fetch errors");
+        assert!(
+            cleared_once,
+            "marker should clear even when the fetch errors"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // A subsequent trigger is not blocked by a stuck marker.

@@ -66,10 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let port = std::env::var("DB_PORT").unwrap_or_else(|_| "3306".to_string());
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "mysql".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
-    let secret_id =
-        std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
-    let region =
-        std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-2".to_string());
+    let secret_id = std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
+    let region = std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-2".to_string());
 
     // Optional AWS Secrets Manager Plugin properties
     // let endpoint = std::env::var("SECRETS_ENDPOINT").unwrap_or_default();

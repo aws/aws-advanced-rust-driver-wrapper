@@ -313,15 +313,17 @@ mod tests {
             (ENDPOINT.name, "https://secrets.example.com"),
         ]);
         let config = SecretsManagerConfig::from_props(&props, identity).unwrap();
-        assert_eq!(config.endpoint.as_deref(), Some("https://secrets.example.com"));
+        assert_eq!(
+            config.endpoint.as_deref(),
+            Some("https://secrets.example.com")
+        );
     }
 
     #[test]
     fn from_props_applies_expiration_resolver() {
         let props = props_with(&[(SECRET_ID.name, "my-secret"), (EXPIRATION_SEC.name, "10")]);
         // Simulate the SWR clamp to a minimum of 300s.
-        let config =
-            SecretsManagerConfig::from_props(&props, |secs| secs.max(300)).unwrap();
+        let config = SecretsManagerConfig::from_props(&props, |secs| secs.max(300)).unwrap();
         assert_eq!(config.expiration, Duration::from_secs(300));
     }
 
