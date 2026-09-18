@@ -38,7 +38,7 @@ use std::collections::HashMap;
 /// | `failover`            | 900    |
 /// | `sqlParser`           | 1050   |
 /// | `iam`                 | 1800   |
-/// | `awsSecretsManager`  | 1910   |
+/// | `awsSecretsManager`  | 1900   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
@@ -53,7 +53,8 @@ impl PluginWeightMap {
         weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
         #[cfg(feature = "iam")]
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
-        weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1910);
+        #[cfg(feature = "aws-secrets-manager")]
+        weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1900);
         Self { weights }
     }
 
@@ -79,7 +80,6 @@ mod tests {
     #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
-    #[case::aws_secrets_manager(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, Some(1910))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
@@ -92,5 +92,15 @@ mod tests {
     fn test_weight_lookup_iam() {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(ConnectionPlugin::IAM_CODE), Some(1800));
+    }
+
+    #[cfg(feature = "aws-secrets-manager")]
+    #[test]
+    fn test_weight_lookup_aws_secrets_manager() {
+        let map = PluginWeightMap::new();
+        assert_eq!(
+            map.get(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE),
+            Some(1900)
+        );
     }
 }
