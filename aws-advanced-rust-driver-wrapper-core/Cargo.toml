@@ -24,7 +24,7 @@ default = []
 # Enables the IAM authentication plugin and the AWS credential handling it
 # requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates.
 iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
-# Enables the AWS Secrets Manager plugin (`awsSecretsManager2`). Pulls in the
+# Enables the AWS Secrets Manager plugin (`awsSecretsManager`). Pulls in the
 # aws-config / aws-sdk-secretsmanager crates.
 aws-secrets-manager = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
 

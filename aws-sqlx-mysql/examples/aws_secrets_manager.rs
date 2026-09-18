@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Example demonstrating AwsMySqlConnection with the AWS Secrets Manager plugin
-//! (`awsSecretsManager2`, the stale-while-revalidate variant).
+//! (`awsSecretsManager`, the stale-while-revalidate variant).
 //!
 //! The plugin fetches the database credentials from an AWS Secrets Manager
 //! secret and injects them as the connection `user`/`password`, so no password
@@ -28,7 +28,7 @@
 //!
 //! Required env vars:
 //!   DB_HOST                    – RDS cluster endpoint
-//!   WRAPPER_PLUGINS            – plugin list (e.g. "awsSecretsManager2")
+//!   WRAPPER_PLUGINS            – plugin list (e.g. "awsSecretsManager")
 //!   SECRETS_MANAGER_SECRET_ID  – secret name or ARN holding the DB credentials
 //!
 //! Optional env vars:

@@ -80,12 +80,12 @@ impl PluginRegistry {
             SQL_PARSER_PLUGIN_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
         );
-        // The SWR Secrets Manager plugin is registered under `awsSecretsManager2`,
+        // The SWR Secrets Manager plugin is registered under `awsSecretsManager`,
         // matching the Java reference. The `awsSecretsManager` code is reserved
         // for the future synchronous base plugin.
         #[cfg(feature = "aws-secrets-manager")]
         registry.register(
-            "awsSecretsManager2",
+            ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
             Box::new(|_| {
                 Ok(ConnectionPlugin::AwsSecretsManagerPlugin2(
                     AwsSecretsManagerPlugin2::new(),
@@ -125,7 +125,7 @@ mod tests {
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sqlParser").is_some());
         #[cfg(feature = "aws-secrets-manager")]
-        assert!(registry.get("awsSecretsManager2").is_some());
+        assert!(registry.get("awsSecretsManager").is_some());
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
         #[cfg(feature = "iam")]
         expected.push("iam");
         #[cfg(feature = "aws-secrets-manager")]
-        expected.push("awsSecretsManager2");
+        expected.push("awsSecretsManager");
         expected.sort();
 
         assert_eq!(codes, expected);

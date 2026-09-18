@@ -166,7 +166,7 @@ impl ConnectionPlugin {
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
     #[cfg(feature = "aws-secrets-manager")]
-    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager2";
+    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager";
 
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
