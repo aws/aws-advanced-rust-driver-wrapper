@@ -22,7 +22,7 @@
 //! The single behavioural difference between the variants — the cache-refresh
 //! strategy — is captured by [`RefreshStrategy`], mirroring the Java
 //! `updateSecret`/`resolveSecretExpirationTime` overrides in
-//! `AwsSecretsManagerConnectionPlugin2`.
+//! `AwsSecretsManagerConnectionPlugin`.
 
 use std::sync::Arc;
 
@@ -38,14 +38,14 @@ use super::secret::Secret;
 
 /// The minimum credential expiration (in seconds) enforced by the SWR variant,
 /// to avoid excessively frequent background refresh triggers. Mirrors Java's
-/// `AwsSecretsManagerConnectionPlugin2.MIN_EXPIRATION_TIME_SECONDS`.
+/// `AwsSecretsManagerConnectionPlugin.MIN_EXPIRATION_TIME_SECONDS`.
 pub const MIN_EXPIRATION_TIME_SEC: i64 = 300;
 
 /// The cache-refresh strategy that distinguishes the Secrets Manager plugin
 /// variants.
 ///
 /// This is the one behavioural seam between the (future) base plugin and the
-/// SWR `AwsSecretsManagerPlugin2`. Everything else — fetching, parsing, caching,
+/// SWR `AwsSecretsManagerPlugin`. Everything else — fetching, parsing, caching,
 /// credential injection — is shared in [`SecretsManagerCore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshStrategy {
@@ -53,7 +53,7 @@ pub enum RefreshStrategy {
     /// re-fetch, or when the cached secret is expired. This is future work; the
     /// variant that uses it is not registered yet.
     Synchronous,
-    /// SWR (stale-while-revalidate) behaviour used by `AwsSecretsManagerPlugin2`:
+    /// SWR (stale-while-revalidate) behaviour used by `AwsSecretsManagerPlugin`:
     /// serve stale credentials immediately and refresh in the background, with
     /// at most one in-flight refresh per key. Only a cache miss or a forced
     /// re-fetch blocks.

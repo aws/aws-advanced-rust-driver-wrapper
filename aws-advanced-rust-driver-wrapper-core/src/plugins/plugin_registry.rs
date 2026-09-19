@@ -20,13 +20,13 @@
 use std::collections::HashMap;
 
 use crate::PluginError;
-#[cfg(feature = "aws-secrets-manager")]
-use crate::plugins::aws_secrets_manager_plugin2::AwsSecretsManagerPlugin2;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
 
 /// Constructs a plugin, given the target driver's network-bound method names.
@@ -87,8 +87,8 @@ impl PluginRegistry {
         registry.register(
             ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
             Box::new(|_| {
-                Ok(ConnectionPlugin::AwsSecretsManagerPlugin2(
-                    AwsSecretsManagerPlugin2::new(),
+                Ok(ConnectionPlugin::AwsSecretsManagerPlugin(
+                    AwsSecretsManagerPlugin::new(),
                 ))
             }),
         );

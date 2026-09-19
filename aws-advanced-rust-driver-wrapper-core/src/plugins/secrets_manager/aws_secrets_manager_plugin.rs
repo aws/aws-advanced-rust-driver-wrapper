@@ -14,7 +14,7 @@
 
 //! Stale-while-revalidate (SWR) AWS Secrets Manager plugin.
 //!
-//! `AwsSecretsManagerPlugin2` is a thin wrapper over the shared
+//! `AwsSecretsManagerPlugin` is a thin wrapper over the shared
 //! [`SecretsManagerCore`](crate::plugins::secrets_manager::SecretsManagerCore).
 //! It contributes only the SWR [`RefreshStrategy`]; all credential fetching,
 //! JSON parsing, caching, and injection live in the shared core so the future
@@ -38,7 +38,7 @@ use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::secrets_manager::{
-    AwsSdkSecretFetcher, RefreshStrategy, SecretFetcher, SecretsManagerCore,
+    AwsSdkSecretFetcher, RefreshStrategy, Secret, SecretFetcher, SecretsManagerCore,
 };
 use crate::property_definition::{PASSWORD, USER};
 use crate::{
@@ -51,14 +51,14 @@ use crate::{
 /// [`SecretsManagerCore`] from the connection properties (so configuration is
 /// read at call time, matching the framework's stateless-plugin model),
 /// resolves credentials, and injects them.
-pub struct AwsSecretsManagerPlugin2 {
+pub struct AwsSecretsManagerPlugin {
     subscribed_methods: HashSet<&'static str>,
     fetcher: Arc<dyn SecretFetcher>,
 }
 
-impl std::fmt::Debug for AwsSecretsManagerPlugin2 {
+impl std::fmt::Debug for AwsSecretsManagerPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AwsSecretsManagerPlugin2")
+        f.debug_struct("AwsSecretsManagerPlugin")
             .field("subscribed_methods", &self.subscribed_methods)
             .finish_non_exhaustive()
     }
@@ -67,21 +67,21 @@ impl std::fmt::Debug for AwsSecretsManagerPlugin2 {
 // The fetcher is a behavioural collaborator, not comparable state; equality is
 // defined by the subscribed methods (all instances of this plugin are
 // equivalent), which keeps the `ConnectionPlugin` enum's `Eq` derive valid.
-impl PartialEq for AwsSecretsManagerPlugin2 {
+impl PartialEq for AwsSecretsManagerPlugin {
     fn eq(&self, other: &Self) -> bool {
         self.subscribed_methods == other.subscribed_methods
     }
 }
 
-impl Eq for AwsSecretsManagerPlugin2 {}
+impl Eq for AwsSecretsManagerPlugin {}
 
-impl Default for AwsSecretsManagerPlugin2 {
+impl Default for AwsSecretsManagerPlugin {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl AwsSecretsManagerPlugin2 {
+impl AwsSecretsManagerPlugin {
     /// Create a plugin using the production AWS SDK fetcher.
     pub fn new() -> Self {
         Self::with_fetcher(Arc::new(AwsSdkSecretFetcher::new()))
@@ -99,7 +99,7 @@ impl AwsSecretsManagerPlugin2 {
     /// `DefaultConnectionPlugin`) build the connection URL with them. Uses the
     /// same `with_props_mut` pipeline seam as the IAM plugin. Mirrors Java's
     /// `applySecretToProperties`.
-    fn apply_secret<D, P>(ctx: &PipelineContext<'_, D, P>, secret: &super::secrets_manager::Secret)
+    fn apply_secret<D, P>(ctx: &PipelineContext<'_, D, P>, secret: &Secret)
     where
         D: DriverDialect,
         P: ConnectionStringParser,
@@ -138,7 +138,7 @@ impl AwsSecretsManagerPlugin2 {
         match open_func(host_spec).await {
             Ok(wrapper) => Ok(wrapper),
             Err(error) => {
-                log::debug!("[AwsSecretsManagerPlugin2] connection attempt failed: {error}");
+                log::debug!("[AwsSecretsManagerPlugin] connection attempt failed: {error}");
 
                 // Retry once only when the failure is a login error AND the
                 // credentials we used came from the cache (not freshly fetched).
@@ -154,7 +154,7 @@ impl AwsSecretsManagerPlugin2 {
                 // retry once. Only retry if the forced fetch actually produced
                 // fresh credentials, matching Java's guarded retry.
                 log::debug!(
-                    "[AwsSecretsManagerPlugin2] login failed with cached credentials; \
+                    "[AwsSecretsManagerPlugin] login failed with cached credentials; \
                      re-fetching the secret and retrying"
                 );
                 let retry_outcome = core.update_secret(&ctx.core_services, true).await?;
@@ -169,7 +169,7 @@ impl AwsSecretsManagerPlugin2 {
 }
 
 #[async_trait]
-impl ConnectionPlugin for AwsSecretsManagerPlugin2 {
+impl ConnectionPlugin for AwsSecretsManagerPlugin {
     fn subscribed_methods(&self) -> &HashSet<&'static str> {
         &self.subscribed_methods
     }
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn new_subscribes_to_open_and_force_open() {
-        let plugin = AwsSecretsManagerPlugin2::new();
+        let plugin = AwsSecretsManagerPlugin::new();
         let methods = plugin.subscribed_methods();
         assert!(methods.contains(db_method::OPEN));
         assert!(methods.contains(db_method::FORCE_OPEN));
@@ -228,8 +228,8 @@ mod tests {
     #[test]
     fn instances_are_equal() {
         assert_eq!(
-            AwsSecretsManagerPlugin2::new(),
-            AwsSecretsManagerPlugin2::default()
+            AwsSecretsManagerPlugin::new(),
+            AwsSecretsManagerPlugin::default()
         );
     }
 
@@ -300,7 +300,7 @@ mod tests {
     /// IAM plugin's injection verification.
     #[tokio::test]
     async fn open_injects_fetched_credentials_into_pipeline_context() {
-        let plugin = AwsSecretsManagerPlugin2::with_fetcher(Arc::new(FakeFetcher {
+        let plugin = AwsSecretsManagerPlugin::with_fetcher(Arc::new(FakeFetcher {
             payload: r#"{"username":"alice","password":"hunter2"}"#.to_string(),
         }));
 
@@ -463,7 +463,7 @@ mod tests {
             r#"{"username":"fresh","password":"fresh-pass"}"#,
         ]));
         let fetch_calls = Arc::clone(&fetcher.calls);
-        let plugin = AwsSecretsManagerPlugin2::with_fetcher(fetcher);
+        let plugin = AwsSecretsManagerPlugin::with_fetcher(fetcher);
 
         let (props, core_services) = setup_with_cached_secret();
         let dialect = MockDialect;
@@ -511,7 +511,7 @@ mod tests {
             r#"{"username":"fresh","password":"fresh-pass"}"#,
         ]));
         let fetch_calls = Arc::clone(&fetcher.calls);
-        let plugin = AwsSecretsManagerPlugin2::with_fetcher(fetcher);
+        let plugin = AwsSecretsManagerPlugin::with_fetcher(fetcher);
 
         // No pre-seeded cache → the first update_secret is a fetch (was_fetched == true).
         let mut props = Properties::new();
@@ -556,7 +556,7 @@ mod tests {
             r#"{"username":"fresh","password":"fresh-pass"}"#,
         ]));
         let fetch_calls = Arc::clone(&fetcher.calls);
-        let plugin = AwsSecretsManagerPlugin2::with_fetcher(fetcher);
+        let plugin = AwsSecretsManagerPlugin::with_fetcher(fetcher);
 
         let (props, core_services) = setup_with_cached_secret();
         let dialect = MockDialect;

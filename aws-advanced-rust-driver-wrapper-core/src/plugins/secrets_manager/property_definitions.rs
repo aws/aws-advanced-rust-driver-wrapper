@@ -164,7 +164,7 @@ impl SecretsManagerConfig {
             })?
             .to_string();
 
-        let region = resolve_region(props, &secret_id)?;
+        let region = resolve_region(props, &secret_id);
 
         let secret_username_key = SECRET_USERNAME
             .get_string(props)
@@ -205,29 +205,20 @@ impl SecretsManagerConfig {
 /// Resolve the region from the `secretsManagerRegion` property, falling back to
 /// the region embedded in the secret ARN. Mirrors the Java constructor's region
 /// resolution.
-fn resolve_region(props: &Properties, secret_id: &str) -> Result<String, PluginError> {
+fn resolve_region(props: &Properties, secret_id: &str) -> String {
     // The property has a non-empty default ("us-east-1"), so an explicitly-set
     // empty value is treated as "not set" and we fall back to the ARN.
-    if let Some(region) = REGION.get_string(props).filter(|s| !s.is_empty())
-        && props.contains_key(REGION.name)
-    {
-        return Ok(region.to_string());
+    if props.contains_key(REGION.name) {
+        return REGION.get_string(props).unwrap().to_string();
     }
 
     if let Some(region) = region_from_arn(secret_id) {
-        return Ok(region);
+        return region;
     }
 
     // Fall back to the property default when neither an explicit region nor an
     // ARN region is available.
-    if let Some(region) = REGION.get_string(props).filter(|s| !s.is_empty()) {
-        return Ok(region.to_string());
-    }
-
-    Err(PluginError::configuration(format!(
-        "Missing required configuration parameter: {}",
-        REGION.name
-    )))
+    REGION.get_string(props).unwrap().to_string()
 }
 
 /// Extract the region component from a Secrets Manager ARN, if `secret_id` is an ARN.

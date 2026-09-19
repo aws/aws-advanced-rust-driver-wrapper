@@ -14,8 +14,6 @@
 
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
-#[cfg(feature = "aws-secrets-manager")]
-pub mod aws_secrets_manager_plugin2;
 pub mod blue_green_plugin;
 pub mod connection_plugin;
 pub mod connection_plugin_chain_builder;
