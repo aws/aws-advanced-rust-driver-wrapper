@@ -128,10 +128,8 @@ tasks.register<Test>("test-all-aurora-tokio-postgres") {
         // TEMPORARY: these features have no Rust wrapper support / tests yet, so they
         // are disabled to save provisioning time/cost. REMOVE each line below once the
         // corresponding capability lands in the wrapper (and its self-gating tests exist):
-        //   test-no-secrets-manager -> remove when Secrets Manager auth is supported
         //   test-no-failover        -> remove when the failover plugin is implemented
         //   test-no-*-telemetry     -> remove when telemetry (traces/metrics) is supported
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -160,7 +158,6 @@ tasks.register<Test>("test-all-aurora-sqlx-postgres") {
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -212,7 +209,6 @@ tasks.register<Test>("test-all-multi-az-instance-tokio-postgres") {
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -237,7 +233,6 @@ tasks.register<Test>("test-all-multi-az-instance-sqlx-postgres") {
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -268,7 +263,6 @@ tasks.register<Test>("test-all-aurora-sqlx-mysql") {
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -293,7 +287,6 @@ tasks.register<Test>("test-all-mysql-multi-az-cluster") {
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -318,7 +311,6 @@ tasks.register<Test>("test-all-multi-az-instance-sqlx-mysql") {
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
