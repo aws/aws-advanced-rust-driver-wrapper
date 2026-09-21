@@ -25,6 +25,8 @@ use crate::plugins::failover_plugin::FailoverPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
 
 /// Constructs a plugin, given the target driver's network-bound method names.
@@ -78,6 +80,18 @@ impl PluginRegistry {
             SQL_PARSER_PLUGIN_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
         );
+        // The SWR Secrets Manager plugin is registered under `awsSecretsManager`,
+        // matching the Java reference. The `awsSecretsManager` code is reserved
+        // for the future synchronous base plugin.
+        #[cfg(feature = "aws-secrets-manager")]
+        registry.register(
+            ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
+            Box::new(|_| {
+                Ok(ConnectionPlugin::AwsSecretsManagerPlugin(
+                    AwsSecretsManagerPlugin::new(),
+                ))
+            }),
+        );
         registry
     }
 
@@ -110,6 +124,8 @@ mod tests {
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sqlParser").is_some());
+        #[cfg(feature = "aws-secrets-manager")]
+        assert!(registry.get("awsSecretsManager").is_some());
     }
 
     #[test]
@@ -149,15 +165,17 @@ mod tests {
         let registry = PluginRegistry::new();
         let mut codes = registry.codes();
         codes.sort();
+
+        // The always-present codes, plus the feature-gated ones. Build the
+        // expected set from the same cfgs that drive registration so this test
+        // holds for every feature permutation.
+        let mut expected = vec!["bg", "failover", "initialConnection", "sqlParser"];
         #[cfg(feature = "iam")]
-        assert_eq!(
-            codes,
-            vec!["bg", "failover", "iam", "initialConnection", "sqlParser"]
-        );
-        #[cfg(not(feature = "iam"))]
-        assert_eq!(
-            codes,
-            vec!["bg", "failover", "initialConnection", "sqlParser"]
-        );
+        expected.push("iam");
+        #[cfg(feature = "aws-secrets-manager")]
+        expected.push("awsSecretsManager");
+        expected.sort();
+
+        assert_eq!(codes, expected);
     }
 }

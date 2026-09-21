@@ -66,6 +66,29 @@ jobs:
       run: cargo fmt --check -p aws-deadpool
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
+    # The coverage build compiles the whole workspace with coverage
+    # instrumentation into its own `llvm-cov-target` dir. Because
+    # `--workspace` unifies features across all members, aws-lc-sys (a large
+    # C/asm crypto build) is compiled regardless of feature flags, and it
+    # lands *alongside* the `target/` tree left by the earlier test/clippy
+    # steps. On `ubuntu-latest` (~14 GB free) that combination exhausts the
+    # disk mid-link ("No space left on device"), which also manifests as a
+    # linker bus error. Reclaiming preinstalled tooling plus dropping the
+    # stale target tree gives the coverage build room to finish.
+    - name: Free disk space
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: false
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: true
+    - name: Reclaim stale target tree
+      run: cargo clean
+    - name: Report available disk space
+      run: df -h /
     - name: Generate code coverage
       # `--all-features` enables every feature our workspace crates declare
       # (`iam` today; new ones like `deadpool` are picked up automatically). It

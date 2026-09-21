@@ -24,12 +24,18 @@ default = []
 # Enables the IAM authentication plugin and the AWS credential handling it
 # requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates.
 iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
+# Enables the AWS Secrets Manager plugin (`awsSecretsManager`). Pulls in the
+# aws-config / aws-sdk-secretsmanager crates.
+aws-secrets-manager = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
 
 [dependencies]
 async-trait = "0.1"
-aws-config = { version = "1", features = ["behavior-version-latest", "credentials-login"], optional = true }
+# aws-config is shared by the IAM plugin (credentials-login) and the AWS Secrets
+# Manager plugin; it is enabled by either the `iam` or `aws-secrets-manager` feature.
+aws-config = { version = "1.11.0", features = ["behavior-version-latest", "credentials-login"], optional = true }
 aws-credential-types = { version = "1", features = ["hardcoded-credentials"], optional = true }
 aws-sigv4 = { version = "1", optional = true }
+aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"], optional = true }
 jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 log = "0.4"
@@ -44,6 +50,8 @@ tokio-util = { version = "0.7" }
 url = "2"
 enumset = "1"
 sqlparser = "=0.62.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
 
 [dev-dependencies]
 mockall = "0.14"

@@ -21,6 +21,8 @@ use crate::monitoring::blue_green::BlueGreenStatusProvider;
 // `define_cache_ops!` macro invocations are uncommented.
 #[allow(unused_imports)]
 use crate::events::{DataAccessEvent, Event};
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::Secret;
 use crate::plugins::token_info::TokenInfo;
 #[allow(unused_imports)]
 use crate::storage::CacheMap;
@@ -107,6 +109,18 @@ fn mask_token_cache_key(key: &str) -> String {
     }
 }
 
+/// Render a diagnostic string for a cached [`Secret`] with the username and
+/// password redacted. The credentials themselves must never appear in a
+/// snapshot, so both fields are replaced with `***`; only the non-sensitive
+/// expiration is shown for diagnostics.
+#[cfg(feature = "aws-secrets-manager")]
+fn mask_secret(secret: &Secret) -> String {
+    format!(
+        "Secret {{ username: ***, password: ***, expiration: {:?} }}",
+        secret.expiration()
+    )
+}
+
 // ─── StorageService ─────────────────────────────────────────────────────────
 
 /// Typed key-value cache with TTL, shared across connections.
@@ -121,7 +135,8 @@ pub struct StorageService {
     blue_green_providers: parking_lot::Mutex<
         std::collections::HashMap<String, std::sync::Arc<BlueGreenStatusProvider>>,
     >,
-    // secrets: CacheMap<String, Secret>,
+    #[cfg(feature = "aws-secrets-manager")]
+    secrets: CacheMap<String, Secret>,
     // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
     // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
     #[allow(dead_code)]
@@ -135,7 +150,8 @@ impl StorageService {
             allowed_and_blocked_hosts: CacheMap::new(),
             token_info: CacheMap::new(),
             blue_green_providers: parking_lot::Mutex::new(std::collections::HashMap::new()),
-            // secrets: CacheMap::new(),
+            #[cfg(feature = "aws-secrets-manager")]
+            secrets: CacheMap::new(),
             // limitless_routers: SlidingExpirationCache::new(),
             // response_times: SlidingExpirationCache::new(),
             publisher,
@@ -149,8 +165,10 @@ impl StorageService {
     // publishes it on a watch channel where the value and its change notification
     // are one primitive. A TTL cache cannot serve as that notification channel,
     // because reads return clones with no identity to wait on.
-    // define_cache_ops!(map: secrets, Secret, DataClass::Secret);
+    #[cfg(feature = "aws-secrets-manager")]
+    define_cache_ops!(map: secrets, Secret, DataClass::Secret);
     define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
+    // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
     // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
     // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
@@ -177,8 +195,10 @@ impl StorageService {
         self.cluster_topology.clear();
         self.allowed_and_blocked_hosts.clear();
         self.blue_green_providers.lock().clear();
-        // self.secrets.clear();
+        #[cfg(feature = "aws-secrets-manager")]
+        self.secrets.clear();
         self.token_info.clear();
+        // self.blue_green_status.clear();
         // self.limitless_routers.clear();
         // self.response_times.clear();
     }
@@ -212,6 +232,11 @@ impl StorageService {
                 mask_token_cache_key(&key),
                 format!("{:?}", value),
             ));
+        }
+
+        #[cfg(feature = "aws-secrets-manager")]
+        for (key, value) in self.secrets.get_entries() {
+            state.push((DataClass::Secret, key, mask_secret(&value)));
         }
 
         for (bgd_id, provider) in self.blue_green_providers.lock().iter() {
@@ -393,5 +418,48 @@ mod tests {
     #[rstest]
     fn snapshot_state_is_empty_when_nothing_is_cached() {
         assert!(StorageService::default().snapshot_state().is_empty());
+    }
+
+    // ─── snapshot_state: secrets masking ────────────────────────────────────
+
+    /// A cached secret must appear in the snapshot for diagnostics, but its
+    /// username and password must be redacted — mirroring how the token value is
+    /// masked. The non-sensitive key and expiration are allowed to show.
+    #[cfg(feature = "aws-secrets-manager")]
+    #[rstest]
+    fn snapshot_state_masks_the_secret_username_and_password() {
+        use crate::plugins::secrets_manager::Secret;
+
+        let storage = StorageService::default();
+        storage.set_secrets(
+            "my-secret/us-east-1".to_string(),
+            Secret::new(
+                "secret-admin",
+                "super-secret-password",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+
+        let snapshot = storage.snapshot_state();
+        let entry = snapshot
+            .iter()
+            .find(|(class, _, _)| *class == DataClass::Secret)
+            .expect("the secret entry should be in the snapshot");
+
+        assert!(
+            !entry.2.contains("secret-admin"),
+            "username leaked: {}",
+            entry.2
+        );
+        assert!(
+            !entry.2.contains("super-secret-password"),
+            "password leaked: {}",
+            entry.2
+        );
+        // The (non-sensitive) cache key survives for diagnostics.
+        assert_eq!(entry.1, "my-secret/us-east-1");
     }
 }

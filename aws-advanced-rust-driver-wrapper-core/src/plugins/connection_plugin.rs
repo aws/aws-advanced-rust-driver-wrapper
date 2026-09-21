@@ -40,6 +40,8 @@ use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::SqlParserPlugin;
 use crate::properties::Properties;
 use enumset::EnumSet;
@@ -92,6 +94,8 @@ pub type ExecuteFunc<'a, D> = Box<
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "iam")]
@@ -107,6 +111,8 @@ macro_rules! delegate {
 macro_rules! delegate_async {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "iam")]
@@ -122,6 +128,8 @@ macro_rules! delegate_async {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConnectionPlugin {
+    #[cfg(feature = "aws-secrets-manager")]
+    AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
     #[cfg(feature = "iam")]
@@ -157,6 +165,8 @@ impl ConnectionPlugin {
     pub const BLUE_GREEN_CODE: &'static str = "bg";
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
+    #[cfg(feature = "aws-secrets-manager")]
+    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager";
 
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
@@ -168,6 +178,8 @@ impl ConnectionPlugin {
     /// is appended after sorting and has no code.
     pub(crate) fn plugin_code(&self) -> Option<&'static str> {
         match self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(_) => Some(Self::AWS_SECRETS_MANAGER_CODE),
             ConnectionPlugin::DefaultConnectionPlugin(_) => None,
             ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
             #[cfg(feature = "iam")]

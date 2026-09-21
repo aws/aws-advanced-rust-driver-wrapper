@@ -28,6 +28,9 @@ iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
 # aws-deadpool dependency and the crate's pooling seam (`pooled_profile`,
 # `PoolSizing`, `TokioPooledConn`, and the `PooledDialect` impl).
 aws-deadpool = ["dep:aws-deadpool"]
+# Forwards to the core crate's `aws-secrets-manager` feature, enabling the AWS
+# Secrets Manager plugin and pulling in the AWS SDK dependencies.
+aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manager"]
 
 [dependencies]
 async-trait = "0.1"
@@ -62,3 +65,7 @@ required-features = ["aws-deadpool"]
 [[example]]
 name = "pooled_transaction"
 required-features = ["aws-deadpool"]
+
+[[example]]
+name = "aws_secrets_manager"
+required-features = ["aws-secrets-manager"]
