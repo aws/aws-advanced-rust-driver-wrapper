@@ -470,7 +470,10 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
         let url_type = rds_utils::identify_rds_type(&host_spec.host);
         let props = ctx.props();
         // The current host is registered only after the open pipeline returns, so an
-        // absent current host means this is the first connection.
+        // absent current host means this is the first connection. This inference breaks
+        // once a reconnect can occur with no current host registered.
+        // TODO: read an explicit initial-connection flag from the pipeline context once
+        // the caller sets one, instead of inferring it from connection state.
         let is_initial_connection = ctx.plugin_service.current_host().is_none();
 
         let substitution = resolve_substitution_strategy(&props, url_type, is_initial_connection)?;
