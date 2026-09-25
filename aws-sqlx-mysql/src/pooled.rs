@@ -31,8 +31,8 @@ use aws_advanced_rust_driver_wrapper_core::{
     CreatePooledFuture, PluginError, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
     WrapperInner, property_definition,
 };
-use sqlx::mysql::MySqlConnection;
-use sqlx::{Connection, Executor};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
+use sqlx::{ConnectOptions, Connection, Executor};
 
 impl PooledDialect for SqlxMySqlDriverDialect {
     // The unit IS the inner connection: sqlx connections self-drive, so there is
@@ -47,10 +47,20 @@ impl PooledDialect for SqlxMySqlDriverDialect {
             .unwrap_or("localhost");
         let port = property_definition::PORT.get_i64(props).unwrap_or(3306) as u16;
         let url = SqlxMySqlConnectionStringParser.build_url(props, host, port);
+        let enable_cleartext = property_definition::ALLOWS_CLEARTEXT_PASSWORD.get_bool(props);
         Box::pin(async move {
-            MySqlConnection::connect(&url)
-                .await
-                .map_err(|e| PluginError::from(sqlx_driver_error(e)))
+            // IAM authentication sends the token as a cleartext password, which
+            // requires the `mysql_clear_password` plugin.
+            let conn = if enable_cleartext {
+                let options = url
+                    .parse::<MySqlConnectOptions>()
+                    .map_err(sqlx_driver_error)?
+                    .enable_cleartext_plugin(true);
+                options.connect().await
+            } else {
+                MySqlConnection::connect(&url).await
+            };
+            conn.map_err(|e| PluginError::from(sqlx_driver_error(e)))
         })
     }
 
@@ -62,14 +72,18 @@ impl PooledDialect for SqlxMySqlDriverDialect {
             }
 
             // Roll back any active transaction. Harmless when none is active, so
-            // an error here on a still-live connection is swallowed and reset
-            // continues.
-            let _ = conn.execute("ROLLBACK").await;
+            // an error here is logged and reset continues. The liveness check
+            // below discards the connection if it died.
+            if let Err(err) = conn.execute("ROLLBACK").await {
+                log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
+            }
 
             // Reset session state to the as-opened baseline. RESET CONNECTION
             // clears session variables, temporary tables, and prepared
             // statements for the current session.
-            let _ = conn.execute("RESET CONNECTION").await;
+            if let Err(err) = conn.execute("RESET CONNECTION").await {
+                log::warn!("RESET CONNECTION during pooled connection recycle failed: {err}");
+            }
 
             // Re-check liveness after the resets; discard if it died.
             if conn.ping().await.is_err() {

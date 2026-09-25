@@ -47,13 +47,15 @@
 
 use aws_deadpool::PoolSizing;
 use aws_sqlx_postgres::{App, AwsPgConnection, pooled_profile};
+use std::sync::Arc;
+use tokio::task::JoinSet;
 
 /// Profile name registered on the app for pooled reads.
 const PROFILE_NAME: &str = "pooled-reads";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    dotenvy::dotenv().ok();
+    dotenvy::dotenv()?;
 
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Debug)
@@ -164,17 +166,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     drop(conn_d);
 
     // ── Part 4: concurrent use through the high-level API. ──
-    // Run N connects at once on the shared profile (via `try_join_all`, no
-    // spawning, so the borrowed `App` is shared on one task). All must succeed
-    // against the one shared pool.
+    // Spawn N connects at once on the shared profile. The `App` is shared across
+    // tasks through an `Arc`. All must succeed against the one shared pool.
     println!("Part 4 (concurrent use) for host {host}:{port}");
     const N: usize = 4;
 
-    let tasks = (0..N).map(|_| {
-        let app = &app;
-        let url = &url;
-        async move {
-            let mut conn = AwsPgConnection::connect_with_profile(app, url, PROFILE_NAME).await?;
+    let app = Arc::new(app);
+    let mut tasks = JoinSet::new();
+    for _ in 0..N {
+        let app = Arc::clone(&app);
+        let url = url.clone();
+        tasks.spawn(async move {
+            let mut conn = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
             let v: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut conn).await?;
             if v != 1 {
                 return Err::<(), Box<dyn std::error::Error + Send + Sync>>(
@@ -182,10 +185,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 );
             }
             Ok(())
-        }
-    });
+        });
+    }
 
-    futures_util::future::try_join_all(tasks).await?;
+    while let Some(result) = tasks.join_next().await {
+        result??;
+    }
     println!("Part 4 concurrent: PASS - {N} concurrent pooled connects succeeded");
 
     Ok(())

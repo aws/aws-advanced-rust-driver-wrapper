@@ -49,7 +49,7 @@ const TABLE: &str = "aws_wrapper_pooled_tx_demo";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    dotenvy::dotenv().ok();
+    dotenvy::dotenv()?;
 
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Info)

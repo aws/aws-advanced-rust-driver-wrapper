@@ -62,13 +62,17 @@ impl PooledDialect for SqlxPgDriverDialect {
             }
 
             // Roll back any active transaction. Harmless when none is active, so
-            // an error here on a still-live connection is swallowed and reset
-            // continues.
-            let _ = conn.execute("ROLLBACK").await;
+            // an error here is logged and reset continues. The liveness check
+            // below discards the connection if it died.
+            if let Err(err) = conn.execute("ROLLBACK").await {
+                log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
+            }
 
             // Reset session state to the as-opened baseline. RESET ALL restores
             // every SET-able session variable to the server/session defaults.
-            let _ = conn.execute("RESET ALL").await;
+            if let Err(err) = conn.execute("RESET ALL").await {
+                log::warn!("RESET ALL during pooled connection recycle failed: {err}");
+            }
 
             // Re-check liveness after the resets; discard if it died.
             if conn.ping().await.is_err() {
