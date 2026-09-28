@@ -37,7 +37,7 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
-use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 use crate::properties::Properties;
 use enumset::EnumSet;
@@ -128,13 +128,22 @@ impl ConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, open, plugins, host_spec, ctx, open_func)
+        delegate_async!(
+            self,
+            open,
+            plugins,
+            host_spec,
+            ctx,
+            is_initial_connection,
+            open_func
+        )
     }
 
     /// Execute pipeline: run an operation on the existing connection.
@@ -161,13 +170,22 @@ impl ConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, force_open, plugins, host_spec, ctx, force_open_func)
+        delegate_async!(
+            self,
+            force_open,
+            plugins,
+            host_spec,
+            ctx,
+            is_initial_connection,
+            force_open_func
+        )
     }
 
     pub(crate) fn accepts_strategy<D, P>(
@@ -209,7 +227,7 @@ impl ConnectionPlugin {
         &mut self,
         initial_url: &str,
         props: &Properties,
-        host_list_provider_service: &dyn HostListProviderService,
+        host_list_provider_service: &'static dyn HostListProviderService,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
     ) -> Result<(), PluginError> {
         delegate!(

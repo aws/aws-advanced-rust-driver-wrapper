@@ -108,7 +108,7 @@ impl PartialPluginService {
     /// topology verification without going through the user's connection state.
     pub async fn force_connect<D: DriverDialect + 'static, P: ConnectionStringParser + 'static>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
@@ -267,7 +267,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
 
     async fn connect<P>(
         &self,
-        _plugins: &plugin_manager::PluginChain,
+        _plugins: &[ConnectionPlugin],
         _host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
         _skip: Option<&ConnectionPlugin>,
@@ -284,7 +284,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
 
     async fn force_connect<P>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,

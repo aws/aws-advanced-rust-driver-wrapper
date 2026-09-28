@@ -30,7 +30,6 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::PluginChain;
 use crate::properties::Properties;
 use std::sync::Arc;
 
@@ -48,7 +47,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     #[allow(async_fn_in_trait)]
     async fn connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
@@ -61,7 +60,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     #[allow(async_fn_in_trait)]
     async fn force_connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
@@ -201,6 +200,20 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         &self,
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, PluginError>;
+
+    #[allow(async_fn_in_trait)]
+    async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError>;
+
+    #[allow(async_fn_in_trait)]
+    async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError>;
 
     // -- Session state --
 

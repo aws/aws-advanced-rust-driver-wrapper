@@ -576,7 +576,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
     async fn connect<P>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
@@ -595,7 +595,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
     async fn force_connect<P>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,

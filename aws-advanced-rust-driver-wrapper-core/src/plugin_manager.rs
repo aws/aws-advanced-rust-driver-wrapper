@@ -111,7 +111,7 @@ pub fn build_plugin_chain(
 /// - `PluginService::connect()` / `force_connect()` when plugins need reconnection
 /// - Monitors that own their own plugin chain and services
 pub async fn run_open<D, P>(
-    plugins: &PluginChain,
+    plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<&ConnectionPlugin>,
@@ -145,7 +145,7 @@ where
 /// the reconnection, so it isn't re-entered). The terminal
 /// `DefaultConnectionPlugin` is never skipped.
 pub async fn run_force_open<D, P>(
-    plugins: &PluginChain,
+    plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<&ConnectionPlugin>,

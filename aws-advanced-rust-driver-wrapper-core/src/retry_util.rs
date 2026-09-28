@@ -1,0 +1,254 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::HashSet;
+use tokio::time::{Duration, Instant};
+
+use crate::{
+    ConnectionStringParser, DriverDialect, HostAvailability, HostAvailabilityStrategy, HostRole,
+    HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
+    plugins::connection_plugin_trait::ConnectionPlugin, utils,
+};
+
+pub(crate) fn get_writer_connection<D, P, Q>(
+    plugin_service: &PluginServiceHolder<D>,
+    props: &Properties,
+    plugin: &Q,
+    verify_role: bool,
+    timeout_duration: Duration,
+    ctx: &PipelineContext<'_, D, P>,
+) -> Result<(D::Wrapper, HostSpec), PluginError>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+    Q: ConnectionPlugin,
+{
+    get_allowed_connection(
+        plugin_service,
+        props,
+        plugin,
+        || {
+            let updated_hosts = plugin_service.all_hosts();
+
+            let writer_candidate = updated_hosts
+                .iter()
+                .filter(|x| x.role == HostRole::Writer)
+                .next();
+
+            if let Some(writer_candidate) = writer_candidate {
+                let allowed_hosts = plugin_service.hosts(&ctx.core_services);
+                if !utils::contains_host_and_port(allowed_hosts, &writer_candidate.host_and_port())
+                {
+                    //LOGGER.finest(() -> Messages.get("RetryUtil.newWriterNotAllowed",
+                    //    new Object[]{
+                    //        writerCandidate.getUrl(),
+                    //        LogUtils.logTopology(allowedHosts, "")}));
+                    return None;
+                }
+
+                Some(HashSet::from([writer_candidate.clone()]))
+            } else {
+                //LOGGER.finest(() -> LogUtils.logTopology(updatedHosts, Messages.get("RetryUtil.noWriterHost")));
+                None
+            }
+        },
+        None,
+        if verify_role {
+            Some(HostRole::Writer)
+        } else {
+            None
+        },
+        timeout_duration,
+    )
+}
+
+async fn short_delay() {
+    tokio::time::sleep(Duration::from_millis(100)).await
+}
+
+enum LoopResult<D: DriverDialect + 'static> {
+    Connection(D::Wrapper, HostSpec),
+    Continue,
+    Break,
+}
+
+async fn loop_body<D>(
+    plugins: &[ConnectionPlugin],
+    props: &Properties,
+    plugin_service: &PluginServiceHolder<D>,
+    candidate_conn: &mut Option<D::Wrapper>,
+    allowed_hosts: &impl Fn() -> Option<HashSet<HostSpec>>,
+    strategy: &str,
+    verify_role: &Option<HostRole>,
+    start: &Instant,
+    retry_duration: &Duration,
+) -> LoopResult<D>
+where
+    D: DriverDialect + 'static,
+{
+    // The roles in this list might not be accurate, depending on whether the new topology has become available yet.
+    plugin_service.refresh_host_list(plugins, props);
+    let mut updated_allowed_hosts = allowed_hosts();
+    if updated_allowed_hosts.is_none() {
+        short_delay();
+        return LoopResult::Continue;
+    }
+
+    // Make a copy of hosts and set their availability.
+    let host_availability_strategy = HostAvailabilityStrategy::from_properties(props).unwrap();
+    updated_allowed_hosts = updated_allowed_hosts
+        .into_iter()
+        .map(|x| {
+            //TODO: rethrow instead of panicking
+            HostSpecBuilder::new()
+                .availability_strategy(host_availability_strategy)
+                .availability(HostAvailability::Available)
+                .build()
+                .unwrap()
+        })
+        .collect();
+    let remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts;
+
+    if remaining_allowed_hosts.is_empty() {
+        short_delay();
+        return LoopResult::Continue;
+    }
+
+    while !remaining_allowed_hosts.is_empty() && start.elapsed() < *retry_duration {
+        let mut candidate_host = None;
+        match plugin_service.get_host_spec_by_strategy_from_hosts(
+            plugins,
+            &remaining_allowed_hosts.iter().collect::<Vec<_>>()[..],
+            verify_role,
+            strategy,
+        ) {
+            Ok(h) => candidate_host = Some(h),
+            // Strategy can't get a host according to requested conditions.
+            // Do nothing
+            Err(_) => (),
+        };
+
+        if let Some(candidate_host) = candidate_host {
+            // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
+            let role = connect_and_get_role().await;
+            match role {
+                Ok(role) => {
+                    if verify_role.is_none() || verify_role.unwrap() == role {
+                        let builder = HostSpecBuilder::new();
+                        let updated_host_spec = builder
+                            .copy_from(&candidate_host)
+                            .role(role)
+                            .build()
+                            .unwrap();
+                        // Prevents connection from closing in the finally block
+                        return LoopResult::Connection(
+                            candidate_conn.take().unwrap(),
+                            updated_host_spec,
+                        );
+                    }
+                }
+                Err(_) => {
+                    let final_candidate_host = candidate_host;
+                    //LOGGER.finest(() -> Messages.get("RetryUtil.exceptionConnectingToWriter",
+                    //    new Object[]{finalCandidateHost.getHost(), ex.getMessage()}));
+                }
+            }
+            // Connection couldn't be opened or the role is not as expected, so the connection is not valid.
+            remaining_allowed_hosts.remove(&candidate_host);
+            drop(candidate_conn.take());
+        } else {
+            /*
+            LOGGER.finest(
+                LogUtils.logTopology(
+                    new ArrayList<>(remainingAllowedHosts),
+                    Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
+            */
+            short_delay();
+            return LoopResult::Break; // Exit loop over remainingAllowedHosts and fresh topology
+        }
+    }
+    LoopResult::Continue
+}
+
+async fn connect_and_get_role<D, P>(
+    plugins: &[ConnectionPlugin],
+    plugin_service: &PluginServiceHolder<D>,
+    ctx: &PipelineContext<'_, D, P>,
+    skip: Option<&ConnectionPlugin>,
+    candidate_host: &HostSpec,
+    candidate_conn: &mut D::Wrapper,
+    verify_role: Option<HostRole>,
+) -> Result<HostRole, PluginError>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser,
+{
+    let conn = plugin_service
+        .connect(plugins, candidate_host, ctx, skip)
+        .await?;
+    *candidate_conn = conn;
+    if verify_role.is_none() {
+        // TODO: verify if this is correct, or if we really need an Option here
+        Ok(HostRole::Unknown)
+    } else {
+        let query_executor = ctx.driver_dialect.query_executor(candidate_conn);
+        plugin_service.get_host_role(&mut query_executor).await
+    }
+}
+
+pub(crate) async fn get_allowed_connection<D, P>(
+    plugin_service: &PluginServiceHolder<D>,
+    props: &Properties,
+    plugin: &P,
+    allowed_hosts: impl Fn() -> Option<HashSet<HostSpec>>,
+    strategy: Option<&str>,
+    verify_role: Option<HostRole>,
+    retry_duration: Duration,
+) -> Result<(D::Wrapper, HostSpec), PluginError>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionPlugin,
+{
+    let strategy = match strategy {
+        Some(s) => s,
+        None => "random",
+    };
+
+    let mut candidate_conn = None;
+    let start = Instant::now();
+    loop {
+        let res = loop_body(
+            plugin_service,
+            &mut candidate_conn,
+            &allowed_hosts,
+            &strategy,
+            &verify_role,
+            &start,
+            &retry_duration,
+        )
+        .await;
+        match res {
+            LoopResult::Connection(c, h) => return Ok((c, h)),
+            LoopResult::Continue => (),
+            LoopResult::Break => break,
+        }
+
+        if !(start.elapsed() < retry_duration) {
+            break;
+        }
+    }
+
+    // throw new TimeoutException(Messages.get("RetryUtil.timeout"));
+    Err(PluginError::from("timeout"))
+}

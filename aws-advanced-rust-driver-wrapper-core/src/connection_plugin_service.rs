@@ -144,10 +144,26 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, set_current_host, host)
     }
 
+    pub async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError> {
+        delegate_trait_async!(self, refresh_host_list, plugins, props)
+    }
+
+    pub async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError> {
+        delegate_trait_async!(self, force_refresh_host_list, plugins, props)
+    }
+
     /// Establish a new connection to the given host through the plugin chain.
     pub async fn connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,
@@ -161,7 +177,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Establish a new connection bypassing custom connection providers.
     pub async fn force_connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<&ConnectionPlugin>,

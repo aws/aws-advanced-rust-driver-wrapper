@@ -155,6 +155,13 @@ impl WrapperProperty {
             .and_then(|v| v.parse().ok())
     }
 
+    pub fn get_u64(&self, props: &Properties) -> Option<u64> {
+        props
+            .get(self.name)
+            .or(self.default_value)
+            .and_then(|v| v.parse().ok())
+    }
+
     pub fn set(&self, props: &mut Properties, value: impl Into<String>) {
         props.set(self.name, value);
     }
