@@ -16,23 +16,29 @@
 //!
 //! Exercises the plugin end to end against a provisioned Aurora cluster:
 //! connecting through the wrapper with `wrapperPlugins=initialConnection` and
-//! asserting where the connection lands.
+//! asserting both where the connection lands and which host the wrapper
+//! registered it against. The registered host is the instance endpoint when the
+//! plugin substituted, and the URL endpoint when it did not.
 //!
 //! Covered:
-//! - Writer cluster endpoint substitutes + verifies the writer instance.
-//! - Reader cluster endpoint lands on a reader instance.
-//! - `roundRobin` spreads reader connections across more than one instance.
-//! - `endpointSubstitutionRole=none` keeps the connection on the endpoint.
-//! - `waitForInitialTopologyMs` substitutes on the initial connection.
+//! - Writer cluster endpoint substitutes the writer instance endpoint.
+//! - Reader cluster endpoint substitutes a reader instance endpoint.
+//! - `roundRobin` spreads reader connections across more than one reader.
+//! - `endpointSubstitutionRole=none` keeps the cluster endpoint.
+//! - An instance endpoint is never substituted.
+//!
+//! Every substitution case sets `waitForInitialTopologyMs`, so the first
+//! connection substitutes even when the topology cache is still empty.
 //!
 //! Gating: these require `TEST_ENV_INFO_JSON` (host-driven; `common::env_info`
-//! hard-fails without it) and self-gate to Aurora PG. Cases needing readers or
-//! multiple instances soft-skip when the environment does not provide them.
+//! hard-fails without it) and self-gate to Aurora PG. Cases needing readers
+//! soft-skip when the environment does not provide them.
 
 mod common;
 
 use std::collections::HashSet;
 
+use aws_advanced_rust_driver_wrapper_core::HostSpec;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentInfo, WrapperOpts,
     instance_id_sql, rustls_config, sqlx_pg_url_with_opts, tokio_conn_str_with_opts,
@@ -42,6 +48,17 @@ use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 const PLUGIN: &str = "initialConnection";
+
+/// Long enough for the topology monitor's first fetch on a freshly opened cluster.
+const TOPOLOGY_WAIT_MS: &str = "10000";
+
+/// Where a connection landed.
+struct Landing {
+    /// Instance id reported by the database.
+    instance_id: String,
+    /// Host the wrapper registered the connection against.
+    connected_host: String,
+}
 
 /// Gate to Aurora PG; soft-skip otherwise. The plugin's cluster-endpoint
 /// substitution only applies to Aurora, and the PG CI cells only provision PG.
@@ -61,13 +78,12 @@ fn require_aurora_pg(info: &TestEnvironmentInfo) -> bool {
     true
 }
 
-/// The instance id the connection landed on, via a tokio-postgres wrapper
-/// connection using the given wrapper options.
-async fn tokio_instance_id(
-    info: &TestEnvironmentInfo,
-    target: &Target,
-    opts: &WrapperOpts,
-) -> String {
+/// Plugin options that substitute on the very first connection.
+fn substituting_opts() -> WrapperOpts {
+    WrapperOpts::with_plugins(PLUGIN).prop("waitForInitialTopologyMs", TOPOLOGY_WAIT_MS)
+}
+
+async fn tokio_landing(info: &TestEnvironmentInfo, target: &Target, opts: &WrapperOpts) -> Landing {
     let sql = instance_id_sql(info.request.engine, info.request.deployment)
         .expect("Aurora PG has an instance-id query");
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
@@ -76,16 +92,13 @@ async fn tokio_instance_id(
         .await
         .expect("tokio-postgres connect through the wrapper");
     let row = client.query_one(sql, &[]).await.expect("instance-id query");
-    row.get(0)
+    Landing {
+        instance_id: row.get(0),
+        connected_host: connected_host(client.container().plugin_service().current_host()),
+    }
 }
 
-/// The instance id the connection landed on, via an sqlx-postgres wrapper
-/// connection using the given wrapper options.
-async fn sqlx_instance_id(
-    info: &TestEnvironmentInfo,
-    target: &Target,
-    opts: &WrapperOpts,
-) -> String {
+async fn sqlx_landing(info: &TestEnvironmentInfo, target: &Target, opts: &WrapperOpts) -> Landing {
     use sqlx::Row;
     let sql = instance_id_sql(info.request.engine, info.request.deployment)
         .expect("Aurora PG has an instance-id query");
@@ -97,164 +110,239 @@ async fn sqlx_instance_id(
         .fetch_one(&mut conn)
         .await
         .expect("instance-id query");
-    row.get(0)
+    Landing {
+        instance_id: row.get(0),
+        connected_host: connected_host(conn.container().plugin_service().current_host()),
+    }
 }
 
-/// The writer instance id from the environment. The host lists instances
-/// writer-first after topology resolution.
-fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
-    info.database_info
+fn connected_host(host: Option<HostSpec>) -> String {
+    host.expect("the wrapper registers a current host after connecting")
+        .host
+        .to_ascii_lowercase()
+}
+
+/// The writer's instance id. The host lists instances writer-first.
+fn writer_instance_id(info: &TestEnvironmentInfo) -> &str {
+    &info
+        .database_info
         .instances
         .first()
         .expect("at least one instance")
         .instance_id
-        .clone()
 }
 
-// ─── Writer cluster substitution + verification ──────────────────────────────
+/// The writer's instance endpoint.
+fn writer_instance_host(info: &TestEnvironmentInfo) -> String {
+    info.database_info
+        .instances
+        .first()
+        .expect("at least one instance")
+        .host
+        .to_ascii_lowercase()
+}
 
-/// Connecting through the writer cluster endpoint with the plugin enabled lands
-/// on the writer instance (default substitution + verification for a writer
-/// cluster endpoint).
+/// The readers' instance endpoints.
+fn reader_instance_hosts(info: &TestEnvironmentInfo) -> HashSet<String> {
+    info.database_info
+        .instances
+        .iter()
+        .skip(1)
+        .map(|instance| instance.host.to_ascii_lowercase())
+        .collect()
+}
+
+/// The reader cluster endpoint, or `None` with a skip message when the
+/// environment has no reader to land on.
+fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
+    if info.database_info.instances.len() < 2 {
+        eprintln!("[skip] cluster has no reader instances");
+        return None;
+    }
+    match Target::from_reader_endpoint(info) {
+        Ok(target) => Some(target),
+        Err(_) => {
+            eprintln!("[skip] no reader cluster endpoint provisioned");
+            None
+        }
+    }
+}
+
+// ─── Writer cluster substitution ─────────────────────────────────────────────
+
+/// The writer cluster endpoint is replaced with the writer's instance endpoint,
+/// and the connection is on the writer.
 #[tokio::test]
-async fn tokio_writer_cluster_lands_on_writer() {
+async fn tokio_writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
     if !require_aurora_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
-    let opts = WrapperOpts::with_plugins(PLUGIN);
 
-    let reached = tokio_instance_id(&info, &target, &opts).await;
+    let landing = tokio_landing(&info, &target, &substituting_opts()).await;
+    assert_eq!(landing.instance_id, writer_instance_id(&info));
     assert_eq!(
-        reached,
-        writer_instance_id(&info),
-        "writer cluster endpoint should land on the writer instance"
+        landing.connected_host,
+        writer_instance_host(&info),
+        "the writer cluster endpoint should be replaced with the writer instance endpoint"
     );
 }
 
 #[tokio::test]
-async fn sqlx_writer_cluster_lands_on_writer() {
+async fn sqlx_writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
     if !require_aurora_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
-    let opts = WrapperOpts::with_plugins(PLUGIN);
 
-    let reached = sqlx_instance_id(&info, &target, &opts).await;
+    let landing = sqlx_landing(&info, &target, &substituting_opts()).await;
+    assert_eq!(landing.instance_id, writer_instance_id(&info));
     assert_eq!(
-        reached,
-        writer_instance_id(&info),
-        "writer cluster endpoint should land on the writer instance"
+        landing.connected_host,
+        writer_instance_host(&info),
+        "the writer cluster endpoint should be replaced with the writer instance endpoint"
     );
 }
 
 // ─── Reader cluster substitution ─────────────────────────────────────────────
 
-/// Connecting through the reader cluster endpoint lands on a reader instance
-/// (i.e. not the writer). Skipped when there is no reader endpoint or only one
-/// instance (no reader to land on).
+/// The reader cluster endpoint is replaced with a reader's instance endpoint,
+/// and the connection is not on the writer.
 #[tokio::test]
-async fn tokio_reader_cluster_lands_on_reader() {
+async fn tokio_reader_cluster_substitutes_reader_instance() {
     let info = common::env_info();
     if !require_aurora_pg(&info) {
         return;
     }
-    if info.database_info.instances.len() < 2 {
-        eprintln!("[skip] cluster has fewer than 2 instances; no reader to land on");
-        return;
-    }
-    let Ok(target) = Target::from_reader_endpoint(&info) else {
-        eprintln!("[skip] no reader cluster endpoint provisioned");
+    let Some(target) = reader_target(&info) else {
         return;
     };
-    let opts = WrapperOpts::with_plugins(PLUGIN);
 
-    let reached = tokio_instance_id(&info, &target, &opts).await;
-    assert_ne!(
-        reached,
-        writer_instance_id(&info),
-        "reader cluster endpoint should land on a reader, not the writer"
+    let landing = tokio_landing(&info, &target, &substituting_opts()).await;
+    assert_ne!(landing.instance_id, writer_instance_id(&info));
+    assert!(
+        reader_instance_hosts(&info).contains(&landing.connected_host),
+        "the reader cluster endpoint should be replaced with a reader instance endpoint, \
+         got {}",
+        landing.connected_host
     );
 }
 
-// ─── RoundRobin spread across instances ──────────────────────────────────────
-
-/// With `roundRobin`, several connections through the reader endpoint select
-/// more than one distinct instance. Skipped when there are fewer than two
-/// instances or no reader endpoint.
 #[tokio::test]
-async fn sqlx_reader_round_robin_spreads_across_instances() {
+async fn sqlx_reader_cluster_substitutes_reader_instance() {
     let info = common::env_info();
     if !require_aurora_pg(&info) {
         return;
     }
-    let instance_count = info.database_info.instances.len();
-    if instance_count < 2 {
-        eprintln!("[skip] cluster has fewer than 2 instances; round-robin has nothing to spread");
-        return;
-    }
-    let Ok(target) = Target::from_reader_endpoint(&info) else {
-        eprintln!("[skip] no reader cluster endpoint provisioned");
+    let Some(target) = reader_target(&info) else {
         return;
     };
-    let opts = WrapperOpts::with_plugins(PLUGIN)
-        .prop("initialConnectionHostSelectorStrategy", "roundRobin");
 
-    // Open a few more connections than there are instances so a round-robin
-    // cursor visits more than one, even accounting for the writer being skipped.
-    let attempts = instance_count * 2;
+    let landing = sqlx_landing(&info, &target, &substituting_opts()).await;
+    assert_ne!(landing.instance_id, writer_instance_id(&info));
+    assert!(
+        reader_instance_hosts(&info).contains(&landing.connected_host),
+        "the reader cluster endpoint should be replaced with a reader instance endpoint, \
+         got {}",
+        landing.connected_host
+    );
+}
+
+// ─── RoundRobin spread across readers ────────────────────────────────────────
+
+/// With `roundRobin`, several connections through the reader endpoint reach more
+/// than one reader. Skipped with fewer than two readers, since a single reader
+/// leaves nothing to spread across.
+#[tokio::test]
+async fn sqlx_reader_round_robin_spreads_across_readers() {
+    let info = common::env_info();
+    if !require_aurora_pg(&info) {
+        return;
+    }
+    let readers = reader_instance_hosts(&info);
+    if readers.len() < 2 {
+        eprintln!("[skip] cluster has fewer than 2 readers; round-robin has nothing to spread");
+        return;
+    }
+    let Some(target) = reader_target(&info) else {
+        return;
+    };
+    let opts = substituting_opts().prop("initialConnectionHostSelectorStrategy", "roundRobin");
+
+    let attempts = readers.len() * 2;
     let mut seen = HashSet::new();
     for _ in 0..attempts {
-        seen.insert(sqlx_instance_id(&info, &target, &opts).await);
+        let landing = sqlx_landing(&info, &target, &opts).await;
+        assert!(
+            readers.contains(&landing.connected_host),
+            "round-robin should only select readers, got {}",
+            landing.connected_host
+        );
+        seen.insert(landing.connected_host);
     }
     assert!(
         seen.len() >= 2,
-        "roundRobin over {attempts} connections should reach at least 2 distinct instances, saw {seen:?}"
+        "roundRobin over {attempts} connections should reach at least 2 readers, saw {seen:?}"
     );
 }
 
 // ─── No substitution ─────────────────────────────────────────────────────────
 
-/// `endpointSubstitutionRole=none` keeps the connection on the endpoint from the
-/// URL rather than substituting a topology instance. The reached instance is
-/// still a real node (the query returns an id), and no verification/substitution
-/// is applied. Uses the writer cluster endpoint, which resolves to the writer
-/// via DNS, so the reached instance is the writer without the plugin routing it.
+/// `endpointSubstitutionRole=none` keeps the cluster endpoint from the URL even
+/// when the topology is available.
 #[tokio::test]
-async fn tokio_no_substitution_uses_the_endpoint() {
+async fn tokio_no_substitution_keeps_cluster_endpoint() {
     let info = common::env_info();
     if !require_aurora_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
-    let opts = WrapperOpts::with_plugins(PLUGIN).prop("endpointSubstitutionRole", "none");
+    let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
 
-    // With substitution disabled the connection follows the endpoint's DNS. It
-    // still reaches a real instance; assert a non-empty id came back.
-    let reached = tokio_instance_id(&info, &target, &opts).await;
-    assert!(!reached.is_empty(), "should reach a real instance");
+    let landing = tokio_landing(&info, &target, &opts).await;
+    assert_eq!(
+        landing.connected_host,
+        target.host.to_ascii_lowercase(),
+        "substitution is disabled, so the cluster endpoint should be kept"
+    );
 }
 
-// ─── Bounded topology wait ───────────────────────────────────────────────────
-
-/// With `waitForInitialTopologyMs` > 0, the initial connection waits for topology
-/// and substitutes an instance endpoint, so the writer cluster endpoint lands on
-/// the writer instance on the first connection.
 #[tokio::test]
-async fn sqlx_wait_for_topology_substitutes_on_initial_connection() {
+async fn sqlx_no_substitution_keeps_cluster_endpoint() {
     let info = common::env_info();
     if !require_aurora_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
-    let opts = WrapperOpts::with_plugins(PLUGIN).prop("waitForInitialTopologyMs", "10000");
+    let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
 
-    let reached = sqlx_instance_id(&info, &target, &opts).await;
+    let landing = sqlx_landing(&info, &target, &opts).await;
     assert_eq!(
-        reached,
-        writer_instance_id(&info),
-        "with a topology wait, the initial connection should substitute the writer instance"
+        landing.connected_host,
+        target.host.to_ascii_lowercase(),
+        "substitution is disabled, so the cluster endpoint should be kept"
     );
+}
+
+/// An instance endpoint is used as given, even with the topology available.
+#[tokio::test]
+async fn sqlx_instance_endpoint_is_not_substituted() {
+    let info = common::env_info();
+    if !require_aurora_pg(&info) {
+        return;
+    }
+    let instance = info
+        .database_info
+        .instances
+        .last()
+        .expect("at least one instance");
+    let mut target = Target::from_env_info(&info).expect("cluster endpoint target");
+    target.host = instance.host.clone();
+    target.port = instance.port;
+
+    let landing = sqlx_landing(&info, &target, &substituting_opts()).await;
+    assert_eq!(landing.instance_id, instance.instance_id);
+    assert_eq!(landing.connected_host, instance.host.to_ascii_lowercase());
 }

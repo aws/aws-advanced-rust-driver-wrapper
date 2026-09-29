@@ -1,0 +1,278 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Initial connection strategy plugin integration tests (MySQL, Aurora).
+//!
+//! Exercises the plugin end to end against a provisioned Aurora MySQL cluster
+//! through `aws-sqlx-mysql` with `wrapperPlugins=initialConnection`, asserting
+//! both where the connection lands and which host the wrapper registered it
+//! against. The registered host is the instance endpoint when the plugin
+//! substituted, and the URL endpoint when it did not.
+//!
+//! Covered:
+//! - Writer cluster endpoint substitutes the writer instance endpoint.
+//! - Reader cluster endpoint substitutes a reader instance endpoint.
+//! - `roundRobin` spreads reader connections across more than one reader.
+//! - `endpointSubstitutionRole=none` keeps the cluster endpoint.
+//! - An instance endpoint is never substituted.
+//!
+//! Every substitution case sets `waitForInitialTopologyMs`, so the first
+//! connection substitutes even when the topology cache is still empty.
+//!
+//! Gating: these require `TEST_ENV_INFO_JSON` (host-driven; `common::env_info`
+//! hard-fails without it) and self-gate to Aurora MySQL. Cases needing readers
+//! soft-skip when the environment does not provide them.
+
+mod common;
+
+use std::collections::HashSet;
+
+use aws_advanced_rust_driver_wrapper_core::HostSpec;
+use aws_rust_integration_tests::{
+    DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentInfo, WrapperOpts,
+    sqlx_mysql_url_with_opts,
+};
+use aws_sqlx_mysql::{App, AwsMySqlConnection};
+use sqlx::Row;
+
+const PLUGIN: &str = "initialConnection";
+
+/// Long enough for the topology monitor's first fetch on a freshly opened cluster.
+const TOPOLOGY_WAIT_MS: &str = "10000";
+
+/// Instance id and read-only flag of the instance the connection is on.
+const LANDING_SQL: &str = "SELECT @@aurora_server_id, @@innodb_read_only";
+
+/// Where a connection landed.
+struct Landing {
+    /// Instance id reported by the database.
+    instance_id: String,
+    /// Whether the instance is a reader.
+    is_reader: bool,
+    /// Host the wrapper registered the connection against.
+    connected_host: String,
+}
+
+/// Gate to Aurora MySQL; soft-skip otherwise. The plugin's cluster-endpoint
+/// substitution only applies to Aurora, and the MySQL CI cells only provision MySQL.
+fn require_aurora_mysql(info: &TestEnvironmentInfo) -> bool {
+    if info.request.engine != DatabaseEngine::Mysql {
+        eprintln!("[skip] engine {:?} is not MySQL", info.request.engine);
+        return false;
+    }
+    if info.request.deployment != DatabaseEngineDeployment::Aurora {
+        eprintln!(
+            "[skip] deployment {:?} is not AURORA; the initial connection strategy plugin's \
+             cluster substitution is Aurora-only",
+            info.request.deployment
+        );
+        return false;
+    }
+    true
+}
+
+/// Plugin options that substitute on the very first connection.
+fn substituting_opts() -> WrapperOpts {
+    WrapperOpts::with_plugins(PLUGIN).prop("waitForInitialTopologyMs", TOPOLOGY_WAIT_MS)
+}
+
+async fn landing(target: &Target, opts: &WrapperOpts) -> Landing {
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url_with_opts(target, opts))
+        .await
+        .expect("sqlx-mysql connect through the wrapper");
+    let row = sqlx::query(LANDING_SQL)
+        .fetch_one(&mut conn)
+        .await
+        .expect("landing query");
+    // `@@innodb_read_only` decodes as an integer (0 or 1).
+    let read_only: i64 = row.get(1);
+    Landing {
+        instance_id: row.get(0),
+        is_reader: read_only != 0,
+        connected_host: connected_host(conn.container().plugin_service().current_host()),
+    }
+}
+
+fn connected_host(host: Option<HostSpec>) -> String {
+    host.expect("the wrapper registers a current host after connecting")
+        .host
+        .to_ascii_lowercase()
+}
+
+/// The writer's instance id. The host lists instances writer-first.
+fn writer_instance_id(info: &TestEnvironmentInfo) -> &str {
+    &info
+        .database_info
+        .instances
+        .first()
+        .expect("at least one instance")
+        .instance_id
+}
+
+/// The writer's instance endpoint.
+fn writer_instance_host(info: &TestEnvironmentInfo) -> String {
+    info.database_info
+        .instances
+        .first()
+        .expect("at least one instance")
+        .host
+        .to_ascii_lowercase()
+}
+
+/// The readers' instance endpoints.
+fn reader_instance_hosts(info: &TestEnvironmentInfo) -> HashSet<String> {
+    info.database_info
+        .instances
+        .iter()
+        .skip(1)
+        .map(|instance| instance.host.to_ascii_lowercase())
+        .collect()
+}
+
+/// The reader cluster endpoint, or `None` with a skip message when the
+/// environment has no reader to land on.
+fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
+    if info.database_info.instances.len() < 2 {
+        eprintln!("[skip] cluster has no reader instances");
+        return None;
+    }
+    match Target::from_reader_endpoint(info) {
+        Ok(target) => Some(target),
+        Err(_) => {
+            eprintln!("[skip] no reader cluster endpoint provisioned");
+            None
+        }
+    }
+}
+
+/// The writer cluster endpoint is replaced with the writer's instance endpoint,
+/// and the connection is on the writer.
+#[tokio::test]
+async fn writer_cluster_substitutes_writer_instance() {
+    let info = common::env_info();
+    if !require_aurora_mysql(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("cluster endpoint target");
+
+    let landing = landing(&target, &substituting_opts()).await;
+    assert!(!landing.is_reader, "should be on the writer");
+    assert_eq!(landing.instance_id, writer_instance_id(&info));
+    assert_eq!(
+        landing.connected_host,
+        writer_instance_host(&info),
+        "the writer cluster endpoint should be replaced with the writer instance endpoint"
+    );
+}
+
+/// The reader cluster endpoint is replaced with a reader's instance endpoint,
+/// and the connection is on a reader.
+#[tokio::test]
+async fn reader_cluster_substitutes_reader_instance() {
+    let info = common::env_info();
+    if !require_aurora_mysql(&info) {
+        return;
+    }
+    let Some(target) = reader_target(&info) else {
+        return;
+    };
+
+    let landing = landing(&target, &substituting_opts()).await;
+    assert!(landing.is_reader, "should be on a reader");
+    assert_ne!(landing.instance_id, writer_instance_id(&info));
+    assert!(
+        reader_instance_hosts(&info).contains(&landing.connected_host),
+        "the reader cluster endpoint should be replaced with a reader instance endpoint, \
+         got {}",
+        landing.connected_host
+    );
+}
+
+/// With `roundRobin`, several connections through the reader endpoint reach more
+/// than one reader. Skipped with fewer than two readers, since a single reader
+/// leaves nothing to spread across.
+#[tokio::test]
+async fn reader_round_robin_spreads_across_readers() {
+    let info = common::env_info();
+    if !require_aurora_mysql(&info) {
+        return;
+    }
+    let readers = reader_instance_hosts(&info);
+    if readers.len() < 2 {
+        eprintln!("[skip] cluster has fewer than 2 readers; round-robin has nothing to spread");
+        return;
+    }
+    let Some(target) = reader_target(&info) else {
+        return;
+    };
+    let opts = substituting_opts().prop("initialConnectionHostSelectorStrategy", "roundRobin");
+
+    let attempts = readers.len() * 2;
+    let mut seen = HashSet::new();
+    for _ in 0..attempts {
+        let landing = landing(&target, &opts).await;
+        assert!(landing.is_reader, "round-robin should only select readers");
+        assert!(
+            readers.contains(&landing.connected_host),
+            "round-robin should only select reader instances, got {}",
+            landing.connected_host
+        );
+        seen.insert(landing.connected_host);
+    }
+    assert!(
+        seen.len() >= 2,
+        "roundRobin over {attempts} connections should reach at least 2 readers, saw {seen:?}"
+    );
+}
+
+/// `endpointSubstitutionRole=none` keeps the cluster endpoint from the URL even
+/// when the topology is available.
+#[tokio::test]
+async fn no_substitution_keeps_cluster_endpoint() {
+    let info = common::env_info();
+    if !require_aurora_mysql(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("cluster endpoint target");
+    let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
+
+    let landing = landing(&target, &opts).await;
+    assert_eq!(
+        landing.connected_host,
+        target.host.to_ascii_lowercase(),
+        "substitution is disabled, so the cluster endpoint should be kept"
+    );
+}
+
+/// An instance endpoint is used as given, even with the topology available.
+#[tokio::test]
+async fn instance_endpoint_is_not_substituted() {
+    let info = common::env_info();
+    if !require_aurora_mysql(&info) {
+        return;
+    }
+    let instance = info
+        .database_info
+        .instances
+        .last()
+        .expect("at least one instance");
+    let mut target = Target::from_env_info(&info).expect("cluster endpoint target");
+    target.host = instance.host.clone();
+    target.port = instance.port;
+
+    let landing = landing(&target, &substituting_opts()).await;
+    assert_eq!(landing.instance_id, instance.instance_id);
+    assert_eq!(landing.connected_host, instance.host.to_ascii_lowercase());
+}
