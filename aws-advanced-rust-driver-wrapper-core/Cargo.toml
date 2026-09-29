@@ -29,6 +29,9 @@ iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
 # Enables the AWS Secrets Manager plugin (`awsSecretsManager`). Pulls in the
 # aws-config / aws-sdk-secretsmanager crates.
 aws-secrets-manager = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
+# Enables client-side KMS column encryption. No dependencies yet; the crypto and
+# KMS crates are added as the services land.
+kms = []
 
 # SAML federated authentication. Each plugin is selected on its own; `_saml` is
 # internal and carries what both share (the HTTP client, the SAML parsing, the

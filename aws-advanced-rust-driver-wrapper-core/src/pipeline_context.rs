@@ -27,6 +27,8 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
+#[cfg(feature = "kms")]
+use crate::encryption_services::EncryptionServices;
 use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::SqlContext;
 use crate::properties::Properties;
@@ -67,6 +69,10 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     #[cfg(feature = "iam")]
     pub credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
 
+    /// Per-connection encryption services, borrowed from the service container.
+    #[cfg(feature = "kms")]
+    encryption: Option<&'a std::sync::Arc<EncryptionServices>>,
+
     /// SQL statement being executed on this pipeline call, if any.
     pub sql: Option<&'a str>,
 
@@ -104,6 +110,8 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             connection_provider_manager,
             #[cfg(feature = "iam")]
             credentials_handler,
+            #[cfg(feature = "kms")]
+            encryption: None,
             sql: None,
             sql_context: Mutex::new(SqlContext::default()),
             parameter_substitution: Mutex::new(None),
@@ -113,6 +121,16 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
     /// Create a new pipeline context with a SQL statement attached.
     pub fn with_sql(mut self, sql: &'a str) -> Self {
         self.sql = Some(sql);
+        self
+    }
+
+    /// Attach the per-connection encryption services to this context.
+    #[cfg(feature = "kms")]
+    pub fn with_encryption(
+        mut self,
+        encryption: Option<&'a std::sync::Arc<EncryptionServices>>,
+    ) -> Self {
+        self.encryption = encryption;
         self
     }
 
@@ -139,6 +157,12 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         self.parameter_substitution.lock().clone()
     }
 
+    /// The per-connection encryption services for this operation, if any.
+    #[cfg(feature = "kms")]
+    pub fn encryption(&self) -> Option<&std::sync::Arc<EncryptionServices>> {
+        self.encryption
+    }
+
     /// Create a new context with different properties (clone-on-modify pattern).
     ///
     /// Used by plugins that need to override properties for downstream plugins
@@ -153,6 +177,8 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             connection_provider_manager: self.connection_provider_manager,
             #[cfg(feature = "iam")]
             credentials_handler: self.credentials_handler,
+            #[cfg(feature = "kms")]
+            encryption: self.encryption,
             sql: self.sql,
             sql_context: Mutex::new(SqlContext::default()),
             parameter_substitution: Mutex::new(None),
@@ -268,5 +294,44 @@ mod tests {
                 .parameter_substitution()
                 .is_none()
         );
+    }
+
+    #[cfg(feature = "kms")]
+    mod encryption {
+        use super::*;
+
+        #[test]
+        fn new_context_has_no_encryption() {
+            let fixture = Fixture::new();
+            assert!(fixture.ctx().encryption().is_none());
+        }
+
+        #[rstest]
+        #[case::direct(false)]
+        #[case::through_with_props(true)]
+        fn with_encryption_attaches_same_arc(#[case] via_with_props: bool) {
+            let fixture = Fixture::new();
+            let services = Arc::new(EncryptionServices::new());
+            let ctx = fixture.ctx().with_encryption(Some(&services));
+            let derived;
+            let target = if via_with_props {
+                derived = ctx.with_props(Properties::new());
+                &derived
+            } else {
+                &ctx
+            };
+            assert!(Arc::ptr_eq(target.encryption().unwrap(), &services));
+        }
+
+        #[test]
+        fn with_encryption_none_clears() {
+            let fixture = Fixture::new();
+            let services = Arc::new(EncryptionServices::new());
+            let ctx = fixture
+                .ctx()
+                .with_encryption(Some(&services))
+                .with_encryption(None);
+            assert!(ctx.encryption().is_none());
+        }
     }
 }
