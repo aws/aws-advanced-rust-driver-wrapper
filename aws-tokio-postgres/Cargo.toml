@@ -38,6 +38,8 @@ aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manage
 # these features, and this crate's `#[cfg(feature = "iam")]` has to agree with it.
 federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
 okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
+# Forwards to the core crate's `kms` feature for client-side column encryption.
+kms = ["aws-advanced-rust-driver-wrapper-core/kms"]
 
 [dependencies]
 async-trait = "0.1"

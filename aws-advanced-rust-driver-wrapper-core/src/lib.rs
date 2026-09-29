@@ -32,7 +32,10 @@ pub mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
 pub mod db_method;
+pub mod decryption_context;
 pub mod driver_dialect;
+#[cfg(feature = "kms")]
+pub mod encryption_services;
 pub mod errors;
 pub mod events;
 pub mod profile;
@@ -83,10 +86,13 @@ pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
+pub use decryption_context::{DecryptionContext, EncryptedColumn};
 pub use driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
     QueryExecutor, RecyclePooledFuture, WrapperInner,
 };
+#[cfg(feature = "kms")]
+pub use encryption_services::EncryptionServices;
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
