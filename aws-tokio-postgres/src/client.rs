@@ -6,6 +6,7 @@ use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
+use crate::row::{AwsRow, EncryptionHandle};
 use crate::statement::{
     AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
     prepared_statement, seed_prepared_analysis,
@@ -18,8 +19,8 @@ use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute, service_utility,
 };
+use tokio_postgres::SimpleQueryMessage;
 use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::{Row, SimpleQueryMessage};
 
 #[derive(Debug)]
 pub struct AwsClient<Tls>
@@ -199,7 +200,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PluginError>
+    ) -> Result<Vec<AwsRow>, PluginError>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -211,7 +212,7 @@ where
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
         let ctx_ref = &ctx;
-        run_execute(
+        let rows = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::QUERY, false, false, false, false),
@@ -233,13 +234,15 @@ where
                 (w, r)
             },
         )
-        .await
+        .await?;
+        let handle = EncryptionHandle::from_container(&self.container);
+        Ok(rows.into_iter().map(|r| handle.wrap(r)).collect())
     }
     async fn query_one<T>(
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, PluginError>
+    ) -> Result<AwsRow, PluginError>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -251,7 +254,7 @@ where
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
         let ctx_ref = &ctx;
-        run_execute(
+        let row = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::QUERY_ONE, false, false, false, false),
@@ -273,13 +276,14 @@ where
                 (w, r)
             },
         )
-        .await
+        .await?;
+        Ok(EncryptionHandle::from_container(&self.container).wrap(row))
     }
     async fn query_opt<T>(
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, PluginError>
+    ) -> Result<Option<AwsRow>, PluginError>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -291,7 +295,7 @@ where
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
         let ctx_ref = &ctx;
-        run_execute(
+        let row = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::QUERY_OPT, false, false, false, false),
@@ -313,7 +317,9 @@ where
                 (w, r)
             },
         )
-        .await
+        .await?;
+        let handle = EncryptionHandle::from_container(&self.container);
+        Ok(row.map(|r| handle.wrap(r)))
     }
     async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);

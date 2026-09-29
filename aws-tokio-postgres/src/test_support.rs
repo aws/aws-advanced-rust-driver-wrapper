@@ -19,7 +19,8 @@ use crate::{TokioDriverDialect, TokioPgConnectionStringParser};
 use aws_advanced_rust_driver_wrapper_core::connection_plugin_service::PluginService;
 use aws_advanced_rust_driver_wrapper_core::connection_provider::ConnectionProviderManager;
 use aws_advanced_rust_driver_wrapper_core::{
-    App, DatabaseFamily, PipelineContext, PluginServiceHolder, PooledConn, Properties,
+    App, DatabaseFamily, FullServiceContainer, PipelineContext, PluginServiceHolder, PooledConn,
+    Properties,
 };
 use bytes::BytesMut;
 use tokio_postgres::NoTls;
@@ -67,6 +68,51 @@ impl ContextFixture {
             None,
         )
     }
+}
+
+/// A service container with an empty plugin chain and no open connection, for
+/// testing what a client reads from its container.
+pub(crate) fn offline_container() -> FullServiceContainer<Dialect, TokioPgConnectionStringParser> {
+    let plugin_service = PluginService::<Dialect>::new(
+        Properties::new(),
+        "postgresql://localhost:5432".to_string(),
+        DatabaseFamily::Postgres,
+        None,
+    )
+    .unwrap();
+    FullServiceContainer::new(
+        Vec::new(),
+        PluginServiceHolder::Full(plugin_service),
+        TokioDriverDialect::new(NoTls),
+        TokioPgConnectionStringParser,
+        App::<Dialect>::new().core_services(),
+        None,
+        ConnectionProviderManager::new(),
+        #[cfg(feature = "iam")]
+        None,
+    )
+}
+
+/// A TLS connector for live tests, trusting the web PKI roots and the bundled
+/// RDS CA certificates. With `sslmode=prefer` it also reaches plaintext servers.
+pub(crate) fn live_tls() -> tokio_postgres_rustls::MakeRustlsConnect {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let bundle = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem");
+    if let Ok(pem) = std::fs::read(bundle) {
+        for cert in rustls_pemfile::certs(&mut pem.as_slice()).flatten() {
+            let _ = roots.add(cert);
+        }
+    }
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tokio_postgres_rustls::MakeRustlsConnect::new(config)
 }
 
 /// A pool guard that never yields a connection, so a wrapper can be built

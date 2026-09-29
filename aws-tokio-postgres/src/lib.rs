@@ -34,6 +34,7 @@ mod pooled_profile;
 pub mod query_executor;
 #[cfg(test)]
 mod rewrite_seam;
+mod row;
 mod statement;
 #[cfg(test)]
 mod test_support;
@@ -59,6 +60,7 @@ pub use pooled::TokioPooledConn;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
+pub use row::AwsRow;
 pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 
