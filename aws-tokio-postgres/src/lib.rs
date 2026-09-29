@@ -21,6 +21,7 @@
 //!
 //! Query methods on `AwsClient` return `Result<T, PluginError>`.
 
+mod bound_params;
 mod client;
 mod client_wrapper;
 mod connection_props;
@@ -31,7 +32,11 @@ mod pooled;
 #[cfg(feature = "aws-deadpool")]
 mod pooled_profile;
 pub mod query_executor;
+#[cfg(test)]
+mod rewrite_seam;
 mod statement;
+#[cfg(test)]
+mod test_support;
 mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;

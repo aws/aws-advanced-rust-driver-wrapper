@@ -682,6 +682,7 @@ dependencies = [
  "async-trait",
  "aws-advanced-rust-driver-wrapper-core",
  "aws-deadpool",
+ "bytes",
  "dotenvy",
  "env_logger",
  "jiff",

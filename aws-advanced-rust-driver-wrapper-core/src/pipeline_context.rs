@@ -27,6 +27,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
+use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::SqlContext;
 use crate::properties::Properties;
 use parking_lot::Mutex;
@@ -75,6 +76,12 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// current SQL; downstream plugins (routing, encryption) read them instead of
     /// re-parsing.
     sql_context: Mutex<SqlContext>,
+
+    /// Replacement values for bound parameters on this operation.
+    ///
+    /// Set by a plugin during pre-execute; read by the driver's terminal call,
+    /// which binds each replacement in place of the application's value.
+    parameter_substitution: Mutex<Option<ParameterSubstitution>>,
 }
 
 impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> {
@@ -99,6 +106,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             credentials_handler,
             sql: None,
             sql_context: Mutex::new(SqlContext::default()),
+            parameter_substitution: Mutex::new(None),
         }
     }
 
@@ -119,6 +127,18 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         f(&mut ctx);
     }
 
+    /// Record the parameter replacements for this operation, replacing any
+    /// previously set plan.
+    pub fn set_parameter_substitution(&self, substitution: ParameterSubstitution) {
+        *self.parameter_substitution.lock() = Some(substitution);
+    }
+
+    /// A snapshot of the parameter replacements for this operation, or `None`
+    /// when no plugin set any.
+    pub fn parameter_substitution(&self) -> Option<ParameterSubstitution> {
+        self.parameter_substitution.lock().clone()
+    }
+
     /// Create a new context with different properties (clone-on-modify pattern).
     ///
     /// Used by plugins that need to override properties for downstream plugins
@@ -135,6 +155,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             credentials_handler: self.credentials_handler,
             sql: self.sql,
             sql_context: Mutex::new(SqlContext::default()),
+            parameter_substitution: Mutex::new(None),
         }
     }
 
@@ -153,5 +174,99 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
     pub fn with_props_mut(&self, f: impl FnOnce(&mut Properties)) {
         let mut guard = self.props_inner.lock();
         f(&mut guard);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection_plugin_service::PluginService;
+    use crate::driver_dialect::DatabaseFamily;
+    use crate::tests::mock::{MockDialect, MockParser};
+    use rstest::rstest;
+    use std::collections::HashMap;
+
+    struct Fixture {
+        dialect: MockDialect,
+        parser: MockParser,
+        holder: PluginServiceHolder<MockDialect>,
+        cpm: ConnectionProviderManager<MockDialect>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let plugin_service = PluginService::<MockDialect>::new(
+                Properties::new(),
+                "mock://db:5432".to_string(),
+                DatabaseFamily::Postgres,
+                None,
+            )
+            .unwrap();
+            Self {
+                dialect: MockDialect,
+                parser: MockParser,
+                holder: PluginServiceHolder::Full(plugin_service),
+                cpm: ConnectionProviderManager::new(),
+            }
+        }
+
+        fn ctx(&self) -> PipelineContext<'_, MockDialect, MockParser> {
+            PipelineContext::new(
+                Properties::new(),
+                &self.dialect,
+                &self.parser,
+                &self.holder,
+                Arc::new(CoreServicesContainer::new()),
+                &self.cpm,
+                #[cfg(feature = "iam")]
+                None,
+            )
+        }
+    }
+
+    #[test]
+    fn parameter_substitution_defaults_to_none() {
+        let fixture = Fixture::new();
+        assert!(fixture.ctx().parameter_substitution().is_none());
+    }
+
+    #[rstest]
+    #[case::empty(HashMap::new())]
+    #[case::single(HashMap::from([(2, vec![9, 8, 7])]))]
+    #[case::several(HashMap::from([(1, vec![1]), (3, vec![]), (4, vec![0xFF; 32])]))]
+    fn parameter_substitution_round_trips(#[case] by_ordinal: HashMap<u32, Vec<u8>>) {
+        let fixture = Fixture::new();
+        let ctx = fixture.ctx();
+        let plan = ParameterSubstitution { by_ordinal };
+        ctx.set_parameter_substitution(plan.clone());
+        assert_eq!(ctx.parameter_substitution(), Some(plan));
+    }
+
+    #[test]
+    fn set_parameter_substitution_replaces_previous_plan() {
+        let fixture = Fixture::new();
+        let ctx = fixture.ctx();
+        ctx.set_parameter_substitution(ParameterSubstitution {
+            by_ordinal: HashMap::from([(1, vec![1])]),
+        });
+        let second = ParameterSubstitution {
+            by_ordinal: HashMap::from([(2, vec![2])]),
+        };
+        ctx.set_parameter_substitution(second.clone());
+        assert_eq!(ctx.parameter_substitution(), Some(second));
+    }
+
+    #[test]
+    fn with_props_starts_without_substitution() {
+        let fixture = Fixture::new();
+        let ctx = fixture.ctx();
+        ctx.set_parameter_substitution(ParameterSubstitution {
+            by_ordinal: HashMap::from([(1, vec![1])]),
+        });
+        assert!(
+            ctx.with_props(Properties::new())
+                .parameter_substitution()
+                .is_none()
+        );
     }
 }

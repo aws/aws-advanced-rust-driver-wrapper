@@ -16,11 +16,15 @@
 //!
 //! Uses run_execute from plugin_manager for pipeline execution.
 
+use crate::bound_params::bind_params;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
-use crate::statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
+use crate::statement::{
+    AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
+    prepared_statement, seed_prepared_analysis,
+};
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
@@ -155,17 +159,29 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        // A statement prepared through the wrapper already knows its mapping.
+        seed_prepared_analysis(&ctx, statement);
+        let ctx_ref = &ctx;
         run_execute(
             self.container.plugins(),
-            &ctx,
+            ctx_ref,
             &DBMethod::new(db_method::EXECUTE, false, false, false, false),
-            |mut w| async move {
+            move |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
+                let analysis = ctx_ref.sql_context();
+                let bound = bind_params(ctx_ref, params);
                 let r = match statement.to_aws_statement() {
-                    ToAwsStatementType::Query(s) => w.inner_mut().execute(s, params).await,
-                    ToAwsStatementType::Statement(s) => w.inner_mut().execute(s, params).await,
+                    // Unprepared: send the rewritten SQL when a plugin set one.
+                    ToAwsStatementType::Query(s) => {
+                        let effective = effective_execute_sql(&analysis, s);
+                        w.inner_mut().execute(effective, &bound.as_refs()).await
+                    }
+                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    ToAwsStatementType::Statement(s) => {
+                        w.inner_mut().execute(s, &bound.as_refs()).await
+                    }
                 }
                 .map_err(pg_plugin_error);
                 (w, r)
@@ -187,17 +203,28 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        seed_prepared_analysis(&ctx, statement);
+        let ctx_ref = &ctx;
         run_execute(
             self.container.plugins(),
-            &ctx,
+            ctx_ref,
             &DBMethod::new(db_method::QUERY, false, false, false, false),
-            |mut w| async move {
+            move |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
+                let analysis = ctx_ref.sql_context();
+                let bound = bind_params(ctx_ref, params);
                 let r = match statement.to_aws_statement() {
-                    ToAwsStatementType::Query(s) => w.inner_mut().query(s, params).await,
-                    ToAwsStatementType::Statement(s) => w.inner_mut().query(s, params).await,
+                    // Unprepared: send the rewritten SQL when a plugin set one.
+                    ToAwsStatementType::Query(s) => {
+                        let effective = effective_execute_sql(&analysis, s);
+                        w.inner_mut().query(effective, &bound.as_refs()).await
+                    }
+                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    ToAwsStatementType::Statement(s) => {
+                        w.inner_mut().query(s, &bound.as_refs()).await
+                    }
                 }
                 .map_err(pg_plugin_error);
                 (w, r)
@@ -219,17 +246,28 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        seed_prepared_analysis(&ctx, statement);
+        let ctx_ref = &ctx;
         run_execute(
             self.container.plugins(),
-            &ctx,
+            ctx_ref,
             &DBMethod::new(db_method::QUERY_ONE, false, false, false, false),
-            |mut w| async move {
+            move |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
+                let analysis = ctx_ref.sql_context();
+                let bound = bind_params(ctx_ref, params);
                 let r = match statement.to_aws_statement() {
-                    ToAwsStatementType::Query(s) => w.inner_mut().query_one(s, params).await,
-                    ToAwsStatementType::Statement(s) => w.inner_mut().query_one(s, params).await,
+                    // Unprepared: send the rewritten SQL when a plugin set one.
+                    ToAwsStatementType::Query(s) => {
+                        let effective = effective_execute_sql(&analysis, s);
+                        w.inner_mut().query_one(effective, &bound.as_refs()).await
+                    }
+                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    ToAwsStatementType::Statement(s) => {
+                        w.inner_mut().query_one(s, &bound.as_refs()).await
+                    }
                 }
                 .map_err(pg_plugin_error);
                 (w, r)
@@ -251,17 +289,28 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        seed_prepared_analysis(&ctx, statement);
+        let ctx_ref = &ctx;
         run_execute(
             self.container.plugins(),
-            &ctx,
+            ctx_ref,
             &DBMethod::new(db_method::QUERY_OPT, false, false, false, false),
-            |mut w| async move {
+            move |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
+                let analysis = ctx_ref.sql_context();
+                let bound = bind_params(ctx_ref, params);
                 let r = match statement.to_aws_statement() {
-                    ToAwsStatementType::Query(s) => w.inner_mut().query_opt(s, params).await,
-                    ToAwsStatementType::Statement(s) => w.inner_mut().query_opt(s, params).await,
+                    // Unprepared: send the rewritten SQL when a plugin set one.
+                    ToAwsStatementType::Query(s) => {
+                        let effective = effective_execute_sql(&analysis, s);
+                        w.inner_mut().query_opt(effective, &bound.as_refs()).await
+                    }
+                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    ToAwsStatementType::Statement(s) => {
+                        w.inner_mut().query_opt(s, &bound.as_refs()).await
+                    }
                 }
                 .map_err(pg_plugin_error);
                 (w, r)
@@ -272,20 +321,28 @@ where
 
     async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
-        run_execute(
+        let ctx_ref = &ctx;
+        let statement = run_execute(
             self.container.plugins(),
-            &ctx,
+            ctx_ref,
             &DBMethod::new(db_method::PREPARE, false, false, false, false),
-            |mut w| async move {
+            move |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w.inner_mut().prepare(query).await.map_err(pg_plugin_error);
+                // A prepared statement's SQL is fixed server-side, so the rewrite
+                // has to happen here: the server never parses annotated SQL.
+                let effective = effective_prepare_sql(ctx_ref, query);
+                let r = w
+                    .inner_mut()
+                    .prepare(&effective)
+                    .await
+                    .map_err(pg_plugin_error);
                 (w, r)
             },
         )
-        .await
-        .map(|stmt| AwsStatement::new(stmt, query))
+        .await?;
+        Ok(prepared_statement(&ctx, statement, query))
     }
 
     async fn prepare_typed(
@@ -294,24 +351,26 @@ where
         parameter_types: &[Type],
     ) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
-        run_execute(
+        let ctx_ref = &ctx;
+        let statement = run_execute(
             self.container.plugins(),
-            &ctx,
+            ctx_ref,
             &DBMethod::new(db_method::PREPARE_TYPED, false, false, false, false),
-            |mut w| async move {
+            move |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
+                let effective = effective_prepare_sql(ctx_ref, query);
                 let r = w
                     .inner_mut()
-                    .prepare_typed(query, parameter_types)
+                    .prepare_typed(&effective, parameter_types)
                     .await
                     .map_err(pg_plugin_error);
                 (w, r)
             },
         )
-        .await
-        .map(|stmt| AwsStatement::new(stmt, query))
+        .await?;
+        Ok(prepared_statement(&ctx, statement, query))
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
