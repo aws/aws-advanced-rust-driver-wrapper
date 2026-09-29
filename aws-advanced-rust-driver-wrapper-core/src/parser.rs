@@ -31,5 +31,5 @@ pub mod statement_type;
 
 pub use routing_hint::RoutingHint;
 pub use sql_analysis::{analyze_sql, classify_statements, has_lock_clause, parse_routing_hint};
-pub use sql_context::SqlContext;
+pub use sql_context::{AnalysisLimitation, SqlContext};
 pub use statement_type::StatementType;

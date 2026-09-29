@@ -17,7 +17,9 @@
 //! A native `tokio_postgres::Statement` is opaque: it exposes neither its origin
 //! SQL nor a stable public identifier. [`AwsStatement`] pairs the native handle
 //! with the SQL text it was prepared from, so the SQL is visible to the plugin
-//! pipeline when the statement is later executed (via `ctx.sql`).
+//! pipeline when the statement is later executed (via `ctx.sql`). It also keeps
+//! the parameter mapping the analysis produced at prepare time, so executing it
+//! does not parse the SQL again.
 //!
 //! [`ToAwsStatement`] is the wrapper's parallel to tokio's sealed `ToStatement`.
 //! Because `ToStatement` cannot be implemented outside tokio-postgres, the
@@ -31,33 +33,113 @@
 //! recovering from that (generation tracking + re-prepare from `sql`) is owned by
 //! that later work, which builds on the `sql` field this type retains.
 
+use aws_advanced_rust_driver_wrapper_core::{
+    ConnectionStringParser, DriverDialect, PipelineContext, SqlContext,
+};
+use std::collections::HashMap;
 use tokio_postgres::Statement;
 
-/// A prepared statement plus the SQL text it was prepared from.
+/// A prepared statement plus the SQL that was prepared and the parameter mapping
+/// established for it.
 #[derive(Debug, Clone)]
 pub struct AwsStatement {
     statement: Statement,
     sql: String,
+    param_mapping: Option<HashMap<u32, String>>,
 }
 
 impl AwsStatement {
-    /// Pair a native prepared statement with its origin SQL.
-    pub(crate) fn new(statement: Statement, sql: impl Into<String>) -> Self {
+    /// Pair a native prepared statement with the SQL actually sent to the server
+    /// and the parameter mapping recorded while preparing it.
+    pub(crate) fn new(
+        statement: Statement,
+        sql: impl Into<String>,
+        param_mapping: Option<HashMap<u32, String>>,
+    ) -> Self {
         Self {
             statement,
             sql: sql.into(),
+            param_mapping,
         }
     }
 
-    /// The SQL text this statement was prepared from.
+    /// The SQL this statement was prepared from, as the server received it: any
+    /// wrapper annotations are already stripped.
     pub fn sql(&self) -> &str {
         &self.sql
+    }
+
+    /// The parameter mapping established when this statement was prepared, if the
+    /// SQL was analyzed.
+    pub fn param_mapping(&self) -> Option<&HashMap<u32, String>> {
+        self.param_mapping.as_ref()
     }
 
     /// The underlying native prepared statement.
     pub fn statement(&self) -> &Statement {
         &self.statement
     }
+}
+
+/// Put the parameter mapping a prepared statement already carries onto `ctx`, so
+/// the pipeline reuses it instead of analyzing SQL whose mapping is fixed. Other
+/// analysis fields are left as they are.
+pub(crate) fn seed_prepared_analysis<T, D, P>(ctx: &PipelineContext<'_, D, P>, statement: &T)
+where
+    T: ?Sized + ToAwsStatement,
+    D: DriverDialect,
+    P: ConnectionStringParser,
+{
+    if let Some(mapping) = statement.param_mapping() {
+        ctx.update_sql_context(|analysis| analysis.param_mapping = Some(mapping.clone()));
+    }
+}
+
+/// The SQL to send for an unprepared statement: the rewritten text when a plugin
+/// produced one, otherwise `query` unchanged.
+pub(crate) fn effective_execute_sql<'a>(analysis: &'a SqlContext, query: &'a str) -> &'a str {
+    analysis.clean_sql.as_deref().unwrap_or(query)
+}
+
+/// The SQL to prepare: the rewritten text when a plugin produced one, otherwise
+/// `query` unchanged.
+pub(crate) fn effective_prepare_sql<D, P>(ctx: &PipelineContext<'_, D, P>, query: &str) -> String
+where
+    D: DriverDialect,
+    P: ConnectionStringParser,
+{
+    let analysis = ctx.sql_context();
+    effective_execute_sql(&analysis, query).to_owned()
+}
+
+/// What a prepared handle is paired with, taken from `ctx`: the SQL the server
+/// received and the mapping the analysis established for it.
+pub(crate) fn prepared_parts<D, P>(
+    ctx: &PipelineContext<'_, D, P>,
+    query: &str,
+) -> (String, Option<HashMap<u32, String>>)
+where
+    D: DriverDialect,
+    P: ConnectionStringParser,
+{
+    let analysis = ctx.sql_context();
+    let sql = effective_execute_sql(&analysis, query).to_owned();
+    (sql, analysis.param_mapping)
+}
+
+/// Pair a freshly prepared handle with what `ctx` says about it, so executing the
+/// statement needs no second analysis.
+pub(crate) fn prepared_statement<D, P>(
+    ctx: &PipelineContext<'_, D, P>,
+    statement: Statement,
+    query: &str,
+) -> AwsStatement
+where
+    D: DriverDialect,
+    P: ConnectionStringParser,
+{
+    let (sql, param_mapping) = prepared_parts(ctx, query);
+    AwsStatement::new(statement, sql, param_mapping)
 }
 
 /// The tokio-executable form of a [`ToAwsStatement`]: a prepared handle or raw SQL.
@@ -81,6 +163,13 @@ pub trait ToAwsStatement: Sync + Send {
     /// The SQL text, when the wrapper can see it. `None` for a bare native
     /// `Statement`, whose SQL the driver does not retain.
     fn sql(&self) -> Option<&str>;
+
+    /// The parameter mapping already established for this statement. Only a
+    /// statement prepared through the wrapper carries one; anything else is
+    /// analyzed when it runs.
+    fn param_mapping(&self) -> Option<&HashMap<u32, String>> {
+        None
+    }
 
     /// The tokio-executable form used to actually run the statement.
     fn to_aws_statement(&self) -> ToAwsStatementType<'_>;
@@ -117,6 +206,9 @@ impl ToAwsStatement for AwsStatement {
     fn sql(&self) -> Option<&str> {
         Some(&self.sql)
     }
+    fn param_mapping(&self) -> Option<&HashMap<u32, String>> {
+        self.param_mapping.as_ref()
+    }
     fn to_aws_statement(&self) -> ToAwsStatementType<'_> {
         ToAwsStatementType::Statement(&self.statement)
     }
@@ -125,6 +217,28 @@ impl ToAwsStatement for AwsStatement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ContextFixture;
+    use aws_advanced_rust_driver_wrapper_core::parser::statement_type::StatementType;
+    use rstest::rstest;
+
+    /// Stands in for a prepared statement: the native `Statement` a real
+    /// `AwsStatement` holds cannot be constructed without a server.
+    struct PreparedStub {
+        sql: String,
+        param_mapping: Option<HashMap<u32, String>>,
+    }
+
+    impl ToAwsStatement for PreparedStub {
+        fn sql(&self) -> Option<&str> {
+            Some(&self.sql)
+        }
+        fn param_mapping(&self) -> Option<&HashMap<u32, String>> {
+            self.param_mapping.as_ref()
+        }
+        fn to_aws_statement(&self) -> ToAwsStatementType<'_> {
+            ToAwsStatementType::Query(&self.sql)
+        }
+    }
 
     #[test]
     fn str_exposes_its_sql() {
@@ -144,5 +258,126 @@ mod tests {
             s.to_aws_statement(),
             ToAwsStatementType::Query("SELECT 2")
         ));
+    }
+
+    #[rstest]
+    fn unprepared_statements_carry_no_mapping() {
+        let owned = "SELECT 1".to_owned();
+        assert!(ToAwsStatement::param_mapping("SELECT 1").is_none());
+        assert!(ToAwsStatement::param_mapping(&owned).is_none());
+    }
+
+    #[rstest]
+    #[case::empty(HashMap::new())]
+    #[case::one(HashMap::from([(2, "users.ssn".to_string())]))]
+    #[case::several(HashMap::from([(1, "users.id".to_string()), (3, "users.email".to_string())]))]
+    fn stored_mapping_is_seeded_onto_the_context(#[case] mapping: HashMap<u32, String>) {
+        let fixture = ContextFixture::new();
+        let ctx = fixture.ctx();
+        let statement = PreparedStub {
+            sql: "UPDATE users SET ssn = $2 WHERE id = $1".to_string(),
+            param_mapping: Some(mapping.clone()),
+        };
+
+        seed_prepared_analysis(&ctx, &statement);
+
+        assert_eq!(ctx.sql_context().param_mapping, Some(mapping));
+    }
+
+    #[rstest]
+    fn seeding_leaves_other_analysis_fields_alone() {
+        let fixture = ContextFixture::new();
+        let ctx = fixture.ctx();
+        ctx.update_sql_context(|analysis| {
+            analysis.statement_types = Some(vec![StatementType::Write]);
+            analysis.clean_sql = Some("UPDATE users SET ssn = $1".to_string());
+        });
+        let statement = PreparedStub {
+            sql: "UPDATE users SET ssn = $1".to_string(),
+            param_mapping: Some(HashMap::from([(1, "users.ssn".to_string())])),
+        };
+
+        seed_prepared_analysis(&ctx, &statement);
+
+        let analysis = ctx.sql_context();
+        assert_eq!(
+            analysis.statement_types.as_deref(),
+            Some(&[StatementType::Write][..])
+        );
+        assert_eq!(
+            analysis.clean_sql.as_deref(),
+            Some("UPDATE users SET ssn = $1")
+        );
+    }
+
+    const ANNOTATED: &str = "INSERT INTO users (ssn) VALUES (/*@encrypt:users.ssn*/$1)";
+    const STRIPPED: &str = "INSERT INTO users (ssn) VALUES ($1)";
+
+    #[rstest]
+    #[case::no_rewrite(None, ANNOTATED)]
+    #[case::rewritten(Some(STRIPPED), STRIPPED)]
+    fn prepare_uses_the_rewritten_sql_when_one_was_produced(
+        #[case] clean_sql: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        let fixture = ContextFixture::new();
+        let ctx = fixture.ctx();
+        ctx.update_sql_context(|analysis| analysis.clean_sql = clean_sql.map(str::to_owned));
+
+        assert_eq!(effective_prepare_sql(&ctx, ANNOTATED), expected);
+    }
+
+    /// `AwsStatement::sql` reports whatever `prepared_parts` paired the handle
+    /// with, so a statement prepared from rewritten SQL reports the stripped
+    /// text rather than what the application wrote. A real `AwsStatement` cannot
+    /// be built offline (its native handle needs a server), so the pairing is
+    /// asserted through the values `prepare` hands to the constructor.
+    #[rstest]
+    #[case::rewritten(Some(STRIPPED), STRIPPED)]
+    #[case::no_rewrite(None, ANNOTATED)]
+    fn a_prepared_statement_reports_the_sql_the_server_received(
+        #[case] clean_sql: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        let fixture = ContextFixture::new();
+        let ctx = fixture.ctx();
+        let mapping = HashMap::from([(1, "users.ssn".to_string())]);
+        ctx.update_sql_context(|analysis| {
+            analysis.clean_sql = clean_sql.map(str::to_owned);
+            analysis.param_mapping = Some(mapping.clone());
+        });
+
+        let (sql, param_mapping) = prepared_parts(&ctx, ANNOTATED);
+
+        assert_eq!(sql, expected);
+        assert_eq!(param_mapping, Some(mapping));
+    }
+
+    #[rstest]
+    fn a_statement_prepared_without_analysis_carries_no_mapping() {
+        let fixture = ContextFixture::new();
+        let ctx = fixture.ctx();
+
+        let (sql, param_mapping) = prepared_parts(&ctx, ANNOTATED);
+
+        assert_eq!(sql, ANNOTATED);
+        assert!(param_mapping.is_none());
+    }
+
+    #[rstest]
+    fn a_statement_without_a_mapping_leaves_the_context_unanalyzed() {
+        let fixture = ContextFixture::new();
+        let ctx = fixture.ctx();
+
+        seed_prepared_analysis(&ctx, "SELECT 1");
+        seed_prepared_analysis(
+            &ctx,
+            &PreparedStub {
+                sql: "SELECT 1".to_string(),
+                param_mapping: None,
+            },
+        );
+
+        assert!(ctx.sql_context().param_mapping.is_none());
     }
 }

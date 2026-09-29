@@ -48,6 +48,7 @@ pub mod monitoring;
 pub mod node_change_options;
 pub mod node_list_diff;
 pub mod old_connection_suggested_action;
+pub mod parameter_substitution;
 pub mod parser;
 pub mod pipeline_context;
 pub mod plugin_manager;
@@ -97,9 +98,10 @@ pub use monitoring::blue_green::{
     StatusProvider, TokioDnsResolver,
 };
 pub use monitoring::{MonitorService, MonitorServiceError};
+pub use parameter_substitution::ParameterSubstitution;
 pub use parser::{
-    RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements, has_lock_clause,
-    parse_routing_hint,
+    AnalysisLimitation, RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements,
+    has_lock_clause, parse_routing_hint,
 };
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
