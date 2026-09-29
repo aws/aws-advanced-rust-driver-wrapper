@@ -37,8 +37,8 @@ use crate::plugins::federated_auth::properties::DEFAULT_HTTP_TIMEOUT_MS;
 // `federated_auth_plugin`.
 pub use crate::plugins::federated_auth::properties::{
     DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,
-    IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_USERNAME,
-    SSL_INSECURE,
+    IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
+    IDP_REQUIRE_HTTPS, IDP_USERNAME, SSL_INSECURE,
 };
 use crate::plugins::federated_auth::saml_utils;
 use crate::plugins::iam::iam_auth_plugin::{
@@ -55,19 +55,10 @@ use crate::storage::StorageService;
 // ─── Configuration properties shared by the SAML authentication plugins ──────────────────────────
 
 /// The Identity Provider HTTP timeouts, as `(socket, connect)` milliseconds.
-///
-/// `get_i64` applies each property's own default, so the fallback here is reached only
-/// when a *configured* value will not parse as a number — `httpClientSocketTimeout=30s`,
-/// say. `get_http_client` clamps whatever comes out, so an absurd value is bounded
-/// rather than rejected.
-pub(crate) fn http_timeouts(props: &Properties) -> (i64, i64) {
+pub(crate) fn http_timeouts(props: &Properties) -> (u64, u64) {
     (
-        HTTP_CLIENT_SOCKET_TIMEOUT
-            .get_i64(props)
-            .unwrap_or(DEFAULT_HTTP_TIMEOUT_MS),
-        HTTP_CLIENT_CONNECT_TIMEOUT
-            .get_i64(props)
-            .unwrap_or(DEFAULT_HTTP_TIMEOUT_MS),
+        HTTP_CLIENT_SOCKET_TIMEOUT.get_positive_ms(props, DEFAULT_HTTP_TIMEOUT_MS),
+        HTTP_CLIENT_CONNECT_TIMEOUT.get_positive_ms(props, DEFAULT_HTTP_TIMEOUT_MS),
     )
 }
 
@@ -526,7 +517,7 @@ mod tests {
     type OpenFuture = Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>;
 
     fn make_open_func() -> (BoxedOpenFunc, Arc<AtomicU32>) {
-        make_failing_open_func(0, || unreachable!())
+        make_failing_open_func(0, non_login_error)
     }
 
     /// An `open_func` that fails `fail_times` times before succeeding.
@@ -682,13 +673,17 @@ mod tests {
         assert_eq!(http_timeouts(&props), (1000, 2000));
     }
 
-    /// The only path the `i64` constant is on: a value that is present but not a
-    /// number, which `get_i64` reports as `None` rather than as an error.
+    /// The only path `DEFAULT_HTTP_TIMEOUT_MS` is on: a value that is present but not
+    /// usable, which `get_positive_ms` reports as the fallback rather than as an error.
     #[rstest]
-    fn an_unparseable_timeout_falls_back() {
+    #[case::not_a_number("30s")]
+    #[case::empty("")]
+    #[case::negative("-1")]
+    #[case::zero("0")]
+    fn an_unusable_timeout_falls_back(#[case] value: &str) {
         let mut props = Properties::new();
-        props.set("httpClientSocketTimeout", "30s");
-        props.set("httpClientConnectTimeout", "");
+        props.set("httpClientSocketTimeout", value);
+        props.set("httpClientConnectTimeout", value);
         assert_eq!(
             http_timeouts(&props),
             (DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)

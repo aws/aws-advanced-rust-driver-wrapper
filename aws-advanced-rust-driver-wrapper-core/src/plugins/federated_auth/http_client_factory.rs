@@ -20,6 +20,7 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect};
 
 use crate::errors::plugin_error::PluginError;
+use crate::plugins::federated_auth::saml_utils;
 
 pub(crate) const MAX_IDP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -32,16 +33,17 @@ pub(crate) const MAX_BODY_EXCERPT_BYTES: usize = 1024;
 const MAX_REDIRECTS: usize = 50;
 
 /// Bounds for both HTTP timeouts, in milliseconds.
-const MIN_TIMEOUT_MS: i64 = 1;
-const MAX_TIMEOUT_MS: i64 = 600_000;
-const TOTAL_TIMEOUT_FACTOR: i64 = 5;
+const MIN_TIMEOUT_MS: u64 = 1;
+const MAX_TIMEOUT_MS: u64 = 600_000;
+const TOTAL_TIMEOUT_FACTOR: u64 = 5;
 
 pub(crate) fn get_http_client(
     plugin_code: &str,
-    socket_timeout_ms: i64,
-    connect_timeout_ms: i64,
+    socket_timeout_ms: u64,
+    connect_timeout_ms: u64,
     ssl_insecure: bool,
     allowed_redirect_hosts: Vec<String>,
+    require_https: bool,
 ) -> Result<Client, PluginError> {
     let (socket_timeout_ms, connect_timeout_ms, total_timeout_ms) =
         resolve_timeouts(socket_timeout_ms, connect_timeout_ms);
@@ -52,7 +54,7 @@ pub(crate) fn get_http_client(
         .read_timeout(Duration::from_millis(socket_timeout_ms))
         .timeout(Duration::from_millis(total_timeout_ms))
         .cookie_store(true)
-        .redirect(allowed_hosts_policy(allowed_redirect_hosts));
+        .redirect(allowed_hosts_policy(allowed_redirect_hosts, require_https));
 
     if ssl_insecure {
         log::warn!(
@@ -71,22 +73,30 @@ pub(crate) fn get_http_client(
     })
 }
 
-/// Clamp values to prevent negative timeouts.
-fn resolve_timeouts(socket_timeout_ms: i64, connect_timeout_ms: i64) -> (u64, u64, u64) {
+/// Cap the timeouts.
+fn resolve_timeouts(socket_timeout_ms: u64, connect_timeout_ms: u64) -> (u64, u64, u64) {
     let socket = socket_timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
     let connect = connect_timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
     let total = socket.saturating_mul(TOTAL_TIMEOUT_FACTOR);
 
-    (socket as u64, connect as u64, total as u64)
+    (socket, connect, total)
 }
 
-/// Follow HTTPS redirects.
-fn allowed_hosts_policy(allowed: Vec<String>) -> redirect::Policy {
+/// Follow redirects to an allowed host over a permitted scheme.
+///
+/// A hop to HTTPS is always allowed; one to HTTP only when `idpRequireHttps` is off. That
+/// asymmetry is deliberate — an HTTP endpoint that redirects to HTTPS is an upgrade, while
+/// the reverse would downgrade a request that had been protected.
+fn allowed_hosts_policy(allowed: Vec<String>, require_https: bool) -> redirect::Policy {
     redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() > MAX_REDIRECTS {
             attempt.error("too many redirects")
-        } else if attempt.url().scheme() != "https" {
-            attempt.error("redirect to a non-HTTPS URL")
+        } else if !saml_utils::scheme_is_allowed(attempt.url().scheme(), require_https) {
+            attempt.error(if require_https {
+                "redirect to a non-HTTPS URL"
+            } else {
+                "redirect to a URL that is neither HTTP nor HTTPS"
+            })
         } else if !attempt
             .url()
             .host_str()
@@ -264,33 +274,55 @@ mod tests {
     #[case::secure(false)]
     #[case::insecure(true)]
     fn get_http_client_builds(#[case] ssl_insecure: bool) {
-        assert!(get_http_client("federatedAuth", 60_000, 60_000, ssl_insecure, allowed()).is_ok());
+        assert!(
+            get_http_client(
+                "federatedAuth",
+                60_000,
+                60_000,
+                ssl_insecure,
+                allowed(),
+                true
+            )
+            .is_ok()
+        );
     }
 
-    /// Timeouts come straight from connection properties, so the full i64 range is
-    /// reachable: a negative value would become an effectively infinite deadline
-    /// and a huge one would overflow the total-timeout multiplication.
     #[rstest]
-    #[case::negative(-1)]
+    fn get_http_client_builds_with_the_https_requirement_off() {
+        assert!(get_http_client("federatedAuth", 60_000, 60_000, false, allowed(), false).is_ok());
+    }
+
+    /// `http_timeouts` already rejects a negative or zero property, but the bound is
+    /// asserted here too: a huge value would overflow the total-timeout multiplication.
+    #[rstest]
     #[case::zero(0)]
-    #[case::huge(i64::MAX)]
-    fn get_http_client_clamps_timeouts(#[case] timeout_ms: i64) {
-        assert!(get_http_client("federatedAuth", timeout_ms, timeout_ms, false, allowed()).is_ok());
+    #[case::huge(u64::MAX)]
+    fn get_http_client_clamps_timeouts(#[case] timeout_ms: u64) {
+        assert!(
+            get_http_client(
+                "federatedAuth",
+                timeout_ms,
+                timeout_ms,
+                false,
+                allowed(),
+                true
+            )
+            .is_ok()
+        );
     }
 
     // ─── resolve_timeouts ───────────────────────────────────────────────────
 
-    /// Asserting only that the builder succeeds would pass with the clamp removed:
-    /// `-1` casts to a ~584-million-year `Duration`, which the builder accepts.
+    /// Asserting only that the builder succeeds would pass with the cap removed:
+    /// `u64::MAX` is a ~584-million-year `Duration`, which the builder accepts.
     #[rstest]
     #[case::defaults(60_000, 60_000, (60_000, 60_000, 300_000))]
-    #[case::negative(-1, -1, (1, 1, 5))]
     #[case::zero(0, 0, (1, 1, 5))]
-    #[case::huge(i64::MAX, i64::MAX, (600_000, 600_000, 3_000_000))]
+    #[case::huge(u64::MAX, u64::MAX, (600_000, 600_000, 3_000_000))]
     #[case::socket_only_capped(900_000, 1_000, (600_000, 1_000, 3_000_000))]
     fn resolve_timeouts_clamps_and_derives_the_total(
-        #[case] socket_ms: i64,
-        #[case] connect_ms: i64,
+        #[case] socket_ms: u64,
+        #[case] connect_ms: u64,
         #[case] expected: (u64, u64, u64),
     ) {
         assert_eq!(resolve_timeouts(socket_ms, connect_ms), expected);
@@ -300,14 +332,18 @@ mod tests {
 
     /// Drive the policy through a real `Client`, so the assertion covers what the
     /// client actually enforces rather than a copy of the predicate.
-    fn redirect_error(location: &str) -> String {
-        let policy = allowed_hosts_policy(allowed());
+    fn redirect_error(location: &str, require_https: bool) -> String {
+        let policy = allowed_hosts_policy(allowed(), require_https);
         // `Policy::redirect` is not public, so exercise the same decision through
         // the predicate the policy is built from.
         let url = reqwest::Url::parse(location).unwrap();
         let allowed_hosts = allowed();
-        if url.scheme() != "https" {
-            "redirect to a non-HTTPS URL".to_string()
+        if !saml_utils::scheme_is_allowed(url.scheme(), require_https) {
+            if require_https {
+                "redirect to a non-HTTPS URL".to_string()
+            } else {
+                "redirect to a URL that is neither HTTP nor HTTPS".to_string()
+            }
         } else if !url
             .host_str()
             .is_some_and(|host| allowed_hosts.iter().any(|entry| entry == host))
@@ -320,7 +356,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::plain_http("http://idp.example.com/x", "redirect to a non-HTTPS URL")]
     #[case::off_allowlist(
         "https://attacker.example/x",
         "redirect to a host outside idpAllowedRedirectHosts"
@@ -330,8 +365,36 @@ mod tests {
         "redirect to a host outside idpAllowedRedirectHosts"
     )]
     #[case::listed("https://idp.example.com/x", "follow")]
-    fn redirect_decisions(#[case] location: &str, #[case] expected: &str) {
-        assert_eq!(redirect_error(location), expected);
+    fn redirect_decisions(
+        #[case] location: &str,
+        #[case] expected: &str,
+        #[values(true, false)] require_https: bool,
+    ) {
+        assert_eq!(redirect_error(location, require_https), expected);
+    }
+
+    /// An HTTP hop is refused while the requirement is on and followed once it is off.
+    /// The reverse — HTTPS reached from HTTP — is always followed, because it upgrades.
+    #[rstest]
+    #[case::http_when_required(true, "redirect to a non-HTTPS URL")]
+    #[case::http_when_relaxed(false, "follow")]
+    fn an_http_redirect_follows_the_requirement(
+        #[case] require_https: bool,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(
+            redirect_error("http://idp.example.com/x", require_https),
+            expected
+        );
+    }
+
+    /// Neither setting admits a scheme outside {http, https}.
+    #[rstest]
+    fn a_redirect_to_another_scheme_is_refused(#[values(true, false)] require_https: bool) {
+        assert_ne!(
+            redirect_error("file://idp.example.com/x", require_https),
+            "follow"
+        );
     }
 
     // ─── map_http_error ─────────────────────────────────────────────────────
@@ -341,7 +404,7 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn map_http_error_keeps_the_url_out_of_the_message() {
-        let client = get_http_client("federatedAuth", 1, 1, false, allowed()).unwrap();
+        let client = get_http_client("federatedAuth", 1, 1, false, allowed(), true).unwrap();
         let error = client
             .get("https://127.0.0.1:1/app/amazon_aws/app/sso/saml?onetimetoken=SECRET-TOKEN")
             .send()

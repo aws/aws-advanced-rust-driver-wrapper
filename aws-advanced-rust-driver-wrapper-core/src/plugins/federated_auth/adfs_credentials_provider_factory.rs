@@ -24,8 +24,8 @@ use reqwest::Client;
 
 use crate::errors::plugin_error::PluginError;
 use crate::plugins::federated_auth::base_saml_auth_plugin::{
-    IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_USERNAME, SSL_INSECURE,
-    http_timeouts,
+    IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_REQUIRE_HTTPS, IDP_USERNAME,
+    SSL_INSECURE, http_timeouts,
 };
 use crate::plugins::federated_auth::credentials_provider_factory::{
     CredentialsProviderFactory, get_aws_credentials_provider_from_saml_assertion,
@@ -85,6 +85,7 @@ impl AdfsCredentialsProviderFactory {
                     ))
                 })?;
 
+        let require_https = IDP_REQUIRE_HTTPS.get_bool(props);
         let (socket_timeout_ms, connect_timeout_ms) = http_timeouts(props);
         let client = get_http_client(
             federated_auth_plugin::PLUGIN_CODE,
@@ -95,11 +96,12 @@ impl AdfsCredentialsProviderFactory {
                 &idp_host,
                 IDP_ALLOWED_REDIRECT_HOSTS.get_string(props),
             )?,
+            require_https,
         )?;
 
         let mut uri = sign_in_page_url(props);
         let sign_in_page_body = self
-            .get_sign_in_page_body(&client, &uri, &idp_host)
+            .get_sign_in_page_body(&client, &uri, &idp_host, require_https)
             .await
             .inspect_err(|e| {
                 log::error!("[AdfsCredentialsProviderFactory] Failed to get the sign-on page: {e}")
@@ -113,7 +115,7 @@ impl AdfsCredentialsProviderFactory {
 
         let params = get_parameters_from_html_body(&sign_in_page_body, props);
         let content = self
-            .get_form_action_body(&client, &uri, &idp_host, params)
+            .get_form_action_body(&client, &uri, &idp_host, params, require_https)
             .await
             .inspect_err(|e| {
                 log::error!(
@@ -132,9 +134,10 @@ impl AdfsCredentialsProviderFactory {
         client: &Client,
         uri: &str,
         idp_host: &str,
+        require_https: bool,
     ) -> Result<String, PluginError> {
         log::trace!("[AdfsCredentialsProviderFactory] ADFS SignOn URL: '{uri}'");
-        saml_utils::validate_url(uri, idp_host)?;
+        saml_utils::validate_url(uri, idp_host, require_https)?;
 
         let (status, body, summary) =
             send_and_read("ADFS SignOn page request failed", client.get(uri)).await?;
@@ -158,9 +161,10 @@ impl AdfsCredentialsProviderFactory {
         uri: &str,
         idp_host: &str,
         params: Vec<(String, String)>,
+        require_https: bool,
     ) -> Result<String, PluginError> {
         log::trace!("[AdfsCredentialsProviderFactory] ADFS SignOn Action URL: '{uri}'");
-        saml_utils::validate_url(uri, idp_host)?;
+        saml_utils::validate_url(uri, idp_host, require_https)?;
 
         let (status, body, summary) = send_and_read(
             "ADFS SignOn page POST action failed",
@@ -189,7 +193,8 @@ fn post_action_failed(summary: &ResponseSummary) -> String {
 
 fn sign_in_page_url(props: &Properties) -> String {
     format!(
-        "https://{}:{}/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp={}",
+        "{}://{}:{}/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp={}",
+        saml_utils::idp_scheme(IDP_REQUIRE_HTTPS.get_bool(props)),
         IDP_ENDPOINT.get_string(props).unwrap_or_default(),
         IDP_PORT.get_string(props).unwrap_or_default(),
         RELAYING_PARTY_ID.get_string(props).unwrap_or_default()
@@ -198,7 +203,8 @@ fn sign_in_page_url(props: &Properties) -> String {
 
 fn form_action_url(props: &Properties, action: &str) -> String {
     format!(
-        "https://{}:{}{action}",
+        "{}://{}:{}{action}",
+        saml_utils::idp_scheme(IDP_REQUIRE_HTTPS.get_bool(props)),
         IDP_ENDPOINT.get_string(props).unwrap_or_default(),
         IDP_PORT.get_string(props).unwrap_or_default()
     )
@@ -440,6 +446,16 @@ mod tests {
         assert_eq!(
             form_action_url(&props(), "/adfs/ls/?id=1"),
             "https://ec2amaz-ab3cdef.example.com:443/adfs/ls/?id=1"
+        );
+    }
+    #[rstest]
+    fn both_urls_are_built_over_http_when_the_requirement_is_off() {
+        let mut props = props();
+        props.set("idpRequireHttps", "false");
+        assert!(sign_in_page_url(&props).starts_with("http://ec2amaz-ab3cdef.example.com:443/"));
+        assert!(
+            form_action_url(&props, "/adfs/ls/?id=1")
+                .starts_with("http://ec2amaz-ab3cdef.example.com:443/")
         );
     }
 

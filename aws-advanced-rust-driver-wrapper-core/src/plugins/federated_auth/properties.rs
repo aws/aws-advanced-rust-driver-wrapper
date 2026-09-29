@@ -18,7 +18,7 @@ use crate::properties::WrapperProperty;
 
 pub(crate) const DEFAULT_HTTP_TIMEOUT_MILLIS: &str = "60000";
 #[cfg(feature = "federated-auth")]
-pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: i64 = 60_000;
+pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: u64 = 60_000;
 
 pub const IDP_ENDPOINT: WrapperProperty = WrapperProperty::new(
     "idpEndpoint",
@@ -57,19 +57,29 @@ pub const HTTP_CLIENT_SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
     "httpClientSocketTimeout",
     Some(DEFAULT_HTTP_TIMEOUT_MILLIS),
     "Per-read timeout in milliseconds for requests to the Identity Provider, capped at \
-     600000. Also bounds the whole request, at five times its value",
+     600000, defaulting to 60000 if not a positive number. Also bounds the whole \
+     request, at five times its value",
 );
 
 pub const HTTP_CLIENT_CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
     "httpClientConnectTimeout",
     Some(DEFAULT_HTTP_TIMEOUT_MILLIS),
-    "Connect timeout in milliseconds for requests to the Identity Provider, capped at 600000",
+    "Connect timeout in milliseconds for requests to the Identity Provider, capped at \
+     600000, defaulting to 60000 if not a positive number",
 );
 
 pub const SSL_INSECURE: WrapperProperty = WrapperProperty::with_choices(
     "sslInsecure",
     Some("false"),
     "Whether to skip verification of the Identity Provider's certificate",
+    &["true", "false"],
+);
+
+pub const IDP_REQUIRE_HTTPS: WrapperProperty = WrapperProperty::with_choices(
+    "idpRequireHttps",
+    Some("true"),
+    "Whether requests to the Identity Provider must use HTTPS. Set to false only to \
+     reach an Identity Provider that serves plain HTTP, not recommended in an prod environment.",
     &["true", "false"],
 );
 

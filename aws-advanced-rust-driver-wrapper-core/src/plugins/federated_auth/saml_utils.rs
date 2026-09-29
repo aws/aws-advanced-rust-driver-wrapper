@@ -23,9 +23,25 @@ use crate::errors::plugin_error::PluginError;
 use crate::properties::{Properties, WrapperProperty};
 
 /// Character allowlist for an Identity Provider URL.
-static HTTPS_URL_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(https)://[-a-zA-Z0-9+&@#/%?=~_!:,.']*[-a-zA-Z0-9+&@#/%=~_']").unwrap()
+///
+/// Both schemes are admitted here; which one is permitted is decided by [`validate_url`]
+/// from `idpRequireHttps`.
+static IDP_URL_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(https?)://[-a-zA-Z0-9+&@#/%?=~_!:,.']*[-a-zA-Z0-9+&@#/%=~_']").unwrap()
 });
+
+/// The scheme to build Identity Provider URLs with.
+///
+/// With `idpRequireHttps` off the endpoint is assumed to be plaintext, because there is
+/// no way to attempt both. A redirect from it to HTTPS is still followed.
+pub(crate) fn idp_scheme(require_https: bool) -> &'static str {
+    if require_https { "https" } else { "http" }
+}
+
+/// Whether a scheme is permitted under the current `idpRequireHttps` setting.
+pub(crate) fn scheme_is_allowed(scheme: &str, require_https: bool) -> bool {
+    scheme == "https" || (!require_https && scheme == "http")
+}
 
 /// The named entities an Identity Provider may use in an attribute value.
 pub(crate) const HTML_ENTITIES: &[(&str, char)] = &[
@@ -146,19 +162,35 @@ pub(crate) fn parse_allowed_redirect_hosts(
 }
 
 /// Validate an Identity Provider URL before it is requested.
-pub(crate) fn validate_url(url: &str, expected_host: &str) -> Result<(), PluginError> {
-    let invalid = || PluginError::configuration(format!("Invalid HTTPS URL: '{url}'"));
+///
+/// `require_https` comes from `idpRequireHttps`. When disabled, http scheme is accepted.
+pub(crate) fn validate_url(
+    url: &str,
+    expected_host: &str,
+    require_https: bool,
+) -> Result<(), PluginError> {
+    let invalid = || {
+        PluginError::configuration(format!(
+            "Invalid Identity Provider URL: '{url}'. {}",
+            if require_https {
+                "Only the HTTPS scheme is allowed for the 'idpEndpoint'. Set \
+                 'idpRequireHttps=false' to allow HTTP scheme."
+            } else {
+                "The 'idpEndpoint' host must use either the HTTPS or the HTTP scheme."
+            }
+        ))
+    };
 
     let parsed = Url::parse(url).map_err(|_| invalid())?;
     let host = parsed
         .host_str()
         .map(|host| host.strip_suffix('.').unwrap_or(host));
 
-    if parsed.scheme() != "https"
+    if !scheme_is_allowed(parsed.scheme(), require_https)
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || host != Some(expected_host)
-        || !HTTPS_URL_PATTERN.is_match(url)
+        || !IDP_URL_PATTERN.is_match(url)
     {
         return Err(invalid());
     }
@@ -283,25 +315,86 @@ mod tests {
     // ─── validate_url ───────────────────────────────────────────────────────
 
     #[rstest]
-    fn validate_url_accepts_the_expected_host_over_https() {
+    fn require_https_defaults_to_true() {
+        use crate::plugins::federated_auth::properties::IDP_REQUIRE_HTTPS;
+        assert!(IDP_REQUIRE_HTTPS.get_bool(&Properties::new()));
+    }
+
+    #[rstest]
+    #[case::require(true, "https")]
+    #[case::relaxed(false, "http")]
+    fn idp_scheme_follows_the_property(#[case] require_https: bool, #[case] expected: &str) {
+        assert_eq!(idp_scheme(require_https), expected);
+    }
+
+    #[rstest]
+    #[case::https_when_required("https", true, true)]
+    #[case::https_when_relaxed("https", false, true)]
+    #[case::http_when_required("http", true, false)]
+    #[case::http_when_relaxed("http", false, true)]
+    #[case::other_when_required("file", true, false)]
+    #[case::other_when_relaxed("file", false, false)]
+    fn scheme_is_allowed_cases(
+        #[case] scheme: &str,
+        #[case] require_https: bool,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(scheme_is_allowed(scheme, require_https), expected);
+    }
+
+    #[rstest]
+    #[case::require(true)]
+    #[case::relaxed(false)]
+    fn validate_url_accepts_https_either_way(#[case] require_https: bool) {
         assert!(
             validate_url(
                 "https://idp.example.com:443/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp=urn",
-                "idp.example.com"
+                "idp.example.com",
+                require_https
             )
             .is_ok()
         );
     }
 
+    /// The property's whole purpose, and the reason it defaults to `true`.
     #[rstest]
-    #[case::http("http://idp.example.com/adfs")]
-    #[case::userinfo("https://idp.example.com@attacker.example/adfs")]
-    #[case::other_host("https://attacker.example/adfs")]
-    #[case::link_local("https://169.254.169.254/latest/meta-data")]
-    #[case::not_a_url("idp.example.com/adfs")]
-    fn validate_url_rejects(#[case] url: &str) {
-        let err = validate_url(url, "idp.example.com").unwrap_err();
-        assert!(err.to_string().contains("Invalid HTTPS URL"));
+    fn validate_url_admits_http_only_when_the_requirement_is_off() {
+        let url = "http://idp.example.com:443/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp=urn";
+        assert!(validate_url(url, "idp.example.com", true).is_err());
+        assert!(validate_url(url, "idp.example.com", false).is_ok());
+    }
+
+    /// Relaxing the scheme must not relax anything else, so every case runs under both
+    /// settings and over the scheme that setting permits.
+    #[rstest]
+    #[case::userinfo("//idp.example.com@attacker.example/adfs")]
+    #[case::other_host("//attacker.example/adfs")]
+    #[case::link_local("//169.254.169.254/latest/meta-data")]
+    fn validate_url_rejects(#[case] suffix: &str, #[values(true, false)] require_https: bool) {
+        let url = format!("{}:{suffix}", idp_scheme(require_https));
+        let err = validate_url(&url, "idp.example.com", require_https).unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid Identity Provider URL"),
+            "{err}"
+        );
+    }
+
+    /// A scheme outside {http, https} is refused even with the requirement off.
+    #[rstest]
+    fn validate_url_rejects_another_scheme(#[values(true, false)] require_https: bool) {
+        assert!(
+            validate_url(
+                "file://idp.example.com/adfs",
+                "idp.example.com",
+                require_https
+            )
+            .is_err()
+        );
+    }
+
+    #[rstest]
+    fn validate_url_rejects_a_schemeless_value(#[values(true, false)] require_https: bool) {
+        assert!(validate_url("idp.example.com/adfs", "idp.example.com", require_https).is_err());
     }
 
     /// The ported character allowlist is anchored but matched as a prefix, so a
@@ -310,12 +403,12 @@ mod tests {
     /// the `url::Url` checks are understood to be the real guard.
     #[rstest]
     fn validate_url_character_class_is_prefix_only() {
-        assert!(validate_url("https://idp.example.com/<script>", "idp.example.com").is_ok());
+        assert!(validate_url("https://idp.example.com/<script>", "idp.example.com", true).is_ok());
     }
 
     #[rstest]
     fn validate_url_rejects_a_leading_disallowed_character() {
-        assert!(validate_url("https://", "idp.example.com").is_err());
+        assert!(validate_url("https://", "idp.example.com", true).is_err());
     }
 
     // ─── check_idp_credentials_with_fallback ────────────────────────────────
