@@ -73,6 +73,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     /// tracks transaction state via sql_method_analyzer.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
         method_name: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,

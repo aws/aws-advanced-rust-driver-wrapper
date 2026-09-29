@@ -30,6 +30,7 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
 use std::sync::Arc;
 
@@ -50,7 +51,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -63,7 +64,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -76,7 +77,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D>
     where
         D: DriverDialect + 'static;

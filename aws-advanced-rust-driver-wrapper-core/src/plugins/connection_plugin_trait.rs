@@ -78,6 +78,7 @@ pub trait ConnectionPlugin: Send + Sync {
     /// Default: delegate to the next plugin via `execute_func`.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
         _method: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,

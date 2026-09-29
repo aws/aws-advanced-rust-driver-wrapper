@@ -189,6 +189,7 @@ impl ConnectionPlugin for FailoverPlugin {
 
     async fn execute<'a, D, P>(
         &'a self,
+        plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
@@ -346,7 +347,7 @@ impl FailoverPlugin {
         }
     }
 
-    async fn get_writer_connection(&self, ) -> Result<> {
+    async fn get_writer_connection(&self) -> Result<(), FailoverError> {
         //LOGGER.info(() -> Messages.get("Failover.startWriterFailover"));
         //this.servicesContainer.getImportantEventService().registerEvent(
         //    () -> Messages.get("Failover.startWriterFailover"));
@@ -370,9 +371,12 @@ impl FailoverPlugin {
             true,
             timeout_duration);
 
+        /*
         if (results.getConnection() != null && results.getHostSpec() != null) {
             this.pluginService.setCurrentConnection(results.getConnection(), results.getHostSpec());
             results = null; // That prevents closing returned connection in the finally block.
+        }
+        */
 
         //LOGGER.fine(() -> Messages.get(
         //    "Failover.establishedConnection",
@@ -395,6 +399,7 @@ impl FailoverPlugin {
 
         RetryUtil.Results results = null;
 
+        /*
     try {
         //LOGGER.info(() -> Messages.get("Failover.startWriterFailover"));
         //this.servicesContainer.getImportantEventService().registerEvent(
@@ -486,6 +491,7 @@ impl FailoverPlugin {
         }
       }
     }
+    */
     }
 
     fn return_failover_success<D>(&self, plugin_service: &PluginServiceHolder<D>) -> FailoverError {

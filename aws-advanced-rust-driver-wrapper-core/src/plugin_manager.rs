@@ -40,7 +40,7 @@ use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
+use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginType};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::properties::Properties;
 use enumset::EnumSet;
@@ -114,7 +114,7 @@ pub async fn run_open<D, P>(
     plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -148,7 +148,7 @@ pub async fn run_force_open<D, P>(
     plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -300,11 +300,11 @@ pub fn notify_node_list_changed(
 pub fn notify_connection_changed(
     plugins: &[ConnectionPlugin],
     changes: EnumSet<NodeChangeOptions>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
 ) -> EnumSet<OldConnectionSuggestedAction> {
     let mut result: EnumSet<OldConnectionSuggestedAction> = EnumSet::empty();
     for plugin in plugins {
-        if Some(plugin) == skip {
+        if Some(plugin.plugin_type()) == skip {
             continue;
         }
         if is_subscribed(
@@ -416,7 +416,9 @@ where
             call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method, ctx, terminal)
         });
 
-        plugin.execute(wrapper, method, ctx, next_func).await
+        plugin
+            .execute(plugins, wrapper, method, ctx, next_func)
+            .await
     })
 }
 
@@ -424,7 +426,7 @@ fn run_open_chain<'a, D, P>(
     plugins: &'a [ConnectionPlugin],
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -437,7 +439,8 @@ where
         .enumerate()
         .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::OPEN))
         .filter(|(_, p)| {
-            Some(*p) != skip || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+            Some(p.plugin_type()) != skip
+                || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
         })
         .map(|(i, _)| i)
         .collect();
@@ -495,7 +498,7 @@ fn run_force_open_chain<'a, D, P>(
     plugins: &'a [ConnectionPlugin],
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -508,7 +511,8 @@ where
         .enumerate()
         .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::FORCE_OPEN))
         .filter(|(_, p)| {
-            Some(*p) != skip || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+            Some(p.plugin_type()) != skip
+                || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
         })
         .map(|(i, _)| i)
         .collect();
@@ -570,10 +574,10 @@ fn notify_subscribed_plugins(
     plugins: &[ConnectionPlugin],
     method_name: &str,
     plugin_pipeline: impl Fn(&ConnectionPlugin),
-    skip_notification_for_this_plugin: Option<ConnectionPlugin>,
+    skip_notification_for_this_plugin: Option<PluginType>,
 ) {
     for plugin in plugins {
-        if Some(plugin) == skip_notification_for_this_plugin.as_ref() {
+        if Some(plugin.plugin_type()) == skip_notification_for_this_plugin {
             continue;
         }
         let plugin_subscribed_methods: &HashSet<&'static str> = plugin.subscribed_methods();

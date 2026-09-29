@@ -108,17 +108,33 @@ macro_rules! delegate_async {
 
 // ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ConnectionPlugin {
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
 }
 
+// Used when determining which plugin to skip. We don't need the full plugin.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PluginType {
+    Default,
+    Failover,
+    InitialConnection,
+}
+
 impl ConnectionPlugin {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
         delegate!(self, subscribed_methods)
+    }
+
+    pub(crate) fn plugin_type(&self) -> PluginType {
+        match self {
+            ConnectionPlugin::DefaultConnectionPlugin(_) => PluginType::Default,
+            ConnectionPlugin::FailoverPlugin(_) => PluginType::Failover,
+            ConnectionPlugin::InitialConnectionPlugin(_) => PluginType::InitialConnection,
+        }
     }
 
     /// Open pipeline: create a new connection (ClientWrapper) to the given host.
@@ -152,6 +168,7 @@ impl ConnectionPlugin {
     /// Default: delegate to the next plugin via `execute_func`.
     pub(crate) async fn execute<'a, D, P>(
         &'a self,
+        plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
@@ -162,7 +179,7 @@ impl ConnectionPlugin {
         D::Wrapper: 'a,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, execute, wrapper, method, ctx, execute_func)
+        delegate_async!(self, execute, plugins, wrapper, method, ctx, execute_func)
     }
 
     pub(crate) async fn force_open<D, P>(

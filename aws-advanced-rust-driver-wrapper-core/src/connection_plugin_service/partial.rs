@@ -41,6 +41,7 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::node_list_diff;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
+use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
@@ -111,7 +112,7 @@ impl PartialPluginService {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
