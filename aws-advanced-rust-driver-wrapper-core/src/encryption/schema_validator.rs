@@ -79,6 +79,16 @@ pub enum MetadataError {
         /// The missing column.
         column: String,
     },
+
+    /// A configured `table.column` could not be resolved to a catalog object id.
+    /// Carries the `"table.column"` identifier, never a value or key.
+    #[error("could not resolve metadata column {0} to a catalog object id")]
+    OidUnresolved(String),
+
+    /// Loading the metadata index failed. The payload is operator context, never
+    /// a value or key.
+    #[error("loading encryption metadata failed: {0}")]
+    LoadFailed(String),
 }
 
 impl From<MetadataError> for PluginError {

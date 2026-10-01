@@ -24,6 +24,7 @@ pub mod config;
 pub mod encryption_service;
 pub mod errors;
 pub mod key_management;
+pub mod metadata;
 pub mod param_encoder;
 pub mod schema_name;
 pub mod schema_validator;
@@ -37,6 +38,10 @@ pub use key_management::{
     CacheStats, DataKeyCache, GeneratedKey, GeneratedKms, KeyManager, KeyMetadata, KeyStorage,
     KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, SdkKmsClient, backoff,
     data_key_cache_key, generate_key_id, is_retryable,
+};
+pub use metadata::{
+    ColumnEncryptionConfig, InMemoryMetadataSource, MetadataConnectionSource, MetadataManager,
+    MetadataQueryExecutor, MetadataRow, RefreshHandle, spawn_refresh,
 };
 pub use param_encoder::{NoParamEncoder, ParamEncoder};
 pub use schema_name::SchemaName;
