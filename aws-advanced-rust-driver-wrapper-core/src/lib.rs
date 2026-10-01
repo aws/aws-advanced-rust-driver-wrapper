@@ -35,6 +35,8 @@ pub mod db_method;
 pub mod decryption_context;
 pub mod driver_dialect;
 #[cfg(feature = "kms")]
+pub mod encryption;
+#[cfg(feature = "kms")]
 pub mod encryption_services;
 pub mod errors;
 pub mod events;
@@ -90,6 +92,14 @@ pub use decryption_context::{DecryptionContext, EncryptedColumn};
 pub use driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
     QueryExecutor, RecyclePooledFuture, WrapperInner,
+};
+#[cfg(feature = "kms")]
+pub use encryption::{
+    CacheStats, DataKeyCache, EncryptionAlgorithm, EncryptionError, GeneratedKey, GeneratedKms,
+    KeyManagementError, KeyManager, KeyMetadata, KeyStorage, KeyStorageError, KmsCallError,
+    KmsClient, KmsErrorCode, KmsFailure, SdkKmsClient, TypeMarker, UnsupportedAlgorithm, backoff,
+    data_key_cache_key, decrypt, encrypt, generate_key_id, is_retryable, looks_encrypted,
+    peek_key_id,
 };
 #[cfg(feature = "kms")]
 pub use encryption_services::EncryptionServices;
