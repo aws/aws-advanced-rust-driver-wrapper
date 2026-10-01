@@ -37,6 +37,8 @@
 mod connection_source;
 mod manager;
 mod refresh;
+#[cfg(feature = "kms")]
+mod wrapper_source;
 
 #[cfg(all(test, feature = "kms"))]
 mod tests;
@@ -44,3 +46,8 @@ mod tests;
 pub use connection_source::{InMemoryMetadataSource, MetadataConnectionSource};
 pub use manager::{ColumnEncryptionConfig, MetadataManager, MetadataQueryExecutor, MetadataRow};
 pub use refresh::{RefreshHandle, spawn_refresh};
+#[cfg(feature = "kms")]
+pub use wrapper_source::{
+    WrapperKeyStorage, WrapperMetadataBootstrap, WrapperMetadataExecutor, WrapperMetadataSource,
+    WrapperSchemaExecutor,
+};

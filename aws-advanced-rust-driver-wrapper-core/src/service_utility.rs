@@ -208,6 +208,11 @@ where
     let wrapper = run_open::<D, P>(&plugins, &url_host, &ctx, None, true).await?;
     drop(ctx);
 
+    // Snapshot the host for the metadata connection before `initial_host` is
+    // moved into connection registration.
+    #[cfg(feature = "kms")]
+    let encryption_host = initial_host.clone();
+
     log::debug!("[ServiceUtility] post-connect: registering initial connection");
     // A plugin may have routed the connection to a different host than the one the
     // open pipeline was called with. Register the connection against the host it
@@ -228,8 +233,28 @@ where
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
     plugin_service.refresh_host_list(&plugins, &props).await?;
 
+    // Build per-connection encryption services before the container is assembled,
+    // while the owned handles a dedicated metadata connection needs are still in
+    // scope. Only populated when the KMS plugin is in the chain; non-KMS
+    // connections leave this `None` and are returned unchanged.
+    #[cfg(feature = "kms")]
+    let encryption = attach_encryption_services(
+        &plugins,
+        Arc::clone(&dialect_arc),
+        Arc::clone(&parser_arc),
+        conn_str,
+        &props,
+        &encryption_host,
+        PluginServiceTrait::dialect(plugin_service),
+        configuration_profile.clone(),
+        Arc::clone(&core_services),
+        #[cfg(feature = "iam")]
+        credentials_handler.clone(),
+    )
+    .await?;
+
     log::debug!("[ServiceUtility] create_standard_service_container() completed");
-    Ok(FullServiceContainer::new(
+    let container = FullServiceContainer::new(
         plugins,
         holder,
         driver_dialect,
@@ -239,7 +264,126 @@ where
         connection_provider_manager,
         #[cfg(feature = "iam")]
         credentials_handler,
-    ))
+    );
+
+    #[cfg(feature = "kms")]
+    let container = match encryption {
+        Some(services) => container.with_encryption(services),
+        None => container,
+    };
+
+    Ok(container)
+}
+
+/// Whether the built plugin chain contains the KMS encryption plugin.
+#[cfg(feature = "kms")]
+fn chain_has_kms_plugin(plugins: &crate::plugin_manager::PluginChain) -> bool {
+    use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+    plugins
+        .iter()
+        .any(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
+}
+
+/// Build per-connection encryption services when the KMS plugin is in the chain.
+///
+/// Builds the resolved configuration (fail-fast), an empty metadata manager, the
+/// real KMS-backed data-key source, and the audit logger, then attaches a
+/// metadata bootstrap carrying a dedicated metadata connection source so the
+/// plugin can lazily validate the schema, load the index, and start the
+/// background refresh on the first statement. When the KMS plugin is absent this
+/// returns `None` and the connection is left untouched.
+#[cfg(feature = "kms")]
+#[allow(clippy::too_many_arguments)]
+async fn attach_encryption_services<D, P>(
+    plugins: &crate::plugin_manager::PluginChain,
+    dialect_arc: Arc<D>,
+    parser_arc: Arc<P>,
+    conn_str: &str,
+    props: &Properties,
+    host: &crate::host_info::HostSpec,
+    db_dialect: DatabaseDialect,
+    configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
+    core_services: Arc<CoreServicesContainer>,
+    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+) -> Result<Option<Arc<crate::encryption_services::EncryptionServices>>, PluginError>
+where
+    D: DriverDialect + std::fmt::Debug + Clone + 'static,
+    P: ConnectionStringParser + Clone + 'static,
+{
+    use aws_config::BehaviorVersion;
+    use aws_config::Region;
+
+    use crate::encryption::audit_logger::AuditLogger;
+    use crate::encryption::config::EncryptionConfig;
+    use crate::encryption::key_management::{DataKeyCache, KeyManager, SdkKmsClient};
+    use crate::encryption::metadata::{
+        MetadataManager, WrapperKeyStorage, WrapperMetadataBootstrap, WrapperMetadataSource,
+    };
+    use crate::encryption_services::{EncryptionServices, KeyManagerDataKeySource};
+
+    if !chain_has_kms_plugin(plugins) {
+        return Ok(None);
+    }
+
+    // Fail-fast resolve of the configuration from this connection's properties.
+    let config = EncryptionConfig::from_properties(props, |k| std::env::var(k).ok())?;
+    let schema = config.encryption_metadata_schema.clone();
+
+    // The dedicated metadata connection source, shared by the metadata executor
+    // and the key storage. Its chain excludes the KMS plugin.
+    let source = Arc::new(WrapperMetadataSource::new(
+        dialect_arc,
+        parser_arc,
+        conn_str.to_string(),
+        configuration_profile,
+        core_services,
+        db_dialect,
+        host.clone(),
+        props.clone(),
+        schema,
+        #[cfg(feature = "iam")]
+        credentials_handler,
+    ));
+
+    // Load AWS config for the KMS client in the configured region.
+    let sdk_config = aws_config::defaults(BehaviorVersion::latest())
+        .region(Region::new(config.kms_region.clone()))
+        .load()
+        .await;
+
+    let kms_client = SdkKmsClient::from_conf(&sdk_config, config.kms_endpoint.as_deref());
+    let key_storage = WrapperKeyStorage::new(Arc::clone(&source));
+    let cache = DataKeyCache::with_enabled(
+        config.data_key_cache_max_size,
+        config.data_key_cache_expiration,
+        config.data_key_cache_enabled,
+    );
+    let key_manager = KeyManager::new(
+        kms_client,
+        key_storage,
+        cache,
+        config.key_management_max_retries,
+        config.key_management_retry_backoff_base,
+    );
+
+    let background_refresh = config.background_refresh_enabled();
+    let bootstrap = WrapperMetadataBootstrap::new(
+        Arc::clone(&source),
+        config.auto_create_schema,
+        config.metadata_cache_refresh_interval,
+        background_refresh,
+    );
+
+    let audit = AuditLogger::new(config.audit_logging_enabled);
+    let services = EncryptionServices::new(
+        config,
+        MetadataManager::new(source.schema().clone()),
+        Box::new(KeyManagerDataKeySource::new(key_manager)),
+        audit,
+    )
+    .with_metadata_bootstrap(Box::new(bootstrap));
+
+    Ok(Some(Arc::new(services)))
 }
 
 /// Create a minimal service container for monitors.

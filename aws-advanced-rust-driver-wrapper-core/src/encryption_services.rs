@@ -24,9 +24,10 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
 use crate::encryption::audit_logger::AuditLogger;
@@ -34,8 +35,9 @@ use crate::encryption::config::EncryptionConfig;
 use crate::encryption::encryption_service;
 use crate::encryption::errors::{EncryptionError, KeyManagementError};
 use crate::encryption::key_management::{KeyManager, KeyStorage, KmsClient};
-use crate::encryption::metadata::{ColumnEncryptionConfig, MetadataManager};
+use crate::encryption::metadata::{ColumnEncryptionConfig, MetadataManager, RefreshHandle};
 use crate::encryption::type_marker::TypeMarker;
+use crate::errors::plugin_error::PluginError;
 
 /// The current data key and HMAC key for an encrypted column.
 ///
@@ -110,26 +112,57 @@ where
     }
 }
 
+/// Runs the one-time, DB-backed metadata bootstrap for a connection.
+///
+/// The connect-time wiring builds a generic metadata connection source but the
+/// container holds a single non-generic `Arc<EncryptionServices>`, so the source
+/// is stored here behind this object-safe trait rather than leaking its generic
+/// parameters. [`MetadataConnectionSource`](crate::encryption::MetadataConnectionSource)
+/// itself is not object-safe (it has associated types), which is the reason for
+/// this narrow wrapper.
+///
+/// The single implementation opens the metadata connection, validates and
+/// optionally creates the schema, loads the metadata index into `manager`, and
+/// spawns the background refresh, returning its handle so teardown can stop it.
+pub trait MetadataBootstrap: Send + Sync {
+    /// Validates the schema, loads `manager`, and starts the background refresh.
+    fn load<'a>(
+        &'a self,
+        manager: Arc<MetadataManager>,
+    ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, PluginError>> + Send + 'a>>;
+}
+
 /// Encryption services scoped to a single connection.
 ///
 /// Constructed once per connection and shared with the read path. Holds the
 /// resolved configuration, the metadata manager, the data-key source, and the
 /// audit logger.
 ///
-/// The data-key source is a boxed trait object. This is the one place a trait
-/// object is justified: the container holds a single, non-generic
-/// `Arc<EncryptionServices>` so a connection's concrete KMS client and storage
-/// types do not leak into the container's type, while every other service here
-/// stays a concrete type.
+/// The data-key source and the metadata bootstrap are boxed trait objects. These
+/// are the two places a trait object is justified: the container holds a single,
+/// non-generic `Arc<EncryptionServices>` so a connection's concrete KMS client,
+/// storage, and connection-source types do not leak into the container's type,
+/// while every other service here stays a concrete type.
+///
+/// The metadata manager is held behind an `Arc` so the background refresh task
+/// can share the exact instance the read and write paths observe.
 pub struct EncryptionServices {
     config: EncryptionConfig,
-    metadata: MetadataManager,
+    metadata: Arc<MetadataManager>,
     keys: Box<dyn DataKeySource>,
     audit: AuditLogger,
+    /// The DB-backed bootstrap, set at connect time and absent in test
+    /// constructors. Run at most once by [`ensure_metadata_loaded`](Self::ensure_metadata_loaded).
+    bootstrap: Option<Box<dyn MetadataBootstrap>>,
+    /// Guards the bootstrap so it runs exactly once even under concurrent first
+    /// statements. Holds the live refresh handle once the bootstrap has run.
+    refresh: OnceCell<Mutex<Option<RefreshHandle>>>,
 }
 
 impl EncryptionServices {
-    /// Builds the encryption services from their parts.
+    /// Builds the encryption services from their parts, with no metadata
+    /// bootstrap. The metadata manager is wrapped in an `Arc` so the background
+    /// refresh can share it.
     pub fn new(
         config: EncryptionConfig,
         metadata: MetadataManager,
@@ -138,9 +171,55 @@ impl EncryptionServices {
     ) -> Self {
         Self {
             config,
-            metadata,
+            metadata: Arc::new(metadata),
             keys,
             audit,
+            bootstrap: None,
+            refresh: OnceCell::new(),
+        }
+    }
+
+    /// Attaches the DB-backed metadata bootstrap, consuming and returning `self`.
+    ///
+    /// Called at connect time once the metadata connection source is built;
+    /// without it, [`ensure_metadata_loaded`](Self::ensure_metadata_loaded) is a
+    /// no-op and the metadata index stays empty.
+    pub fn with_metadata_bootstrap(mut self, bootstrap: Box<dyn MetadataBootstrap>) -> Self {
+        self.bootstrap = Some(bootstrap);
+        self
+    }
+
+    /// Runs the metadata bootstrap at most once.
+    ///
+    /// The first caller validates the schema, loads the metadata index, and
+    /// starts the background refresh, storing its handle; concurrent and later
+    /// callers wait on the same cell and then return. With no bootstrap attached
+    /// (test constructors) this is a no-op.
+    pub async fn ensure_metadata_loaded(&self) -> Result<(), PluginError> {
+        let Some(bootstrap) = self.bootstrap.as_ref() else {
+            return Ok(());
+        };
+
+        self.refresh
+            .get_or_try_init(|| async {
+                let handle = bootstrap.load(Arc::clone(&self.metadata)).await?;
+                Ok::<_, PluginError>(Mutex::new(Some(handle)))
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Signals the background refresh task to stop, if one is running.
+    ///
+    /// Best-effort and idempotent: safe to call when the bootstrap never ran. The
+    /// physical metadata connection is short-lived and closed when each refresh
+    /// finishes, so stopping the task is the whole of teardown.
+    pub fn shutdown(&self) {
+        if let Some(cell) = self.refresh.get()
+            && let Ok(guard) = cell.lock()
+            && let Some(handle) = guard.as_ref()
+        {
+            handle.signal_stop();
         }
     }
 
@@ -229,6 +308,14 @@ impl EncryptionServices {
     ) -> Result<(TypeMarker, Zeroizing<Vec<u8>>), EncryptionError> {
         let (data_key, hmac_key) = self.resolve_read_key(config, raw).await?;
         encryption_service::decrypt(raw, &data_key, &hmac_key, config.algorithm)
+    }
+}
+
+/// Stops the background refresh task when the services drop, so a closed
+/// connection does not leave a refresh loop running.
+impl Drop for EncryptionServices {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

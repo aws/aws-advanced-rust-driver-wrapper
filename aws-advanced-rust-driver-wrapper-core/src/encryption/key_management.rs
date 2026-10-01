@@ -16,7 +16,7 @@
 //! classification and backoff for KMS calls, and the key manager that ties a KMS
 //! client and key storage together.
 
-mod base64;
+pub(crate) mod base64;
 pub mod data_key_cache;
 pub mod key_manager;
 pub mod kms_sdk_client;

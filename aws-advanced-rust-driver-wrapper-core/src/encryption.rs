@@ -42,7 +42,8 @@ pub use key_management::{
 };
 pub use metadata::{
     ColumnEncryptionConfig, InMemoryMetadataSource, MetadataConnectionSource, MetadataManager,
-    MetadataQueryExecutor, MetadataRow, RefreshHandle, spawn_refresh,
+    MetadataQueryExecutor, MetadataRow, RefreshHandle, WrapperKeyStorage, WrapperMetadataBootstrap,
+    WrapperMetadataExecutor, WrapperMetadataSource, WrapperSchemaExecutor, spawn_refresh,
 };
 pub use param_encoder::{EncodedParam, NoParamEncoder, ParamEncoder};
 pub use read_path::{

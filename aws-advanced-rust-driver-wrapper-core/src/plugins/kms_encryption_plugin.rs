@@ -75,27 +75,31 @@ impl KmsEncryptionPlugin {
 
     /// Run one-time setup on the first statement and skip it thereafter.
     ///
-    /// The atomic is flipped exactly once; the first caller to win the exchange
-    /// performs the setup. Schema validation and the first metadata load run over
-    /// a dedicated metadata connection, which is opened at connect time; that
-    /// connection source is not yet attached to the services, so the first call
-    /// only flips the flag. Once a source is attached, this is where the schema
-    /// is validated and the metadata loaded. The encrypt path reads
-    /// `services.metadata()`, which is populated by whatever loaded it.
-    fn ensure_initialized<D, P>(&self, _ctx: &PipelineContext<'_, D, P>) -> Result<(), PluginError>
+    /// Schema validation and the first metadata load run over a dedicated
+    /// metadata connection, driven by the bootstrap the connect-time wiring
+    /// attached to the services. The atomic is a fast-path skip; the actual
+    /// once-only guarantee is enforced inside
+    /// [`EncryptionServices::ensure_metadata_loaded`], which handles concurrent
+    /// first statements. With no services (plugin enabled but nothing attached)
+    /// this is a no-op. The encrypt path then reads `services.metadata()`, which
+    /// the bootstrap populated.
+    async fn ensure_initialized<D, P>(
+        &self,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<(), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        if self
-            .initialized
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            // First statement on this connection. Schema validation and the
-            // initial metadata load run here once a metadata connection source is
-            // attached to the services.
+        if self.initialized.load(Ordering::Acquire) {
+            return Ok(());
         }
+
+        if let Some(services) = ctx.encryption() {
+            services.ensure_metadata_loaded().await?;
+        }
+
+        self.initialized.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -167,7 +171,7 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        if let Err(e) = self.ensure_initialized(ctx) {
+        if let Err(e) = self.ensure_initialized(ctx).await {
             return (wrapper, Err(e));
         }
 
