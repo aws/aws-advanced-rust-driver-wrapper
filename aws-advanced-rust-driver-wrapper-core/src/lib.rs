@@ -105,7 +105,10 @@ pub use encryption::{
     is_retryable, looks_encrypted, peek_key_id, spawn_refresh,
 };
 #[cfg(feature = "kms")]
-pub use encryption_services::EncryptionServices;
+pub use encryption_services::{
+    DataKeyFuture, DataKeyPair, DataKeySource, EncryptionServices, InMemoryDataKeySource,
+    KeyManagerDataKeySource,
+};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;

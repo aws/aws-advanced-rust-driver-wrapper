@@ -180,32 +180,48 @@ impl fmt::Debug for KeyMetadata {
 
 /// A KMS client scoped to the two operations key management needs. Implemented by
 /// a thin SDK wrapper in production and by an in-memory mock in tests.
-#[allow(async_fn_in_trait)]
+///
+/// The futures are `Send` so a key manager can be driven from a data-key source
+/// shared across threads on the write path.
 pub trait KmsClient {
     /// Asks KMS for a new 256-bit data key wrapped with `master_key_arn`.
-    async fn generate_data_key(&self, master_key_arn: &str) -> Result<GeneratedKms, KmsCallError>;
+    fn generate_data_key(
+        &self,
+        master_key_arn: &str,
+    ) -> impl std::future::Future<Output = Result<GeneratedKms, KmsCallError>> + Send;
 
     /// Asks KMS to unwrap `ciphertext_blob`, optionally naming the master key the
     /// data was wrapped with.
-    async fn decrypt_data_key(
+    fn decrypt_data_key(
         &self,
         ciphertext_blob: &[u8],
         master_key_arn: Option<&str>,
-    ) -> Result<Zeroizing<Vec<u8>>, KmsCallError>;
+    ) -> impl std::future::Future<Output = Result<Zeroizing<Vec<u8>>, KmsCallError>> + Send;
 }
 
 /// Persistence for key metadata rows. The SQL-backed implementation is wired
 /// elsewhere; tests supply an in-memory store.
-#[allow(async_fn_in_trait)]
+///
+/// The futures are `Send` so a key manager can be driven from a data-key source
+/// shared across threads on the write path.
 pub trait KeyStorage {
     /// Inserts a metadata row, returning its surrogate id.
-    async fn insert_key(&self, meta: &KeyMetadata) -> Result<i32, KeyStorageError>;
+    fn insert_key(
+        &self,
+        meta: &KeyMetadata,
+    ) -> impl std::future::Future<Output = Result<i32, KeyStorageError>> + Send;
 
     /// Reads one metadata row by its surrogate id.
-    async fn get_key_by_id(&self, id: i32) -> Result<Option<KeyMetadata>, KeyStorageError>;
+    fn get_key_by_id(
+        &self,
+        id: i32,
+    ) -> impl std::future::Future<Output = Result<Option<KeyMetadata>, KeyStorageError>> + Send;
 
     /// Stamps a key as used.
-    async fn touch_key(&self, key_id: &str) -> Result<(), KeyStorageError>;
+    fn touch_key(
+        &self,
+        key_id: &str,
+    ) -> impl std::future::Future<Output = Result<(), KeyStorageError>> + Send;
 }
 
 /// Owns the data keys: generates, stores, and decrypts them, caching plaintext

@@ -238,7 +238,7 @@ mod tests {
     #[cfg(feature = "kms")]
     #[test]
     fn handle_from_container_shares_container_services() {
-        let services = Arc::new(EncryptionServices::new());
+        let services = Arc::new(EncryptionServices::new_for_tests());
         let container = offline_container().with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
         assert!(Arc::ptr_eq(handle.0.as_ref().unwrap(), &services));
@@ -372,7 +372,7 @@ mod tests {
     #[ignore = "requires a live database connection"]
     async fn handle_with_encryption_attaches_services_to_row() {
         let row = live_row(PARITY_SQL).await;
-        let services = Arc::new(EncryptionServices::new());
+        let services = Arc::new(EncryptionServices::new_for_tests());
         let container = offline_container().with_encryption(Arc::clone(&services));
         let wrapped = EncryptionHandle::from_container(&container).wrap(row);
         assert!(Arc::ptr_eq(wrapped.encryption.as_ref().unwrap(), &services));

@@ -365,7 +365,7 @@ mod tests {
     #[cfg(feature = "kms")]
     #[rstest]
     fn with_encryption_reaches_pipeline_context(container: TestContainer) {
-        let services = Arc::new(EncryptionServices::new());
+        let services = Arc::new(EncryptionServices::new_for_tests());
         let container = container.with_encryption(Arc::clone(&services));
         assert!(Arc::ptr_eq(container.encryption().unwrap(), &services));
         // The context borrows the Arc's contents, so compare by the services address.

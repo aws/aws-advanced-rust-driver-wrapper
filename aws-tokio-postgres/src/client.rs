@@ -169,6 +169,14 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
+        }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
         let ctx_ref = &ctx;
@@ -208,6 +216,14 @@ where
         let mut ctx = self.container.pipeline_context();
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
+        }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
@@ -251,6 +267,14 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
+        }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
         let ctx_ref = &ctx;
@@ -291,6 +315,14 @@ where
         let mut ctx = self.container.pipeline_context();
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
+        }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);

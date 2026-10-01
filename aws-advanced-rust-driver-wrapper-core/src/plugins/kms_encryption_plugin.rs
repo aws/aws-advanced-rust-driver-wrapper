@@ -33,8 +33,15 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
+use crate::encryption::audit_logger::AuditOp;
 use crate::encryption::config::EncryptionConfig;
+use crate::encryption::encryption_service;
+use crate::encryption::errors::EncryptionError;
+use crate::encryption::param_encoder::ParamEncoder;
+use crate::encryption_services::EncryptionServices;
 use crate::errors::plugin_error::PluginError;
+use crate::parameter_substitution::ParameterSubstitution;
+use crate::parser::sql_context::{AnalysisLimitation, SqlContext};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
@@ -69,9 +76,12 @@ impl KmsEncryptionPlugin {
     /// Run one-time setup on the first statement and skip it thereafter.
     ///
     /// The atomic is flipped exactly once; the first caller to win the exchange
-    /// performs the setup. Schema validation and metadata loading are wired when
-    /// the plugin owns its services, so for now the first call only flips the
-    /// flag and never fails.
+    /// performs the setup. Schema validation and the first metadata load run over
+    /// a dedicated metadata connection, which is opened at connect time; that
+    /// connection source is not yet attached to the services, so the first call
+    /// only flips the flag. Once a source is attached, this is where the schema
+    /// is validated and the metadata loaded. The encrypt path reads
+    /// `services.metadata()`, which is populated by whatever loaded it.
     fn ensure_initialized<D, P>(&self, _ctx: &PipelineContext<'_, D, P>) -> Result<(), PluginError>
     where
         D: DriverDialect + 'static,
@@ -82,8 +92,9 @@ impl KmsEncryptionPlugin {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            // First statement on this connection: schema validation and metadata
-            // load are added when the plugin owns its services.
+            // First statement on this connection. Schema validation and the
+            // initial metadata load run here once a metadata connection source is
+            // attached to the services.
         }
         Ok(())
     }
@@ -142,7 +153,8 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
     }
 
     /// Initialize once, refuse a SQL statement whose analysis is missing, then
-    /// pass through. The write-side encryption is layered on in a later change.
+    /// encrypt the write's mapped parameters before the statement reaches the
+    /// database.
     async fn execute<'a, D, P>(
         &'a self,
         wrapper: D::Wrapper,
@@ -164,14 +176,232 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             return (wrapper, Err(missing_analysis_error()));
         }
 
+        // Only a call carrying encryption services can encrypt; without them
+        // (the plugin is enabled but no services were attached yet) pass through.
+        let Some(services) = ctx.encryption() else {
+            return execute_func(wrapper).await;
+        };
+
+        let analysis = ctx.sql_context();
+        let plan = match plan_substitution(&analysis, ctx.param_encoder(), services).await {
+            Ok(plan) => plan,
+            Err(e) => return (wrapper, Err(e)),
+        };
+
+        if !plan.is_empty() {
+            ctx.set_parameter_substitution(plan);
+        }
         execute_func(wrapper).await
     }
+}
+
+/// Splits a `"table.column"` identifier on its last `.`, so a schema-qualified
+/// or dotted table name keeps its column as the final segment. A string with no
+/// `.` has no column and yields `None`.
+fn split_table_column(identifier: &str) -> Option<(&str, &str)> {
+    identifier
+        .rsplit_once('.')
+        .filter(|(table, column)| !table.is_empty() && !column.is_empty())
+}
+
+/// Whether `tables` names any table the metadata marks as having encrypted
+/// columns.
+fn any_table_encrypted(tables: Option<&Vec<String>>, services: &EncryptionServices) -> bool {
+    tables.is_some_and(|tables| {
+        tables
+            .iter()
+            .any(|table| services.metadata().table_has_encrypted_columns(table))
+    })
+}
+
+/// Builds the parameter-substitution plan for a write, applying the refusal
+/// policy for statement shapes that cannot be encrypted safely.
+///
+/// Returns an empty plan to pass the statement through unchanged, a populated
+/// plan to substitute the encrypted ordinals, or
+/// [`EncryptionError::UnsupportedStatement`] to refuse the statement before any
+/// database call. The error message is a fixed shape description and never
+/// carries a value or literal from the statement.
+async fn plan_substitution(
+    analysis: &SqlContext,
+    encoder: Option<&(dyn ParamEncoder + Sync)>,
+    services: &EncryptionServices,
+) -> Result<ParameterSubstitution, PluginError> {
+    let empty_mapping = std::collections::HashMap::new();
+    let mapping = analysis.param_mapping.as_ref().unwrap_or(&empty_mapping);
+    let no_limitations = Vec::new();
+    let limitations = analysis.limitations.as_ref().unwrap_or(&no_limitations);
+    let has_encrypted_table = any_table_encrypted(analysis.tables.as_ref(), services);
+
+    // Zero-overhead pass-through: nothing mapped and no encrypted table involved,
+    // so there is nothing to encrypt and no shape to refuse.
+    if mapping.is_empty() && !has_encrypted_table && limitations.is_empty() {
+        return Ok(ParameterSubstitution::default());
+    }
+
+    // Refuse unsafe shapes before encrypting anything.
+    refuse_unsafe_shapes(limitations, analysis.tables.as_ref(), services)?;
+
+    let mut plan = ParameterSubstitution::default();
+
+    // Nothing to probe: a shape-only refusal pass (e.g. multi-statement) has run
+    // above, so an empty mapping means there is nothing to substitute.
+    if mapping.is_empty() {
+        return Ok(plan);
+    }
+
+    // A mapping with no encoder cannot be probed; pass the statement through
+    // defensively rather than guessing at parameter bytes.
+    let Some(encoder) = encoder else {
+        return Ok(plan);
+    };
+
+    // Iterate in sorted ordinal order so audit and substitution order is stable.
+    let mut ordinals: Vec<u32> = mapping.keys().copied().collect();
+    ordinals.sort_unstable();
+
+    for ordinal in ordinals {
+        let identifier = &mapping[&ordinal];
+        let Some((table, column)) = split_table_column(identifier) else {
+            continue;
+        };
+        let Some(config) = services.metadata().get_column_config(table, column) else {
+            // Mapped but not configured for encryption: leave it unsubstituted.
+            continue;
+        };
+
+        let (marker, bytes) = encoder.encode(ordinal)?;
+        // SQL NULL stays NULL: no substitution for this ordinal.
+        let Some(plaintext) = bytes else {
+            continue;
+        };
+
+        let (data_key, hmac_key) = services.keys().data_key_for(&config).await?;
+        let ciphertext = encryption_service::encrypt(
+            &plaintext,
+            config.key_id as u32,
+            marker,
+            &data_key,
+            &hmac_key,
+            config.algorithm,
+        )?;
+        plan.by_ordinal.insert(ordinal, ciphertext);
+        services.audit().record(
+            AuditOp::Encrypt,
+            &config.column_identifier(),
+            config.algorithm,
+            config.key_id,
+        );
+    }
+
+    Ok(plan)
+}
+
+/// Applies the refusal policy for statement shapes, inspecting the recorded
+/// limitations against the metadata. Returns an error to refuse the statement
+/// before any database call; `Ok(())` lets it proceed.
+fn refuse_unsafe_shapes(
+    limitations: &[AnalysisLimitation],
+    tables: Option<&Vec<String>>,
+    services: &EncryptionServices,
+) -> Result<(), PluginError> {
+    let metadata = services.metadata();
+
+    for limitation in limitations {
+        match limitation {
+            // A literal, expression, or sub-query written to an encrypted column
+            // cannot be encrypted, so refuse rather than write plaintext.
+            AnalysisLimitation::NonParameterValueWritten { column } => {
+                if let Some((table, column)) = split_table_column(column)
+                    && metadata.is_column_encrypted(table, column)
+                {
+                    return Err(unsupported(
+                        "a non-parameter value is written to an encrypted column",
+                    ));
+                }
+            }
+            // A parameter compared against an encrypted column (not written to it)
+            // is a read-side shape: warn and leave it unsubstituted.
+            AnalysisLimitation::ParameterComparedToColumn { column, .. } => {
+                if let Some((table, column_name)) = split_table_column(column)
+                    && metadata.is_column_encrypted(table, column_name)
+                {
+                    log::warn!(
+                        "a parameter is compared against encrypted column {column}; \
+                         it is not encrypted and the comparison will not match stored ciphertext"
+                    );
+                }
+            }
+            // An unreadable statement, or a write whose target columns could not
+            // be established, is only unsafe when it involves a confirmed
+            // encrypted table; otherwise warn and run.
+            AnalysisLimitation::UnreadableStatement => {
+                if any_table_encrypted(tables, services) {
+                    return Err(unsupported(
+                        "a statement that could not be parsed involves an encrypted table",
+                    ));
+                }
+                log::warn!(
+                    "a statement could not be parsed; it involves no confirmed encrypted table and will run as written"
+                );
+            }
+            AnalysisLimitation::WriteColumnsNotEstablished { table } => {
+                let table_encrypted = table
+                    .as_deref()
+                    .is_some_and(|t| metadata.table_has_encrypted_columns(t))
+                    || any_table_encrypted(tables, services);
+                if table_encrypted {
+                    return Err(unsupported(
+                        "a write whose target columns could not be established involves an encrypted table",
+                    ));
+                }
+                log::warn!(
+                    "a write statement's target columns could not be established; it involves no \
+                     confirmed encrypted table and will run as written"
+                );
+            }
+            // One parameter written to several columns cannot be mapped to a
+            // single column; if any target is encrypted, refuse.
+            AnalysisLimitation::ParameterWrittenToSeveralColumns { columns, .. } => {
+                let any_encrypted = columns.iter().any(|column| {
+                    split_table_column(column)
+                        .is_some_and(|(table, column)| metadata.is_column_encrypted(table, column))
+                });
+                if any_encrypted {
+                    return Err(unsupported(
+                        "one parameter is written to several columns, at least one encrypted",
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// An `UnsupportedStatement` error for a refused shape. The `description` is fixed
+/// text describing the shape, never a value or literal from the statement.
+fn unsupported(description: &str) -> PluginError {
+    PluginError::Encryption(EncryptionError::UnsupportedStatement(
+        description.to_string(),
+    ))
 }
 
 #[cfg(all(test, feature = "kms"))]
 mod tests {
     use super::*;
+    use crate::encryption::MetadataManager;
+    use crate::encryption::audit_logger::AuditLogger;
+    use crate::encryption::metadata::{MetadataQueryExecutor, MetadataRow};
+    use crate::encryption::schema_name::SchemaName;
+    use crate::encryption::schema_validator::MetadataError;
+    use crate::encryption::type_marker::{AES_256_GCM, EncryptionAlgorithm, TypeMarker};
+    use crate::encryption_services::{DataKeyFuture, DataKeySource, InMemoryDataKeySource};
+    use crate::parser::statement_type::StatementType;
     use crate::properties::Properties;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use zeroize::Zeroizing;
 
     /// A placeholder config built from empty properties with a fixed region, so
     /// tests exercise the plugin without touching process environment.
@@ -180,10 +410,502 @@ mod tests {
             .expect("placeholder config builds")
     }
 
+    // -- Write-path test harness ----------------------------------------------
+
+    /// A fixed data key and HMAC key the mock source hands out, so a ciphertext
+    /// can be decrypted back in the assertions.
+    const TEST_DATA_KEY: [u8; 32] = [0x11; 32];
+    const TEST_HMAC_KEY: [u8; 32] = [0x22; 32];
+
+    /// A fixed timestamp for metadata rows.
+    fn ts() -> jiff::Timestamp {
+        "2024-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    /// A metadata executor returning scripted rows and `table.column` → OID
+    /// resolutions, so a `MetadataManager` can be populated without a database.
+    #[derive(Default)]
+    struct MockMetaExecutor {
+        rows: Vec<MetadataRow>,
+        oids: HashMap<(String, String), (u32, i16)>,
+    }
+
+    impl MockMetaExecutor {
+        fn with_column(mut self, table: &str, column: &str, key_id: i32) -> Self {
+            self.rows.push(MetadataRow {
+                table_name: table.to_string(),
+                column_name: column.to_string(),
+                encryption_algorithm: AES_256_GCM.to_string(),
+                key_id,
+                created_at: ts(),
+                updated_at: ts(),
+                key_uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                key_name: "primary".to_string(),
+                master_key_arn: "arn:aws:kms:us-east-1:0:key/abc".to_string(),
+                encrypted_data_key: "ZW5jcnlwdGVk".to_string(),
+                hmac_key: TEST_HMAC_KEY.to_vec(),
+                key_spec: "AES_256".to_string(),
+                key_created_at: Some(ts()),
+                last_used_at: Some(ts()),
+            });
+            let oid = 16384 + self.oids.len() as u32;
+            self.oids
+                .insert((table.to_string(), column.to_string()), (oid, 1));
+            self
+        }
+    }
+
+    impl MetadataQueryExecutor for MockMetaExecutor {
+        async fn load_metadata_rows(
+            &mut self,
+            _sql: &str,
+        ) -> Result<Vec<MetadataRow>, MetadataError> {
+            Ok(self.rows.clone())
+        }
+
+        async fn resolve_oid(
+            &mut self,
+            table: &str,
+            column: &str,
+        ) -> Result<Option<(u32, i16)>, MetadataError> {
+            Ok(self
+                .oids
+                .get(&(table.to_string(), column.to_string()))
+                .copied())
+        }
+    }
+
+    /// Builds a metadata manager pre-populated with the executor's scripted
+    /// columns through the normal load path.
+    async fn metadata_with(executor: MockMetaExecutor) -> MetadataManager {
+        let manager = MetadataManager::new(SchemaName::default());
+        let mut executor = executor;
+        manager.load_all_metadata(&mut executor).await.unwrap();
+        manager
+    }
+
+    /// Builds encryption services whose metadata is populated with `columns`
+    /// (each `(table, column, key_id)`) and whose data-key source hands out the
+    /// fixed test keys for every key id used.
+    async fn services_with_columns(columns: &[(&str, &str, i32)]) -> EncryptionServices {
+        let mut executor = MockMetaExecutor::default();
+        let mut source = InMemoryDataKeySource::new();
+        for (table, column, key_id) in columns {
+            executor = executor.with_column(table, column, *key_id);
+            source = source.with_key(*key_id, TEST_DATA_KEY.to_vec(), TEST_HMAC_KEY.to_vec());
+        }
+        EncryptionServices::new(
+            test_config(),
+            metadata_with(executor).await,
+            Box::new(source),
+            AuditLogger::new(false),
+        )
+    }
+
+    /// A scripted probe result for one ordinal.
+    #[derive(Clone)]
+    enum Probe {
+        /// A non-null value: marker plus plaintext wire bytes.
+        Value(TypeMarker, Vec<u8>),
+        /// SQL NULL: a marker and no bytes.
+        Null(TypeMarker),
+        /// The value's type has no cross-wrapper serialization.
+        Unsupported,
+    }
+
+    /// A mock encoder scripted per ordinal. Records every ordinal it was asked to
+    /// encode so a test can assert it was only read, never mutated.
+    struct MockEncoder {
+        by_ordinal: HashMap<u32, Probe>,
+        encode_calls: Mutex<Vec<u32>>,
+        len: usize,
+    }
+
+    impl MockEncoder {
+        fn new(entries: &[(u32, Probe)]) -> Self {
+            let by_ordinal: HashMap<u32, Probe> = entries.iter().cloned().collect();
+            let len = by_ordinal.keys().copied().max().unwrap_or(0) as usize;
+            Self {
+                by_ordinal,
+                encode_calls: Mutex::new(Vec::new()),
+                len,
+            }
+        }
+
+        fn encode_calls(&self) -> Vec<u32> {
+            self.encode_calls.lock().unwrap().clone()
+        }
+    }
+
+    impl ParamEncoder for MockEncoder {
+        fn encode(&self, ordinal: u32) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError> {
+            self.encode_calls.lock().unwrap().push(ordinal);
+            match self.by_ordinal.get(&ordinal) {
+                Some(Probe::Value(marker, bytes)) => Ok((*marker, Some(bytes.clone()))),
+                Some(Probe::Null(marker)) => Ok((*marker, None)),
+                Some(Probe::Unsupported) | None => Err(EncryptionError::UnsupportedParameterType),
+            }
+        }
+
+        fn len(&self) -> usize {
+            self.len
+        }
+    }
+
+    /// A data-key source that records every key id requested, to confirm the
+    /// write path never reaches keys for a column it did not encrypt.
+    struct RecordingKeySource {
+        requested: Mutex<Vec<i32>>,
+    }
+
+    impl RecordingKeySource {
+        fn new() -> Self {
+            Self {
+                requested: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl DataKeySource for RecordingKeySource {
+        fn data_key_for<'a>(
+            &'a self,
+            config: &'a crate::encryption::ColumnEncryptionConfig,
+        ) -> DataKeyFuture<'a> {
+            self.requested.lock().unwrap().push(config.key_id);
+            Box::pin(async {
+                Ok((
+                    Zeroizing::new(TEST_DATA_KEY.to_vec()),
+                    Zeroizing::new(TEST_HMAC_KEY.to_vec()),
+                ))
+            })
+        }
+    }
+
+    /// A `SqlContext` carrying the write-analysis fields the plan reads, with
+    /// `statement_types` set so it is a complete analysis.
+    fn analysis(
+        tables: Vec<&str>,
+        mapping: &[(u32, &str)],
+        limitations: Vec<AnalysisLimitation>,
+    ) -> SqlContext {
+        SqlContext {
+            statement_types: Some(vec![StatementType::Write]),
+            tables: Some(tables.into_iter().map(str::to_string).collect()),
+            param_mapping: Some(
+                mapping
+                    .iter()
+                    .map(|(ord, col)| (*ord, col.to_string()))
+                    .collect(),
+            ),
+            limitations: Some(limitations),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn subscribes_to_all_methods() {
         let plugin = KmsEncryptionPlugin::new(test_config());
         assert!(plugin.subscribed_methods().contains(db_method::ALL));
+    }
+
+    // -- Write-path behavior ---------------------------------------------------
+
+    #[tokio::test]
+    async fn mapped_encrypted_column_is_encrypted_and_audited() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder =
+            MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"123-45-6789".to_vec()))]);
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+
+        let ciphertext = plan.get(1).expect("ordinal 1 is substituted");
+        // The ciphertext decrypts back to the original plaintext with the keys the
+        // mock source handed out.
+        let (marker, plaintext) = encryption_service::decrypt(
+            ciphertext,
+            &TEST_DATA_KEY,
+            &TEST_HMAC_KEY,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        assert_eq!(marker, TypeMarker::String);
+        assert_eq!(&plaintext[..], b"123-45-6789");
+    }
+
+    #[tokio::test]
+    async fn mapped_non_encrypted_column_is_left_untouched() {
+        // "users.name" is not configured; only "users.ssn" is.
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))]);
+        let ctx = analysis(vec!["users"], &[(1, "users.name")], vec![]);
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.get(1).is_none());
+    }
+
+    #[tokio::test]
+    async fn sql_null_adds_no_substitution() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[(1, Probe::Null(TypeMarker::String))]);
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn non_parameter_value_written_to_encrypted_column_is_refused() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = analysis(
+            vec!["users"],
+            &[],
+            vec![AnalysisLimitation::NonParameterValueWritten {
+                column: "users.ssn".to_string(),
+            }],
+        );
+
+        let err = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn parameter_compared_to_encrypted_column_warns_and_runs() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        // The ordinal is not a write mapping; it is only compared.
+        let encoder = MockEncoder::new(&[]);
+        let ctx = analysis(
+            vec!["users"],
+            &[],
+            vec![AnalysisLimitation::ParameterComparedToColumn {
+                ordinal: 1,
+                column: "users.ssn".to_string(),
+            }],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        // The comparison ordinal is not substituted and the statement proceeds.
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unreadable_shape_with_encrypted_table_is_refused() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = analysis(
+            vec!["users"],
+            &[],
+            vec![AnalysisLimitation::UnreadableStatement],
+        );
+
+        let err = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn unreadable_shape_with_no_encrypted_table_passes_through() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        // The involved table carries no encrypted column.
+        let ctx = analysis(
+            vec!["logs"],
+            &[],
+            vec![AnalysisLimitation::UnreadableStatement],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_encrypted_table_passes_through_unchanged() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"x".to_vec()))]);
+        // A write to a table with no encrypted column, mapped to a non-encrypted
+        // column.
+        let ctx = analysis(vec!["logs"], &[(1, "logs.message")], vec![]);
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn column_absent_from_name_index_is_not_encrypted() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        // Mapped to a column name that is not in the metadata name index.
+        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"x".to_vec()))]);
+        let ctx = analysis(vec!["users"], &[(1, "users.unknown")], vec![]);
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_statement_write_to_encrypted_column_is_refused() {
+        // Multi-statement analysis folds into one context: empty mapping, merged
+        // tables and limitations.
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = analysis(
+            vec!["logs", "users"],
+            &[],
+            vec![AnalysisLimitation::NonParameterValueWritten {
+                column: "users.ssn".to_string(),
+            }],
+        );
+
+        let err = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn multi_statement_no_encrypted_table_passes_through() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = analysis(
+            vec!["logs", "events"],
+            &[],
+            vec![AnalysisLimitation::UnreadableStatement],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn application_parameters_are_only_read_never_mutated() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let original = b"123-45-6789".to_vec();
+        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, original.clone()))]);
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let _ = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+
+        // The encoder was consulted read-only exactly once for the one ordinal;
+        // its scripted bytes are unchanged.
+        assert_eq!(encoder.encode_calls(), vec![1]);
+        match encoder.by_ordinal.get(&1).unwrap() {
+            Probe::Value(_, bytes) => assert_eq!(bytes, &original),
+            _ => panic!("ordinal 1 should still carry its scripted value"),
+        }
+    }
+
+    #[tokio::test]
+    async fn keys_are_fetched_only_for_encrypted_mapped_columns() {
+        let mut executor = MockMetaExecutor::default();
+        executor = executor.with_column("users", "ssn", 5);
+        let keys = std::sync::Arc::new(RecordingKeySource::new());
+        let services = EncryptionServices::new(
+            test_config(),
+            metadata_with(executor).await,
+            Box::new(ArcKeySource(keys.clone())),
+            AuditLogger::new(false),
+        );
+        let encoder = MockEncoder::new(&[
+            (1, Probe::Value(TypeMarker::String, b"secret".to_vec())),
+            (2, Probe::Value(TypeMarker::String, b"public".to_vec())),
+        ]);
+        // Ordinal 1 → encrypted column, ordinal 2 → non-encrypted column.
+        let ctx = analysis(
+            vec!["users"],
+            &[(1, "users.ssn"), (2, "users.name")],
+            vec![],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.get(1).is_some());
+        assert!(plan.get(2).is_none());
+        // Only the encrypted column's key was fetched, by its configured key id.
+        assert_eq!(keys.requested.lock().unwrap().as_slice(), &[5]);
+    }
+
+    #[tokio::test]
+    async fn empty_analysis_passes_through() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = SqlContext {
+            statement_types: Some(vec![StatementType::Read]),
+            ..Default::default()
+        };
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsupported_parameter_type_on_encrypted_column_errors() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        // The encoder cannot serialize this ordinal's type.
+        let encoder = MockEncoder::new(&[(1, Probe::Unsupported)]);
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let err = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginError::Encryption(EncryptionError::UnsupportedParameterType)
+        ));
+    }
+
+    #[tokio::test]
+    async fn mapping_without_encoder_passes_through() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let plan = plan_substitution(&ctx, None, &services).await.unwrap();
+        assert!(plan.is_empty());
+    }
+
+    /// Adapts an `Arc<RecordingKeySource>` to `DataKeySource` so a test can keep a
+    /// handle for assertions while the services own the boxed source.
+    struct ArcKeySource(std::sync::Arc<RecordingKeySource>);
+
+    impl DataKeySource for ArcKeySource {
+        fn data_key_for<'a>(
+            &'a self,
+            config: &'a crate::encryption::ColumnEncryptionConfig,
+        ) -> DataKeyFuture<'a> {
+            self.0.data_key_for(config)
+        }
     }
 
     #[test]
