@@ -58,6 +58,14 @@ pub enum AnalysisLimitation {
         /// The compared column as `"table.column"`.
         column: String,
     },
+    /// One `$N` parameter is written to more than one column, so it cannot be
+    /// mapped to a single column.
+    ParameterWrittenToSeveralColumns {
+        /// 1-based `$N` ordinal.
+        ordinal: u32,
+        /// Every column written, as `"table.column"`, in statement order.
+        columns: Vec<String>,
+    },
 }
 
 /// SQL analysis results for the current operation.

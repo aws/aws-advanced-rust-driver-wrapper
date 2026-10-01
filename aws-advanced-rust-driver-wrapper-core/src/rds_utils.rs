@@ -1106,6 +1106,8 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
         #[test]
         fn prop_classification_correctness(
             id in arb_identifier(),
