@@ -52,7 +52,7 @@ pub const ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty = WrapperProperty::with_ch
     None,
     "Whether the initial connection URL should be replaced with an instance URL from the \
      topology when one is available, and if so the role of the instance to select. \
-     \"any\" selects any instance and is valid only for a custom cluster endpoint. \
+     'any' selects any instance and is valid only for a custom cluster endpoint. \
      Overrides the role derived from the endpoint type.",
     &["writer", "reader", "any", "none"],
 );
@@ -66,9 +66,9 @@ pub const INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperPr
 pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
     "readerInitialConnectionHostSelectorStrategy",
     Some(host_selector::STRATEGY_RANDOM),
-    "Deprecated. Use \"initialConnectionHostSelectorStrategy\" instead. The host selection \
+    "Deprecated. Use 'initialConnectionHostSelectorStrategy' instead. The host selection \
      strategy used to pick a reader host when opening a new connection. Honored only when \
-     \"initialConnectionHostSelectorStrategy\" is not set.",
+     'initialConnectionHostSelectorStrategy' is not set.",
 );
 
 pub const VERIFY_OPENED_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
@@ -101,7 +101,7 @@ pub const WAIT_FOR_INITIAL_TOPOLOGY_MS: WrapperProperty = WrapperProperty::new(
      endpoint from the connection URL, so that host selection strategies such as roundRobin \
      distribute concurrent connections across instances rather than following DNS to a single \
      one. Concurrent connections to the same cluster share one fetch. The wait counts against \
-     \"openConnectionRetryTimeoutMs\". When 0, no wait is performed.",
+     'openConnectionRetryTimeoutMs'. When 0, no wait is performed.",
 );
 
 // ─── Endpoint substitution ───────────────────────────────────────────────────
@@ -199,13 +199,13 @@ fn default_role_verification(url_type: RdsUrlType) -> RoleVerificationSetting {
 fn invalid_property_value(prop: &WrapperProperty, value: &str) -> PluginError {
     match prop.choices {
         Some(choices) => PluginError::configuration(format!(
-            "Invalid value \"{}\" for property \"{}\". Valid values: {}.",
+            "Invalid value '{}' for property '{}'. Valid values: {}.",
             value,
             prop.name,
             choices.join(", ")
         )),
         None => PluginError::configuration(format!(
-            "Invalid value \"{}\" for property \"{}\".",
+            "Invalid value '{}' for property '{}'.",
             value, prop.name
         )),
     }
@@ -217,14 +217,14 @@ fn invalid_setting_for_endpoint(
     endpoints: &str,
 ) -> PluginError {
     PluginError::configuration(format!(
-        "Parameter \"{}\" cannot be set to \"{}\" when using a {} endpoint.",
+        "Parameter '{}' cannot be set to '{}' when using a {} endpoint.",
         prop.name, value, endpoints
     ))
 }
 
 fn invalid_setting_for_instance_endpoint(prop: &WrapperProperty) -> PluginError {
     PluginError::configuration(format!(
-        "Parameter \"{}\" cannot be set when using an instance endpoint.",
+        "Parameter '{}' cannot be set when using an instance endpoint.",
         prop.name
     ))
 }
@@ -391,23 +391,20 @@ fn resolve_selection_strategy(props: &Properties) -> &str {
 /// connect host whose region cannot be extracted, leave the list unchanged. An empty result
 /// is left for the caller to treat as "no instance available" (fall back to the endpoint).
 fn filter_candidate_hosts(
-    hosts: &[HostSpec],
+    mut hosts: Vec<HostSpec>,
     connect_host: &str,
     url_type: RdsUrlType,
 ) -> Vec<HostSpec> {
     if !url_type.has_region() {
-        return hosts.to_vec();
+        return hosts;
     }
     let Some(region) = rds_utils::get_rds_region(connect_host) else {
-        return hosts.to_vec();
+        return hosts;
     };
+    hosts.retain(|host| {
+        rds_utils::get_rds_region(&host.host).is_some_and(|r| r.eq_ignore_ascii_case(&region))
+    });
     hosts
-        .iter()
-        .filter(|host| {
-            rds_utils::get_rds_region(&host.host).is_some_and(|r| r.eq_ignore_ascii_case(&region))
-        })
-        .cloned()
-        .collect()
 }
 
 /// Read a millisecond-valued property.
@@ -419,7 +416,7 @@ fn millis_from_prop(prop: &WrapperProperty, props: &Properties) -> Result<u64, P
     match prop.get_i64(props) {
         Some(value) if value >= 0 => Ok(value as u64),
         _ => Err(PluginError::configuration(format!(
-            "Parameter \"{}\" must be a non-negative number of milliseconds.",
+            "Parameter '{}' must be a non-negative number of milliseconds.",
             prop.name
         ))),
     }
@@ -437,6 +434,18 @@ fn duration_from_millis_prop(
 enum RetryDecision {
     Retry,
     Propagate,
+}
+
+/// Wait out the retry interval before another pass.
+///
+/// Returns `false` without waiting once the deadline has passed, meaning the caller should
+/// stop retrying.
+async fn wait_for_retry(deadline: Instant, retry_interval: Duration) -> bool {
+    if Instant::now() >= deadline {
+        return false;
+    }
+    tokio::time::sleep(retry_interval).await;
+    true
 }
 
 // ─── Plugin ──────────────────────────────────────────────────────────────────
@@ -532,10 +541,9 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
                     ) {
                         RetryDecision::Propagate => return Err(error),
                         RetryDecision::Retry => {
-                            if Instant::now() >= deadline {
+                            if !wait_for_retry(deadline, retry_interval).await {
                                 break;
                             }
-                            tokio::time::sleep(retry_interval).await;
                             continue;
                         }
                     }
@@ -604,10 +612,9 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
                     ) {
                         RetryDecision::Propagate => return Err(error),
                         RetryDecision::Retry => {
-                            if Instant::now() >= deadline {
+                            if !wait_for_retry(deadline, retry_interval).await {
                                 break;
                             }
-                            tokio::time::sleep(retry_interval).await;
                             continue;
                         }
                     }
@@ -660,15 +667,14 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
             }
 
             drop(wrapper);
-            if Instant::now() >= deadline {
+            if !wait_for_retry(deadline, retry_interval).await {
                 break;
             }
-            tokio::time::sleep(retry_interval).await;
         }
 
         Err(PluginError::timeout(format!(
             "Unable to open a connection with the requested role within {} ms. \
-             Adjust \"{}\" to allow more time.",
+             Adjust '{}' to allow more time.",
             retry_timeout.as_millis(),
             OPEN_CONNECTION_RETRY_TIMEOUT_MS.name
         )))
@@ -732,13 +738,16 @@ impl InitialConnectionPlugin {
             .accepts_strategy(plugins, target_role.as_ref(), strategy, ctx)
         {
             return Err(PluginError::configuration(format!(
-                "Unsupported host selection strategy \"{}\" for property \"{}\".",
+                "Unsupported host selection strategy '{}' for property '{}'.",
                 strategy, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name
             )));
         }
 
-        let hosts = ctx.plugin_service.hosts(&ctx.core_services);
-        let hosts = filter_candidate_hosts(&hosts, connect_host, url_type);
+        let hosts = filter_candidate_hosts(
+            ctx.plugin_service.hosts(&ctx.core_services),
+            connect_host,
+            url_type,
+        );
         match ctx.plugin_service.get_host_spec_by_strategy_from_hosts(
             plugins,
             &hosts,
@@ -1263,7 +1272,7 @@ mod tests {
         ];
         let connect_host = "db.cluster-ro-xyz.us-east-1.rds.amazonaws.com";
         let url_type = rds_utils::identify_rds_type(connect_host);
-        let filtered = filter_candidate_hosts(&hosts, connect_host, url_type);
+        let filtered = filter_candidate_hosts(hosts, connect_host, url_type);
         assert_eq!(filtered.len(), 2);
         assert!(filtered.iter().all(|h| h.host.contains("us-east-1")));
     }
@@ -1275,7 +1284,7 @@ mod tests {
             host_in_region("east-1", "us-east-1", HostRole::Reader),
             host_in_region("west-1", "us-west-2", HostRole::Reader),
         ];
-        let filtered = filter_candidate_hosts(&hosts, "localhost", RdsUrlType::Other);
+        let filtered = filter_candidate_hosts(hosts, "localhost", RdsUrlType::Other);
         assert_eq!(filtered.len(), 2);
     }
 
@@ -1284,7 +1293,7 @@ mod tests {
     fn candidate_filter_is_a_noop_when_connect_region_is_unknown() {
         let hosts = vec![host_in_region("east-1", "us-east-1", HostRole::Reader)];
         // A writer cluster url_type has a region, but an IP connect host yields no region.
-        let filtered = filter_candidate_hosts(&hosts, "10.0.0.1", RdsUrlType::RdsWriterCluster);
+        let filtered = filter_candidate_hosts(hosts, "10.0.0.1", RdsUrlType::RdsWriterCluster);
         assert_eq!(filtered.len(), 1);
     }
 
@@ -1294,7 +1303,7 @@ mod tests {
         let hosts = vec![host_in_region("west-1", "us-west-2", HostRole::Reader)];
         let connect_host = "db.cluster-ro-xyz.us-east-1.rds.amazonaws.com";
         let url_type = rds_utils::identify_rds_type(connect_host);
-        assert!(filter_candidate_hosts(&hosts, connect_host, url_type).is_empty());
+        assert!(filter_candidate_hosts(hosts, connect_host, url_type).is_empty());
     }
 
     #[test]
