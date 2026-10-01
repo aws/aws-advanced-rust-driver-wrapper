@@ -47,6 +47,8 @@ pub struct SqlxMySqlDriverDialect;
 impl DriverDialect for SqlxMySqlDriverDialect {
     type Wrapper = SqlxMySqlConnectionWrapper;
     type Executor<'a> = SqlxMySqlQueryExecutor<'a>;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = aws_advanced_rust_driver_wrapper_core::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Mysql

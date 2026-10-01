@@ -22,6 +22,7 @@
 pub mod encryption_service;
 pub mod errors;
 pub mod key_management;
+pub mod param_encoder;
 pub mod type_marker;
 
 pub use encryption_service::{decrypt, encrypt, looks_encrypted, peek_key_id};
@@ -31,6 +32,7 @@ pub use key_management::{
     KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, SdkKmsClient, backoff,
     data_key_cache_key, generate_key_id, is_retryable,
 };
+pub use param_encoder::{NoParamEncoder, ParamEncoder};
 pub use type_marker::{
     AES_128_GCM, AES_256_GCM, EncryptionAlgorithm, TypeMarker, UnsupportedAlgorithm,
 };

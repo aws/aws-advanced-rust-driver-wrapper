@@ -99,6 +99,8 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = MockExecutor;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = crate::encryption::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres

@@ -97,9 +97,9 @@ pub use driver_dialect::{
 pub use encryption::{
     CacheStats, DataKeyCache, EncryptionAlgorithm, EncryptionError, GeneratedKey, GeneratedKms,
     KeyManagementError, KeyManager, KeyMetadata, KeyStorage, KeyStorageError, KmsCallError,
-    KmsClient, KmsErrorCode, KmsFailure, SdkKmsClient, TypeMarker, UnsupportedAlgorithm, backoff,
-    data_key_cache_key, decrypt, encrypt, generate_key_id, is_retryable, looks_encrypted,
-    peek_key_id,
+    KmsClient, KmsErrorCode, KmsFailure, NoParamEncoder, ParamEncoder, SdkKmsClient, TypeMarker,
+    UnsupportedAlgorithm, backoff, data_key_cache_key, decrypt, encrypt, generate_key_id,
+    is_retryable, looks_encrypted, peek_key_id,
 };
 #[cfg(feature = "kms")]
 pub use encryption_services::EncryptionServices;

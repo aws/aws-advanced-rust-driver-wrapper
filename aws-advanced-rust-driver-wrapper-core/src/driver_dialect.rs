@@ -69,6 +69,15 @@ pub trait DriverDialect: Send + Sync + Clone {
     where
         Self: 'a + Sized;
 
+    /// Probes application parameters for their cross-wrapper wire encoding
+    /// without exposing typed values. The driver crate owns the concrete type;
+    /// a driver with no encryption support uses `NoParamEncoder`, which reports
+    /// no parameters. The lifetime borrows the driver's parameter list.
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p>: crate::encryption::ParamEncoder
+    where
+        Self: 'p + Sized;
+
     /// The database family this driver targets (Postgres, MySQL, etc.).
     /// Used during Phase 1 dialect resolution to choose the right dialect family.
     fn database_family(&self) -> DatabaseFamily;

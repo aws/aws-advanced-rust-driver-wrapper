@@ -26,6 +26,8 @@ mod client;
 mod client_wrapper;
 mod connection_props;
 mod dialect;
+#[cfg(feature = "kms")]
+mod encode_probe;
 mod generic_client;
 #[cfg(feature = "aws-deadpool")]
 mod pooled;
@@ -52,6 +54,8 @@ pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
+#[cfg(feature = "kms")]
+pub use encode_probe::{TokioParamEncoder, encode_param, wire_type};
 pub use generic_client::AwsGenericClient;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled::TokioPooledConn;
