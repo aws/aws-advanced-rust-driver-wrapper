@@ -34,29 +34,15 @@
 mod common;
 
 use aws_rust_integration_tests::{
-    DatabaseEngine, Target, TestEnvironmentInfo, instance_id_sql, sqlx_mysql_url,
+    Target, TestDriver, instance_id_sql, require_driver, sqlx_mysql_url,
 };
 use aws_sqlx_mysql::{App, AwsMySqlConnection};
-
-/// Assert the environment is MySQL, or soft-skip. The MySQL CI cells only
-/// provision MySQL; this guards against a misrouted PG env.
-fn require_mysql(info: &TestEnvironmentInfo) -> bool {
-    if info.request.engine == DatabaseEngine::Mysql {
-        true
-    } else {
-        eprintln!(
-            "[skip] engine {:?} is not MySQL; skipping MySQL connectivity test",
-            info.request.engine
-        );
-        false
-    }
-}
 
 #[tokio::test]
 async fn sqlx_mysql_connectivity() {
     use sqlx::Row;
     let info = common::env_info();
-    if !require_mysql(&info) {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -101,7 +87,7 @@ async fn sqlx_mysql_connectivity() {
 async fn sqlx_mysql_sql_visibility_transaction_state() {
     use sqlx::Executor;
     let info = common::env_info();
-    if !require_mysql(&info) {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -126,7 +112,7 @@ async fn sqlx_mysql_sql_visibility_transaction_state() {
 async fn sqlx_mysql_parameterized_query() {
     use sqlx::Row;
     let info = common::env_info();
-    if !require_mysql(&info) {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");

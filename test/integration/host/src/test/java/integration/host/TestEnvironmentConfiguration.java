@@ -30,12 +30,14 @@ public class TestEnvironmentConfiguration {
       Boolean.parseBoolean(System.getProperty("test-no-performance", "false"));
   public boolean noMysqlEngine =
       Boolean.parseBoolean(System.getProperty("test-no-mysql-engine", "false"));
-  public boolean noMysqlDriver =
-      Boolean.parseBoolean(System.getProperty("test-no-mysql-driver", "false"));
   public boolean noPgEngine =
       Boolean.parseBoolean(System.getProperty("test-no-pg-engine", "false"));
-  public boolean noPgDriver =
-      Boolean.parseBoolean(System.getProperty("test-no-pg-driver", "false"));
+  public boolean noTokioPostgresDriver =
+      Boolean.parseBoolean(System.getProperty("test-no-tokio-postgres-driver", "false"));
+  public boolean noSqlxPostgresDriver =
+      Boolean.parseBoolean(System.getProperty("test-no-sqlx-postgres-driver", "false"));
+  public boolean noSqlxMysqlDriver =
+      Boolean.parseBoolean(System.getProperty("test-no-sqlx-mysql-driver", "false"));
   public boolean noFailover =
       Boolean.parseBoolean(System.getProperty("test-no-failover", "false"));
   public boolean noNetworkOutages =

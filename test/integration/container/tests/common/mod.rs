@@ -49,10 +49,9 @@ pub fn init_logging() {
 /// Python: `raise Exception(...)`) — integration tests MUST run under the Java
 /// host, and an absent/broken contract is always a real failure, never a skip.
 ///
-/// Engine/feature mismatch (test doesn't apply to this environment) is a
-/// different concern and remains a *legitimate* skip via `require_pg` /
-/// `require_feature` / `skip_for_feature` — those early-return without panicking.
-/// libtest has no skip verdict, so such a test reports as PASSED.
+/// Driver/feature mismatch (test doesn't apply to this environment) is a
+/// different concern and remains a *legitimate* skip via `require_driver` /
+/// `require_feature` — those early-return without panicking.
 pub fn env_info() -> TestEnvironmentInfo {
     init_logging();
     TestEnvironmentInfo::from_env().unwrap_or_else(|e| {
