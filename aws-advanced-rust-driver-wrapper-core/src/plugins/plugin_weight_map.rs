@@ -20,6 +20,8 @@
 //! earlier positions in the plugin chain.
 
 use crate::plugins::connection_plugin::ConnectionPlugin;
+#[cfg(feature = "kms")]
+use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 use std::collections::HashMap;
 
@@ -37,6 +39,7 @@ use std::collections::HashMap;
 /// | `initialConnection`  | 500    |
 /// | `failover`           | 900    |
 /// | `sqlParser`          | 1050   |
+/// | `kmsEncryption`      | 1100   |
 /// | `iam`                | 1800   |
 /// | `awsSecretsManager`  | 1900   |
 /// | `federatedAuth`      | 2000   |
@@ -63,6 +66,8 @@ impl PluginWeightMap {
         weights.insert(ConnectionPlugin::INITIAL_CONNECTION_CODE, 500);
         weights.insert(ConnectionPlugin::FAILOVER_CODE, 900);
         weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
+        #[cfg(feature = "kms")]
+        weights.insert(KMS_ENCRYPTION_PLUGIN_CODE, 1100);
         #[cfg(feature = "iam")]
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         #[cfg(feature = "aws-secrets-manager")]
@@ -101,6 +106,15 @@ mod tests {
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(code), expected);
+    }
+
+    #[cfg(feature = "kms")]
+    #[test]
+    fn test_weight_lookup_kms_is_above_sql_parser() {
+        let map = PluginWeightMap::new();
+        assert_eq!(map.get(KMS_ENCRYPTION_PLUGIN_CODE), Some(1100));
+        // The KMS weight must exceed sqlParser so auto-sort places the parser first.
+        assert!(map.get(KMS_ENCRYPTION_PLUGIN_CODE) > map.get(SQL_PARSER_PLUGIN_CODE));
     }
 
     #[cfg(feature = "iam")]

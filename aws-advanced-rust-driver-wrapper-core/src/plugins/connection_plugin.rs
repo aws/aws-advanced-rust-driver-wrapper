@@ -40,6 +40,8 @@ use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+#[cfg(feature = "kms")]
+use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::SqlParserPlugin;
@@ -107,6 +109,8 @@ macro_rules! delegate {
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*),
+            #[cfg(feature = "kms")]
+            ConnectionPlugin::KmsEncryptionPlugin(d) => d.$method($($arg),*),
         }
     };
 }
@@ -126,6 +130,8 @@ macro_rules! delegate_async {
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*).await,
+            #[cfg(feature = "kms")]
+            ConnectionPlugin::KmsEncryptionPlugin(d) => d.$method($($arg),*).await,
         }
     };
 }
@@ -147,6 +153,10 @@ pub enum ConnectionPlugin {
     InitialConnectionPlugin(InitialConnectionPlugin),
     BlueGreenPlugin(BlueGreenPlugin),
     SqlParserPlugin(SqlParserPlugin),
+    // Boxed because the resolved encryption config is large relative to the
+    // other variants; this keeps the enum compact.
+    #[cfg(feature = "kms")]
+    KmsEncryptionPlugin(Box<KmsEncryptionPlugin>),
 }
 
 /// Whether the IAM authentication plugin is present in this chain.
@@ -238,6 +248,10 @@ impl ConnectionPlugin {
             ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
             ConnectionPlugin::SqlParserPlugin(_) => {
                 Some(crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE)
+            }
+            #[cfg(feature = "kms")]
+            ConnectionPlugin::KmsEncryptionPlugin(_) => {
+                Some(crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE)
             }
         }
     }

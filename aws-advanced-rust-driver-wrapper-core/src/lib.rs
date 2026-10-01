@@ -123,6 +123,8 @@ pub use parser::{
     has_lock_clause, parse_routing_hint,
 };
 pub use pipeline_context::PipelineContext;
+#[cfg(feature = "kms")]
+pub use plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE,
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
