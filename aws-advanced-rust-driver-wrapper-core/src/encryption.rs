@@ -19,12 +19,18 @@
 //! `EncryptionAlgorithm`. The encrypt/decrypt free functions and key management
 //! are added on top of these types.
 
+pub mod audit_logger;
+pub mod config;
 pub mod encryption_service;
 pub mod errors;
 pub mod key_management;
 pub mod param_encoder;
+pub mod schema_name;
+pub mod schema_validator;
 pub mod type_marker;
 
+pub use audit_logger::{AuditLogger, AuditOp};
+pub use config::EncryptionConfig;
 pub use encryption_service::{decrypt, encrypt, looks_encrypted, peek_key_id};
 pub use errors::{EncryptionError, KeyManagementError};
 pub use key_management::{
@@ -33,6 +39,8 @@ pub use key_management::{
     data_key_cache_key, generate_key_id, is_retryable,
 };
 pub use param_encoder::{NoParamEncoder, ParamEncoder};
+pub use schema_name::SchemaName;
+pub use schema_validator::{MetadataError, Row, SchemaQueryExecutor, SchemaValidator};
 pub use type_marker::{
     AES_128_GCM, AES_256_GCM, EncryptionAlgorithm, TypeMarker, UnsupportedAlgorithm,
 };

@@ -288,6 +288,37 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
     // Aurora stale-DNS helper, reached through the failover plugin.
     SKIP_INACTIVE_WRITER_CLUSTER_CHECK.name,
+    // Client-side KMS column encryption config (defined in encryption/config.rs).
+    #[cfg(feature = "kms")]
+    crate::encryption::config::KMS_REGION.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::KMS_ENDPOINT.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::METADATA_SCHEMA.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::AUTO_CREATE_SCHEMA.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::METADATA_CACHE_ENABLED.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::METADATA_CACHE_EXPIRATION.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::METADATA_CACHE_REFRESH_INTERVAL.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::DATA_KEY_CACHE_ENABLED.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::DATA_KEY_CACHE_MAX_SIZE.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::DATA_KEY_CACHE_EXPIRATION.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::KEY_MANAGEMENT_MAX_RETRIES.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::KEY_MANAGEMENT_RETRY_BACKOFF_BASE.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::AUDIT_LOGGING_ENABLED.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::WRITE_MAPPING.name,
+    #[cfg(feature = "kms")]
+    crate::encryption::config::RETURN_UNVERIFIED_DATA.name,
 ];
 
 /// Prefix applied to a topology-monitoring connection's property overrides.

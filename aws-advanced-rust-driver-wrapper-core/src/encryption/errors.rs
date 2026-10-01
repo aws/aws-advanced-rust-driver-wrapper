@@ -82,6 +82,11 @@ pub enum EncryptionError {
     /// single error type reaches callers of the encryption path.
     #[error(transparent)]
     KeyManagement(#[from] KeyManagementError),
+
+    /// Validating or creating the encryption metadata schema failed. Surfaced
+    /// through `EncryptionError` so a single error type reaches callers.
+    #[error(transparent)]
+    Metadata(#[from] crate::encryption::schema_validator::MetadataError),
 }
 
 /// A failure in key management: a KMS call, retry exhaustion, key storage access,
