@@ -31,9 +31,11 @@ use zeroize::Zeroizing;
 
 use crate::encryption::audit_logger::AuditLogger;
 use crate::encryption::config::EncryptionConfig;
-use crate::encryption::errors::KeyManagementError;
+use crate::encryption::encryption_service;
+use crate::encryption::errors::{EncryptionError, KeyManagementError};
 use crate::encryption::key_management::{KeyManager, KeyStorage, KmsClient};
 use crate::encryption::metadata::{ColumnEncryptionConfig, MetadataManager};
+use crate::encryption::type_marker::TypeMarker;
 
 /// The current data key and HMAC key for an encrypted column.
 ///
@@ -56,7 +58,16 @@ pub type DataKeyFuture<'a> =
 /// [`KeyManager`]; tests supply an in-memory source.
 pub trait DataKeySource: Send + Sync {
     /// The current data key and HMAC key for `config`'s configured key id.
+    ///
+    /// The write path uses this: new writes always use the column's current key.
     fn data_key_for<'a>(&'a self, config: &'a ColumnEncryptionConfig) -> DataKeyFuture<'a>;
+
+    /// The data key and HMAC key for a specific `key_storage.id`.
+    ///
+    /// The read path uses this to resolve the key a value was written with, which
+    /// may differ from the column's current key after a rotation. Looked up by
+    /// the id embedded in the stored payload.
+    fn data_key_by_id(&self, key_id: i32) -> DataKeyFuture<'_>;
 }
 
 /// A [`DataKeySource`] backed by a [`KeyManager`].
@@ -84,9 +95,17 @@ where
     S: KeyStorage + Send + Sync,
 {
     fn data_key_for<'a>(&'a self, config: &'a ColumnEncryptionConfig) -> DataKeyFuture<'a> {
+        let key_id = config.key_id;
         Box::pin(async move {
             let mut keys = self.keys.lock().await;
-            keys.data_key_by_id(config.key_id).await
+            keys.data_key_by_id(key_id).await
+        })
+    }
+
+    fn data_key_by_id(&self, key_id: i32) -> DataKeyFuture<'_> {
+        Box::pin(async move {
+            let mut keys = self.keys.lock().await;
+            keys.data_key_by_id(key_id).await
         })
     }
 }
@@ -144,6 +163,73 @@ impl EncryptionServices {
     pub fn audit(&self) -> &AuditLogger {
         &self.audit
     }
+
+    /// Whether a value that fails integrity verification is returned undecrypted.
+    pub fn return_unverified_data(&self) -> bool {
+        self.config.return_unverified_data
+    }
+
+    /// The configuration for a resolved `(table_oid, column_id)`, if the column
+    /// is encrypted. A pure in-memory lookup against the OID index; the catalog
+    /// is not re-queried here.
+    pub fn column_config_by_oid(
+        &self,
+        table_oid: u32,
+        column_id: i16,
+    ) -> Option<ColumnEncryptionConfig> {
+        self.metadata.get_column_config_by_oid(table_oid, column_id)
+    }
+
+    /// Resolves the data key and HMAC key a stored value was written with,
+    /// choosing by the payload's embedded key id so a value stays readable after
+    /// its column's key is rotated.
+    ///
+    /// A value too short to carry a key id is read under the column's current
+    /// key, which lets [`decrypt_value`](Self::decrypt_value) surface the short
+    /// payload as an integrity failure. A value whose embedded id matches the
+    /// column's current id uses the current key with no extra lookup. Otherwise
+    /// the key is looked up by id, falling back to the current key when the
+    /// lookup finds nothing or fails: a value that is not one of this path's
+    /// payloads can carry an arbitrary id and must surface as an integrity
+    /// failure from decryption, not as a lookup error.
+    async fn resolve_read_key(
+        &self,
+        config: &ColumnEncryptionConfig,
+        raw: &[u8],
+    ) -> Result<DataKeyPair, KeyManagementError> {
+        let Ok(key_id) = encryption_service::peek_key_id(raw) else {
+            // Too short to hold a key id; read under the current key so the short
+            // payload fails its integrity check rather than a lookup.
+            return self.keys.data_key_for(config).await;
+        };
+
+        if key_id == config.key_id as u32 {
+            return self.keys.data_key_for(config).await;
+        }
+
+        match self.keys.data_key_by_id(key_id as i32).await {
+            Ok(pair) => Ok(pair),
+            // The payload names a key that is absent or could not be fetched. Fall
+            // back to the current key; the value then fails its integrity check.
+            Err(_) => self.keys.data_key_for(config).await,
+        }
+    }
+
+    /// Decrypts one stored value for a resolved column, choosing the key by the
+    /// payload's embedded key id.
+    ///
+    /// Returns the stored type marker and the plaintext. An integrity or decrypt
+    /// failure is returned as the corresponding [`EncryptionError`]. A key
+    /// management failure on the current-key path surfaces through
+    /// [`EncryptionError::KeyManagement`].
+    pub async fn decrypt_value(
+        &self,
+        config: &ColumnEncryptionConfig,
+        raw: &[u8],
+    ) -> Result<(TypeMarker, Zeroizing<Vec<u8>>), EncryptionError> {
+        let (data_key, hmac_key) = self.resolve_read_key(config, raw).await?;
+        encryption_service::decrypt(raw, &data_key, &hmac_key, config.algorithm)
+    }
 }
 
 /// Shows which services are present without printing any key material or
@@ -198,23 +284,32 @@ impl Default for InMemoryDataKeySource {
     }
 }
 
-impl DataKeySource for InMemoryDataKeySource {
-    fn data_key_for<'a>(&'a self, config: &'a ColumnEncryptionConfig) -> DataKeyFuture<'a> {
-        let key_id = config.key_id;
+impl InMemoryDataKeySource {
+    /// Looks up a scripted key pair by its `key_storage.id`, cloning it out from
+    /// under the lock.
+    fn lookup(&self, key_id: i32) -> Result<DataKeyPair, KeyManagementError> {
         let found = self
             .by_key_id
             .lock()
             .expect("in-memory data key source lock poisoned")
             .get(&key_id)
             .cloned();
-        Box::pin(async move {
-            match found {
-                Some((data_key, hmac_key)) => {
-                    Ok((Zeroizing::new(data_key), Zeroizing::new(hmac_key)))
-                }
-                None => Err(KeyManagementError::NotFound(key_id)),
-            }
-        })
+        match found {
+            Some((data_key, hmac_key)) => Ok((Zeroizing::new(data_key), Zeroizing::new(hmac_key))),
+            None => Err(KeyManagementError::NotFound(key_id)),
+        }
+    }
+}
+
+impl DataKeySource for InMemoryDataKeySource {
+    fn data_key_for<'a>(&'a self, config: &'a ColumnEncryptionConfig) -> DataKeyFuture<'a> {
+        let result = self.lookup(config.key_id);
+        Box::pin(async move { result })
+    }
+
+    fn data_key_by_id(&self, key_id: i32) -> DataKeyFuture<'_> {
+        let result = self.lookup(key_id);
+        Box::pin(async move { result })
     }
 }
 
@@ -245,7 +340,7 @@ mod tests {
     use super::*;
     use crate::encryption::key_management::KeyMetadata;
     use crate::encryption::schema_name::SchemaName;
-    use crate::encryption::type_marker::EncryptionAlgorithm;
+    use crate::encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
     use crate::properties::Properties;
     use jiff::Timestamp;
 
@@ -318,5 +413,156 @@ mod tests {
         assert!(rendered.contains("kms_region"));
         // No key bytes or boxed source internals leak.
         assert!(!rendered.contains("DataKeySource"));
+    }
+
+    // -- decrypt_value: rotation-aware read ------------------------------------
+
+    use crate::encryption::encryption_service::encrypt;
+
+    const DK1: [u8; 32] = [0x11; 32];
+    const HK1: [u8; 32] = [0x22; 32];
+    const DK2: [u8; 32] = [0x33; 32];
+    const HK2: [u8; 32] = [0x44; 32];
+
+    fn both_keys_source() -> InMemoryDataKeySource {
+        InMemoryDataKeySource::new()
+            .with_key(1, DK1.to_vec(), HK1.to_vec())
+            .with_key(2, DK2.to_vec(), HK2.to_vec())
+    }
+
+    #[tokio::test]
+    async fn in_memory_source_by_id_returns_scripted_keys() {
+        let source = both_keys_source();
+        let (data_key, hmac_key) = source.data_key_by_id(2).await.unwrap();
+        assert_eq!(&data_key[..], &DK2);
+        assert_eq!(&hmac_key[..], &HK2);
+    }
+
+    #[tokio::test]
+    async fn decrypt_value_round_trips_the_current_key() {
+        let services = services_with(Box::new(both_keys_source()));
+        let config = config_for("users", "ssn", 1);
+        let payload = encrypt(
+            b"123-45-6789",
+            1,
+            TypeMarker::String,
+            &DK1,
+            &HK1,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        let (marker, plaintext) = services.decrypt_value(&config, &payload).await.unwrap();
+        assert_eq!(marker, TypeMarker::String);
+        assert_eq!(&plaintext[..], b"123-45-6789");
+    }
+
+    #[tokio::test]
+    async fn decrypt_value_reads_a_pre_rotation_value_by_its_key_id() {
+        // The value was written under key id 1; the column's current key is 2.
+        // decrypt_value must peek id 1, look it up, and decrypt.
+        let services = services_with(Box::new(both_keys_source()));
+        let config = config_for("users", "ssn", 2);
+        let payload = encrypt(
+            b"old-secret",
+            1,
+            TypeMarker::String,
+            &DK1,
+            &HK1,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        let (marker, plaintext) = services.decrypt_value(&config, &payload).await.unwrap();
+        assert_eq!(marker, TypeMarker::String);
+        assert_eq!(&plaintext[..], b"old-secret");
+    }
+
+    #[tokio::test]
+    async fn decrypt_value_short_value_fails_integrity() {
+        let services = services_with(Box::new(both_keys_source()));
+        let config = config_for("users", "ssn", 1);
+        let err = services
+            .decrypt_value(&config, &[0u8; 10])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EncryptionError::HmacVerificationFailed));
+    }
+
+    #[tokio::test]
+    async fn decrypt_value_tampered_value_fails_integrity() {
+        let services = services_with(Box::new(both_keys_source()));
+        let config = config_for("users", "ssn", 1);
+        let mut payload = encrypt(
+            b"secret",
+            1,
+            TypeMarker::String,
+            &DK1,
+            &HK1,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        // Flip a byte in the ciphertext region (past the HMAC tag).
+        let last = payload.len() - 1;
+        payload[last] ^= 0xFF;
+        let err = services.decrypt_value(&config, &payload).await.unwrap_err();
+        assert!(matches!(err, EncryptionError::HmacVerificationFailed));
+    }
+
+    #[tokio::test]
+    async fn decrypt_value_valid_hmac_wrong_key_fails_decryption() {
+        // Write a payload under key 1's HMAC but a mismatched data key, so the
+        // HMAC verifies yet AES-GCM fails. Script key id 1 to the HMAC used, with
+        // a different data key.
+        let wrong_data_key = [0x55u8; 32];
+        let source =
+            InMemoryDataKeySource::new().with_key(1, wrong_data_key.to_vec(), HK1.to_vec());
+        let services = services_with(Box::new(source));
+        let config = config_for("users", "ssn", 1);
+        // Payload signed with HK1 (matches the source) but encrypted with DK1
+        // (differs from the source's wrong_data_key).
+        let payload = encrypt(
+            b"secret",
+            1,
+            TypeMarker::String,
+            &DK1,
+            &HK1,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        let err = services.decrypt_value(&config, &payload).await.unwrap_err();
+        assert!(matches!(err, EncryptionError::DecryptionFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn decrypt_value_unknown_key_id_falls_back_and_fails_integrity() {
+        // A value naming key id 99 (absent) falls back to the current key, which
+        // then fails the HMAC check and surfaces as an integrity failure, not a
+        // lookup error.
+        let services = services_with(Box::new(both_keys_source()));
+        let config = config_for("users", "ssn", 1);
+        // Build a value naming key id 99 but signed with an unrelated HMAC key,
+        // so the fallback current key cannot verify it.
+        let payload = encrypt(
+            b"not-ours",
+            99,
+            TypeMarker::String,
+            &DK2,
+            &HK2,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        let err = services.decrypt_value(&config, &payload).await.unwrap_err();
+        assert!(matches!(err, EncryptionError::HmacVerificationFailed));
+    }
+
+    #[test]
+    fn column_config_by_oid_misses_on_empty_metadata() {
+        let services = services_with(Box::new(InMemoryDataKeySource::new()));
+        assert!(services.column_config_by_oid(42, 1).is_none());
+    }
+
+    #[test]
+    fn return_unverified_data_defaults_off() {
+        let services = services_with(Box::new(InMemoryDataKeySource::new()));
+        assert!(!services.return_unverified_data());
     }
 }

@@ -247,7 +247,7 @@ where
         )
         .await?;
         let handle = EncryptionHandle::from_container(self.container);
-        Ok(rows.into_iter().map(|r| handle.wrap(r)).collect())
+        handle.wrap_rows(rows).await
     }
 
     async fn query_one<T>(
@@ -297,7 +297,12 @@ where
             },
         )
         .await?;
-        Ok(EncryptionHandle::from_container(self.container).wrap(row))
+        let handle = EncryptionHandle::from_container(self.container);
+        Ok(handle
+            .wrap_rows(vec![row])
+            .await?
+            .pop()
+            .expect("one row wraps to one row"))
     }
 
     async fn query_opt<T>(
@@ -348,7 +353,7 @@ where
         )
         .await?;
         let handle = EncryptionHandle::from_container(self.container);
-        Ok(row.map(|r| handle.wrap(r)))
+        handle.wrap_opt(row).await
     }
 
     async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {

@@ -13,13 +13,18 @@
 // limitations under the License.
 
 //! A result row returned by the wrapper's query methods.
+//!
+//! When the connection has encryption services and the result has encrypted
+//! columns, each row carries a shared, pre-resolved read context: which columns
+//! are encrypted and the data keys the whole result needs, resolved once at
+//! result time. The value accessors ([`Row::get`] / [`Row::try_get`]) stay
+//! synchronous, matching `tokio_postgres::Row`, because every key the result
+//! needs is already in that context; a per-value key lookup never awaits.
 
 use std::fmt;
 #[cfg(feature = "kms")]
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-#[cfg(feature = "kms")]
-use aws_advanced_rust_driver_wrapper_core::EncryptionServices;
 use aws_advanced_rust_driver_wrapper_core::{
     ConnectionStringParser, DriverDialect, FullServiceContainer,
 };
@@ -27,21 +32,97 @@ use tokio_postgres::Column;
 use tokio_postgres::row::RowIndex;
 use tokio_postgres::types::FromSql;
 
+#[cfg(feature = "kms")]
+use crate::decrypt_read::ResolvedRead;
+#[cfg(feature = "kms")]
+use aws_advanced_rust_driver_wrapper_core::TypeMarker;
+#[cfg(feature = "kms")]
+use zeroize::Zeroizing;
+
+/// A decrypted column value retained for the row's lifetime.
+///
+/// `FromSql<'a>` borrows the bytes it decodes for the row's lifetime, but a
+/// decrypted value is produced during a `&self` access, so its buffer must be
+/// held somewhere that lives as long as the row. Each encrypted column has one
+/// slot, written at most once on first access and read as a stable `&'a` borrow
+/// thereafter.
+#[cfg(feature = "kms")]
+type DecryptedCell = (TypeMarker, Zeroizing<Vec<u8>>);
+
+/// An error from reading a value out of an [`Row`].
+///
+/// A plain column surfaces the underlying `tokio_postgres::Error`. An encrypted
+/// column can also fail decryption or integrity verification, which has no
+/// representation in `tokio_postgres::Error` (its constructors are private), so
+/// those surface as [`RowError::Encryption`]. [`Row::get`] panics on either,
+/// matching `tokio_postgres::Row::get`.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RowError {
+    /// An error from the underlying driver (type mismatch, bad index, SQL NULL
+    /// into a non-`Option` type).
+    Driver(tokio_postgres::Error),
+    /// A decryption or integrity failure reading an encrypted column.
+    #[cfg(feature = "kms")]
+    Encryption(aws_advanced_rust_driver_wrapper_core::EncryptionError),
+    /// Decrypted plaintext could not be decoded into the requested Rust type: an
+    /// ordinary type mismatch, like reading a text column as `i32`.
+    #[cfg(feature = "kms")]
+    Decode(Box<dyn std::error::Error + Sync + Send>),
+}
+
+impl fmt::Display for RowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RowError::Driver(e) => write!(f, "{e}"),
+            #[cfg(feature = "kms")]
+            RowError::Encryption(e) => write!(f, "{e}"),
+            #[cfg(feature = "kms")]
+            RowError::Decode(e) => write!(f, "error decoding decrypted column: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RowError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            RowError::Driver(e) => Some(e),
+            #[cfg(feature = "kms")]
+            RowError::Encryption(e) => Some(e),
+            #[cfg(feature = "kms")]
+            RowError::Decode(e) => Some(e.as_ref()),
+        }
+    }
+}
+
+impl From<tokio_postgres::Error> for RowError {
+    fn from(e: tokio_postgres::Error) -> Self {
+        RowError::Driver(e)
+    }
+}
+
 /// A row of a query result.
 ///
-/// Mirrors the accessors of [`tokio_postgres::Row`]. When the connection has
-/// encryption services, the row carries a handle to them so encrypted columns
-/// can be read through the same accessors.
+/// Mirrors the accessors of [`tokio_postgres::Row`]. When the result has
+/// encrypted columns, the row carries a shared read context so those columns are
+/// decrypted transparently through the same accessors.
 pub struct Row {
     inner: tokio_postgres::Row,
     #[cfg(feature = "kms")]
-    encryption: Option<Arc<EncryptionServices>>,
+    read: Option<Arc<ResolvedRead>>,
+    /// One retention slot per column, present only for a row with encrypted
+    /// columns. Holds each decrypted value for the row's lifetime so a borrowing
+    /// `FromSql` type can read it.
+    #[cfg(feature = "kms")]
+    decrypted: Vec<OnceLock<DecryptedCell>>,
 }
 
 /// The connection's encryption services, read once per query and shared by
 /// every row it returns. Zero-sized when the `kms` feature is off.
 #[cfg(feature = "kms")]
-pub(crate) struct EncryptionHandle(Option<Arc<EncryptionServices>>);
+pub(crate) struct EncryptionHandle(
+    Option<Arc<aws_advanced_rust_driver_wrapper_core::EncryptionServices>>,
+);
 
 /// The connection's encryption services, read once per query and shared by
 /// every row it returns. Zero-sized when the `kms` feature is off.
@@ -69,42 +150,83 @@ impl EncryptionHandle {
         Self
     }
 
-    /// Wrap a row returned by the driver, attaching the connection's
-    /// encryption services when it has any.
+    /// Whether this handle carries encryption services.
     #[cfg(feature = "kms")]
-    pub(crate) fn wrap(&self, row: tokio_postgres::Row) -> Row {
-        match &self.0 {
-            Some(encryption) => Row::new(row, Some(Arc::clone(encryption))),
-            None => Row::plain(row),
-        }
+    pub(crate) fn services(
+        &self,
+    ) -> Option<&Arc<aws_advanced_rust_driver_wrapper_core::EncryptionServices>> {
+        self.0.as_ref()
     }
 
-    /// Wrap a row returned by the driver.
+    /// Wrap a batch of rows returned by the driver.
+    ///
+    /// Resolves the result's encrypted columns and pre-fetches the data keys the
+    /// whole batch needs once, then shares that context across every row so the
+    /// synchronous accessors never await. When the handle is absent or no column
+    /// is encrypted, every row is a transparent pass-through.
+    #[cfg(feature = "kms")]
+    pub(crate) async fn wrap_rows(
+        &self,
+        rows: Vec<tokio_postgres::Row>,
+    ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
+        let read = match self.services() {
+            Some(enc) => crate::decrypt_read::resolve_result(enc, &rows).await?,
+            None => None,
+        };
+        Ok(rows
+            .into_iter()
+            .map(|row| match &read {
+                // A row with encrypted columns carries the shared read context
+                // and one retention slot per column.
+                Some(read) => {
+                    let decrypted = (0..row.len()).map(|_| OnceLock::new()).collect();
+                    Row {
+                        inner: row,
+                        read: Some(Arc::clone(read)),
+                        decrypted,
+                    }
+                }
+                // Nothing in the result is encrypted; a transparent pass-through.
+                None => Row::plain(row),
+            })
+            .collect())
+    }
+
+    /// Wrap a batch of rows returned by the driver.
     #[cfg(not(feature = "kms"))]
-    pub(crate) fn wrap(&self, row: tokio_postgres::Row) -> Row {
-        Row::plain(row)
+    pub(crate) async fn wrap_rows(
+        &self,
+        rows: Vec<tokio_postgres::Row>,
+    ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
+        Ok(rows.into_iter().map(Row::plain).collect())
+    }
+
+    /// Wrap an optional single row returned by the driver.
+    pub(crate) async fn wrap_opt(
+        &self,
+        row: Option<tokio_postgres::Row>,
+    ) -> Result<Option<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
+        match row {
+            Some(row) => Ok(Some(
+                self.wrap_rows(vec![row])
+                    .await?
+                    .pop()
+                    .expect("wrap_rows returns one row for one input"),
+            )),
+            None => Ok(None),
+        }
     }
 }
 
 impl Row {
-    /// Wrap a row that carries no encryption handle.
+    /// Wrap a row that carries no encryption read context.
     pub(crate) fn plain(row: tokio_postgres::Row) -> Self {
         Self {
             inner: row,
             #[cfg(feature = "kms")]
-            encryption: None,
-        }
-    }
-
-    /// Wrap a row together with the connection's encryption services, if any.
-    #[cfg(feature = "kms")]
-    pub(crate) fn new(
-        row: tokio_postgres::Row,
-        encryption: Option<Arc<EncryptionServices>>,
-    ) -> Self {
-        Self {
-            inner: row,
-            encryption,
+            read: None,
+            #[cfg(feature = "kms")]
+            decrypted: Vec::new(),
         }
     }
 
@@ -126,28 +248,46 @@ impl Row {
     /// Deserializes a value from the row.
     ///
     /// The value can be specified either by its numeric index in the row, or
-    /// by its column name.
+    /// by its column name. An encrypted column is decrypted transparently.
     ///
     /// # Panics
     ///
-    /// Panics if the index is out of bounds or if the value cannot be
-    /// converted to the specified type.
+    /// Panics if the index is out of bounds, if the value cannot be converted to
+    /// the specified type, or if an encrypted column fails to decrypt. Prefer
+    /// [`Row::try_get`] where a decryption or integrity failure must be
+    /// handled.
     #[track_caller]
     pub fn get<'a, I, T>(&'a self, idx: I) -> T
     where
         I: RowIndex + fmt::Display,
         T: FromSql<'a>,
     {
-        self.inner.get(idx)
+        match self.try_get(&idx) {
+            Ok(value) => value,
+            Err(e) => panic!("error retrieving column {idx}: {e}"),
+        }
     }
 
     /// Like [`Row::get`], but returns a `Result` rather than panicking.
-    pub fn try_get<'a, I, T>(&'a self, idx: I) -> Result<T, tokio_postgres::Error>
+    ///
+    /// A plain column surfaces a `tokio_postgres::Error` through
+    /// [`RowError::Driver`]; an encrypted column that fails decryption or
+    /// integrity verification surfaces through [`RowError::Encryption`].
+    pub fn try_get<'a, I, T>(&'a self, idx: I) -> Result<T, RowError>
     where
         I: RowIndex + fmt::Display,
         T: FromSql<'a>,
     {
-        self.inner.try_get(idx)
+        #[cfg(feature = "kms")]
+        {
+            if let Some(read) = &self.read
+                && let Some(ordinal) = idx.__idx(self.inner.columns())
+                && read.is_encrypted(ordinal)
+            {
+                return self.try_get_encrypted(ordinal, &idx, read);
+            }
+        }
+        self.inner.try_get(idx).map_err(RowError::Driver)
     }
 
     /// Borrows the underlying driver row, so code written against
@@ -168,6 +308,75 @@ impl Row {
     pub fn into_inner(self) -> tokio_postgres::Row {
         self.inner
     }
+
+    /// Reads and decrypts an encrypted column at `ordinal`.
+    #[cfg(feature = "kms")]
+    fn try_get_encrypted<'a, I, T>(
+        &'a self,
+        ordinal: usize,
+        idx: &I,
+        read: &ResolvedRead,
+    ) -> Result<T, RowError>
+    where
+        I: RowIndex + fmt::Display,
+        T: FromSql<'a>,
+    {
+        use aws_advanced_rust_driver_wrapper_core::{UnverifiedAction, unverified_action};
+
+        // A cached decrypted value is retained for the row's lifetime, so decode
+        // directly from its stable buffer.
+        if let Some((marker, plaintext)) = self.decrypted.get(ordinal).and_then(OnceLock::get) {
+            return decode_plaintext::<T>(*marker, plaintext);
+        }
+
+        // Read the stored bytea. A SQL NULL is returned as the caller's typed
+        // NULL by delegating, so `Option<T>` yields `None` and a non-`Option`
+        // `T` errors exactly as the driver would.
+        let raw: Option<Vec<u8>> = self.inner.try_get(ordinal).map_err(RowError::Driver)?;
+        let Some(raw) = raw else {
+            return self.inner.try_get(idx).map_err(RowError::Driver);
+        };
+
+        match read.decrypt(ordinal, &raw) {
+            Ok(cell) => {
+                // Retain the decrypted value for the row's lifetime, then decode
+                // from the retained buffer so a borrowing `FromSql` type is valid.
+                let slot = &self.decrypted[ordinal];
+                let _ = slot.set(cell);
+                let (marker, plaintext) = slot.get().expect("slot was just set");
+                decode_plaintext::<T>(*marker, plaintext)
+            }
+            Err(e) => match unverified_action(&e, read.return_unverified_data()) {
+                // Return the stored bytes as the caller's type without decrypting.
+                UnverifiedAction::DecodeStoredBytes => {
+                    self.inner.try_get(idx).map_err(RowError::Driver)
+                }
+                UnverifiedAction::SurfaceError => Err(RowError::Encryption(e)),
+            },
+        }
+    }
+}
+
+/// Decodes retained plaintext under the wire type its marker names.
+///
+/// A marker this wrapper does not write (markers 7–13 and 99) has no wire type
+/// and is refused with [`RowError::Encryption`] carrying
+/// `UnsupportedTypeMarker`, rather than decoded wrongly. A `FromSql` decode
+/// failure of genuine plaintext (an ordinary type mismatch, like reading a
+/// `STRING` marker as `i32`) surfaces as the driver error `FromSql` produced.
+#[cfg(feature = "kms")]
+fn decode_plaintext<'a, T>(marker: TypeMarker, plaintext: &'a [u8]) -> Result<T, RowError>
+where
+    T: FromSql<'a>,
+{
+    use aws_advanced_rust_driver_wrapper_core::EncryptionError;
+
+    let Some(wire_ty) = crate::encode_probe::wire_type(marker) else {
+        return Err(RowError::Encryption(
+            EncryptionError::UnsupportedTypeMarker(marker.as_byte()),
+        ));
+    };
+    T::from_sql(&wire_ty, plaintext).map_err(RowError::Decode)
 }
 
 impl fmt::Debug for Row {
@@ -175,7 +384,7 @@ impl fmt::Debug for Row {
         let mut s = f.debug_struct("Row");
         s.field("inner", &self.inner);
         #[cfg(feature = "kms")]
-        s.field("has_encryption", &self.encryption.is_some());
+        s.field("has_encryption", &self.read.is_some());
         s.finish()
     }
 }
@@ -198,14 +407,15 @@ mod tests {
     }
 
     #[test]
-    fn plain_constructor_has_expected_signature() {
-        let _plain: fn(tokio_postgres::Row) -> Row = Row::plain;
+    fn row_error_is_send_sync_and_error() {
+        assert_send_sync::<RowError>();
+        fn is_error<T: std::error::Error>() {}
+        is_error::<RowError>();
     }
 
-    #[cfg(feature = "kms")]
     #[test]
-    fn new_constructor_has_expected_signature() {
-        let _new: fn(tokio_postgres::Row, Option<Arc<EncryptionServices>>) -> Row = Row::new;
+    fn plain_constructor_has_expected_signature() {
+        let _plain: fn(tokio_postgres::Row) -> Row = Row::plain;
     }
 
     #[test]
@@ -226,7 +436,7 @@ mod tests {
     #[test]
     fn handle_from_container_without_encryption_is_empty() {
         let handle = EncryptionHandle::from_container(&offline_container());
-        assert!(handle.0.is_none());
+        assert!(handle.services().is_none());
     }
 
     #[cfg(not(feature = "kms"))]
@@ -238,10 +448,11 @@ mod tests {
     #[cfg(feature = "kms")]
     #[test]
     fn handle_from_container_shares_container_services() {
+        use aws_advanced_rust_driver_wrapper_core::EncryptionServices;
         let services = Arc::new(EncryptionServices::new_for_tests());
         let container = offline_container().with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
-        assert!(Arc::ptr_eq(handle.0.as_ref().unwrap(), &services));
+        assert!(Arc::ptr_eq(handle.services().unwrap(), &services));
     }
 
     // -- Live: row parity --
@@ -354,6 +565,7 @@ mod tests {
             Col::At(i) => (wrapped.try_get::<_, i32>(i), row.try_get::<_, i32>(i)),
             Col::Named(n) => (wrapped.try_get::<_, i32>(n), row.try_get::<_, i32>(n)),
         };
+        // The wrapper's error renders identically to the inner driver error.
         assert_eq!(w.unwrap_err().to_string(), r.unwrap_err().to_string());
     }
 
@@ -361,22 +573,33 @@ mod tests {
     #[ignore = "requires a live database connection"]
     async fn handle_without_encryption_wraps_plain_row() {
         let row = live_row(PARITY_SQL).await;
-        let wrapped = EncryptionHandle::from_container(&offline_container()).wrap(row);
+        let wrapped = EncryptionHandle::from_container(&offline_container())
+            .wrap_rows(vec![row])
+            .await
+            .expect("wrap failed")
+            .pop()
+            .unwrap();
         #[cfg(feature = "kms")]
-        assert!(wrapped.encryption.is_none());
+        assert!(wrapped.read.is_none());
         assert_eq!(wrapped.get::<_, i32>("a"), 1);
     }
 
     #[cfg(feature = "kms")]
     #[tokio::test]
     #[ignore = "requires a live database connection"]
-    async fn handle_with_encryption_attaches_services_to_row() {
+    async fn handle_with_encryption_but_no_encrypted_columns_wraps_plain_row() {
+        use aws_advanced_rust_driver_wrapper_core::EncryptionServices;
         let row = live_row(PARITY_SQL).await;
         let services = Arc::new(EncryptionServices::new_for_tests());
         let container = offline_container().with_encryption(Arc::clone(&services));
-        let wrapped = EncryptionHandle::from_container(&container).wrap(row);
-        assert!(Arc::ptr_eq(wrapped.encryption.as_ref().unwrap(), &services));
-        // Every access still delegates to the inner row.
+        let wrapped = EncryptionHandle::from_container(&container)
+            .wrap_rows(vec![row])
+            .await
+            .expect("wrap failed")
+            .pop()
+            .unwrap();
+        // No column is configured, so the row is a transparent pass-through.
+        assert!(wrapped.read.is_none());
         assert_eq!(wrapped.get::<_, &str>("b"), "x");
     }
 
@@ -418,5 +641,101 @@ mod tests {
             .await
             .expect("query_opt failed");
         assert!(none.is_none());
+    }
+}
+
+#[cfg(all(test, feature = "kms"))]
+mod decode_tests {
+    use super::*;
+    use crate::encode_probe::encode_param;
+    use aws_advanced_rust_driver_wrapper_core::EncryptionError;
+    use rstest::rstest;
+    use tokio_postgres::types::ToSql;
+
+    /// Decodes plaintext wire bytes produced by probing a value of a writable
+    /// marker, confirming the round-trip from marker + bytes back to the value.
+    #[test]
+    fn decode_round_trips_string() {
+        let (marker, bytes) = encode_param(&"hello".to_string()).unwrap();
+        let bytes = bytes.unwrap();
+        let decoded: String = decode_plaintext(marker, &bytes).unwrap();
+        assert_eq!(decoded, "hello");
+    }
+
+    #[test]
+    fn decode_round_trips_integer() {
+        let (marker, bytes) = encode_param(&42i32).unwrap();
+        let bytes = bytes.unwrap();
+        let decoded: i32 = decode_plaintext(marker, &bytes).unwrap();
+        assert_eq!(decoded, 42);
+    }
+
+    #[test]
+    fn decode_round_trips_bytes() {
+        let value: Vec<u8> = vec![9, 8, 7];
+        let (marker, bytes) = encode_param(&value).unwrap();
+        let bytes = bytes.unwrap();
+        let decoded: Vec<u8> = decode_plaintext(marker, &bytes).unwrap();
+        assert_eq!(decoded, value);
+    }
+
+    #[rstest]
+    #[case(&2.5f64)]
+    #[case(&2.5f32)]
+    #[case(&true)]
+    #[case(&42i64)]
+    fn decode_round_trips_each_writable_marker(#[case] value: &(dyn ToSql + Sync)) {
+        // The value probes to its marker; decoding under that marker yields a
+        // value whose re-probe matches, confirming the wire type is consistent.
+        let (marker, bytes) = encode_param(value).unwrap();
+        let bytes = bytes.unwrap();
+        // Decode into the matching Rust type by marker.
+        match marker {
+            TypeMarker::Double => {
+                let v: f64 = decode_plaintext(marker, &bytes).unwrap();
+                assert_eq!(v, 2.5);
+            }
+            TypeMarker::Float => {
+                let v: f32 = decode_plaintext(marker, &bytes).unwrap();
+                assert_eq!(v, 2.5);
+            }
+            TypeMarker::Boolean => {
+                let v: bool = decode_plaintext(marker, &bytes).unwrap();
+                assert!(v);
+            }
+            TypeMarker::Long => {
+                let v: i64 = decode_plaintext(marker, &bytes).unwrap();
+                assert_eq!(v, 42);
+            }
+            other => panic!("unexpected marker {other:?}"),
+        }
+    }
+
+    #[rstest]
+    #[case(TypeMarker::BigDecimal)]
+    #[case(TypeMarker::Date)]
+    #[case(TypeMarker::Time)]
+    #[case(TypeMarker::Timestamp)]
+    #[case(TypeMarker::LocalDate)]
+    #[case(TypeMarker::LocalTime)]
+    #[case(TypeMarker::LocalDateTime)]
+    #[case(TypeMarker::Generic)]
+    fn decode_refuses_markers_this_wrapper_does_not_write(#[case] marker: TypeMarker) {
+        let err = decode_plaintext::<String>(marker, b"anything").unwrap_err();
+        match err {
+            RowError::Encryption(EncryptionError::UnsupportedTypeMarker(b)) => {
+                assert_eq!(b, marker.as_byte());
+            }
+            other => panic!("expected UnsupportedTypeMarker, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decode_type_mismatch_surfaces_a_decode_error() {
+        // A STRING marker's bytes read as i32 is an ordinary type mismatch.
+        let (marker, bytes) = encode_param(&"not-an-int".to_string()).unwrap();
+        let bytes = bytes.unwrap();
+        let err = decode_plaintext::<i32>(marker, &bytes).unwrap_err();
+        assert!(matches!(err, RowError::Decode(_)));
     }
 }

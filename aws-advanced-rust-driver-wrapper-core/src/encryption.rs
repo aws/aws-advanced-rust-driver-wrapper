@@ -26,6 +26,7 @@ pub mod errors;
 pub mod key_management;
 pub mod metadata;
 pub mod param_encoder;
+pub mod read_path;
 pub mod schema_name;
 pub mod schema_validator;
 pub mod type_marker;
@@ -44,6 +45,9 @@ pub use metadata::{
     MetadataQueryExecutor, MetadataRow, RefreshHandle, spawn_refresh,
 };
 pub use param_encoder::{EncodedParam, NoParamEncoder, ParamEncoder};
+pub use read_path::{
+    ResultKeyCache, UnverifiedAction, build_result_keys, peek_value_key_id, unverified_action,
+};
 pub use schema_name::SchemaName;
 pub use schema_validator::{MetadataError, Row, SchemaQueryExecutor, SchemaValidator};
 pub use type_marker::{

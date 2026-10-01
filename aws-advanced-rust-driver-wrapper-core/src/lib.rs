@@ -100,9 +100,10 @@ pub use encryption::{
     InMemoryMetadataSource, KeyManagementError, KeyManager, KeyMetadata, KeyStorage,
     KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource,
     MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, NoParamEncoder,
-    ParamEncoder, RefreshHandle, SchemaName, SchemaValidator, SdkKmsClient, TypeMarker,
-    UnsupportedAlgorithm, backoff, data_key_cache_key, decrypt, encrypt, generate_key_id,
-    is_retryable, looks_encrypted, peek_key_id, spawn_refresh,
+    ParamEncoder, RefreshHandle, ResultKeyCache, SchemaName, SchemaValidator, SdkKmsClient,
+    TypeMarker, UnsupportedAlgorithm, UnverifiedAction, backoff, build_result_keys,
+    data_key_cache_key, decrypt, encrypt, generate_key_id, is_retryable, looks_encrypted,
+    peek_key_id, peek_value_key_id, spawn_refresh, unverified_action,
 };
 #[cfg(feature = "kms")]
 pub use encryption_services::{

@@ -579,6 +579,16 @@ mod tests {
                 ))
             })
         }
+
+        fn data_key_by_id(&self, key_id: i32) -> DataKeyFuture<'_> {
+            self.requested.lock().unwrap().push(key_id);
+            Box::pin(async {
+                Ok((
+                    Zeroizing::new(TEST_DATA_KEY.to_vec()),
+                    Zeroizing::new(TEST_HMAC_KEY.to_vec()),
+                ))
+            })
+        }
     }
 
     /// A `SqlContext` carrying the write-analysis fields the plan reads, with
@@ -905,6 +915,10 @@ mod tests {
             config: &'a crate::encryption::ColumnEncryptionConfig,
         ) -> DataKeyFuture<'a> {
             self.0.data_key_for(config)
+        }
+
+        fn data_key_by_id(&self, key_id: i32) -> DataKeyFuture<'_> {
+            self.0.data_key_by_id(key_id)
         }
     }
 
