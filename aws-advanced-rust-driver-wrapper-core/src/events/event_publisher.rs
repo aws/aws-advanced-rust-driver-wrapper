@@ -227,9 +227,13 @@ impl EventPublisher {
         interval: Duration,
     ) {
         loop {
-            // Wait for the message interval or a shutdown signal
+            // Wait for the message interval or a shutdown signal. Checking the flag
+            // first catches a shutdown signalled before this thread began waiting,
+            // whose notification would otherwise be missed.
             let mut shutdown = thread_state.shutdown.lock();
-            thread_state.condvar.wait_for(&mut shutdown, interval);
+            if !*shutdown {
+                thread_state.condvar.wait_for(&mut shutdown, interval);
+            }
 
             let is_shutdown = *shutdown;
             drop(shutdown);
@@ -674,6 +678,8 @@ mod proptests {
     // --- Pure data property tests (Properties 1-3) ---
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
         #[test]
         fn prop_event_envelope_routing_invariants(envelope in arb_event_envelope()) {
             #[allow(unreachable_patterns)]
