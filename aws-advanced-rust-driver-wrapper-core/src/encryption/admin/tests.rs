@@ -241,30 +241,32 @@ fn row(values: &[&str]) -> Row {
 
 // --- create_master_key ------------------------------------------------------
 
+/// The usable key ARN is returned whether or not an alias is requested, and a
+/// requested alias is attempted exactly once. A swallowed alias failure still
+/// returns the ARN. `create_key` always runs once.
+#[rstest]
+// Alias requested and created.
+#[case::with_alias(false, true, 1)]
+// No alias requested, so none created.
+#[case::without_alias(false, false, 0)]
+// Alias requested but its creation fails; the attempt is still recorded.
+#[case::swallows_alias_failure(true, true, 1)]
 #[tokio::test]
-async fn create_master_key_with_alias_returns_arn_and_creates_one_alias() {
-    let kms = MockKms::new();
-    let arn = create_master_key(&kms, "desc", None, true).await.unwrap();
+async fn create_master_key_returns_arn_and_handles_alias(
+    #[case] alias_fails: bool,
+    #[case] create_alias: bool,
+    #[case] expected_alias_count: usize,
+) {
+    let mut kms = MockKms::new();
+    if alias_fails {
+        kms = kms.with_alias_failure();
+    }
+    let arn = create_master_key(&kms, "desc", None, create_alias)
+        .await
+        .unwrap();
     assert_eq!(arn, ARN);
     assert_eq!(kms.create_key_calls(), 1);
-    assert_eq!(kms.alias_count(), 1);
-}
-
-#[tokio::test]
-async fn create_master_key_without_alias_creates_none() {
-    let kms = MockKms::new();
-    let arn = create_master_key(&kms, "desc", None, false).await.unwrap();
-    assert_eq!(arn, ARN);
-    assert_eq!(kms.alias_count(), 0);
-}
-
-#[tokio::test]
-async fn create_master_key_swallows_an_alias_failure() {
-    let kms = MockKms::new().with_alias_failure();
-    // Even though the alias call fails, the usable key ARN is returned.
-    let arn = create_master_key(&kms, "desc", None, true).await.unwrap();
-    assert_eq!(arn, ARN);
-    assert_eq!(kms.alias_count(), 1);
+    assert_eq!(kms.alias_count(), expected_alias_count);
 }
 
 #[tokio::test]
@@ -345,8 +347,16 @@ async fn initialize_on_a_configured_column_errors_and_generates_no_key() {
 
 // --- rotate_data_key --------------------------------------------------------
 
+/// A successful rotation updates only `key_id` on `encryption_metadata` for the
+/// column, preserving old key rows, whether rotating in place (reusing the
+/// current master key) or onto a supplied new master key.
+#[rstest]
+// Reuse the current master key.
+#[case::reuses_current_master_key(None)]
+// Rotate onto a supplied new master key.
+#[case::uses_supplied_new_master_key(Some(NEW_ARN))]
 #[tokio::test]
-async fn rotate_updates_only_the_metadata_key_id() {
+async fn rotate_updates_only_the_metadata_key_id(#[case] new_master_key: Option<&str>) {
     let mut keys = manager(MockKms::new());
     let mut exec = MockExecutor::new()
         // The current master key lookup returns the existing ARN.
@@ -354,9 +364,16 @@ async fn rotate_updates_only_the_metadata_key_id() {
         // The UPDATE reports one affected row.
         .script("UPDATE", vec![row(&["1"])]);
 
-    let new_id = rotate_data_key(&mut keys, &mut exec, &schema(), "users", "ssn", None)
-        .await
-        .unwrap();
+    let new_id = rotate_data_key(
+        &mut keys,
+        &mut exec,
+        &schema(),
+        "users",
+        "ssn",
+        new_master_key,
+    )
+    .await
+    .unwrap();
     assert_eq!(new_id, 1);
 
     let queried = exec.queried();
@@ -375,26 +392,6 @@ async fn rotate_updates_only_the_metadata_key_id() {
             .iter()
             .any(|s| s.to_uppercase().contains("DELETE") && s.contains("key_storage"))
     );
-}
-
-#[tokio::test]
-async fn rotate_uses_a_supplied_new_master_key() {
-    let mut keys = manager(MockKms::new());
-    let mut exec = MockExecutor::new()
-        .script("JOIN", vec![row(&[ARN])])
-        .script("UPDATE", vec![row(&["1"])]);
-
-    let new_id = rotate_data_key(
-        &mut keys,
-        &mut exec,
-        &schema(),
-        "users",
-        "ssn",
-        Some(NEW_ARN),
-    )
-    .await
-    .unwrap();
-    assert_eq!(new_id, 1);
 }
 
 #[tokio::test]

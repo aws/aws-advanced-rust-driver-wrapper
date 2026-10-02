@@ -649,24 +649,69 @@ mod tests {
         assert_eq!(&plaintext[..], b"123-45-6789");
     }
 
-    #[tokio::test]
-    async fn mapped_non_encrypted_column_is_left_untouched() {
-        // "users.name" is not configured; only "users.ssn" is.
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))]);
-        let ctx = analysis(vec!["users"], &[(1, "users.name")], vec![]);
+    /// Scripted encoder entries for a parameterized write-path case.
+    type EncoderEntries = Vec<(u32, Probe)>;
+    /// Scripted analysis inputs: tables, ordinal→identifier mapping, limitations.
+    type AnalysisInputs = (
+        Vec<&'static str>,
+        Vec<(u32, &'static str)>,
+        Vec<AnalysisLimitation>,
+    );
 
-        let plan = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap();
-        assert!(plan.get(1).is_none());
-    }
-
+    /// Write-path cases that leave the statement unchanged: planning yields an
+    /// empty plan. Each case scripts the encoder entries and the analysis; the
+    /// services always configure only `users.ssn` for encryption.
+    #[rstest::rstest]
+    // SQL NULL on the encrypted column: a marker, no bytes, so no substitution.
+    #[case::sql_null_adds_no_substitution(
+        vec![(1, Probe::Null(TypeMarker::String))],
+        (vec!["users"], vec![(1, "users.ssn")], vec![])
+    )]
+    // Mapped to a non-configured column of an encrypted table: left untouched.
+    #[case::mapped_non_encrypted_column_is_left_untouched(
+        vec![(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))],
+        (vec!["users"], vec![(1, "users.name")], vec![])
+    )]
+    // A parameter compared against an encrypted column warns and runs; the
+    // comparison ordinal is not a write mapping and is not substituted.
+    #[case::parameter_compared_to_encrypted_column_warns_and_runs(
+        vec![],
+        (vec!["users"], vec![], vec![AnalysisLimitation::ParameterComparedToColumn {
+            ordinal: 1,
+            column: "users.ssn".to_string(),
+        }])
+    )]
+    // An unreadable statement involving no encrypted table passes through.
+    #[case::unreadable_shape_with_no_encrypted_table_passes_through(
+        vec![],
+        (vec!["logs"], vec![], vec![AnalysisLimitation::UnreadableStatement])
+    )]
+    // A write to a table with no encrypted column, mapped to a non-encrypted
+    // column.
+    #[case::no_encrypted_table_passes_through_unchanged(
+        vec![(1, Probe::Value(TypeMarker::String, b"x".to_vec()))],
+        (vec!["logs"], vec![(1, "logs.message")], vec![])
+    )]
+    // Mapped to a column name that is not in the metadata name index.
+    #[case::column_absent_from_name_index_is_not_encrypted(
+        vec![(1, Probe::Value(TypeMarker::String, b"x".to_vec()))],
+        (vec!["users"], vec![(1, "users.unknown")], vec![])
+    )]
+    // Multi-statement analysis with merged tables and an unreadable limitation,
+    // none of them encrypted.
+    #[case::multi_statement_no_encrypted_table_passes_through(
+        vec![],
+        (vec!["logs", "events"], vec![], vec![AnalysisLimitation::UnreadableStatement])
+    )]
     #[tokio::test]
-    async fn sql_null_adds_no_substitution() {
+    async fn write_path_passes_through(
+        #[case] encoder_entries: EncoderEntries,
+        #[case] inputs: AnalysisInputs,
+    ) {
         let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[(1, Probe::Null(TypeMarker::String))]);
-        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+        let encoder = MockEncoder::new(&encoder_entries);
+        let (tables, mapping, limitations) = inputs;
+        let ctx = analysis(tables, &mapping, limitations);
 
         let plan = plan_substitution(&ctx, Some(&encoder), &services)
             .await
@@ -674,17 +719,37 @@ mod tests {
         assert!(plan.is_empty());
     }
 
+    /// Write-path cases that refuse the statement with an
+    /// `UnsupportedStatement` error before any database call. The services
+    /// always configure only `users.ssn` for encryption.
+    #[rstest::rstest]
+    // A non-parameter value written to an encrypted column cannot be encrypted.
+    #[case::non_parameter_value_written_to_encrypted_column_is_refused(
+        vec!["users"],
+        vec![AnalysisLimitation::NonParameterValueWritten {
+            column: "users.ssn".to_string(),
+        }]
+    )]
+    // An unreadable statement involving a confirmed encrypted table is refused.
+    #[case::unreadable_shape_with_encrypted_table_is_refused(
+        vec!["users"],
+        vec![AnalysisLimitation::UnreadableStatement]
+    )]
+    // Multi-statement write to an encrypted column: merged tables, empty mapping.
+    #[case::multi_statement_write_to_encrypted_column_is_refused(
+        vec!["logs", "users"],
+        vec![AnalysisLimitation::NonParameterValueWritten {
+            column: "users.ssn".to_string(),
+        }]
+    )]
     #[tokio::test]
-    async fn non_parameter_value_written_to_encrypted_column_is_refused() {
+    async fn write_path_refuses_unsafe_shape(
+        #[case] tables: Vec<&'static str>,
+        #[case] limitations: Vec<AnalysisLimitation>,
+    ) {
         let services = services_with_columns(&[("users", "ssn", 1)]).await;
         let encoder = MockEncoder::new(&[]);
-        let ctx = analysis(
-            vec!["users"],
-            &[],
-            vec![AnalysisLimitation::NonParameterValueWritten {
-                column: "users.ssn".to_string(),
-            }],
-        );
+        let ctx = analysis(tables, &[], limitations);
 
         let err = plan_substitution(&ctx, Some(&encoder), &services)
             .await
@@ -693,129 +758,6 @@ mod tests {
             err,
             PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
         ));
-    }
-
-    #[tokio::test]
-    async fn parameter_compared_to_encrypted_column_warns_and_runs() {
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        // The ordinal is not a write mapping; it is only compared.
-        let encoder = MockEncoder::new(&[]);
-        let ctx = analysis(
-            vec!["users"],
-            &[],
-            vec![AnalysisLimitation::ParameterComparedToColumn {
-                ordinal: 1,
-                column: "users.ssn".to_string(),
-            }],
-        );
-
-        let plan = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap();
-        // The comparison ordinal is not substituted and the statement proceeds.
-        assert!(plan.is_empty());
-    }
-
-    #[tokio::test]
-    async fn unreadable_shape_with_encrypted_table_is_refused() {
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[]);
-        let ctx = analysis(
-            vec!["users"],
-            &[],
-            vec![AnalysisLimitation::UnreadableStatement],
-        );
-
-        let err = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn unreadable_shape_with_no_encrypted_table_passes_through() {
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[]);
-        // The involved table carries no encrypted column.
-        let ctx = analysis(
-            vec!["logs"],
-            &[],
-            vec![AnalysisLimitation::UnreadableStatement],
-        );
-
-        let plan = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap();
-        assert!(plan.is_empty());
-    }
-
-    #[tokio::test]
-    async fn no_encrypted_table_passes_through_unchanged() {
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"x".to_vec()))]);
-        // A write to a table with no encrypted column, mapped to a non-encrypted
-        // column.
-        let ctx = analysis(vec!["logs"], &[(1, "logs.message")], vec![]);
-
-        let plan = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap();
-        assert!(plan.is_empty());
-    }
-
-    #[tokio::test]
-    async fn column_absent_from_name_index_is_not_encrypted() {
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        // Mapped to a column name that is not in the metadata name index.
-        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"x".to_vec()))]);
-        let ctx = analysis(vec!["users"], &[(1, "users.unknown")], vec![]);
-
-        let plan = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap();
-        assert!(plan.is_empty());
-    }
-
-    #[tokio::test]
-    async fn multi_statement_write_to_encrypted_column_is_refused() {
-        // Multi-statement analysis folds into one context: empty mapping, merged
-        // tables and limitations.
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[]);
-        let ctx = analysis(
-            vec!["logs", "users"],
-            &[],
-            vec![AnalysisLimitation::NonParameterValueWritten {
-                column: "users.ssn".to_string(),
-            }],
-        );
-
-        let err = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn multi_statement_no_encrypted_table_passes_through() {
-        let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder = MockEncoder::new(&[]);
-        let ctx = analysis(
-            vec!["logs", "events"],
-            &[],
-            vec![AnalysisLimitation::UnreadableStatement],
-        );
-
-        let plan = plan_substitution(&ctx, Some(&encoder), &services)
-            .await
-            .unwrap();
-        assert!(plan.is_empty());
     }
 
     #[tokio::test]
