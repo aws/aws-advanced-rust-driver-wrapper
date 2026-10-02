@@ -38,7 +38,7 @@ use crate::plugins::iam::properties::{
 use crate::plugins::initial_connection_plugin::{
     ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY,
     OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
-    READER_HOST_SELECTOR_STRATEGY, VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
+    VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::property_definitions::{
@@ -224,7 +224,6 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     // Initial connection strategy plugin config.
     ENDPOINT_SUBSTITUTION_ROLE.name,
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name,
-    READER_HOST_SELECTOR_STRATEGY.name,
     VERIFY_OPENED_CONNECTION_ROLE.name,
     OPEN_CONNECTION_RETRY_TIMEOUT_MS.name,
     OPEN_CONNECTION_RETRY_INTERVAL_MS.name,

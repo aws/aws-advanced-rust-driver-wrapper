@@ -63,14 +63,6 @@ pub const INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperPr
     "The host selection strategy used to pick a host when opening a new connection.",
 );
 
-pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
-    "readerInitialConnectionHostSelectorStrategy",
-    Some(host_selector::STRATEGY_RANDOM),
-    "Deprecated. Use 'initialConnectionHostSelectorStrategy' instead. The host selection \
-     strategy used to pick a reader host when opening a new connection. Honored only when \
-     'initialConnectionHostSelectorStrategy' is not set.",
-);
-
 pub const VERIFY_OPENED_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
     "verifyOpenedConnectionType",
     None,
@@ -370,17 +362,11 @@ fn has_readers(hosts: &[HostSpec]) -> bool {
 
 /// The host selection strategy to use when opening a connection.
 ///
-/// An explicitly set `initialConnectionHostSelectorStrategy` wins. Otherwise the deprecated
-/// `readerInitialConnectionHostSelectorStrategy` is honored. When neither is set the random
-/// strategy is used. Presence is checked on the raw key so a property's default value does
-/// not mask a value set on the deprecated one.
+/// Uses `initialConnectionHostSelectorStrategy` when set, otherwise the random strategy.
 fn resolve_selection_strategy(props: &Properties) -> &str {
-    let selected = if props.contains_key(INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name) {
-        INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.get_string(props)
-    } else {
-        READER_HOST_SELECTOR_STRATEGY.get_string(props)
-    };
-    selected.unwrap_or(host_selector::STRATEGY_RANDOM)
+    INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY
+        .get_string(props)
+        .unwrap_or(host_selector::STRATEGY_RANDOM)
 }
 
 /// Restrict candidate hosts to those the connection should consider before applying a host
@@ -1216,28 +1202,11 @@ mod tests {
         assert!(has_readers(&[host(INSTANCE_1, HostRole::Unknown)]));
     }
 
-    // ─── Selection strategy alias precedence ─────────────────────────────────
+    // ─── Selection strategy ──────────────────────────────────────────────────
 
-    // The new property, when set, wins over the deprecated alias.
+    // The configured strategy is used directly.
     #[test]
-    fn selection_strategy_prefers_the_new_property() {
-        let mut props = Properties::new();
-        props.set(INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name, "roundRobin");
-        props.set(READER_HOST_SELECTOR_STRATEGY.name, "weightedRandom");
-        assert_eq!(resolve_selection_strategy(&props), "roundRobin");
-    }
-
-    // With only the deprecated alias set, it is honored.
-    #[test]
-    fn selection_strategy_falls_back_to_the_deprecated_alias() {
-        let mut props = Properties::new();
-        props.set(READER_HOST_SELECTOR_STRATEGY.name, "weightedRandom");
-        assert_eq!(resolve_selection_strategy(&props), "weightedRandom");
-    }
-
-    // Only the new property set: used directly.
-    #[test]
-    fn selection_strategy_uses_the_new_property_when_alias_absent() {
+    fn selection_strategy_uses_the_configured_property() {
         let mut props = Properties::new();
         props.set(
             INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name,
