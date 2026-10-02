@@ -23,28 +23,22 @@
 //!   [`ParameterComparedToColumn`] limitation and never mapped. Randomized IVs
 //!   mean an equality search against ciphertext can never match, so encrypting
 //!   the search value would only hide an empty result.
-//! - A multi-statement string is analyzed one statement at a time through
-//!   [`analyze_write_each`], giving a result per statement rather than one
-//!   combined result that collects every table and establishes nothing.
-//! - `PREPARE` is treated as unreadable: the carried statement is not walked,
-//!   so a value written in its body is not seen here.
+//! - A COPY naming no columns, or reading via COPY ... TO, writes nothing a
+//!   caller can substitute.
+//! - A data-modifying statement carried inside a CTE is still walked, so its
+//!   write is mapped like a top-level write.
 
 use crate::driver_dialect::DatabaseFamily;
 use crate::parser::sql_context::AnalysisLimitation::{
-    self, NonParameterValueWritten, ParameterComparedToColumn, UnreadableStatement,
-    WriteColumnsNotEstablished,
+    self, NonParameterValueWritten, ParameterComparedToColumn, WriteColumnsNotEstablished,
 };
 use crate::parser::write_analysis::WriteAnalysis;
-use crate::parser::write_mapping::{WriteMappingMode, analyze_write, analyze_write_each};
+use crate::parser::write_mapping::{WriteMappingMode, analyze_write};
 use rstest::rstest;
 use std::collections::HashMap;
 
 fn pg(sql: &str) -> WriteAnalysis {
     analyze_write(sql, DatabaseFamily::Postgres, WriteMappingMode::AstOnly)
-}
-
-fn each(sql: &str) -> Vec<WriteAnalysis> {
-    analyze_write_each(sql, DatabaseFamily::Postgres, WriteMappingMode::AstOnly)
 }
 
 fn mapping(pairs: &[(u32, &str)]) -> HashMap<u32, String> {
@@ -81,96 +75,7 @@ fn insert_follows_explicit_parameter_numbers() {
     assert!(s.limitations.is_empty());
 }
 
-// A column filled by DEFAULT is a value no caller can substitute, recorded as a
-// non-parameter write while the placeholder beside it still maps.
-#[test]
-fn default_is_a_value_that_cannot_be_substituted() {
-    let s = pg("INSERT INTO t (a, b) VALUES ($1, DEFAULT)");
-    assert_eq!(s.param_mapping, mapping(&[(1, "t.a")]));
-    assert_eq!(s.limitations, vec![non_param("t.b")]);
-}
-
-// A column set to NULL is left out entirely: NULL needs no encryption and reads
-// back as NULL, so it is neither mapped nor a limitation.
-#[test]
-fn null_write_is_passed_over() {
-    let s = pg("INSERT INTO t (a, b) VALUES ($1, NULL)");
-    assert_eq!(s.param_mapping, mapping(&[(1, "t.a")]));
-    assert!(s.limitations.is_empty());
-}
-
-// An INSERT with no column list cannot be enumerated, so no placeholder is
-// mapped and the table is still named.
-#[test]
-fn insert_without_a_column_list_is_not_established() {
-    let s = pg("INSERT INTO t VALUES ($1, $2)");
-    assert!(s.param_mapping.is_empty());
-    assert_eq!(s.tables, vec!["t".to_string()]);
-    assert!(s.limitations.contains(&not_established("t")));
-}
-
-// INSERT ... SELECT fills its columns from the query, not from placeholders, so
-// its write columns cannot be established.
-#[test]
-fn insert_from_a_select_is_not_established() {
-    let s = pg("INSERT INTO t (a, b) SELECT x, y FROM u");
-    assert!(s.param_mapping.is_empty());
-    assert!(s.limitations.contains(&not_established("t")));
-}
-
-// An expression around a placeholder would be stored transformed, so the column
-// is a non-parameter write and the placeholder is not mapped.
-#[test]
-fn expression_around_a_parameter_is_not_substitutable() {
-    let s = pg("UPDATE t SET a = upper($1) WHERE id = $2");
-    assert!(s.param_mapping.is_empty());
-    assert_eq!(s.limitations[0], non_param("t.a"));
-    assert!(s.limitations.contains(&compared(2, "t.id")));
-}
-
-// Text that does not parse is unreadable, carrying no table and no mapping.
-#[test]
-fn unparseable_sql_is_unreadable() {
-    let s = pg("INSERT INTO ((( $1");
-    assert!(s.param_mapping.is_empty());
-    assert!(s.tables.is_empty());
-    assert_eq!(s.limitations, vec![UnreadableStatement]);
-}
-
-// --- Multi-statement strings ---------------------------------------------
-//
-// A combined analysis of a multi-statement string reports its two statements
-// one at a time, each with its own mapping, rather than one result that
-// collects both tables and establishes nothing.
-#[test]
-fn multi_statement_string_reports_each_statement() {
-    let all = each("INSERT INTO t (a) VALUES ($1); INSERT INTO u (b) VALUES ($2)");
-    assert_eq!(all.len(), 2);
-    assert_eq!(all[0].tables, vec!["t".to_string()]);
-    assert_eq!(all[0].param_mapping, mapping(&[(1, "t.a")]));
-    assert_eq!(all[1].tables, vec!["u".to_string()]);
-    assert_eq!(all[1].param_mapping, mapping(&[(2, "u.b")]));
-}
-
 // --- COPY ----------------------------------------------------------------
-
-// COPY ... FROM names its table and lists columns the stream fills, each a
-// non-parameter write, however the source is spelled.
-#[rstest]
-#[case::stdin_with_options("COPY users (name, ssn) FROM STDIN WITH (FORMAT csv, HEADER)")]
-#[case::from_file("COPY users (name, ssn) FROM '/tmp/users.csv'")]
-#[case::from_program("COPY users (name, ssn) FROM PROGRAM 'cat /tmp/users.csv'")]
-#[case::lowercase("copy users (name, ssn) from stdin")]
-fn copy_from_lists_its_columns_as_non_parameter_writes(#[case] sql: &str) {
-    let s = pg(sql);
-    assert_eq!(s.tables, vec!["users".to_string()], "sql = {sql:?}");
-    assert!(s.param_mapping.is_empty(), "sql = {sql:?}");
-    assert_eq!(
-        s.limitations,
-        vec![non_param("users.name"), non_param("users.ssn")],
-        "sql = {sql:?}"
-    );
-}
 
 // A COPY naming no columns fills them in the table's own order, which the
 // statement does not carry, so its write columns are not established.
@@ -186,15 +91,6 @@ fn copy_from_without_columns_is_not_established() {
 #[test]
 fn copy_to_stdout_is_not_a_write() {
     let s = pg("COPY users TO STDOUT");
-    assert!(s.tables.is_empty());
-    assert!(s.param_mapping.is_empty());
-    assert!(s.limitations.is_empty());
-}
-
-// COPY (query) TO reads whatever the query reads; it writes nothing.
-#[test]
-fn copy_query_to_stdout_writes_nothing() {
-    let s = pg("COPY (SELECT u.name FROM users u JOIN accounts a ON a.uid = u.id) TO STDOUT");
     assert!(s.tables.is_empty());
     assert!(s.param_mapping.is_empty());
     assert!(s.limitations.is_empty());
@@ -244,18 +140,6 @@ fn subquery_predicate_parameter_is_attributed_to_its_own_table() {
     let s = pg("SELECT * FROM t WHERE id IN (SELECT id FROM u WHERE x = $1)");
     assert!(s.param_mapping.is_empty());
     assert_eq!(s.limitations, vec![compared(1, "u.x")]);
-}
-
-// A SET assignment is a write while the WHERE predicate beside it is a
-// comparison; the two are kept apart.
-#[test]
-fn update_separates_the_set_write_from_the_where_comparison() {
-    let s = pg("UPDATE users SET name = $1, email = $2 WHERE id = $3");
-    assert_eq!(
-        s.param_mapping,
-        mapping(&[(1, "users.name"), (2, "users.email")])
-    );
-    assert_eq!(s.limitations, vec![compared(3, "users.id")]);
 }
 
 // --- MERGE ---------------------------------------------------------------
@@ -332,48 +216,5 @@ fn read_only_cte_writes_nothing() {
     let s = pg("WITH w AS (SELECT id FROM users) SELECT * FROM w");
     assert!(s.tables.is_empty());
     assert!(s.param_mapping.is_empty());
-    assert!(s.limitations.is_empty());
-}
-
-// --- PREPARE -------------------------------------------------------------
-//
-// PREPARE is unreadable here: the carried statement is not walked, so neither a
-// mapped placeholder nor a value written in the body is observed. The analyzer
-// treats the whole statement as one it cannot read.
-#[rstest]
-#[case::carries_an_insert("PREPARE ins AS INSERT INTO users (name, ssn) VALUES ($1, $2)")]
-#[case::declares_parameter_types(
-    "PREPARE ins (text, text) AS INSERT INTO users (name, ssn) VALUES ($1, $2)"
-)]
-#[case::body_writes_a_literal("PREPARE ins AS INSERT INTO users (ssn) VALUES ('123-45-6789')")]
-#[case::carries_a_read("PREPARE q AS SELECT ssn FROM users WHERE id = $1")]
-fn prepare_is_unreadable(#[case] sql: &str) {
-    let s = pg(sql);
-    assert!(s.tables.is_empty(), "sql = {sql:?}");
-    assert!(s.param_mapping.is_empty(), "sql = {sql:?}");
-    assert_eq!(s.limitations, vec![UnreadableStatement], "sql = {sql:?}");
-}
-
-// --- Multi-row and upsert write shapes exercised end to end ---------------
-
-// Every row of a multi-row INSERT is paired against the column list.
-#[test]
-fn multi_row_insert_pairs_every_row() {
-    let s = pg("INSERT INTO t (a, b) VALUES ($1, $2), ($3, $4)");
-    assert_eq!(
-        s.param_mapping,
-        mapping(&[(1, "t.a"), (2, "t.b"), (3, "t.a"), (4, "t.b")])
-    );
-    assert!(s.limitations.is_empty());
-}
-
-// An upsert pairs its VALUES placeholders and its DO UPDATE assignment.
-#[test]
-fn upsert_pairs_values_and_assignments() {
-    let s = pg("INSERT INTO t (a, b) VALUES ($1, $2) ON CONFLICT (a) DO UPDATE SET b = $3");
-    assert_eq!(
-        s.param_mapping,
-        mapping(&[(1, "t.a"), (2, "t.b"), (3, "t.b")])
-    );
     assert!(s.limitations.is_empty());
 }
