@@ -197,6 +197,29 @@ pub trait KmsClient {
         ciphertext_blob: &[u8],
         master_key_arn: Option<&str>,
     ) -> impl std::future::Future<Output = Result<Zeroizing<Vec<u8>>, KmsCallError>> + Send;
+
+    /// Creates a symmetric encrypt/decrypt master key, returning its ARN. An
+    /// optional key policy is attached when supplied.
+    fn create_key(
+        &self,
+        description: &str,
+        policy: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<String, KmsCallError>> + Send;
+
+    /// Creates an alias pointing at a master key. A best-effort convenience; the
+    /// key is usable by its ARN whether or not an alias exists.
+    fn create_alias(
+        &self,
+        alias_name: &str,
+        target_key_arn: &str,
+    ) -> impl std::future::Future<Output = Result<(), KmsCallError>> + Send;
+
+    /// Reports whether the master key exists, is enabled, and is usable for
+    /// encrypt and decrypt.
+    fn describe_key_usable(
+        &self,
+        master_key_arn: &str,
+    ) -> impl std::future::Future<Output = Result<bool, KmsCallError>> + Send;
 }
 
 /// Persistence for key metadata rows. The SQL-backed implementation is wired

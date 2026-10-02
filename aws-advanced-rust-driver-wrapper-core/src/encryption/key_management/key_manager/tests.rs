@@ -128,6 +128,26 @@ impl KmsClient for MockKms {
             }
         }
     }
+
+    async fn create_key(
+        &self,
+        _description: &str,
+        _policy: Option<&str>,
+    ) -> Result<String, KmsCallError> {
+        unimplemented!("MockKms::create_key is not exercised by key manager tests")
+    }
+
+    async fn create_alias(
+        &self,
+        _alias_name: &str,
+        _target_key_arn: &str,
+    ) -> Result<(), KmsCallError> {
+        unimplemented!("MockKms::create_alias is not exercised by key manager tests")
+    }
+
+    async fn describe_key_usable(&self, _master_key_arn: &str) -> Result<bool, KmsCallError> {
+        unimplemented!("MockKms::describe_key_usable is not exercised by key manager tests")
+    }
 }
 
 /// An in-memory key storage. Insert assigns a monotonically increasing id.

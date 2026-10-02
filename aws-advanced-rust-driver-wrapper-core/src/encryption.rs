@@ -19,6 +19,7 @@
 //! `EncryptionAlgorithm`. The encrypt/decrypt free functions and key management
 //! are added on top of these types.
 
+pub mod admin;
 pub mod audit_logger;
 pub mod config;
 pub mod encryption_service;
@@ -32,6 +33,11 @@ pub mod schema_name;
 pub mod schema_validator;
 pub mod type_marker;
 
+pub use admin::{
+    columns_using_key, create_master_key, generate_and_store_data_key,
+    initialize_encryption_for_column, install_column_trigger, install_enforcement_function,
+    remove_encryption_for_column, rotate_data_key, validate_master_key,
+};
 pub use audit_logger::{AuditLogger, AuditOp};
 pub use config::EncryptionConfig;
 pub use encryption_service::{decrypt, encrypt, looks_encrypted, peek_key_id};
