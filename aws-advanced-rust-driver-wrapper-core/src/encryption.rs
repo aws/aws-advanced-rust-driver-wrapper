@@ -22,6 +22,7 @@
 pub mod audit_logger;
 pub mod config;
 pub mod encryption_service;
+pub mod enforcement;
 pub mod errors;
 pub mod key_management;
 pub mod metadata;
@@ -34,6 +35,9 @@ pub mod type_marker;
 pub use audit_logger::{AuditLogger, AuditOp};
 pub use config::EncryptionConfig;
 pub use encryption_service::{decrypt, encrypt, looks_encrypted, peek_key_id};
+pub use enforcement::{
+    ENFORCE_FUNCTION_NAME, create_column_trigger_sql, create_enforcement_function_sql, trigger_name,
+};
 pub use errors::{EncryptionError, KeyManagementError};
 pub use key_management::{
     CacheStats, DataKeyCache, GeneratedKey, GeneratedKms, KeyManager, KeyMetadata, KeyStorage,
