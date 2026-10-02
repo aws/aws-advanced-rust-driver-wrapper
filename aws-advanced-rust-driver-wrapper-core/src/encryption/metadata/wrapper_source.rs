@@ -316,7 +316,7 @@ impl<D: DriverDialect + 'static> MetadataQueryExecutor for WrapperMetadataExecut
         // so a schema-qualified name resolves against pg_class.relname.
         let relname = table.rsplit('.').next().unwrap_or(table);
         let sql = format!(
-            "SELECT c.oid::int8, a.attnum::int2 \
+            "SELECT c.oid::int8, a.attnum::int8 \
 FROM pg_class c \
 JOIN pg_attribute a ON a.attrelid = c.oid \
 WHERE c.relname = '{}' AND a.attname = '{}' AND a.attnum > 0 AND NOT a.attisdropped \

@@ -52,8 +52,10 @@ fn rustls_config() -> ClientConfig {
     let mut root_store = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Ok(bundle_path) = std::env::var("RDS_CA_BUNDLE")
-        && std::path::Path::new(&bundle_path).exists()
+    let bundle_path = std::env::var("RDS_CA_BUNDLE").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem").to_string()
+    });
+    if std::path::Path::new(&bundle_path).exists()
         && let Ok(pem) = std::fs::read(&bundle_path)
     {
         let mut reader = BufReader::new(pem.as_slice());
@@ -303,7 +305,7 @@ async fn kms_round_trip() {
         .expect("encrypted insert failed");
         tx.execute(
             &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
-            &[&"Bob", &Option::<&str>::None],
+            &[&"Bob", &Option::<Vec<u8>>::None],
         )
         .await
         .expect("null insert failed");
@@ -332,8 +334,11 @@ async fn kms_round_trip() {
         )
         .await
         .expect("read null failed");
-    let null_value: Option<String> = null_row
-        .try_get::<_, Option<String>>(COLUMN)
+    // A NULL in an encrypted column skips decryption and delegates to the raw
+    // bytea column, so it reads back as a bytea-typed None rather than a
+    // decrypted String.
+    let null_value: Option<Vec<u8>> = null_row
+        .try_get::<_, Option<Vec<u8>>>(COLUMN)
         .expect("read null column failed");
     assert_eq!(null_value, None, "a NULL column reads back as None");
 
