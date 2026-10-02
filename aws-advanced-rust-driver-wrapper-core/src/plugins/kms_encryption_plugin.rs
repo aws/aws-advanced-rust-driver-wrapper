@@ -990,4 +990,123 @@ mod tests {
         assert!(message.contains(KMS_ENCRYPTION_PLUGIN_CODE));
         assert!(message.contains(SQL_PARSER_PLUGIN_CODE));
     }
+
+    // -- Planning + substitution parity ---------------------------------------
+    //
+    // These exercise the plan-then-bind contract: planning reads the encoder's
+    // plaintext and produces a separate substitution keyed by ordinal, never
+    // writing back into the parameters. Re-running a statement re-reads the
+    // original plaintext, a per-ordinal failure yields no partial plan, and each
+    // encrypted ordinal carries its own ciphertext.
+
+    /// Re-running the same statement plans from the application's original value
+    /// each time, so a value is never encrypted on top of a prior ciphertext.
+    #[tokio::test]
+    async fn re_execution_does_not_double_encrypt() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder =
+            MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"123-45-6789".to_vec()))]);
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let first = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        let second = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+
+        // Both runs decrypt back to the same original plaintext: the second run
+        // did not encrypt the first run's ciphertext.
+        for plan in [&first, &second] {
+            let (_, plaintext) = encryption_service::decrypt(
+                plan.get(1).expect("ordinal 1 substituted"),
+                &TEST_DATA_KEY,
+                &TEST_HMAC_KEY,
+                EncryptionAlgorithm::Aes256Gcm,
+            )
+            .unwrap();
+            assert_eq!(&plaintext[..], b"123-45-6789");
+        }
+        // The encoder handed out plaintext on both reads, never ciphertext.
+        assert_eq!(encoder.encode_calls(), vec![1, 1]);
+    }
+
+    /// A failure encoding one ordinal aborts planning with no partial plan, so a
+    /// later bind cannot apply a half-built substitution.
+    #[tokio::test]
+    async fn a_per_ordinal_failure_yields_no_partial_plan() {
+        let services = services_with_columns(&[("users", "ssn", 1), ("users", "dob", 1)]).await;
+        // Ordinal 1 encodes fine; ordinal 2's type cannot be serialized.
+        let encoder = MockEncoder::new(&[
+            (1, Probe::Value(TypeMarker::String, b"123-45-6789".to_vec())),
+            (2, Probe::Unsupported),
+        ]);
+        let ctx = analysis(vec!["users"], &[(1, "users.ssn"), (2, "users.dob")], vec![]);
+
+        let err = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginError::Encryption(EncryptionError::UnsupportedParameterType)
+        ));
+    }
+
+    /// Several encrypted ordinals each carry their own ciphertext, and only the
+    /// mapped encrypted ordinals appear in the plan.
+    #[tokio::test]
+    async fn each_encrypted_ordinal_carries_its_own_ciphertext() {
+        let services = services_with_columns(&[("users", "ssn", 1), ("users", "dob", 1)]).await;
+        let encoder = MockEncoder::new(&[
+            (1, Probe::Value(TypeMarker::String, b"ssn-value".to_vec())),
+            (
+                2,
+                Probe::Value(TypeMarker::String, b"not-encrypted".to_vec()),
+            ),
+            (3, Probe::Value(TypeMarker::String, b"dob-value".to_vec())),
+        ]);
+        // Ordinal 2 maps to a non-encrypted column and must not appear in the plan.
+        let ctx = analysis(
+            vec!["users"],
+            &[(1, "users.ssn"), (2, "users.name"), (3, "users.dob")],
+            vec![],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+
+        assert!(plan.get(2).is_none());
+        let decrypt = |ordinal: u32| {
+            encryption_service::decrypt(
+                plan.get(ordinal).expect("ordinal substituted"),
+                &TEST_DATA_KEY,
+                &TEST_HMAC_KEY,
+                EncryptionAlgorithm::Aes256Gcm,
+            )
+            .unwrap()
+            .1
+        };
+        assert_eq!(&decrypt(1)[..], b"ssn-value");
+        assert_eq!(&decrypt(3)[..], b"dob-value");
+        // The two ciphertexts differ even though both use the same key: a fresh
+        // IV per value makes them distinct.
+        assert_ne!(plan.get(1).unwrap(), plan.get(3).unwrap());
+    }
+
+    /// Nothing bound to an encrypted column leaves planning with an empty plan,
+    /// so the statement runs with the application's parameters untouched.
+    #[tokio::test]
+    async fn nothing_to_encrypt_leaves_an_empty_plan() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder =
+            MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"Vancouver".to_vec()))]);
+        // Only a non-encrypted column is written.
+        let ctx = analysis(vec!["users"], &[(1, "users.city")], vec![]);
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.is_empty());
+    }
 }
