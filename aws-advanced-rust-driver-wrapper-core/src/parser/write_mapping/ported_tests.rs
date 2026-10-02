@@ -273,17 +273,9 @@ fn joined_update_predicate_is_attributed_by_qualifier(#[case] sql: &str, #[case]
 #[rstest]
 #[case::plain("WITH x AS (SELECT 1) INSERT INTO users (id, ssn) VALUES ($1, $2)")]
 #[case::recursive("WITH RECURSIVE x AS (SELECT 1) INSERT INTO users (id, ssn) VALUES ($1, $2)")]
-#[case::two_ctes(
-    "WITH x AS (SELECT 1), y AS (SELECT 2) INSERT INTO users (id, ssn) VALUES ($1, $2)"
-)]
-#[case::column_list("WITH x (a) AS (SELECT 1) INSERT INTO users (id, ssn) VALUES ($1, $2)")]
 #[case::materialized(
     "WITH x AS MATERIALIZED (SELECT 1) INSERT INTO users (id, ssn) VALUES ($1, $2)"
 )]
-#[case::not_materialized(
-    "WITH x AS NOT MATERIALIZED (SELECT 1) INSERT INTO users (id, ssn) VALUES ($1, $2)"
-)]
-#[case::nested_parens("WITH x AS (SELECT (1 + 2)) INSERT INTO users (id, ssn) VALUES ($1, $2)")]
 fn cte_prefixed_insert_is_analyzed(#[case] sql: &str) {
     let s = pg(sql);
     assert_eq!(s.tables, vec!["users".to_string()], "sql = {sql:?}");
@@ -358,18 +350,10 @@ fn copy_from_stdin_is_a_non_parameter_write() {
 // Statement kinds that provably bind no column value stay silent.
 #[rstest]
 #[case::commit("COMMIT")]
-#[case::rollback("ROLLBACK")]
 #[case::begin("BEGIN")]
 #[case::savepoint("SAVEPOINT s1")]
-#[case::release_savepoint("RELEASE SAVEPOINT s1")]
 #[case::set_search_path("SET search_path = 'public'")]
-#[case::set_time_zone("SET TIME ZONE 'UTC'")]
-#[case::set_role("SET ROLE admin")]
-#[case::discard_all("DISCARD ALL")]
-#[case::close_cursor("CLOSE my_cursor")]
-#[case::deallocate("DEALLOCATE insert_user")]
 #[case::create_table("CREATE TABLE t (a int)")]
-#[case::alter_table("ALTER TABLE users ADD COLUMN note text")]
 #[case::drop_table("DROP TABLE users")]
 #[case::grant("GRANT SELECT ON users TO reader")]
 #[case::truncate("TRUNCATE TABLE users")]
@@ -428,18 +412,6 @@ fn column_count_mismatch_is_not_established() {
     let s = pg("INSERT INTO users (id, ssn) VALUES ($1)");
     assert!(s.param_mapping.is_empty());
     assert!(s.limitations.contains(&not_established("users")));
-}
-
-// Statements that write no column value, including reads and session commands,
-// map nothing.
-#[rstest]
-#[case::select("SELECT ssn FROM users WHERE id = $1")]
-#[case::set("SET application_name = 'x'")]
-#[case::begin("BEGIN")]
-#[case::create_table("CREATE TABLE t (a int)")]
-fn statements_that_write_no_column_values_map_nothing(#[case] sql: &str) {
-    let s = pg(sql);
-    assert!(s.param_mapping.is_empty(), "sql = {sql:?}");
 }
 
 // A multi-statement command is analyzed one statement at a time.

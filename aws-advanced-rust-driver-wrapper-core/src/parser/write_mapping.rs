@@ -117,7 +117,7 @@ pub fn analyze_write_each(
 mod ported_tests;
 
 #[cfg(test)]
-mod ruby_ported_tests;
+mod write_shape_tests;
 
 #[cfg(test)]
 mod tests {
