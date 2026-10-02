@@ -591,7 +591,8 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+        let is_initial_connection = self.state.lock().unwrap().client_wrapper.is_none();
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await
     }
 
     async fn force_connect<P>(
@@ -610,7 +611,43 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
+        let is_initial_connection = self.state.lock().unwrap().client_wrapper.is_none();
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection)
+            .await
+    }
+
+    async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError> {
+        self.refresh_host_list(plugins, props).await
+    }
+
+    async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list(plugins, props).await
+    }
+
+    async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
+            .await
+    }
+
+    fn take_client_wrapper(&self) -> Option<D::Wrapper>
+    where
+        D: DriverDialect + 'static,
+    {
+        self.take_client_wrapper()
     }
 
     fn set_current_connection(

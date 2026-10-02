@@ -137,7 +137,7 @@ where
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx, None).await?;
+    let wrapper = run_open::<D, P>(&plugins, &initial_host, &ctx, None, true).await?;
     drop(ctx);
 
     log::debug!("[ServiceUtility] post-connect: registering initial connection");

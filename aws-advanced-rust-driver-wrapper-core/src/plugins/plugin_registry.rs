@@ -19,10 +19,10 @@
 
 use std::collections::HashMap;
 
-use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
-use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+use crate::{PluginError, Properties};
 
 pub type PluginFactory = Box<dyn Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
 
@@ -48,7 +48,11 @@ impl PluginRegistry {
         );
         registry.register(
             "failover",
-            Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
+            Box::new(|| {
+                Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new(
+                    &Properties::new(),
+                )))
+            }),
         );
         registry
     }

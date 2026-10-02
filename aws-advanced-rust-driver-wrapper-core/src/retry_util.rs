@@ -18,13 +18,18 @@ use tokio::time::{Duration, Instant};
 use crate::{
     ConnectionStringParser, DriverDialect, HostAvailability, HostAvailabilityStrategy, HostRole,
     HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
-    plugins::connection_plugin_trait::ConnectionPlugin, utils,
+    plugins::{
+        connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
+        connection_plugin_trait::ConnectionPlugin,
+    },
+    utils,
 };
 
-pub(crate) fn get_writer_connection<D, P, Q>(
+pub(crate) async fn get_writer_connection<D, P>(
+    plugins: &[ConnectionPluginEnum],
     plugin_service: &PluginServiceHolder<D>,
     props: &Properties,
-    plugin: &Q,
+    skip: Option<PluginType>,
     verify_role: bool,
     timeout_duration: Duration,
     ctx: &PipelineContext<'_, D, P>,
@@ -32,12 +37,12 @@ pub(crate) fn get_writer_connection<D, P, Q>(
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
-    Q: ConnectionPlugin,
 {
     get_allowed_connection(
+        plugins,
         plugin_service,
         props,
-        plugin,
+        skip,
         || {
             let updated_hosts = plugin_service.all_hosts();
 
@@ -70,7 +75,9 @@ where
             None
         },
         timeout_duration,
+        ctx,
     )
+    .await
 }
 
 async fn short_delay() {
@@ -83,159 +90,173 @@ enum LoopResult<D: DriverDialect + 'static> {
     Break,
 }
 
-async fn loop_body<D>(
-    plugins: &[ConnectionPlugin],
+async fn loop_body<D, P>(
+    plugins: &[ConnectionPluginEnum],
     props: &Properties,
     plugin_service: &PluginServiceHolder<D>,
-    candidate_conn: &mut Option<D::Wrapper>,
+    skip: Option<PluginType>,
     allowed_hosts: &impl Fn() -> Option<HashSet<HostSpec>>,
     strategy: &str,
     verify_role: &Option<HostRole>,
     start: &Instant,
     retry_duration: &Duration,
+    ctx: &PipelineContext<'_, D, P>,
 ) -> LoopResult<D>
 where
     D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
 {
     // The roles in this list might not be accurate, depending on whether the new topology has become available yet.
     plugin_service.refresh_host_list(plugins, props);
-    let mut updated_allowed_hosts = allowed_hosts();
-    if updated_allowed_hosts.is_none() {
-        short_delay();
-        return LoopResult::Continue;
-    }
+    let updated_allowed_hosts = allowed_hosts();
+    if let Some(mut updated_allowed_hosts) = updated_allowed_hosts {
+        // Make a copy of hosts and set their availability.
+        let host_availability_strategy = HostAvailabilityStrategy::from_properties(props).unwrap();
+        updated_allowed_hosts = updated_allowed_hosts
+            .iter()
+            .map(|x| {
+                //TODO: rethrow instead of panicking
+                HostSpecBuilder::new()
+                    .copy_from(x)
+                    .availability_strategy(host_availability_strategy.clone())
+                    .availability(HostAvailability::Available)
+                    .build()
+                    .unwrap()
+            })
+            .collect();
+        let mut remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts.clone();
 
-    // Make a copy of hosts and set their availability.
-    let host_availability_strategy = HostAvailabilityStrategy::from_properties(props).unwrap();
-    updated_allowed_hosts = updated_allowed_hosts
-        .into_iter()
-        .map(|x| {
-            //TODO: rethrow instead of panicking
-            HostSpecBuilder::new()
-                .availability_strategy(host_availability_strategy)
-                .availability(HostAvailability::Available)
-                .build()
-                .unwrap()
-        })
-        .collect();
-    let remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts;
+        if remaining_allowed_hosts.is_empty() {
+            short_delay();
+            return LoopResult::Continue;
+        }
 
-    if remaining_allowed_hosts.is_empty() {
-        short_delay();
-        return LoopResult::Continue;
-    }
+        while !remaining_allowed_hosts.is_empty() && start.elapsed() < *retry_duration {
+            let mut candidate_host = None;
+            match plugin_service.get_host_spec_by_strategy_from_hosts(
+                plugins,
+                &remaining_allowed_hosts
+                    .clone()
+                    .into_iter()
+                    .collect::<Vec<_>>()[..],
+                verify_role.as_ref(),
+                strategy,
+                ctx,
+            ) {
+                Ok(h) => candidate_host = Some(h),
+                // Strategy can't get a host according to requested conditions.
+                // Do nothing
+                Err(_) => (),
+            };
 
-    while !remaining_allowed_hosts.is_empty() && start.elapsed() < *retry_duration {
-        let mut candidate_host = None;
-        match plugin_service.get_host_spec_by_strategy_from_hosts(
-            plugins,
-            &remaining_allowed_hosts.iter().collect::<Vec<_>>()[..],
-            verify_role,
-            strategy,
-        ) {
-            Ok(h) => candidate_host = Some(h),
-            // Strategy can't get a host according to requested conditions.
-            // Do nothing
-            Err(_) => (),
-        };
-
-        if let Some(candidate_host) = candidate_host {
-            // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
-            let role = connect_and_get_role().await;
-            match role {
-                Ok(role) => {
-                    if verify_role.is_none() || verify_role.unwrap() == role {
-                        let builder = HostSpecBuilder::new();
-                        let updated_host_spec = builder
-                            .copy_from(&candidate_host)
-                            .role(role)
-                            .build()
-                            .unwrap();
-                        // Prevents connection from closing in the finally block
-                        return LoopResult::Connection(
-                            candidate_conn.take().unwrap(),
-                            updated_host_spec,
-                        );
+            if let Some(candidate_host) = candidate_host {
+                // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
+                let connection_and_role = connect_and_get_role(
+                    plugins,
+                    plugin_service,
+                    ctx,
+                    skip,
+                    &candidate_host,
+                    verify_role,
+                )
+                .await;
+                match connection_and_role {
+                    Ok((connection, role)) => {
+                        if verify_role.is_none() || verify_role.unwrap() == role {
+                            let builder = HostSpecBuilder::new();
+                            let updated_host_spec = builder
+                                .copy_from(&candidate_host)
+                                .role(role)
+                                .build()
+                                .unwrap();
+                            // Prevents connection from closing in the finally block
+                            return LoopResult::Connection(connection, updated_host_spec);
+                        }
+                    }
+                    Err(_) => {
+                        let final_candidate_host = candidate_host.clone();
+                        //LOGGER.finest(() -> Messages.get("RetryUtil.exceptionConnectingToWriter",
+                        //    new Object[]{finalCandidateHost.getHost(), ex.getMessage()}));
                     }
                 }
-                Err(_) => {
-                    let final_candidate_host = candidate_host;
-                    //LOGGER.finest(() -> Messages.get("RetryUtil.exceptionConnectingToWriter",
-                    //    new Object[]{finalCandidateHost.getHost(), ex.getMessage()}));
-                }
+                // Connection couldn't be opened or the role is not as expected, so the connection is not valid.
+                remaining_allowed_hosts.remove(&candidate_host);
+            } else {
+                /*
+                LOGGER.finest(
+                    LogUtils.logTopology(
+                        new ArrayList<>(remainingAllowedHosts),
+                        Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
+                */
+                short_delay();
+                return LoopResult::Break; // Exit loop over remainingAllowedHosts and fresh topology
             }
-            // Connection couldn't be opened or the role is not as expected, so the connection is not valid.
-            remaining_allowed_hosts.remove(&candidate_host);
-            drop(candidate_conn.take());
-        } else {
-            /*
-            LOGGER.finest(
-                LogUtils.logTopology(
-                    new ArrayList<>(remainingAllowedHosts),
-                    Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
-            */
-            short_delay();
-            return LoopResult::Break; // Exit loop over remainingAllowedHosts and fresh topology
         }
+        LoopResult::Continue
+    } else {
+        short_delay();
+        LoopResult::Continue
     }
-    LoopResult::Continue
 }
 
 async fn connect_and_get_role<D, P>(
-    plugins: &[ConnectionPlugin],
+    plugins: &[ConnectionPluginEnum],
     plugin_service: &PluginServiceHolder<D>,
     ctx: &PipelineContext<'_, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
     candidate_host: &HostSpec,
-    candidate_conn: &mut D::Wrapper,
-    verify_role: Option<HostRole>,
-) -> Result<HostRole, PluginError>
+    verify_role: &Option<HostRole>,
+) -> Result<(D::Wrapper, HostRole), PluginError>
 where
     D: DriverDialect + 'static,
-    P: ConnectionStringParser,
+    P: ConnectionStringParser + 'static,
 {
-    let conn = plugin_service
+    let mut conn = plugin_service
         .connect(plugins, candidate_host, ctx, skip)
         .await?;
-    *candidate_conn = conn;
-    if verify_role.is_none() {
-        // TODO: verify if this is correct, or if we really need an Option here
-        Ok(HostRole::Unknown)
+    let role = if verify_role.is_none() {
+        HostRole::Unknown
     } else {
-        let query_executor = ctx.driver_dialect.query_executor(candidate_conn);
-        plugin_service.get_host_role(&mut query_executor).await
-    }
+        let mut query_executor = ctx.driver_dialect.query_executor(&mut conn);
+        let role = plugin_service.get_host_role(&mut query_executor).await?;
+        role
+    };
+    Ok((conn, role))
 }
 
 pub(crate) async fn get_allowed_connection<D, P>(
+    plugins: &[ConnectionPluginEnum],
     plugin_service: &PluginServiceHolder<D>,
     props: &Properties,
-    plugin: &P,
+    skip: Option<PluginType>,
     allowed_hosts: impl Fn() -> Option<HashSet<HostSpec>>,
     strategy: Option<&str>,
     verify_role: Option<HostRole>,
     retry_duration: Duration,
+    ctx: &PipelineContext<'_, D, P>,
 ) -> Result<(D::Wrapper, HostSpec), PluginError>
 where
     D: DriverDialect + 'static,
-    P: ConnectionPlugin,
+    P: ConnectionStringParser + 'static,
 {
     let strategy = match strategy {
         Some(s) => s,
         None => "random",
     };
 
-    let mut candidate_conn = None;
     let start = Instant::now();
     loop {
         let res = loop_body(
+            plugins,
+            props,
             plugin_service,
-            &mut candidate_conn,
+            skip,
             &allowed_hosts,
             &strategy,
             &verify_role,
             &start,
             &retry_duration,
+            ctx,
         )
         .await;
         match res {

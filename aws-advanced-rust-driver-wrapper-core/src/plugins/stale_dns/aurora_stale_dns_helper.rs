@@ -24,6 +24,7 @@ pub const SKIP_INACTIVE_WRITER_CLUSTER_CHECK: WrapperProperty = WrapperProperty:
     "Allows to avoid connection check for inactive cluster writer endpoint.",
 );
 
+#[derive(Debug, Clone)]
 pub(crate) struct AuroraStaleDnsHelper {
     writer_host_spec: Option<HostSpec>,
 }

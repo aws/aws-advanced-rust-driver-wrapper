@@ -40,7 +40,7 @@ use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
-use crate::plugins::connection_plugin::ConnectionPlugin;
+use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use std::future::Future;
 use std::sync::Arc;
@@ -156,8 +156,29 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<bool, PluginError> {
         delegate_trait_async!(self, force_refresh_host_list, plugins, props)
+    }
+
+    pub async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        delegate_trait_async!(
+            self,
+            force_refresh_host_list_with_timeout,
+            plugins,
+            props,
+            verify_writer,
+            timeout_ms
+        )
+    }
+
+    pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
+        delegate_trait!(self, take_client_wrapper)
     }
 
     /// Establish a new connection to the given host through the plugin chain.
@@ -166,7 +187,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         P: ConnectionStringParser + 'static,
@@ -180,7 +201,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         P: ConnectionStringParser + 'static,
@@ -195,7 +216,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D> {
         delegate_trait!(
             self,

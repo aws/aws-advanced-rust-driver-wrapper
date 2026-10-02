@@ -214,7 +214,20 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<(), PluginError>;
+    ) -> Result<bool, PluginError>;
+
+    #[allow(async_fn_in_trait)]
+    async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError>;
+
+    fn take_client_wrapper(&self) -> Option<D::Wrapper>
+    where
+        D: DriverDialect + 'static;
 
     // -- Session state --
 

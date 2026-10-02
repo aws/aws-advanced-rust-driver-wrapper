@@ -115,6 +115,7 @@ pub async fn run_open<D, P>(
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -126,7 +127,7 @@ where
         host_spec.port,
         host_spec.role
     );
-    let result = run_open_chain::<D, P>(plugins, host_spec, ctx, skip).await;
+    let result = run_open_chain::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await;
     match &result {
         Ok(_) => log::debug!("[pipeline] run_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_open() - failed: {}", e),
@@ -149,6 +150,7 @@ pub async fn run_force_open<D, P>(
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -160,7 +162,8 @@ where
         host_spec.port,
         host_spec.role
     );
-    let result = run_force_open_chain::<D, P>(plugins, host_spec, ctx, skip).await;
+    let result =
+        run_force_open_chain::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await;
     match &result {
         Ok(_) => log::debug!("[pipeline] run_force_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_force_open() - failed: {}", e),
@@ -427,6 +430,7 @@ fn run_open_chain<'a, D, P>(
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
     skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -449,7 +453,15 @@ where
         if subscribed.is_empty() {
             return Err("no plugins subscribed to open".into());
         }
-        call_open_at::<D, P>(plugins, &subscribed, 0, host_spec, ctx).await
+        call_open_at::<D, P>(
+            plugins,
+            &subscribed,
+            0,
+            host_spec,
+            ctx,
+            is_initial_connection,
+        )
+        .await
     })
 }
 
@@ -459,6 +471,7 @@ fn call_open_at<'a, D, P>(
     pos: usize,
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -486,11 +499,21 @@ where
         > {
             let h_clone = h.clone();
             Box::pin(async move {
-                call_open_at::<D, P>(plugins, subscribed, pos + 1, &h_clone, ctx).await
+                call_open_at::<D, P>(
+                    plugins,
+                    subscribed,
+                    pos + 1,
+                    &h_clone,
+                    ctx,
+                    is_initial_connection,
+                )
+                .await
             })
         };
 
-        plugin.open(plugins, host_spec, ctx, &next_func).await
+        plugin
+            .open(plugins, host_spec, ctx, is_initial_connection, &next_func)
+            .await
     })
 }
 
@@ -499,6 +522,7 @@ fn run_force_open_chain<'a, D, P>(
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
     skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -521,7 +545,15 @@ where
         if subscribed.is_empty() {
             return Err("no plugins subscribed to force_open".into());
         }
-        call_force_open_at::<D, P>(plugins, &subscribed, 0, host_spec, ctx).await
+        call_force_open_at::<D, P>(
+            plugins,
+            &subscribed,
+            0,
+            host_spec,
+            ctx,
+            is_initial_connection,
+        )
+        .await
     })
 }
 
@@ -531,6 +563,7 @@ fn call_force_open_at<'a, D, P>(
     pos: usize,
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -558,11 +591,21 @@ where
         > {
             let h_clone = h.clone();
             Box::pin(async move {
-                call_force_open_at::<D, P>(plugins, subscribed, pos + 1, &h_clone, ctx).await
+                call_force_open_at::<D, P>(
+                    plugins,
+                    subscribed,
+                    pos + 1,
+                    &h_clone,
+                    ctx,
+                    is_initial_connection,
+                )
+                .await
             })
         };
 
-        plugin.force_open(plugins, host_spec, ctx, &next_func).await
+        plugin
+            .force_open(plugins, host_spec, ctx, is_initial_connection, &next_func)
+            .await
     })
 }
 

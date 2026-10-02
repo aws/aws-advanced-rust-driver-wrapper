@@ -116,7 +116,7 @@ pub enum ConnectionPlugin {
 }
 
 // Used when determining which plugin to skip. We don't need the full plugin.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PluginType {
     Default,
     Failover,
