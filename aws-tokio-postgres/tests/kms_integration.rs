@@ -260,6 +260,16 @@ fn random_hex() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Installs the rustls crypto provider once per process. The default provider
+/// can only be installed once, so tests that each need TLS share this guard
+/// rather than racing to install it.
+fn install_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 #[tokio::test]
 async fn kms_round_trip() {
     let Ok(key_arn) = std::env::var("AWS_KMS_KEY_ARN") else {
@@ -271,9 +281,7 @@ async fn kms_round_trip() {
         return;
     }
 
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("install CryptoProvider");
+    install_crypto_provider();
 
     let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
     let tls = MakeRustlsConnect::new(rustls_config());
@@ -376,4 +384,163 @@ async fn kms_round_trip() {
     teardown(&plain).await;
     drop(plain);
     let _ = plain_join.await;
+}
+
+/// Whether the live DB and KMS key are configured. The type and cache tests
+/// early-return the same way `kms_round_trip` does when they are not.
+fn live_env() -> Option<(String, String)> {
+    let key_arn = std::env::var("AWS_KMS_KEY_ARN").ok()?;
+    std::env::var("DB_HOST").ok()?;
+    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
+    Some((key_arn, region))
+}
+
+/// Every supported type round-trips through one encrypted column: a value bound
+/// as that type is encrypted on write and decoded back to the same type on read,
+/// because the type marker travels inside the stored payload. The column is
+/// `BYTEA` regardless of the logical type, so the single demo column serves them
+/// all.
+#[tokio::test]
+async fn kms_all_types_round_trip() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Each case writes one typed value under a distinct name, then reads it back
+    // as the same Rust type and asserts equality, plus ciphertext at rest.
+    let text = "123-45-6789".to_string();
+    let bytes = vec![0x00u8, 0x01, 0xfe, 0xff, 0x10];
+    insert_typed(&mut client, "t_text", &text).await;
+    insert_typed(&mut client, "t_int4", &-42i32).await;
+    insert_typed(&mut client, "t_int8", &9_000_000_000i64).await;
+    insert_typed(&mut client, "t_bool", &true).await;
+    insert_typed(&mut client, "t_f64", &2.5f64).await;
+    insert_typed(&mut client, "t_f32", &1.25f32).await;
+    insert_typed(&mut client, "t_bytea", &bytes).await;
+
+    assert_eq!(read_typed::<String>(&mut client, "t_text").await, text);
+    assert_eq!(read_typed::<i32>(&mut client, "t_int4").await, -42);
+    assert_eq!(
+        read_typed::<i64>(&mut client, "t_int8").await,
+        9_000_000_000
+    );
+    assert!(read_typed::<bool>(&mut client, "t_bool").await);
+    assert_eq!(read_typed::<f64>(&mut client, "t_f64").await, 2.5);
+    assert_eq!(read_typed::<f32>(&mut client, "t_f32").await, 1.25);
+    assert_eq!(read_typed::<Vec<u8>>(&mut client, "t_bytea").await, bytes);
+
+    // None of the stored values hold their plaintext at rest.
+    for (name, needle) in [
+        ("t_text", text.as_bytes().to_vec()),
+        ("t_bytea", bytes.clone()),
+    ] {
+        let stored: Vec<u8> = plain
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&name],
+            )
+            .await
+            .expect("plain read failed")
+            .get(0);
+        assert!(
+            stored.len() >= 65 && !contains(&stored, &needle),
+            "{name} must be stored as ciphertext"
+        );
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// Reading the same encrypted value repeatedly keeps decrypting correctly, so
+/// the data-key cache serves later reads rather than breaking them. (That the
+/// cache avoids a second KMS call is asserted deterministically by the key
+/// manager unit tests; here the point is that repeated live reads stay correct.)
+#[tokio::test]
+async fn kms_repeated_reads_use_the_cache() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let secret = "repeat-me".to_string();
+    insert_typed(&mut client, "cache", &secret).await;
+
+    // Several reads on the same connection: the first warms the data-key cache,
+    // the rest are served from it. All must decrypt to the same value.
+    for _ in 0..5 {
+        assert_eq!(read_typed::<String>(&mut client, "cache").await, secret);
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// Inserts one typed value into the encrypted column under `name`, through the
+/// wrapper so the plugin encrypts it.
+async fn insert_typed<T>(client: &mut impl AwsGenericClient, name: &str, value: &T)
+where
+    T: tokio_postgres::types::ToSql + Sync,
+{
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&name, value],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("insert of {name} failed: {e}"));
+}
+
+/// Reads the encrypted column for `name` back as `T` through the wrapper, which
+/// decrypts and decodes under the stored type marker.
+async fn read_typed<T>(client: &mut impl AwsGenericClient, name: &str) -> T
+where
+    T: for<'a> tokio_postgres::types::FromSql<'a>,
+{
+    let row = client
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&name],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("read of {name} failed: {e}"));
+    row.try_get::<_, T>(COLUMN)
+        .unwrap_or_else(|e| panic!("decode of {name} failed: {e}"))
 }
