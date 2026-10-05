@@ -1099,6 +1099,117 @@ async fn kms_legacy_plaintext() {
     let _ = plain_join.await;
 }
 
+/// The enforcement trigger verifies the HMAC by the key id each stored value
+/// names, so after a column is rotated from k1 to k2 the trigger still accepts
+/// an unrelated change to a row that holds a pre-rotation (k1) payload: an
+/// `UPDATE` of a different column carries the whole row — including the
+/// unchanged k1 ciphertext — through the `BEFORE UPDATE` trigger, and that
+/// ciphertext must verify under k1's key, not the current k2 key. The trigger
+/// also rejects a plaintext written directly, without the plugin. Several
+/// distinct pre-rotation values are checked so the tolerance does not depend on
+/// a particular value.
+#[tokio::test]
+async fn kms_trigger_rotation_tolerance() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+    // A non-encrypted column to update independently of the encrypted one.
+    plain
+        .batch_execute(&format!(
+            "ALTER TABLE {SCHEMA}.{TABLE} ADD COLUMN note TEXT"
+        ))
+        .await
+        .expect("add note column failed");
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Several rows written under k1.
+    let values = ["val-one", "val-two", "val-three"];
+    for (i, v) in values.iter().enumerate() {
+        insert_typed(&mut client, &format!("row{i}"), v).await;
+    }
+
+    // A plaintext write to the encrypted column, bypassing the plugin, is
+    // rejected by the trigger.
+    let plaintext = plain
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"evil", &b"obvious-plaintext".to_vec()],
+        )
+        .await;
+    assert!(
+        plaintext.is_err(),
+        "the trigger must reject a plaintext written without the plugin"
+    );
+
+    // Rotate the column to a second key; the k1 key_storage row is retained.
+    let k2 = store_data_key(&plain, &key_arn, &region).await;
+    plain
+        .execute(
+            &format!(
+                "UPDATE {SCHEMA}.encryption_metadata SET key_id = $1, updated_at = now() \
+                 WHERE table_name = $2 AND column_name = $3"
+            ),
+            &[&k2, &TABLE, &COLUMN],
+        )
+        .await
+        .expect("repoint key_id failed");
+
+    // Updating the unrelated `note` column on each k1-payload row must be
+    // accepted by the trigger even though the current key is now k2: the row's
+    // encrypted column still holds a k1 payload, which the trigger verifies
+    // under k1's key.
+    for i in 0..values.len() {
+        plain
+            .execute(
+                &format!("UPDATE {TABLE} SET note = $1 WHERE name = $2"),
+                &[&"touched", &format!("row{i}")],
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!("trigger rejected an unrelated update to a k1-payload row: {e}")
+            });
+    }
+
+    // The pre-rotation values still read back decrypted after the unrelated
+    // updates, through a fresh connection that sees the rotated configuration.
+    let mut client2 = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("second wrapper connect failed");
+    for (i, v) in values.iter().enumerate() {
+        let got: String = client2
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&format!("row{i}")],
+            )
+            .await
+            .expect("read failed")
+            .try_get::<_, String>(COLUMN)
+            .expect("decrypt failed");
+        assert_eq!(&got, v, "row{i} still decrypts after rotation and update");
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
 /// Reads the stored ciphertext for `name` over the plain connection and extracts
 /// the key id the payload embeds (bytes 32..36, big-endian), which equals the
 /// `key_storage.id` the value was written with.
