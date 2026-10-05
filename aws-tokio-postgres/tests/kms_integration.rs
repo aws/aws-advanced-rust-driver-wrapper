@@ -854,6 +854,148 @@ async fn kms_write_shapes() {
     let _ = plain_join.await;
 }
 
+/// Rotating a column's data key leaves values written before the rotation
+/// readable, because each stored value records the id of the key it was written
+/// with and the read path resolves that key. After rotation a new write embeds
+/// the new key's id. Rotation is done over the plain connection with raw SQL
+/// (generate a second data key, store it, repoint `encryption_metadata.key_id`),
+/// so the key_storage row for the old key is retained.
+#[tokio::test]
+async fn kms_key_rotation() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    // The key id the column is configured with before rotation.
+    let k1: i32 = plain
+        .query_one(
+            &format!(
+                "SELECT key_id FROM {SCHEMA}.encryption_metadata \
+                 WHERE table_name = $1 AND column_name = $2"
+            ),
+            &[&TABLE, &COLUMN],
+        )
+        .await
+        .expect("read k1 failed")
+        .get(0);
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Write a value under k1 and confirm its stored payload names k1.
+    let old_secret = "written-under-k1";
+    insert_typed(&mut client, "pre", &old_secret).await;
+    assert_eq!(
+        stored_key_id(&plain, "pre").await,
+        k1 as u32,
+        "a value written before rotation names k1"
+    );
+
+    // Rotate: store a second data key and repoint the column to it.
+    let k2 = store_data_key(&plain, &key_arn, &region).await;
+    assert_ne!(k2, k1, "rotation uses a new key_storage id");
+    plain
+        .execute(
+            &format!(
+                "UPDATE {SCHEMA}.encryption_metadata SET key_id = $1, updated_at = now() \
+                 WHERE table_name = $2 AND column_name = $3"
+            ),
+            &[&k2, &TABLE, &COLUMN],
+        )
+        .await
+        .expect("repoint key_id failed");
+    // The old key_storage row is retained, so the pre-rotation value stays
+    // decryptable.
+    let old_rows: i64 = plain
+        .query_one(
+            &format!("SELECT count(*) FROM {SCHEMA}.key_storage WHERE id = $1"),
+            &[&k1],
+        )
+        .await
+        .expect("count old key failed")
+        .get(0);
+    assert_eq!(old_rows, 1, "the old key is retained after rotation");
+
+    // A fresh connection picks up the rotated configuration (the metadata is
+    // loaded at connect/first use).
+    let mut client2 = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("second wrapper connect failed");
+
+    // The pre-rotation value still decrypts, resolved by its embedded k1 id.
+    let read_old: String = client2
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"pre"],
+        )
+        .await
+        .expect("read pre failed")
+        .try_get::<_, String>(COLUMN)
+        .expect("decrypt pre failed");
+    assert_eq!(
+        read_old, old_secret,
+        "a pre-rotation value stays readable after rotation"
+    );
+
+    // A new write embeds k2's id and reads back decrypted.
+    let new_secret = "written-under-k2";
+    insert_typed(&mut client2, "post", &new_secret).await;
+    assert_eq!(
+        stored_key_id(&plain, "post").await,
+        k2 as u32,
+        "a value written after rotation names k2"
+    );
+    let read_new: String = client2
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"post"],
+        )
+        .await
+        .expect("read post failed")
+        .try_get::<_, String>(COLUMN)
+        .expect("decrypt post failed");
+    assert_eq!(read_new, new_secret, "a post-rotation value decrypts");
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// Reads the stored ciphertext for `name` over the plain connection and extracts
+/// the key id the payload embeds (bytes 32..36, big-endian), which equals the
+/// `key_storage.id` the value was written with.
+async fn stored_key_id(plain: &tokio_postgres::Client, name: &str) -> u32 {
+    let stored: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&name],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("stored read of {name} failed: {e}"))
+        .get(0);
+    assert!(
+        stored.len() >= 36,
+        "an encrypted payload carries a key id at bytes 32..36, got {} bytes",
+        stored.len()
+    );
+    u32::from_be_bytes([stored[32], stored[33], stored[34], stored[35]])
+}
+
 /// Inserts one typed value into the encrypted column under `name`, through the
 /// wrapper so the plugin encrypts it.
 async fn insert_typed<T>(client: &mut impl AwsGenericClient, name: &str, value: &T)
