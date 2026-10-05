@@ -52,6 +52,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::errors::plugin_error::PluginError;
+#[cfg(feature = "federated-auth")]
+use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 
@@ -98,6 +100,8 @@ macro_rules! delegate {
             ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
+            #[cfg(feature = "federated-auth")]
+            ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
@@ -115,6 +119,8 @@ macro_rules! delegate_async {
             ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
+            #[cfg(feature = "federated-auth")]
+            ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
@@ -132,6 +138,10 @@ pub enum ConnectionPlugin {
     AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
+    /// The SAML codes resolve to this one plugin; the Identity Provider is a field
+    /// on it.
+    #[cfg(feature = "federated-auth")]
+    SamlAuthPlugin(SamlAuthPlugin),
     #[cfg(feature = "iam")]
     IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
@@ -184,6 +194,8 @@ impl ConnectionPlugin {
             ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
+            #[cfg(feature = "federated-auth")]
+            ConnectionPlugin::SamlAuthPlugin(_) => Some("federatedAuth"),
             ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
             ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
             ConnectionPlugin::SqlParserPlugin(_) => {
