@@ -676,6 +676,184 @@ async fn kms_read_shapes() {
     let _ = plain_join.await;
 }
 
+/// The write path maps `$N` placeholders to their columns across the write
+/// shapes the analyzer understands, so each shape encrypts the bound value: a
+/// multi-row INSERT, an upsert's DO UPDATE assignment, an UPDATE, a MERGE, and a
+/// data-modifying CTE. Each is verified by reading the value back decrypted and
+/// confirming the stored bytes are ciphertext. Shapes the analyzer cannot map
+/// safely are refused before the database call: a non-parameter value written
+/// to the encrypted column, and a multi-statement `batch_execute` touching it.
+#[tokio::test]
+async fn kms_write_shapes() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+    // The upsert case targets `name`, so it needs a unique constraint to conflict on.
+    plain
+        .batch_execute(&format!(
+            "ALTER TABLE {SCHEMA}.{TABLE} ADD CONSTRAINT enc_users_it_name_uq UNIQUE (name)"
+        ))
+        .await
+        .expect("add unique(name) failed");
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Reads an encrypted value back decrypted and asserts it, then asserts the
+    // stored bytes over the plain connection are ciphertext.
+    async fn assert_encrypted(
+        client: &mut impl AwsGenericClient,
+        plain: &tokio_postgres::Client,
+        name: &str,
+        expected: &str,
+    ) {
+        let got: String = client
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&name],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("read {name} failed: {e}"))
+            .try_get::<_, String>(COLUMN)
+            .unwrap_or_else(|e| panic!("decrypt {name} failed: {e}"));
+        assert_eq!(got, expected, "{name} must decrypt to the written value");
+
+        let stored: Vec<u8> = plain
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&name],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("plain read {name} failed: {e}"))
+            .get(0);
+        assert!(
+            stored.len() >= 65 && !contains(&stored, expected.as_bytes()),
+            "{name} must be stored as ciphertext"
+        );
+    }
+
+    // Multi-row INSERT: every row's bound value is encrypted.
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2), ($3, $4)"),
+            &[&"mr1", &"aaa-11", &"mr2", &"bbb-22"],
+        )
+        .await
+        .expect("multi-row insert failed");
+    assert_encrypted(&mut client, &plain, "mr1", "aaa-11").await;
+    assert_encrypted(&mut client, &plain, "mr2", "bbb-22").await;
+
+    // Upsert: the DO UPDATE assignment binds a new encrypted value.
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"ups", &"first"],
+        )
+        .await
+        .expect("upsert seed failed");
+    client
+        .execute(
+            &format!(
+                "INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2) \
+                 ON CONFLICT (name) DO UPDATE SET {COLUMN} = $3"
+            ),
+            &[&"ups", &"ignored", &"second"],
+        )
+        .await
+        .expect("upsert update failed");
+    assert_encrypted(&mut client, &plain, "ups", "second").await;
+
+    // UPDATE: the SET assignment is encrypted.
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"upd", &"before"],
+        )
+        .await
+        .expect("update seed failed");
+    client
+        .execute(
+            &format!("UPDATE {TABLE} SET {COLUMN} = $1 WHERE name = $2"),
+            &[&"after", &"upd"],
+        )
+        .await
+        .expect("update failed");
+    assert_encrypted(&mut client, &plain, "upd", "after").await;
+
+    // MERGE: the matched/not-matched clauses encrypt their bound values.
+    client
+        .execute(
+            &format!(
+                "MERGE INTO {TABLE} t USING (SELECT $1::text AS name, $2::text AS secret) s \
+                 ON t.name = s.name \
+                 WHEN NOT MATCHED THEN INSERT (name, {COLUMN}) VALUES (s.name, $3)"
+            ),
+            &[&"mrg", &"mrg", &"merged"],
+        )
+        .await
+        .expect("merge failed");
+    assert_encrypted(&mut client, &plain, "mrg", "merged").await;
+
+    // Data-modifying CTE: the INSERT inside the WITH clause is encrypted.
+    client
+        .execute(
+            &format!(
+                "WITH w AS (INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2) RETURNING id) \
+                 SELECT id FROM w"
+            ),
+            &[&"cte", &"cte-secret"],
+        )
+        .await
+        .expect("cte insert failed");
+    assert_encrypted(&mut client, &plain, "cte", "cte-secret").await;
+
+    // Refusal: a non-parameter value written to the encrypted column is refused
+    // before any database call, because it cannot be encrypted.
+    let non_param = client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, 'literal-secret')"),
+            &[&"lit"],
+        )
+        .await;
+    assert!(
+        non_param.is_err(),
+        "a literal written to an encrypted column must be refused"
+    );
+
+    // Refusal: a multi-statement batch that writes the encrypted column is
+    // refused; batch statements carry no parameters, so the value could only be
+    // a literal.
+    let batch = client
+        .batch_execute(&format!(
+            "INSERT INTO {TABLE} (name, {COLUMN}) VALUES ('b1', 'x'); \
+             INSERT INTO {TABLE} (name, {COLUMN}) VALUES ('b2', 'y')"
+        ))
+        .await;
+    assert!(
+        batch.is_err(),
+        "a multi-statement batch writing an encrypted column must be refused"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
 /// Inserts one typed value into the encrypted column under `name`, through the
 /// wrapper so the plugin encrypts it.
 async fn insert_typed<T>(client: &mut impl AwsGenericClient, name: &str, value: &T)
