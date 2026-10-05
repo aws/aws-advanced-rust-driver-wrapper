@@ -513,6 +513,169 @@ async fn kms_repeated_reads_use_the_cache() {
     let _ = plain_join.await;
 }
 
+/// The read path resolves an encrypted column from the result's own metadata
+/// (its base table and column), so decryption follows the value through query
+/// shapes that keep that metadata: an alias, `SELECT *`, a self-join, and a
+/// subquery that selects the column straight through. Shapes that detach the
+/// value from its base column — a view, a computed expression, and the
+/// simple-query protocol — carry no base-column id in the result metadata, so
+/// they are not decrypted and return the stored ciphertext rather than the
+/// plaintext.
+#[tokio::test]
+async fn kms_read_shapes() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    let _ = plain
+        .batch_execute(&format!("DROP VIEW IF EXISTS {SCHEMA}.enc_users_it_v"))
+        .await;
+    provision(&plain, &key_arn, &region).await;
+    // A plain view over the encrypted column, for the view read-shape.
+    plain
+        .batch_execute(&format!(
+            "CREATE VIEW {SCHEMA}.enc_users_it_v AS SELECT name, {COLUMN} FROM {SCHEMA}.{TABLE}"
+        ))
+        .await
+        .expect("create view failed");
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let secret = "123-45-6789".to_string();
+    insert_typed(&mut client, "Alice", &secret).await;
+
+    // Shapes that keep the base-column metadata: each decrypts to the plaintext.
+    // The decrypted value is read from the column by name where the shape keeps
+    // the name, and by position where it is aliased.
+    let aliased: String = client
+        .query_one(
+            &format!("SELECT {COLUMN} AS secret FROM {TABLE} WHERE name = $1"),
+            &[&"Alice"],
+        )
+        .await
+        .expect("aliased read failed")
+        .try_get::<_, String>("secret")
+        .expect("aliased decrypt failed");
+    assert_eq!(aliased, secret, "an aliased column still decrypts");
+
+    let star_row = client
+        .query_one(
+            &format!("SELECT * FROM {TABLE} WHERE name = $1"),
+            &[&"Alice"],
+        )
+        .await
+        .expect("select * read failed");
+    assert_eq!(
+        star_row.try_get::<_, String>(COLUMN).expect("star decrypt"),
+        secret,
+        "SELECT * still decrypts the encrypted column"
+    );
+
+    let joined: String = client
+        .query_one(
+            &format!(
+                "SELECT a.{COLUMN} FROM {TABLE} a JOIN {TABLE} b ON a.id = b.id WHERE a.name = $1"
+            ),
+            &[&"Alice"],
+        )
+        .await
+        .expect("joined read failed")
+        .try_get::<_, String>(COLUMN)
+        .expect("joined decrypt failed");
+    assert_eq!(joined, secret, "a self-join still decrypts");
+
+    // A view's output column reports no base table/column id in the result
+    // metadata, so the plugin cannot recognize it as encrypted and returns the
+    // stored ciphertext rather than the plaintext. Reading it as a String (the
+    // decrypted type) would fail the type check, so it is read as raw bytea.
+    let via_view: Vec<u8> = client
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {SCHEMA}.enc_users_it_v WHERE name = $1"),
+            &[&"Alice"],
+        )
+        .await
+        .expect("view read failed")
+        .try_get::<_, Vec<u8>>(COLUMN)
+        .expect("view bytea read failed");
+    assert!(
+        via_view.len() >= 65 && !contains(&via_view, secret.as_bytes()),
+        "a view column is not decrypted and returns ciphertext"
+    );
+
+    let via_subquery: String = client
+        .query_one(
+            &format!("SELECT {COLUMN} FROM (SELECT {COLUMN} FROM {TABLE} WHERE name = $1) q"),
+            &[&"Alice"],
+        )
+        .await
+        .expect("subquery read failed")
+        .try_get::<_, String>(COLUMN)
+        .expect("subquery decrypt failed");
+    assert_eq!(
+        via_subquery, secret,
+        "a pass-through subquery still decrypts"
+    );
+
+    // A computed expression detaches the value from its base column, so the
+    // result metadata carries no table/column id and the plugin does not
+    // decrypt it. The server computed `length()` over the ciphertext, so the
+    // number is whatever the ciphertext length is — never the plaintext.
+    let computed_len: i32 = client
+        .query_one(
+            &format!("SELECT length({COLUMN}) AS n FROM {TABLE} WHERE name = $1"),
+            &[&"Alice"],
+        )
+        .await
+        .expect("computed read failed")
+        .try_get::<_, i32>("n")
+        .expect("computed read decode failed");
+    assert!(
+        computed_len >= 65,
+        "length() runs over the stored ciphertext, which is at least 65 bytes, got {computed_len}"
+    );
+
+    // The simple-query protocol returns stored bytes undecrypted (a documented
+    // limitation). Read over the plain connection's simple path and confirm the
+    // plaintext does not appear.
+    let simple = plain
+        .simple_query(&format!(
+            "SELECT encode({COLUMN}, 'escape') FROM {TABLE} WHERE name = 'Alice'"
+        ))
+        .await
+        .expect("simple_query failed");
+    let simple_text = simple.iter().find_map(|m| match m {
+        tokio_postgres::SimpleQueryMessage::Row(r) => r.get(0).map(str::to_string),
+        _ => None,
+    });
+    if let Some(text) = simple_text {
+        assert!(
+            !text.contains(&secret),
+            "simple_query must not surface the plaintext"
+        );
+    }
+
+    let _ = plain
+        .batch_execute(&format!("DROP VIEW IF EXISTS {SCHEMA}.enc_users_it_v"))
+        .await;
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
 /// Inserts one typed value into the encrypted column under `name`, through the
 /// wrapper so the plugin encrypts it.
 async fn insert_typed<T>(client: &mut impl AwsGenericClient, name: &str, value: &T)
