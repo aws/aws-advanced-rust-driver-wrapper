@@ -1210,6 +1210,202 @@ async fn kms_trigger_rotation_tolerance() {
     let _ = plain_join.await;
 }
 
+/// The encrypted column decrypts wherever it sits in the select list. Reading it
+/// from a fixed position cannot catch an off-by-one in column identification, so
+/// this reorders the select list — encrypted column first, then second, then
+/// second with a trailing column — and reads each by name alongside a plain
+/// neighbour. A one-place shift in column resolution would decrypt the neighbour
+/// or hand back the stored bytes, both of which these assertions reject.
+#[tokio::test]
+async fn kms_decrypts_at_any_ordinal() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let secret = "123-45-6789";
+    let neighbour = "a plain neighbour";
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&neighbour, &secret],
+        )
+        .await
+        .expect("seed insert failed");
+
+    // The encrypted column at ordinal 0, then 1, then 1 with a trailing column,
+    // so a one-place shift cannot pass by luck. The plain neighbour is `name`.
+    let shapes = [
+        format!("SELECT {COLUMN}, name FROM {TABLE} WHERE name = $1"),
+        format!("SELECT name, {COLUMN} FROM {TABLE} WHERE name = $1"),
+        format!("SELECT name, {COLUMN}, id FROM {TABLE} WHERE name = $1"),
+    ];
+    for sql in &shapes {
+        let row = client
+            .query_one(sql, &[&neighbour])
+            .await
+            .unwrap_or_else(|e| panic!("read `{sql}` failed: {e}"));
+        assert_eq!(
+            row.try_get::<_, String>(COLUMN)
+                .unwrap_or_else(|e| panic!("decrypt in `{sql}` failed: {e}")),
+            secret,
+            "the encrypted column decrypts regardless of its ordinal in `{sql}`"
+        );
+        assert_eq!(
+            row.try_get::<_, String>("name")
+                .unwrap_or_else(|e| panic!("read neighbour in `{sql}` failed: {e}")),
+            neighbour,
+            "the plain neighbour is untouched in `{sql}`"
+        );
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// The server trigger rejects a stored value whose bytes have been altered after
+/// encryption. The value starts out genuinely encrypted — valid tag, right
+/// length — and only one byte inside the signed region is flipped, so nothing
+/// about its shape gives it away; the HMAC tag is the only thing that can catch
+/// it, and it is caught as the row goes in rather than when it is next read.
+#[tokio::test]
+async fn kms_trigger_rejects_tampered_value() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    insert_typed(&mut client, "tamper", &"a-real-secret".to_string()).await;
+
+    // Read the genuine ciphertext over the plain connection and flip the last
+    // byte, which sits inside the HMAC-covered region, so the tag no longer
+    // matches what the bytes now hold.
+    let mut tampered: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"tamper"],
+        )
+        .await
+        .expect("stored read failed")
+        .get(0);
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xFF;
+
+    // Writing the tampered bytes back over the plain connection must be refused
+    // by the trigger: the value is long enough to look encrypted but no longer
+    // verifies.
+    let write_back = plain
+        .execute(
+            &format!("UPDATE {TABLE} SET {COLUMN} = $1 WHERE name = $2"),
+            &[&tampered, &"tamper"],
+        )
+        .await;
+    assert!(
+        write_back.is_err(),
+        "the trigger must reject a tampered ciphertext"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// The database can verify a stored value's integrity for itself, with pgcrypto
+/// and no help from this driver. A value written through the plugin is read back
+/// over a plain connection and its HMAC tag is recomputed server-side from the
+/// stored `key_storage.hmac_key`; the recomputed tag must equal the tag the
+/// payload carries. Because nothing in this check comes from the code under
+/// test, it is the strongest available evidence that the stored layout is right.
+#[tokio::test]
+async fn kms_server_verifies_stored_hmac() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    insert_typed(&mut client, "verify", &"integrity-check".to_string()).await;
+
+    // Recompute the tag server-side: the stored tag is the first 32 bytes, and
+    // the covered region is everything from byte 33 on, keyed by the column's
+    // HMAC key from key_storage. The comparison runs entirely inside pgcrypto.
+    let verified: bool = plain
+        .query_one(
+            &format!(
+                "SELECT substring(t.{COLUMN} from 1 for 32) \
+                        = hmac(substring(t.{COLUMN} from 33), ks.hmac_key, 'sha256') \
+                   FROM {SCHEMA}.{TABLE} t \
+                   JOIN {SCHEMA}.encryption_metadata em \
+                     ON em.table_name = $1 AND em.column_name = $2 \
+                   JOIN {SCHEMA}.key_storage ks ON ks.id = em.key_id \
+                  WHERE t.name = $3"
+            ),
+            &[&TABLE, &COLUMN, &"verify"],
+        )
+        .await
+        .expect("server-side verify query failed")
+        .get(0);
+    assert!(
+        verified,
+        "the server must accept the stored value's HMAC tag"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
 /// Reads the stored ciphertext for `name` over the plain connection and extracts
 /// the key id the payload embeds (bytes 32..36, big-endian), which equals the
 /// `key_storage.id` the value was written with.
