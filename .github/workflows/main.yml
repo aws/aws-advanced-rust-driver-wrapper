@@ -41,8 +41,30 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    # Scope two cargo knobs to the whole job to keep the target tree within the
+    # runner's disk budget: disable incremental compilation (no benefit in CI,
+    # bloats the target tree) and emit line-tables-only debuginfo (far
+    # smaller/faster to link than full debuginfo, and all that coverage needs).
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
     steps:
     - uses: actions/checkout@v7.0.1
+    # Reclaim preinstalled tooling up front. Compiling the whole workspace with
+    # `--all-features` and the native crates (aws-lc-sys, psm) exhausts the
+    # ~14 GB `ubuntu-latest` disk during the test builds, long before coverage.
+    # Freeing space here keeps every compile step from starving.
+    - name: Free disk space
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: false
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: true
     - name: Check license headers
       run: bash .github/scripts/check-license-headers.sh
     - name: Run clippy
@@ -69,43 +91,17 @@ jobs:
       run: cargo fmt --check -p aws-deadpool
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
-    # The coverage build compiles the whole workspace with coverage
-    # instrumentation into its own `llvm-cov-target` dir. Because
-    # `--workspace` unifies features across all members, aws-lc-sys (a large
-    # C/asm crypto build) is compiled regardless of feature flags, and it
-    # lands *alongside* the `target/` tree left by the earlier test/clippy
-    # steps. On `ubuntu-latest` (~14 GB free) that combination exhausts the
-    # disk mid-link ("No space left on device"), which also manifests as a
-    # linker bus error. Reclaiming preinstalled tooling plus dropping the
-    # stale target tree gives the coverage build room to finish.
-    - name: Free disk space
-      uses: jlumbroso/free-disk-space@main
-      with:
-        tool-cache: false
-        android: true
-        dotnet: true
-        haskell: true
-        large-packages: true
-        docker-images: true
-        swap-storage: true
+    # The coverage build compiles the whole workspace into its own
+    # `llvm-cov-target` dir, alongside the `target/` tree left by the earlier
+    # test/clippy steps. Drop that stale tree to give coverage room to finish.
     - name: Reclaim stale target tree
       run: cargo clean
     - name: Report available disk space
       run: df -h /
     - name: Generate code coverage
-      # `--all-features` enables every feature our workspace crates declare
-      # (`iam` today; new ones like `deadpool` are picked up automatically). It
-      # activates only our crates' own features, not arbitrary dependency
-      # features, so coverage tracks all first-party feature code as it grows.
-      #
-      # The env vars keep the link step within the runner's memory: coverage
-      # instrumentation plus full debuginfo across every workspace test binary
-      # was OOM-killing `ld` (bus error / signal 7). Line-table debuginfo is
-      # enough for line/region coverage, incremental is useless in CI, and a
-      # single codegen unit avoids many heavy linker invocations at once.
-      env:
-        CARGO_PROFILE_DEV_DEBUG: line-tables-only
-        CARGO_INCREMENTAL: "0"
+      # Cover all wrapper logic by enabling every feature across the workspace
+      # (iam, aws-deadpool, aws-secrets-manager). `--all-features` keeps the set
+      # complete as new features are added.
       run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
     - name: Upload Rust coverage results
       if: always()
