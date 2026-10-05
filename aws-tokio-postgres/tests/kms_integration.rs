@@ -976,6 +976,129 @@ async fn kms_key_rotation() {
     let _ = plain_join.await;
 }
 
+/// A column that held plaintext before encryption was enabled reads back as an
+/// integrity failure by default, because a plaintext value carries no valid
+/// HMAC tag. With `return_unverified_data` enabled the read instead returns the
+/// stored bytes undecrypted, which lets an application migrate a column that
+/// still holds some legacy plaintext. The enforcement trigger is deliberately
+/// not installed here, since it would reject the legacy plaintext on write; the
+/// scenario is a column whose plaintext predates both the trigger and the
+/// plugin.
+#[tokio::test]
+async fn kms_legacy_plaintext() {
+    let Some((key_arn, region)) = live_env() else {
+        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+        return;
+    };
+
+    install_crypto_provider();
+
+    let tls = MakeRustlsConnect::new(rustls_config());
+    let base_conn = base_conn_str();
+    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    teardown(&plain).await;
+
+    // Provision the schema, table, key and metadata WITHOUT the enforcement
+    // trigger, so a legacy plaintext value can be inserted directly.
+    plain
+        .batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS {SCHEMA}.key_storage (\
+                id SERIAL PRIMARY KEY, key_id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, \
+                master_key_arn TEXT NOT NULL, encrypted_data_key TEXT NOT NULL, \
+                hmac_key BYTEA NOT NULL, key_spec TEXT NOT NULL, \
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_used_at TIMESTAMPTZ);
+            CREATE TABLE IF NOT EXISTS {SCHEMA}.encryption_metadata (\
+                table_name TEXT NOT NULL, column_name TEXT NOT NULL, \
+                encryption_algorithm TEXT NOT NULL, \
+                key_id INTEGER NOT NULL REFERENCES {SCHEMA}.key_storage(id), \
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(), \
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), \
+                PRIMARY KEY (table_name, column_name));
+            CREATE TABLE IF NOT EXISTS {SCHEMA}.{TABLE} \
+                (id SERIAL PRIMARY KEY, name TEXT, {COLUMN} BYTEA);"
+        ))
+        .await
+        .expect("create tables failed");
+    let key_id = store_data_key(&plain, &key_arn, &region).await;
+    plain
+        .execute(
+            &format!(
+                "INSERT INTO {SCHEMA}.encryption_metadata \
+                 (table_name, column_name, encryption_algorithm, key_id) \
+                 VALUES ($1, $2, 'AES-256-GCM', $3) ON CONFLICT DO NOTHING"
+            ),
+            &[&TABLE, &COLUMN, &key_id],
+        )
+        .await
+        .expect("insert metadata failed");
+
+    // A legacy plaintext value stored directly in the encrypted column.
+    let legacy = b"legacy-plaintext".to_vec();
+    plain
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"legacy", &legacy],
+        )
+        .await
+        .expect("insert legacy plaintext failed");
+
+    let wrapper_conn = format!(
+        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+    );
+    let app = App::new();
+
+    // Default mode: reading the legacy plaintext fails its integrity check.
+    {
+        let mut client = connect(&app, &wrapper_conn, tls.clone())
+            .await
+            .expect("default-mode connect failed");
+        let err = client
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&"legacy"],
+            )
+            .await
+            .expect("read failed")
+            .try_get::<_, Vec<u8>>(COLUMN)
+            .expect_err("legacy plaintext must not read back cleanly in default mode");
+        assert!(
+            matches!(
+                err,
+                aws_tokio_postgres::AwsRowError::Encryption(
+                    aws_advanced_rust_driver_wrapper_core::EncryptionError::HmacVerificationFailed
+                )
+            ),
+            "default mode surfaces an integrity failure, got {err:?}"
+        );
+    }
+
+    // Unverified mode: the same read returns the stored bytes undecrypted.
+    {
+        let unverified_conn = format!("{wrapper_conn} encryption_return_unverified_data=true");
+        let mut client = connect(&app, &unverified_conn, tls.clone())
+            .await
+            .expect("unverified-mode connect failed");
+        let got: Vec<u8> = client
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&"legacy"],
+            )
+            .await
+            .expect("read failed")
+            .try_get::<_, Vec<u8>>(COLUMN)
+            .expect("unverified mode returns the stored bytes");
+        assert_eq!(
+            got, legacy,
+            "unverified mode returns the legacy plaintext bytes unchanged"
+        );
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
 /// Reads the stored ciphertext for `name` over the plain connection and extracts
 /// the key id the payload embeds (bytes 32..36, big-endian), which equals the
 /// `key_storage.id` the value was written with.
