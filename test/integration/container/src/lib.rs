@@ -641,8 +641,7 @@ pub fn sqlx_mysql_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
 /// authenticate. Mirrors the JDBC `AwsSecretsManager2IntegrationTest`.
 ///
 /// The Rust wrapper exposes a single Secrets Manager plugin (stale-while-
-/// revalidate behavior) registered under `awsSecretsManager`; there is no
-/// separate `awsSecretsManager2` code as in the JDBC wrapper.
+/// revalidate behavior) registered under `awsSecretsManager`.
 #[derive(Debug, Clone)]
 pub struct AwsSecretsManagerProps {
     /// The secret name or ARN (`secretsManagerSecretId`).

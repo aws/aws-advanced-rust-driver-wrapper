@@ -14,11 +14,10 @@
 
 //! AWS Secrets Manager integration tests, parametrized over every wrapper driver.
 //!
-//! Ports the AWS JDBC Wrapper's `AwsSecretsManager2IntegrationTest` for all three
-//! Rust drivers (`aws-tokio-postgres`, `aws-sqlx-postgres`, `aws-sqlx-mysql`). The
-//! Rust wrapper exposes a single Secrets Manager plugin (registered under
-//! `awsSecretsManager`), which carries the stale-while-revalidate behavior of the
-//! JDBC `AwsSecretsManagerConnectionPlugin2`.
+//! AWS Secrets Manager integration tests for all three Rust drivers
+//! (`aws-tokio-postgres`, `aws-sqlx-postgres`, `aws-sqlx-mysql`). The Rust wrapper
+//! exposes a single Secrets Manager plugin (registered under`awsSecretsManager`), which
+//! carries stale-while-revalidate behavior.
 //!
 //! Each case provisions its own secret holding the test database credentials,
 //! connects with **no** user/password in the URL — so only the fetched credentials
@@ -32,10 +31,10 @@
 //! environment therefore runs only `aws-sqlx-mysql`; a Postgres environment runs
 //! `aws-tokio-postgres` and/or `aws-sqlx-postgres`.
 //!
-//! Requires the `SECRETS_MANAGER` and `IAM` features. IAM is required for the same
-//! reason the JDBC suite requires it: it is only enabled for real RDS/Aurora, which
-//! guarantees valid AWS credentials for the Secrets Manager SDK calls. Cells without
-//! the features soft-skip, which libtest reports as PASSED.
+//! Requires the `SECRETS_MANAGER` and `IAM` features. IAM is required because  requires
+//! it: it is only enabled for real RDS/Aurora, which guarantees valid AWS credentials
+//! for the Secrets Manager SDK calls. Cells without the features soft-skip, which
+//! libtest reports as PASSED.
 
 mod common;
 
