@@ -31,7 +31,7 @@ use crate::{
         failover::failover_mode::FailoverMode,
         stale_dns::aurora_stale_dns_helper::AuroraStaleDnsHelper,
     },
-    retry_util,
+    rds_utils, retry_util,
 };
 
 pub const FAILOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
@@ -68,7 +68,7 @@ pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty
 
 pub struct FailoverPlugin {
     subscribed_methods: HashSet<&'static str>,
-    rds_url_type: Option<RdsUrlType>,
+    rds_url_type: Mutex<Option<RdsUrlType>>,
     failover_mode: Mutex<Option<FailoverMode>>,
     host_list_provider_service: Option<&'static dyn HostListProviderService>,
     stale_dns_helper: AsyncMutex<AuroraStaleDnsHelper>,
@@ -81,7 +81,7 @@ pub struct FailoverPlugin {
 impl std::fmt::Debug for FailoverPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FailoverPlugin")
-            .field("rds_url_type", &self.rds_url_type)
+            .field("rds_url_type", &self.rds_url_type.lock().unwrap())
             .field("failover_mode", &self.failover_mode)
             .field("closed_explicitly", &self.closed_explicitly.lock().unwrap())
             .field(
@@ -279,7 +279,7 @@ impl FailoverPlugin {
                 db_method::OPEN,
                 db_method::NOTIFY_NODE_LIST_CHANGED,
             ]),
-            rds_url_type: None,
+            rds_url_type: None.into(),
             failover_mode: None.into(),
             host_list_provider_service: None,
             stale_dns_helper: AuroraStaleDnsHelper::new().into(),
@@ -328,7 +328,7 @@ impl FailoverPlugin {
         if let Some(conn) = conn {
             if plugin_service.is_in_transaction() {
                 *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
-                let _ = conn.rollback()?;
+                let _ = conn.rollback();
             }
         }
     }
@@ -366,21 +366,43 @@ impl FailoverPlugin {
     }
 
     fn init_failover_mode(&self, props: &Properties) -> Result<(), PluginError> {
-        if self.rds_url_type.is_none() {
-            *self.failover_mode.lock().unwrap() = FAILOVER_MODE
+        if self.rds_url_type().is_none() {
+            let mut failover_mode = self.failover_mode.lock().unwrap();
+            *failover_mode = FAILOVER_MODE
                 .get_string(props)
                 .map(FailoverMode::try_from)
                 .transpose()?;
+
+            let mut rds_url_type = self.rds_url_type.lock().unwrap();
+            let initial_host_spec = self
+                .host_list_provider_service
+                .unwrap()
+                .initial_connection_host_spec();
+            *rds_url_type = Some(rds_utils::identify_rds_type(
+                &initial_host_spec.unwrap().host,
+            ));
+
+            if failover_mode.is_none() {
+                *failover_mode = Some(if *rds_url_type == Some(RdsUrlType::RdsReaderCluster) {
+                    FailoverMode::ReaderOrWriter
+                } else {
+                    FailoverMode::StrictWriter
+                });
+            }
         }
         Ok(())
+    }
+
+    fn rds_url_type(&self) -> Option<RdsUrlType> {
+        *self.rds_url_type.lock().unwrap()
     }
 
     fn is_failover_enabled<D: DriverDialect + 'static>(
         &self,
         plugin_service: &PluginServiceHolder<D>,
     ) -> bool {
-        Some(RdsUrlType::RdsProxy) != self.rds_url_type
-            && Some(RdsUrlType::RdsProxyEndpoint) != self.rds_url_type
+        Some(RdsUrlType::RdsProxy) != self.rds_url_type()
+            && Some(RdsUrlType::RdsProxyEndpoint) != self.rds_url_type()
             && !plugin_service.all_hosts().is_empty()
     }
 

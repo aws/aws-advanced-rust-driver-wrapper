@@ -101,13 +101,13 @@ async fn loop_body<D, P>(
     start: &Instant,
     retry_duration: &Duration,
     ctx: &PipelineContext<'_, D, P>,
-) -> LoopResult<D>
+) -> Result<LoopResult<D>, PluginError>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
     // The roles in this list might not be accurate, depending on whether the new topology has become available yet.
-    plugin_service.refresh_host_list(plugins, props).await;
+    plugin_service.refresh_host_list(plugins, props).await?;
     let updated_allowed_hosts = allowed_hosts();
     if let Some(mut updated_allowed_hosts) = updated_allowed_hosts {
         // Make a copy of hosts and set their availability.
@@ -115,20 +115,19 @@ where
         updated_allowed_hosts = updated_allowed_hosts
             .iter()
             .map(|x| {
-                //TODO: rethrow instead of panicking
                 HostSpecBuilder::new()
                     .copy_from(x)
                     .availability_strategy(host_availability_strategy.clone())
                     .availability(HostAvailability::Available)
                     .build()
-                    .unwrap()
+                    .map_err(|err| PluginError::from(err))
             })
-            .collect();
+            .collect::<Result<HashSet<HostSpec>, PluginError>>()?;
         let mut remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts.clone();
 
         if remaining_allowed_hosts.is_empty() {
             short_delay().await;
-            return LoopResult::Continue;
+            return Ok(LoopResult::Continue);
         }
 
         while !remaining_allowed_hosts.is_empty() && start.elapsed() < *retry_duration {
@@ -170,7 +169,7 @@ where
                                 .build()
                                 .unwrap();
                             // Prevents connection from closing in the finally block
-                            return LoopResult::Connection(connection, updated_host_spec);
+                            return Ok(LoopResult::Connection(connection, updated_host_spec));
                         }
                     }
                     Err(_) => {
@@ -189,13 +188,13 @@ where
                         Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
                 */
                 short_delay().await;
-                return LoopResult::Break; // Exit loop over remainingAllowedHosts and fresh topology
+                return Ok(LoopResult::Break); // Exit loop over remainingAllowedHosts and fresh topology
             }
         }
-        LoopResult::Continue
+        Ok(LoopResult::Continue)
     } else {
         short_delay().await;
-        LoopResult::Continue
+        Ok(LoopResult::Continue)
     }
 }
 
@@ -258,7 +257,7 @@ where
             &retry_duration,
             ctx,
         )
-        .await;
+        .await?;
         match res {
             LoopResult::Connection(c, h) => return Ok((c, h)),
             LoopResult::Continue => (),
