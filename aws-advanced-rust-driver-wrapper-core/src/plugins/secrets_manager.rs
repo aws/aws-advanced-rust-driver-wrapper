@@ -23,16 +23,26 @@
 //! implemented today. The synchronous base plugin is future work and will reuse
 //! this same core with [`RefreshStrategy::Synchronous`].
 
+#[cfg(feature = "aws-secrets-manager")]
 pub mod aws_secrets_manager_plugin;
+#[cfg(feature = "aws-secrets-manager")]
 pub mod core;
+#[cfg(feature = "aws-secrets-manager")]
 pub mod fetcher;
+/// Ungated: these are plain `WrapperProperty` constants with no SDK dependency, and
+/// `property_definition::ALL_WRAPPER_PROPERTIES` names them in every build so the wire
+/// names are stripped even where the plugin itself is compiled out.
 pub mod property_definitions;
+#[cfg(feature = "aws-secrets-manager")]
 pub mod secret;
 
+#[cfg(feature = "aws-secrets-manager")]
 pub use core::{RefreshStrategy, SecretOutcome, SecretsManagerCore};
+#[cfg(feature = "aws-secrets-manager")]
 pub use fetcher::{AwsSdkSecretFetcher, SecretFetcher};
 pub use property_definitions::{
     ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME, SecretKey,
     SecretsManagerConfig,
 };
+#[cfg(feature = "aws-secrets-manager")]
 pub use secret::Secret;

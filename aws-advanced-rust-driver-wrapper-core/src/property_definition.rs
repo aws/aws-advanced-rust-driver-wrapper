@@ -45,7 +45,6 @@ use crate::plugins::initial_connection_plugin::{
     OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
     VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
-#[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::property_definitions::{
     ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
 };
@@ -67,6 +66,12 @@ pub const PROFILE_NAME: WrapperProperty = WrapperProperty::new(
     "wrapperProfileName",
     None,
     "Driver configuration profile name",
+);
+
+pub const DIALECT: WrapperProperty = WrapperProperty::new(
+    "wrapperDialect",
+    None,
+    "Dialect code override, bypassing dialect detection",
 );
 
 pub const USER: WrapperProperty = WrapperProperty::new("user", None, "Database user name");
@@ -178,6 +183,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     PLUGINS.name,
     AUTO_SORT_PLUGIN_ORDER.name,
     PROFILE_NAME.name,
+    DIALECT.name,
     LOGIN_TIMEOUT.name,
     CONNECT_TIMEOUT.name,
     TCP_KEEP_ALIVE.name,
@@ -196,18 +202,11 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     IAM_ACCESS_TOKEN_PROPERTY_NAME.name,
     AWS_PROFILE.name,
     ALLOWS_CLEARTEXT_PASSWORD.name,
-    // AWS Secrets Manager Plugin config
-    #[cfg(feature = "aws-secrets-manager")]
     SECRET_ID.name,
-    #[cfg(feature = "aws-secrets-manager")]
     REGION.name,
-    #[cfg(feature = "aws-secrets-manager")]
     ENDPOINT.name,
-    #[cfg(feature = "aws-secrets-manager")]
     SECRET_USERNAME.name,
-    #[cfg(feature = "aws-secrets-manager")]
     SECRET_PASSWORD.name,
-    #[cfg(feature = "aws-secrets-manager")]
     EXPIRATION_SEC.name,
     // SAML federated auth plugins
     IDP_ENDPOINT.name,
@@ -252,17 +251,31 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     WAIT_FOR_INITIAL_TOPOLOGY_MS.name,
 ];
 
+/// Prefix applied to a topology-monitoring connection's property overrides.
+/// `<prefix><prop>` overrides `<prop>` for that connection only; applied in
+/// [`crate::host_list_provider::cluster_topology_monitor_impl`].
+pub const TOPOLOGY_MONITORING_PREFIX: &str = "topology-monitoring-";
+
+/// Prefix applied to a blue/green-monitoring connection's property overrides.
+/// `<prefix><prop>` overrides `<prop>` for that connection only; applied in
+/// [`crate::monitoring::blue_green::status_provider`].
+pub const BLUE_GREEN_MONITORING_PREFIX: &str = "blue-green-monitoring-";
+
+pub const WRAPPER_PROPERTY_PREFIXES: &[&str] =
+    &[TOPOLOGY_MONITORING_PREFIX, BLUE_GREEN_MONITORING_PREFIX];
+
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped
 /// before building the underlying driver's connection string.
 ///
-/// The full set is [`ALL_WRAPPER_PROPERTIES`] plus the `topology-monitoring-` prefix.
+/// The full set is [`ALL_WRAPPER_PROPERTIES`] plus [`WRAPPER_PROPERTY_PREFIXES`].
 /// It does **not** vary with the enabled Cargo features — see
 /// [`ALL_WRAPPER_PROPERTIES`] for why, and for the rationale on what is included
 /// and excluded.
 pub fn is_wrapper_only(name: &str) -> bool {
     ALL_WRAPPER_PROPERTIES.contains(&name)
-        || name.starts_with("topology-monitoring-")
-        || name.starts_with("blue-green-monitoring-")
+        || WRAPPER_PROPERTY_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 #[cfg(test)]
@@ -402,6 +415,20 @@ mod tests {
     }
 
     #[test]
+    fn secrets_manager_properties_are_stripped_without_the_feature() {
+        for name in [
+            "secretsManagerSecretId",
+            "secretsManagerRegion",
+            "secretsManagerEndpoint",
+            "secretsManagerSecretUsernameProperty",
+            "secretsManagerSecretPasswordProperty",
+            "secretsManagerExpirationTimeSec",
+        ] {
+            assert!(is_wrapper_only(name), "{name} would reach the driver");
+        }
+    }
+
+    #[test]
     fn saml_properties_are_stripped_without_the_plugin_features() {
         for name in [
             "idpEndpoint",
@@ -445,11 +472,49 @@ mod tests {
         }
     }
 
-    /// The topology-monitoring-* prefix rule classifies dynamically-named
-    /// monitoring sub-properties without listing each one.
+    /// Every prefix family is stripped, spelled as **literals**.
+    ///
+    /// Deliberately not driven from `WRAPPER_PROPERTY_PREFIXES`: a loop over that const
+    /// asserts `is_wrapper_only` against its own data, so renaming an entry to a value its
+    /// producer does not use would pass while the family leaked. These literals must match
+    /// the producers — `cluster_topology_monitor_impl` and `blue_green::status_provider`.
     #[test]
-    fn is_wrapper_only_matches_topology_monitoring_prefix() {
-        assert!(is_wrapper_only("topology-monitoring-connectTimeout"));
-        assert!(is_wrapper_only("topology-monitoring-anySuffix"));
+    fn is_wrapper_only_matches_every_monitoring_prefix() {
+        for name in [
+            "topology-monitoring-connectTimeout",
+            "topology-monitoring-anySuffix",
+            "blue-green-monitoring-connectTimeout",
+            "blue-green-monitoring-anySuffix",
+        ] {
+            assert!(is_wrapper_only(name), "{name} would reach the driver");
+        }
+    }
+
+    #[test]
+    fn prefix_constants_hold_their_wire_strings() {
+        assert_eq!(TOPOLOGY_MONITORING_PREFIX, "topology-monitoring-");
+        assert_eq!(BLUE_GREEN_MONITORING_PREFIX, "blue-green-monitoring-");
+        assert_eq!(WRAPPER_PROPERTY_PREFIXES.len(), 2);
+    }
+
+    #[test]
+    fn dialect_override_is_wrapper_only() {
+        assert_eq!(DIALECT.name, "wrapperDialect");
+        assert!(is_wrapper_only("wrapperDialect"));
+    }
+
+    #[test]
+    fn the_pre_rename_dialect_spelling_is_deliberately_unsupported() {
+        assert!(
+            !ALL_WRAPPER_PROPERTIES.contains(&"wrapper_dialect"),
+            "a stale spelling should reach the driver and be rejected, not be swallowed"
+        );
+        assert!(!is_wrapper_only("wrapper_dialect"));
+        assert_ne!(DIALECT.name, "wrapper_dialect");
+    }
+
+    #[test]
+    fn username_is_not_stripped_so_the_driver_still_rejects_it() {
+        assert!(!is_wrapper_only("username"));
     }
 }

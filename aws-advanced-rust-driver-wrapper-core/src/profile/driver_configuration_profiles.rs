@@ -28,8 +28,6 @@ use crate::{
     property_definition,
 };
 
-const MONITORING_CONNECTION_PREFIX: &str = "monitoring-";
-
 /// Registry of named configuration profiles owned by `App<D>`.
 ///
 /// Replaces the previous global `LazyLock<DashMap>` statics: the `App` provides
@@ -50,7 +48,7 @@ impl<D: DriverDialect> Default for DriverConfigurationProfiles<D> {
 }
 
 impl<D: DriverDialect> DriverConfigurationProfiles<D> {
-    /// Seed the built-in presets (A0, A1, A2, B, C0, ...). Active profiles start empty.
+    /// Seed the built-in presets (A0, A1, A2, B). Active profiles start empty.
     pub fn new() -> Self {
         Self {
             presets: get_configuration_profile_presets(),
@@ -158,39 +156,6 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
                 (property_definition::CONNECT_TIMEOUT.name, "10000"),
                 (property_definition::LOGIN_TIMEOUT.name, "10000"),
                 (property_definition::TCP_KEEP_ALIVE.name, "true"),
-            ])),
-            dialect: None,
-            error_handler: None,
-            connection_provider: None,
-        }),
-    );
-
-    presets.insert(
-        preset_codes::C0.to_string(),
-        Arc::new(ConfigurationProfile {
-            name: preset_codes::C0.to_string(),
-            plugin_factories: Some(vec![]), // TODO: Add HostMonitoringConnectionPluginFactory
-            property_presets: Some(get_properties(&[
-                // TODO: Add HostMonitoringConnectionPlugin FAILURE properties
-                (
-                    &format!(
-                        "{}{}",
-                        MONITORING_CONNECTION_PREFIX,
-                        property_definition::CONNECT_TIMEOUT.name
-                    ),
-                    "10000",
-                ),
-                (
-                    &format!(
-                        "{}{}",
-                        MONITORING_CONNECTION_PREFIX,
-                        property_definition::LOGIN_TIMEOUT.name
-                    ),
-                    "10000",
-                ),
-                (property_definition::CONNECT_TIMEOUT.name, "10000"),
-                (property_definition::LOGIN_TIMEOUT.name, "10000"),
-                (property_definition::TCP_KEEP_ALIVE.name, "false"),
             ])),
             dialect: None,
             error_handler: None,

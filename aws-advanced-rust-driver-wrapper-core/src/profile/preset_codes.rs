@@ -27,9 +27,6 @@ pub const A1: &str = "A1"; // Easy
 pub const A2: &str = "A2"; // Aggressive
 pub const B: &str = "B"; // Normal
 
-pub const C0: &str = "C0"; // Normal
-pub const C1: &str = "C1"; // Aggressive
-
 pub const D0: &str = "D0"; // Normal
 pub const D1: &str = "D1"; // Easy
 
@@ -66,8 +63,6 @@ fn register_properties() -> DashSet<String> {
     props.insert(A1.to_string());
     props.insert(A2.to_string());
     props.insert(B.to_string());
-    props.insert(C0.to_string());
-    props.insert(C1.to_string());
     props.insert(D0.to_string());
     props.insert(D1.to_string());
     props.insert(E.to_string());
