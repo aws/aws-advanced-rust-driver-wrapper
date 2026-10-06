@@ -48,11 +48,7 @@ impl PluginRegistry {
         );
         registry.register(
             "failover",
-            Box::new(|| {
-                Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new(
-                    &Properties::new(),
-                )))
-            }),
+            Box::new(|| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
         );
         registry
     }

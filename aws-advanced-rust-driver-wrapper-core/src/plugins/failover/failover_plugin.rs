@@ -73,8 +73,6 @@ pub struct FailoverPlugin {
     host_list_provider_service: Option<&'static dyn HostListProviderService>,
     stale_dns_helper: AsyncMutex<AuroraStaleDnsHelper>,
     closed_explicitly: Mutex<bool>,
-    failover_timeout_ms_setting: u64,
-    skip_failover_on_interrupted_thread: bool,
     is_in_transaction: Mutex<bool>,
 }
 
@@ -84,14 +82,6 @@ impl std::fmt::Debug for FailoverPlugin {
             .field("rds_url_type", &self.rds_url_type.lock().unwrap())
             .field("failover_mode", &self.failover_mode)
             .field("closed_explicitly", &self.closed_explicitly.lock().unwrap())
-            .field(
-                "failover_timeout_ms_setting",
-                &self.failover_timeout_ms_setting,
-            )
-            .field(
-                "skip_failover_on_interrupted_thread",
-                &self.skip_failover_on_interrupted_thread,
-            )
             .field("is_in_transaction", &self.is_in_transaction)
             .finish()
     }
@@ -169,7 +159,7 @@ impl ConnectionPlugin for FailoverPlugin {
             {
                 Ok(c) => conn = c,
                 Err(e) => {
-                    if !self.should_err_trigger_connection_switch(&e, plugin_service) {
+                    if !self.should_err_trigger_connection_switch(&e, plugin_service, props) {
                         return Err(e);
                     }
                 }
@@ -273,7 +263,7 @@ impl ConnectionPlugin for FailoverPlugin {
 }
 
 impl FailoverPlugin {
-    pub fn new(props: &Properties) -> Self {
+    pub fn new() -> Self {
         Self {
             subscribed_methods: HashSet::from([
                 db_method::OPEN,
@@ -284,9 +274,6 @@ impl FailoverPlugin {
             host_list_provider_service: None,
             stale_dns_helper: AuroraStaleDnsHelper::new().into(),
             closed_explicitly: false.into(),
-            failover_timeout_ms_setting: FAILOVER_TIMEOUT_MS.get_u64(props).unwrap_or(300000),
-            skip_failover_on_interrupted_thread: SKIP_FAILOVER_ON_INTERRUPTED_THREAD
-                .get_bool(props),
             is_in_transaction: false.into(),
         }
     }
@@ -303,7 +290,7 @@ impl FailoverPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        if self.should_err_trigger_connection_switch(&err, plugin_service) {
+        if self.should_err_trigger_connection_switch(&err, plugin_service, props) {
             self.invalidate_current_connection(plugin_service);
             plugin_service.set_availability(
                 plugins,
@@ -414,18 +401,20 @@ impl FailoverPlugin {
         &self,
         err: &PluginError,
         plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
     ) -> bool {
         if !self.is_failover_enabled(plugin_service) {
             //LOGGER.fine(() -> Messages.get("Failover.failoverDisabled"));
             return false;
         }
 
-        if self.skip_failover_on_interrupted_thread {
+        let skip_failover_on_interrupted_thread =
+            SKIP_FAILOVER_ON_INTERRUPTED_THREAD.get_bool(props);
+
+        if skip_failover_on_interrupted_thread {
             //LOGGER.fine(() -> Messages.get("Failover.skipFailoverOnInterruptedThread"));
             return false;
         }
-
-        //TODO: SQLState check
 
         let err_cat = plugin_service.classify_plugin_error(err);
         if err_cat == ErrorCategory::Network {
@@ -483,13 +472,11 @@ impl FailoverPlugin {
 
         // It's expected that this method synchronously returns when topology is stabilized,
         // i.e. when cluster control plane has already chosen a new writer.
+        let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
+            .get_u64(props)
+            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
         if !plugin_service
-            .force_refresh_host_list_with_timeout(
-                plugins,
-                props,
-                true,
-                self.failover_timeout_ms_setting,
-            )
+            .force_refresh_host_list_with_timeout(plugins, props, true, failover_timeout_ms_setting)
             .await?
         {
             /*
@@ -514,13 +501,7 @@ impl FailoverPlugin {
         )
         .await?;
 
-        // TODO: Verify if the skip should be Failover
-        let _ = plugin_service.set_current_connection(
-            plugins,
-            conn,
-            host_spec,
-            Some(PluginType::Failover),
-        );
+        let _ = plugin_service.set_current_connection(plugins, conn, host_spec, None);
 
         //LOGGER.fine(() -> Messages.get(
         //    "Failover.establishedConnection",
@@ -550,7 +531,10 @@ impl FailoverPlugin {
         }
         */
 
-        let timeout_duration = Duration::from_millis(self.failover_timeout_ms_setting);
+        let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
+            .get_u64(props)
+            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
+        let timeout_duration = Duration::from_millis(failover_timeout_ms_setting);
 
         match self
             .get_writer_connection(plugins, plugin_service, props, timeout_duration, ctx)
@@ -582,8 +566,6 @@ impl FailoverPlugin {
             //LOGGER.info(errorMessage);
             FailoverError::TransactionStateUnknown {
                 cause: "transaction resolution unknown".into(),
-                //TODO: What should this be? JDBC uses an empty constructor.
-                new_host: "".into(),
             }
         } else {
             // "The active SQL connection has changed due to a connection failure. Please re-configure
@@ -591,8 +573,6 @@ impl FailoverPlugin {
             //LOGGER.info(() -> Messages.get("Failover.connectionChangedError"));
             FailoverError::Success {
                 cause: "connection changed".into(),
-                //TODO: What should this be? JDBC uses an empty constructor.
-                new_host: "".into(),
             }
         }
     }
