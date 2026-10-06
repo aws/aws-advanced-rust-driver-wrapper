@@ -883,9 +883,7 @@ impl SecretFixture {
             .await
         {
             // A failed cleanup must not mask the test result; log and move on.
-            eprintln!(
-                "[warn] failed to delete test secret: {e}"
-            );
+            eprintln!("[warn] failed to delete test secret: {e}");
         }
     }
 }
