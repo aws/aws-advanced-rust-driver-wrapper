@@ -1071,6 +1071,13 @@ public class TestEnvironmentConfig implements AutoCloseable {
           .withEnv("AWS_ACCESS_KEY_ID", env.awsAccessKeyId)
           .withEnv("AWS_SECRET_ACCESS_KEY", env.awsSecretAccessKey)
           .withEnv("AWS_SESSION_TOKEN", env.awsSessionToken);
+
+      // Forward the KMS key for the column-encryption integration tests when the
+      // host has one. The tests soft-skip when it is absent.
+      final String kmsKeyArn = System.getenv("AWS_KMS_KEY_ARN");
+      if (!StringUtils.isNullOrEmpty(kmsKeyArn)) {
+        env.testContainer.withEnv("AWS_KMS_KEY_ARN", kmsKeyArn);
+      }
     }
 
     if (env.info

@@ -12,81 +12,97 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![forbid(unsafe_code)]
-
-//! Round-trip integration test for client-side column encryption with KMS.
+//! PostgreSQL client-side column encryption (KMS) integration tests.
 //!
-//! Provisions the metadata over a plain connection with raw SQL (no plugin and
-//! no admin utility, so a utility bug cannot hide a path bug), writes a value
-//! through the wrapper, and checks it comes back decrypted while the stored
-//! bytes are ciphertext at rest. The trigger's rejection of a direct plaintext
-//! write is checked over the plain connection.
+//! Host/container-driven: these require `TEST_ENV_INFO_JSON` from the Java host
+//! for the database endpoint, and a KMS key supplied through `AWS_KMS_KEY_ARN`.
+//! A missing env contract is a hard failure (`common::env_info()` panics); a
+//! non-PG environment or an absent KMS key is a soft-skip, which libtest reports
+//! as PASSED.
 //!
-//! The test early-returns, counting as passed, when `AWS_KMS_KEY_ARN` or
-//! `DB_HOST` is unset, so it is inert without a live database and KMS key. When
-//! both are set it needs AWS credentials from the standard SDK credential chain.
+//! Provisioning runs over a plain (no-plugin) connection with raw SQL — not the
+//! admin utility — so a bug in the utility cannot mask a bug in the read/write
+//! path. The enforcement trigger itself is installed through the shipping admin
+//! utility. The tests share one demo table and re-provision it per test, so they
+//! run single-threaded (`--test-threads=1`).
 
-use std::io::BufReader;
+mod common;
 
 use aws_advanced_rust_driver_wrapper_core::encryption::{
     MetadataError, Row as MetadataQueryRow, SchemaQueryExecutor,
 };
+use aws_advanced_rust_driver_wrapper_core::{
+    SchemaName, install_column_trigger, install_enforcement_function,
+};
+use aws_rust_integration_tests::{DatabaseEngine, Target, TestEnvironmentInfo, rustls_config};
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rand::RngCore;
-use rustls::{ClientConfig, RootCertStore};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// The metadata schema the plugin and the provisioning share.
 const SCHEMA: &str = "public";
-/// The table used by this test. A dedicated name keeps it clear of other data.
+/// The table used by these tests. A dedicated name keeps it clear of other data.
 const TABLE: &str = "enc_users_it";
 /// The encrypted column.
 const COLUMN: &str = "ssn";
 
-/// Builds a rustls client config trusting the webpki roots plus an optional RDS
-/// CA bundle, so the test connects to an RDS endpoint requiring TLS.
-fn rustls_config() -> ClientConfig {
-    let mut root_store = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let bundle_path = std::env::var("RDS_CA_BUNDLE").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem").to_string()
-    });
-    if std::path::Path::new(&bundle_path).exists()
-        && let Ok(pem) = std::fs::read(&bundle_path)
-    {
-        let mut reader = BufReader::new(pem.as_slice());
-        for cert in rustls_pemfile::certs(&mut reader).flatten() {
-            let _ = root_store.add(cert);
-        }
+/// Everything a KMS case needs: the resolved endpoint, the KMS key ARN, and the
+/// region. Returns `None` (a soft-skip) when the environment is not PG or no KMS
+/// key is configured, matching the IAM suite's gating style.
+fn kms_setup(info: &TestEnvironmentInfo) -> Option<(Target, String, String)> {
+    if info.request.engine != DatabaseEngine::Pg {
+        eprintln!(
+            "[skip] engine {:?} is not PG; skipping KMS test",
+            info.request.engine
+        );
+        return None;
     }
-    ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth()
+    let Ok(key_arn) = std::env::var("AWS_KMS_KEY_ARN") else {
+        eprintln!("[skip] AWS_KMS_KEY_ARN is not set; skipping KMS test");
+        return None;
+    };
+    let region = info
+        .region
+        .clone()
+        .expect("region is required when a KMS key is configured");
+    let target = Target::from_env_info(info).expect("resolve target");
+    Some((target, key_arn, region))
 }
 
-/// The base libpq connection string (no wrapper properties) from the DB env vars.
-fn base_conn_str() -> String {
-    let host = std::env::var("DB_HOST").expect("DB_HOST checked by the caller");
-    let port = std::env::var("DB_PORT").unwrap_or_else(|_| "5432".to_string());
-    let user = std::env::var("DB_USER").expect("DB_USER must be set");
-    let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
-    let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
+/// The base libpq connection string for a plain (no-plugin) connection to the
+/// provisioned endpoint.
+fn base_conn_str(target: &Target) -> String {
     format!(
-        "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
+        "host={} port={} user={} password={} dbname={} sslmode=require",
+        target.host, target.port, target.user, target.password, target.dbname
     )
+}
+
+/// The wrapper connection string: the base libpq string plus the plugin chain
+/// and encryption properties, with any extra properties appended.
+fn wrapper_conn_str(target: &Target, region: &str, extra: &str) -> String {
+    let base = base_conn_str(target);
+    let mut conn = format!(
+        "{base} wrapperPlugins=sqlParser,kmsEncryption \
+         encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
+    );
+    if !extra.is_empty() {
+        conn.push(' ');
+        conn.push_str(extra);
+    }
+    conn
 }
 
 /// Opens a plain `tokio_postgres` connection (no wrapper, no plugin), returning
 /// the client and the driver task handle.
 async fn plain_connect(
-    conn_str: &str,
+    target: &Target,
     tls: &MakeRustlsConnect,
 ) -> (tokio_postgres::Client, tokio::task::JoinHandle<()>) {
-    let (client, connection) = tokio_postgres::connect(conn_str, tls.clone())
+    let (client, connection) = tokio_postgres::connect(&base_conn_str(target), tls.clone())
         .await
         .expect("plain connect failed");
     let join = tokio::spawn(async move {
@@ -97,8 +113,8 @@ async fn plain_connect(
 
 /// Generates a data key through KMS, stores its wrapped form and a fresh HMAC
 /// key, writes the metadata row, and installs the enforcement trigger — all over
-/// the plain connection with raw SQL. Returns nothing; the demo column is ready
-/// for encrypted writes afterwards.
+/// the plain connection with raw SQL. The demo column is ready for encrypted
+/// writes afterwards.
 async fn provision(plain: &tokio_postgres::Client, key_arn: &str, region: &str) {
     plain
         .batch_execute(&format!(
@@ -188,9 +204,6 @@ async fn store_data_key(plain: &tokio_postgres::Client, key_arn: &str, region: &
 /// Installs the enforcement function and the per-column trigger over the plain
 /// connection through the admin utility.
 async fn install_trigger(plain: &tokio_postgres::Client) {
-    use aws_advanced_rust_driver_wrapper_core::{
-        SchemaName, install_column_trigger, install_enforcement_function,
-    };
     let schema = SchemaName::new(SCHEMA).expect("valid schema");
     let mut exec = PlainExecutor { client: plain };
     install_enforcement_function(&mut exec, &schema)
@@ -260,43 +273,24 @@ fn random_hex() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Installs the rustls crypto provider once per process. The default provider
-/// can only be installed once, so tests that each need TLS share this guard
-/// rather than racing to install it.
-fn install_crypto_provider() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
-
+/// A String value and a NULL round-trip through the wrapper: the value comes
+/// back decrypted, the NULL stays NULL, the stored bytes are ciphertext at rest,
+/// and the enforcement trigger rejects a direct plaintext write.
 #[tokio::test]
 async fn kms_round_trip() {
-    let Ok(key_arn) = std::env::var("AWS_KMS_KEY_ARN") else {
-        println!("AWS_KMS_KEY_ARN not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
-    if std::env::var("DB_HOST").is_err() {
-        println!("DB_HOST not set; skipping KMS integration test");
-        return;
-    }
 
-    install_crypto_provider();
-
-    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
 
     // Provision over a plain connection, then keep it for the at-rest checks.
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    // Round-trip a value and a NULL through the wrapper client.
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -334,18 +328,16 @@ async fn kms_round_trip() {
         "the wrapper must decrypt the stored value"
     );
 
-    // A NULL stays NULL through the wrapper.
-    let null_row = client
+    // A NULL in an encrypted column skips decryption and delegates to the raw
+    // bytea column, so it reads back as a bytea-typed None rather than a
+    // decrypted String.
+    let null_value: Option<Vec<u8>> = client
         .query_one(
             &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
             &[&"Bob"],
         )
         .await
-        .expect("read null failed");
-    // A NULL in an encrypted column skips decryption and delegates to the raw
-    // bytea column, so it reads back as a bytea-typed None rather than a
-    // decrypted String.
-    let null_value: Option<Vec<u8>> = null_row
+        .expect("read null failed")
         .try_get::<_, Option<Vec<u8>>>(COLUMN)
         .expect("read null column failed");
     assert_eq!(null_value, None, "a NULL column reads back as None");
@@ -386,15 +378,6 @@ async fn kms_round_trip() {
     let _ = plain_join.await;
 }
 
-/// Whether the live DB and KMS key are configured. The type and cache tests
-/// early-return the same way `kms_round_trip` does when they are not.
-fn live_env() -> Option<(String, String)> {
-    let key_arn = std::env::var("AWS_KMS_KEY_ARN").ok()?;
-    std::env::var("DB_HOST").ok()?;
-    let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
-    Some((key_arn, region))
-}
-
 /// Every supported type round-trips through one encrypted column: a value bound
 /// as that type is encrypted on write and decoded back to the same type on read,
 /// because the type marker travels inside the stored payload. The column is
@@ -402,23 +385,17 @@ fn live_env() -> Option<(String, String)> {
 /// all.
 #[tokio::test]
 async fn kms_all_types_round_trip() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -472,28 +449,20 @@ async fn kms_all_types_round_trip() {
 }
 
 /// Reading the same encrypted value repeatedly keeps decrypting correctly, so
-/// the data-key cache serves later reads rather than breaking them. (That the
-/// cache avoids a second KMS call is asserted deterministically by the key
-/// manager unit tests; here the point is that repeated live reads stay correct.)
+/// the data-key cache serves later reads rather than breaking them.
 #[tokio::test]
 async fn kms_repeated_reads_use_the_cache() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -523,16 +492,13 @@ async fn kms_repeated_reads_use_the_cache() {
 /// plaintext.
 #[tokio::test]
 async fn kms_read_shapes() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     let _ = plain
         .batch_execute(&format!("DROP VIEW IF EXISTS {SCHEMA}.enc_users_it_v"))
@@ -546,10 +512,7 @@ async fn kms_read_shapes() {
         .await
         .expect("create view failed");
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -559,8 +522,6 @@ async fn kms_read_shapes() {
     insert_typed(&mut client, "Alice", &secret).await;
 
     // Shapes that keep the base-column metadata: each decrypts to the plaintext.
-    // The decrypted value is read from the column by name where the shape keeps
-    // the name, and by position where it is aliased.
     let aliased: String = client
         .query_one(
             &format!("SELECT {COLUMN} AS secret FROM {TABLE} WHERE name = $1"),
@@ -632,8 +593,7 @@ async fn kms_read_shapes() {
 
     // A computed expression detaches the value from its base column, so the
     // result metadata carries no table/column id and the plugin does not
-    // decrypt it. The server computed `length()` over the ciphertext, so the
-    // number is whatever the ciphertext length is — never the plaintext.
+    // decrypt it. The server computed `length()` over the ciphertext.
     let computed_len: i32 = client
         .query_one(
             &format!("SELECT length({COLUMN}) AS n FROM {TABLE} WHERE name = $1"),
@@ -685,16 +645,13 @@ async fn kms_read_shapes() {
 /// to the encrypted column, and a multi-statement `batch_execute` touching it.
 #[tokio::test]
 async fn kms_write_shapes() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
     // The upsert case targets `name`, so it needs a unique constraint to conflict on.
@@ -705,10 +662,7 @@ async fn kms_write_shapes() {
         .await
         .expect("add unique(name) failed");
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -862,16 +816,13 @@ async fn kms_write_shapes() {
 /// so the key_storage row for the old key is retained.
 #[tokio::test]
 async fn kms_key_rotation() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
@@ -888,10 +839,7 @@ async fn kms_key_rotation() {
         .expect("read k1 failed")
         .get(0);
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -931,8 +879,7 @@ async fn kms_key_rotation() {
         .get(0);
     assert_eq!(old_rows, 1, "the old key is retained after rotation");
 
-    // A fresh connection picks up the rotated configuration (the metadata is
-    // loaded at connect/first use).
+    // A fresh connection picks up the rotated configuration.
     let mut client2 = connect(&app, &wrapper_conn, tls.clone())
         .await
         .expect("second wrapper connect failed");
@@ -981,21 +928,16 @@ async fn kms_key_rotation() {
 /// HMAC tag. With `return_unverified_data` enabled the read instead returns the
 /// stored bytes undecrypted, which lets an application migrate a column that
 /// still holds some legacy plaintext. The enforcement trigger is deliberately
-/// not installed here, since it would reject the legacy plaintext on write; the
-/// scenario is a column whose plaintext predates both the trigger and the
-/// plugin.
+/// not installed here, since it would reject the legacy plaintext on write.
 #[tokio::test]
 async fn kms_legacy_plaintext() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
 
     // Provision the schema, table, key and metadata WITHOUT the enforcement
@@ -1042,10 +984,7 @@ async fn kms_legacy_plaintext() {
         .await
         .expect("insert legacy plaintext failed");
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
 
     // Default mode: reading the legacy plaintext fails its integrity check.
@@ -1075,7 +1014,8 @@ async fn kms_legacy_plaintext() {
 
     // Unverified mode: the same read returns the stored bytes undecrypted.
     {
-        let unverified_conn = format!("{wrapper_conn} encryption_return_unverified_data=true");
+        let unverified_conn =
+            wrapper_conn_str(&target, &region, "encryptionReturnUnverifiedData=true");
         let mut client = connect(&app, &unverified_conn, tls.clone())
             .await
             .expect("unverified-mode connect failed");
@@ -1105,21 +1045,16 @@ async fn kms_legacy_plaintext() {
 /// `UPDATE` of a different column carries the whole row — including the
 /// unchanged k1 ciphertext — through the `BEFORE UPDATE` trigger, and that
 /// ciphertext must verify under k1's key, not the current k2 key. The trigger
-/// also rejects a plaintext written directly, without the plugin. Several
-/// distinct pre-rotation values are checked so the tolerance does not depend on
-/// a particular value.
+/// also rejects a plaintext written directly, without the plugin.
 #[tokio::test]
 async fn kms_trigger_rotation_tolerance() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
     // A non-encrypted column to update independently of the encrypted one.
@@ -1130,10 +1065,7 @@ async fn kms_trigger_rotation_tolerance() {
         .await
         .expect("add note column failed");
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -1218,23 +1150,17 @@ async fn kms_trigger_rotation_tolerance() {
 /// or hand back the stored bytes, both of which these assertions reject.
 #[tokio::test]
 async fn kms_decrypts_at_any_ordinal() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -1288,23 +1214,17 @@ async fn kms_decrypts_at_any_ordinal() {
 /// it, and it is caught as the row goes in rather than when it is next read.
 #[tokio::test]
 async fn kms_trigger_rejects_tampered_value() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -1353,23 +1273,17 @@ async fn kms_trigger_rejects_tampered_value() {
 /// test, it is the strongest available evidence that the stored layout is right.
 #[tokio::test]
 async fn kms_server_verifies_stored_hmac() {
-    let Some((key_arn, region)) = live_env() else {
-        println!("AWS_KMS_KEY_ARN/DB_HOST not set; skipping KMS integration test");
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
         return;
     };
 
-    install_crypto_provider();
-
-    let tls = MakeRustlsConnect::new(rustls_config());
-    let base_conn = base_conn_str();
-    let (plain, plain_join) = plain_connect(&base_conn, &tls).await;
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
-    );
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
