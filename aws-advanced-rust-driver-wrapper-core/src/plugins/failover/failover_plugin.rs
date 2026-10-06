@@ -18,8 +18,8 @@ use tokio::{sync::Mutex as AsyncMutex, time::Duration};
 use async_trait::async_trait;
 
 use crate::{
-    AnyResult, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec, PipelineContext,
-    PluginError, PluginServiceHolder, Properties, RdsUrlType, WrapperProperty,
+    AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec,
+    PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType, WrapperProperty,
     db_method::{self, DBMethod},
     error_handler::ErrorCategory,
     failover_error::FailoverError,
@@ -75,7 +75,7 @@ pub struct FailoverPlugin {
     closed_explicitly: Mutex<bool>,
     failover_timeout_ms_setting: u64,
     skip_failover_on_interrupted_thread: bool,
-    is_in_transaction: bool,
+    is_in_transaction: Mutex<bool>,
 }
 
 impl std::fmt::Debug for FailoverPlugin {
@@ -229,10 +229,8 @@ impl ConnectionPlugin for FailoverPlugin {
     {
         let plugin_service = ctx.plugin_service;
         let props = &ctx.props;
-        if plugin_service.take_client_wrapper().is_some()
-            && !self.can_direct_execute(method.name())
-            && !self.is_closed_explicitly()
-        {
+        let conn_exists = plugin_service.with_client_wrapper_mut(|_| ()).is_some();
+        if conn_exists && !self.can_direct_execute(method.name()) && !self.is_closed_explicitly() {
             let res = self
                 .pick_new_connection(plugins, plugin_service, props, ctx)
                 .await;
@@ -251,14 +249,15 @@ impl ConnectionPlugin for FailoverPlugin {
             return execute_func(wrapper).await;
         }
 
-        execute_func(wrapper).await
-        /*
-        } catch (final IllegalStateException e) {
-          dealWithIllegalStateException(e, exceptionClass);
-        } catch (final Exception e) {
-          this.dealWithOriginalException(e, null, exceptionClass);
+        match execute_func(wrapper).await {
+            (w, Ok(out)) => (w, Ok(out)),
+            (w, Err(err)) => (
+                w,
+                Err(self
+                    .deal_with_original_error(plugins, plugin_service, props, ctx, err)
+                    .await),
+            ),
         }
-        */
     }
 
     fn init_host_provider(
@@ -288,7 +287,49 @@ impl FailoverPlugin {
             failover_timeout_ms_setting: FAILOVER_TIMEOUT_MS.get_u64(props).unwrap_or(300000),
             skip_failover_on_interrupted_thread: SKIP_FAILOVER_ON_INTERRUPTED_THREAD
                 .get_bool(props),
-            is_in_transaction: false,
+            is_in_transaction: false.into(),
+        }
+    }
+
+    async fn deal_with_original_error<D, P>(
+        &self,
+        plugins: &[ConnectionPluginEnum],
+        plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
+        ctx: &PipelineContext<'_, D, P>,
+        err: PluginError,
+    ) -> PluginError
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        if self.should_err_trigger_connection_switch(&err, plugin_service) {
+            self.invalidate_current_connection(plugin_service);
+            plugin_service.set_availability(
+                plugins,
+                &plugin_service.current_host().unwrap(),
+                HostAvailability::NotAvailable,
+            );
+            if let Err(e) = self
+                .pick_new_connection(plugins, plugin_service, props, ctx)
+                .await
+            {
+                return e;
+            }
+        }
+        err
+    }
+
+    fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
+    where
+        D: DriverDialect + 'static,
+    {
+        let conn = plugin_service.take_client_wrapper();
+        if let Some(conn) = conn {
+            if plugin_service.is_in_transaction() {
+                *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
+                let _ = conn.rollback()?;
+            }
         }
     }
 
@@ -503,11 +544,15 @@ impl FailoverPlugin {
         }
     }
 
+    fn is_in_transaction(&self) -> bool {
+        *self.is_in_transaction.lock().unwrap()
+    }
+
     fn return_failover_success<D>(&self, plugin_service: &PluginServiceHolder<D>) -> FailoverError
     where
         D: DriverDialect + 'static,
     {
-        if self.is_in_transaction || plugin_service.is_in_transaction() {
+        if self.is_in_transaction() || plugin_service.is_in_transaction() {
             plugin_service.set_in_transaction(false);
             // "Transaction resolution unknown. Please re-configure session state if required and try
             // restarting transaction."

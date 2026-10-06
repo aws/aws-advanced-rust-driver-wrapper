@@ -107,7 +107,7 @@ where
     P: ConnectionStringParser + 'static,
 {
     // The roles in this list might not be accurate, depending on whether the new topology has become available yet.
-    plugin_service.refresh_host_list(plugins, props);
+    plugin_service.refresh_host_list(plugins, props).await;
     let updated_allowed_hosts = allowed_hosts();
     if let Some(mut updated_allowed_hosts) = updated_allowed_hosts {
         // Make a copy of hosts and set their availability.
@@ -127,7 +127,7 @@ where
         let mut remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts.clone();
 
         if remaining_allowed_hosts.is_empty() {
-            short_delay();
+            short_delay().await;
             return LoopResult::Continue;
         }
 
@@ -188,13 +188,13 @@ where
                         new ArrayList<>(remainingAllowedHosts),
                         Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
                 */
-                short_delay();
+                short_delay().await;
                 return LoopResult::Break; // Exit loop over remainingAllowedHosts and fresh topology
             }
         }
         LoopResult::Continue
     } else {
-        short_delay();
+        short_delay().await;
         LoopResult::Continue
     }
 }

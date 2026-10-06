@@ -19,6 +19,8 @@
 
 use std::fmt;
 
+use crate::PluginError;
+
 /// Transaction lifecycle state tracked by driver wrappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransactionState {
@@ -48,6 +50,8 @@ pub trait ClientWrapper: Send + fmt::Debug {
 
     /// Update transaction lifecycle state for this wrapper.
     fn set_transaction_state(&mut self, _state: TransactionState) {}
+
+    fn rollback(&self) -> Result<(), PluginError>;
 
     /// Run a sync closure with the inner connection.
     fn with_inner<F, R>(&mut self, f: F) -> R
