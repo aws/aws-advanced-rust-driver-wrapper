@@ -437,15 +437,6 @@ impl FailoverPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        // Failover cannot be skipped (the current connection is broken) and cannot preserve an XA
-        // branch. Fail fast so the transaction manager rolls the branch back.
-        // TODO: add is_xa_transaction_active check
-        /*
-        if (this.pluginService.isXaTransactionActive()) {
-            return Err(XaFailoverNotSupported);
-        }
-        */
-
         if *self.failover_mode.lock().unwrap().as_ref().unwrap() == FailoverMode::StrictWriter {
             self.failover_writer(plugins, plugin_service, props, ctx)
                 .await
