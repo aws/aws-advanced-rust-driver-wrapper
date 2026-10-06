@@ -20,7 +20,7 @@
 
 pub use crate::plugins::federated_auth::properties::APP_ID;
 
-pub const PLUGIN_CODE: &str = "okta";
+pub const PLUGIN_CODE: &str = crate::plugins::connection_plugin::ConnectionPlugin::OKTA_CODE;
 
 pub use crate::plugins::federated_auth::base_saml_auth_plugin::{
     DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,

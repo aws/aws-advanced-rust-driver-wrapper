@@ -55,7 +55,8 @@ impl PluginWeightMap {
     /// - `sqlParser` → 1050 (SQL statement parsing)
     /// - `iam` → 1800 (IAM authentication)
     /// - `awsSecretsManager` → 1900 (AWS Secrets Manager credentials)
-    /// - `federatedAuth` → 2000 (SAML federated authentication)
+    /// - `federatedAuth` → 2000 (ADFS)
+    /// - `okta` → 2000 (Okta)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
         weights.insert(ConnectionPlugin::BLUE_GREEN_CODE, 200);
@@ -66,8 +67,8 @@ impl PluginWeightMap {
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         #[cfg(feature = "aws-secrets-manager")]
         weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1900);
-        weights.insert("federatedAuth", 2000);
-        weights.insert("okta", 2000);
+        weights.insert(ConnectionPlugin::FEDERATED_AUTH_CODE, 2000);
+        weights.insert(ConnectionPlugin::OKTA_CODE, 2000);
         Self { weights }
     }
 

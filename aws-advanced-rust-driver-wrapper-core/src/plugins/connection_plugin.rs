@@ -177,6 +177,12 @@ impl ConnectionPlugin {
     pub const IAM_CODE: &'static str = "iam";
     #[cfg(feature = "aws-secrets-manager")]
     pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager";
+    // Ungated, unlike the codes above: the registry registers both SAML codes even
+    // when their feature is off, so the error can name the feature to enable rather
+    // than reporting the code as unknown. The weight map keeps them for the same
+    // reason.
+    pub const FEDERATED_AUTH_CODE: &'static str = "federatedAuth";
+    pub const OKTA_CODE: &'static str = "okta";
 
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
@@ -194,8 +200,8 @@ impl ConnectionPlugin {
             ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
-            #[cfg(feature = "federated-auth")]
-            ConnectionPlugin::SamlAuthPlugin(_) => Some("federatedAuth"),
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(p) => Some(p.idp().plugin_code()),
             ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
             ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
             ConnectionPlugin::SqlParserPlugin(_) => {

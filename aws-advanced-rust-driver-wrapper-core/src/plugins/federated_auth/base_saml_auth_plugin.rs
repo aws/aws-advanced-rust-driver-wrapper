@@ -748,6 +748,23 @@ mod tests {
         assert_eq!(SamlAuthPlugin::okta().idp().plugin_code(), "okta");
     }
 
+    #[cfg(feature = "okta")]
+    #[rstest]
+    fn the_wrapped_okta_plugin_reports_the_okta_code() {
+        let wrapped = ConnectionPluginEnum::SamlAuthPlugin(SamlAuthPlugin::okta());
+        assert_eq!(wrapped.plugin_code(), Some(ConnectionPluginEnum::OKTA_CODE));
+    }
+
+    #[cfg(feature = "federated-auth")]
+    #[rstest]
+    fn the_wrapped_adfs_plugin_reports_the_federated_auth_code() {
+        let wrapped = ConnectionPluginEnum::SamlAuthPlugin(SamlAuthPlugin::federated_auth());
+        assert_eq!(
+            wrapped.plugin_code(),
+            Some(ConnectionPluginEnum::FEDERATED_AUTH_CODE)
+        );
+    }
+
     /// The open chain filters plugins by value (`Some(*p) != skip`), so two SAML
     /// plugins for different Identity Providers must not compare equal. They did
     /// when each provider had its own field-less type.

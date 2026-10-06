@@ -20,7 +20,8 @@
 
 pub use crate::plugins::federated_auth::properties::{IDP_PORT, RELAYING_PARTY_ID};
 
-pub const PLUGIN_CODE: &str = "federatedAuth";
+pub const PLUGIN_CODE: &str =
+    crate::plugins::connection_plugin::ConnectionPlugin::FEDERATED_AUTH_CODE;
 
 pub use crate::plugins::federated_auth::base_saml_auth_plugin::{
     DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,

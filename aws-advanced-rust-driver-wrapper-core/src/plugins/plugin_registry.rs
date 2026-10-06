@@ -114,7 +114,7 @@ impl PluginRegistry {
         );
         #[cfg(feature = "federated-auth")]
         registry.register(
-            "federatedAuth",
+            ConnectionPlugin::FEDERATED_AUTH_CODE,
             Box::new(|_| {
                 Ok(ConnectionPlugin::SamlAuthPlugin(
                     SamlAuthPlugin::federated_auth(),
@@ -123,17 +123,20 @@ impl PluginRegistry {
         );
         #[cfg(not(feature = "federated-auth"))]
         registry.register(
-            "federatedAuth",
-            feature_gated("federatedAuth", "federated-auth"),
+            ConnectionPlugin::FEDERATED_AUTH_CODE,
+            feature_gated(ConnectionPlugin::FEDERATED_AUTH_CODE, "federated-auth"),
         );
 
         #[cfg(feature = "okta")]
         registry.register(
-            "okta",
+            ConnectionPlugin::OKTA_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SamlAuthPlugin(SamlAuthPlugin::okta()))),
         );
         #[cfg(not(feature = "okta"))]
-        registry.register("okta", feature_gated("okta", "okta"));
+        registry.register(
+            ConnectionPlugin::OKTA_CODE,
+            feature_gated(ConnectionPlugin::OKTA_CODE, "okta"),
+        );
 
         registry
     }

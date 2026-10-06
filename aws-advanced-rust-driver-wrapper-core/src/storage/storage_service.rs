@@ -103,7 +103,10 @@ macro_rules! define_cache_ops {
 
 fn mask_token_cache_key(key: &str) -> String {
     const KEPT_SAML_SEGMENTS: usize = 4; // plugin, region, host, port
-    const SAML_PLUGIN_CODES: [&str; 2] = ["federatedAuth", "okta"];
+    const SAML_PLUGIN_CODES: [&str; 2] = [
+        crate::plugins::connection_plugin::ConnectionPlugin::FEDERATED_AUTH_CODE,
+        crate::plugins::connection_plugin::ConnectionPlugin::OKTA_CODE,
+    ];
 
     if SAML_PLUGIN_CODES
         .iter()
