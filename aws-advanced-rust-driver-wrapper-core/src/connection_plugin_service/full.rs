@@ -84,6 +84,7 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) hosts: Vec<HostSpec>,
     pub(crate) host_list_provider: Option<Arc<dyn HostListProvider>>,
     pub(crate) initial_connection_host: Option<HostSpec>,
+    pub(crate) routed_host: Option<HostSpec>,
     pub(crate) dialect: DatabaseDialect,
     pub(crate) is_dialect_confirmed: bool,
     pub(crate) can_update_dialect: bool,
@@ -181,6 +182,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 hosts: Vec::new(),
                 host_list_provider: None,
                 initial_connection_host: None,
+                routed_host: None,
                 dialect,
                 is_dialect_confirmed: is_confirmed,
                 can_update_dialect: can_update,
@@ -658,6 +660,14 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
     fn set_current_host(&self, host: HostSpec) {
         self.state.lock().unwrap().current_host = Some(host);
+    }
+
+    fn routed_host_spec(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().routed_host.clone()
+    }
+
+    fn set_routed_host_spec(&self, host_spec: Option<HostSpec>) {
+        self.state.lock().unwrap().routed_host = host_spec;
     }
 
     async fn connect<P>(

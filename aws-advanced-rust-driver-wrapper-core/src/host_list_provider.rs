@@ -44,7 +44,7 @@ use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::{build_plugin_chain, run_open};
+use crate::plugin_manager::{build_plugin_chain, run_force_open};
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
 use monitoring_connection_adapter::MonitoringConnectionAdapter;
@@ -58,8 +58,10 @@ use std::sync::atomic::AtomicBool;
 ///
 /// The closure creates a [`PartialPluginService`], wraps it in a
 /// [`PluginServiceHolder::Partial`], builds a plugin chain, and calls
-/// [`run_open`] — ensuring auth plugins (e.g., IAM) inject credentials into
-/// monitoring connections just as they do for user connections.
+/// [`run_force_open`]. Auth plugins (e.g., IAM) subscribe to `force_open` as well as
+/// `open`, so credentials are still injected, while plugins that reshape the user's
+/// initial connection — endpoint substitution and role verification — stay out of
+/// the monitoring path. A monitor must reach the host it asked for.
 ///
 /// This is the type-erasure boundary: the generic `D` and `P` are captured
 /// inside the closure and never exposed to the non-generic monitoring
@@ -112,7 +114,7 @@ where
                 creds_handler.as_deref(),
             );
 
-            let wrapper = run_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
+            let wrapper = run_force_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
 
             let conn: Box<dyn MonitoringConnection> =
                 Box::new(MonitoringConnectionAdapter::new(wrapper, dialect));
@@ -157,5 +159,45 @@ pub fn create_host_list_provider(
 
             Arc::new(ConnectionStringHostListProvider::from_host_port(host, port))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_info::HostRole;
+    use crate::tests::mock::{MockParser, ScriptedDialect};
+
+    const WRITER_CLUSTER: &str = "db.cluster-xyz.us-east-1.rds.amazonaws.com";
+
+    /// A monitor must reach the host it asked for, without endpoint substitution or
+    /// role verification. The empty role script fails any role query, so this only
+    /// succeeds if the initial connection strategy plugin never runs.
+    #[tokio::test]
+    async fn monitoring_connections_bypass_the_initial_connection_strategy() {
+        let mut props = Properties::new();
+        props.set("wrapperPlugins", "initialConnection");
+
+        let connect_fn = build_monitoring_connect_fn(
+            Arc::new(ScriptedDialect::with_roles([])),
+            Arc::new(MockParser),
+            format!("mock://{WRITER_CLUSTER}:5432"),
+            DatabaseDialect::from_code("aurora-pg").unwrap(),
+            None,
+            Arc::new(CoreServicesContainer::new()),
+            #[cfg(feature = "iam")]
+            None,
+        );
+
+        let host_spec = HostSpec::new(
+            "db".to_string(),
+            WRITER_CLUSTER.to_string(),
+            5432,
+            HostRole::Writer,
+            0,
+        );
+
+        let result = connect_fn(host_spec, props).await;
+        assert!(result.is_ok(), "unexpected error: {:?}", result.err());
     }
 }

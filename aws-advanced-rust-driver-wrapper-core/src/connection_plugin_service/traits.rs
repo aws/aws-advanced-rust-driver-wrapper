@@ -44,6 +44,19 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     fn current_host(&self) -> Option<HostSpec>;
     fn set_current_host(&self, host: HostSpec);
 
+    /// The host the open pipeline actually routed the connection to.
+    ///
+    /// A plugin may replace the host it was asked to connect to (for example, an
+    /// endpoint from the connection URL substituted with an instance endpoint from
+    /// the topology). The plugin records the host it settled on here so the caller
+    /// of the open pipeline registers the connection against the real host rather
+    /// than the requested one.
+    fn routed_host_spec(&self) -> Option<HostSpec>;
+
+    /// Record the host the open pipeline routed the connection to, or clear the record
+    /// with `None` once the connection has been registered against that host.
+    fn set_routed_host_spec(&self, host_spec: Option<HostSpec>);
+
     /// Establish a new connection to the given host through the plugin chain.
     #[allow(async_fn_in_trait)]
     async fn connect<P>(

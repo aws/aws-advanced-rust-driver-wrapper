@@ -40,6 +40,11 @@ use crate::plugins::federated_auth::properties::{
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
+use crate::plugins::initial_connection_plugin::{
+    ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY,
+    OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
+    VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
+};
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::property_definitions::{
     ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
@@ -238,6 +243,13 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     BG_DROP_BLUE_CONNECTIONS.name,
     // Internal routing-bypass signal set on monitor connections; never a driver param.
     BG_SKIP_ROUTING_IN_FORCE_CONNECT,
+    // Initial connection strategy plugin config.
+    ENDPOINT_SUBSTITUTION_ROLE.name,
+    INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name,
+    VERIFY_OPENED_CONNECTION_ROLE.name,
+    OPEN_CONNECTION_RETRY_TIMEOUT_MS.name,
+    OPEN_CONNECTION_RETRY_INTERVAL_MS.name,
+    WAIT_FOR_INITIAL_TOPOLOGY_MS.name,
 ];
 
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped

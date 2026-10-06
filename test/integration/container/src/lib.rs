@@ -255,6 +255,26 @@ impl Target {
         })
     }
 
+    /// Build a `Target` pointing at the cluster read-only (reader) endpoint.
+    ///
+    /// Returns an error for deployments without a reader endpoint (the host emits
+    /// JSON `null` for `clusterReadOnlyEndpoint` on those). Used by the initial
+    /// connection strategy tests that exercise reader-endpoint substitution.
+    pub fn from_reader_endpoint(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
+        let db = &info.database_info;
+        let host = db
+            .cluster_read_only_endpoint
+            .as_ref()
+            .ok_or("cluster read-only endpoint required but is null")?;
+        Ok(Self {
+            host: host.clone(),
+            port: db.cluster_read_only_endpoint_port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
+
     /// Build a `Target` pointing at a specific proxied instance (by index into
     /// the proxy database's instance list). Used by the proxied/network-outage
     /// tests, which connect through a Toxiproxy endpoint for one instance.
@@ -519,6 +539,97 @@ fn assert_iam_plugin_present(described: &str) {
         "the IAM plugin is not compiled in — the integration-test crate needs the \
          `iam` cargo feature: {described}"
     );
+}
+
+// ===== Wrapper-enabled connection builders =====
+//
+// The plain builders above force `wrapperPlugins=` (no plugins) so connectivity
+// tests exercise pass-through. The builders below enable a chosen plugin chain
+// plus optional extra wrapper properties, for tests that exercise plugin
+// behavior (e.g. the initial connection strategy plugin).
+
+/// A wrapper plugin chain plus extra wrapper properties to apply to a connection.
+#[derive(Debug, Clone, Default)]
+pub struct WrapperOpts {
+    /// Value for `wrapperPlugins` (e.g. `"initialConnection"`). Empty = no plugins.
+    pub plugins: String,
+    /// Extra wrapper properties as `(key, value)` pairs (e.g.
+    /// `("endpointSubstitutionRole", "none")`).
+    pub extra: Vec<(String, String)>,
+}
+
+impl WrapperOpts {
+    /// Options enabling a single plugin chain with no extra properties.
+    pub fn with_plugins(plugins: impl Into<String>) -> Self {
+        Self {
+            plugins: plugins.into(),
+            extra: Vec::new(),
+        }
+    }
+
+    /// Add a wrapper property, builder-style.
+    pub fn prop(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra.push((key.into(), value.into()));
+        self
+    }
+
+    /// Render as `&`-joined `key=value` query params, always leading with
+    /// `wrapperPlugins`. The result never starts with `&`.
+    fn query_params(&self) -> String {
+        let mut params = format!("wrapperPlugins={}", self.plugins);
+        for (k, v) in &self.extra {
+            params.push('&');
+            params.push_str(k);
+            params.push('=');
+            params.push_str(v);
+        }
+        params
+    }
+}
+
+/// libpq key=value connection string for the tokio-postgres wrapper with a
+/// chosen plugin chain and extra wrapper properties. TLS is supplied separately
+/// by the caller via `rustls_config()`.
+pub fn tokio_conn_str_with_opts(target: &Target, opts: &WrapperOpts) -> String {
+    let mut s = format!(
+        "host={} port={} user={} password={} dbname={} sslmode=require wrapperPlugins={}",
+        target.host, target.port, target.user, target.password, target.dbname, opts.plugins
+    );
+    for (k, v) in &opts.extra {
+        s.push(' ');
+        s.push_str(k);
+        s.push('=');
+        s.push_str(v);
+    }
+    s
+}
+
+/// `postgres://` URL for the sqlx-postgres wrapper with a chosen plugin chain and
+/// extra wrapper properties.
+pub fn sqlx_pg_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
+    format!(
+        "postgres://{}:{}@{}:{}/{}?sslmode=require&{}",
+        target.user,
+        target.password,
+        target.host,
+        target.port,
+        target.dbname,
+        opts.query_params()
+    )
+}
+
+/// `mysql://` URL for the sqlx-mysql wrapper with a chosen plugin chain and extra
+/// wrapper properties.
+pub fn sqlx_mysql_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
+    format!(
+        "mysql://{}:{}@{}:{}/{}?{}",
+        target.user,
+        target.password,
+        target.host,
+        target.port,
+        target.dbname,
+        opts.query_params()
+    )
 }
 
 // ===== Instance-id SQL (Go-style connectivity assertion) =====
@@ -1035,6 +1146,70 @@ mod tests {
         // One `@` only: an unescaped `/` or `?` in the password would otherwise end
         // the authority and split the URL somewhere else entirely.
         assert_eq!(url.matches('@').count(), 1, "{url}");
+    }
+
+    #[test]
+    fn with_opts_builders_enable_plugins_and_extra_props() {
+        let target = Target {
+            host: "h".into(),
+            port: 5432,
+            user: "u".into(),
+            password: "p".into(),
+            dbname: "d".into(),
+        };
+        let opts = WrapperOpts::with_plugins("initialConnection")
+            .prop("endpointSubstitutionRole", "none")
+            .prop("initialConnectionHostSelectorStrategy", "roundRobin");
+
+        let pg = sqlx_pg_url_with_opts(&target, &opts);
+        assert!(pg.contains("wrapperPlugins=initialConnection"));
+        assert!(pg.contains("endpointSubstitutionRole=none"));
+        assert!(pg.contains("initialConnectionHostSelectorStrategy=roundRobin"));
+        assert!(pg.contains("sslmode=require"));
+
+        let mysql = sqlx_mysql_url_with_opts(&target, &opts);
+        assert!(mysql.contains("wrapperPlugins=initialConnection"));
+        assert!(mysql.contains("endpointSubstitutionRole=none"));
+
+        let tokio = tokio_conn_str_with_opts(&target, &opts);
+        assert!(tokio.contains("wrapperPlugins=initialConnection"));
+        assert!(tokio.contains("endpointSubstitutionRole=none"));
+        assert!(tokio.contains("sslmode=require"));
+        // Space-separated (libpq), not &-separated.
+        assert!(!tokio.contains('&'));
+    }
+
+    #[test]
+    fn with_plugins_only_has_no_stray_separator() {
+        let target = Target {
+            host: "h".into(),
+            port: 5432,
+            user: "u".into(),
+            password: "p".into(),
+            dbname: "d".into(),
+        };
+        let opts = WrapperOpts::with_plugins("initialConnection");
+        // No extra props -> query ends right after the plugins value.
+        assert!(
+            sqlx_pg_url_with_opts(&target, &opts).ends_with("wrapperPlugins=initialConnection")
+        );
+    }
+
+    #[test]
+    fn resolves_reader_endpoint_target() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        let target = Target::from_reader_endpoint(&info).unwrap();
+        assert_eq!(
+            target.host,
+            "cluster.cluster-ro-xyz.us-east-2.rds.amazonaws.com"
+        );
+        assert_eq!(target.port, 5432);
+    }
+
+    #[test]
+    fn reader_endpoint_absent_is_an_error() {
+        let info: TestEnvironmentInfo = serde_json::from_str(multi_az_instance_json()).unwrap();
+        assert!(Target::from_reader_endpoint(&info).is_err());
     }
 
     #[test]

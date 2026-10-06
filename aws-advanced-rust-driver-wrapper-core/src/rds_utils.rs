@@ -22,6 +22,7 @@
 //! This is a foundational utility depended on by the host list provider, failover logic,
 //! IAM plugin, and other core components.
 
+use crate::host_info::HostRole;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use regex::Regex;
@@ -333,6 +334,18 @@ pub fn identify_rds_type(host: &str) -> RdsUrlType {
     }
 }
 
+/// The role a host carries based on its endpoint type alone, before any topology is known.
+///
+/// Only a reader cluster endpoint is known to front a reader; every other endpoint type is
+/// assumed to be a writer until the topology or a role query says otherwise.
+pub fn default_role_for_endpoint(host: &str) -> HostRole {
+    if identify_rds_type(host) == RdsUrlType::RdsReaderCluster {
+        HostRole::Reader
+    } else {
+        HostRole::Writer
+    }
+}
+
 // --- Extraction methods ---
 
 /// Derives the instance host DNS pattern from any RDS endpoint.
@@ -627,6 +640,25 @@ mod tests {
     )]
     fn test_remove_port(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(remove_port(input), expected);
+    }
+
+    #[rstest]
+    #[case::reader_cluster(
+        "my-cluster.cluster-ro-abc123.us-east-1.rds.amazonaws.com",
+        HostRole::Reader
+    )]
+    #[case::writer_cluster(
+        "my-cluster.cluster-abc123.us-east-1.rds.amazonaws.com",
+        HostRole::Writer
+    )]
+    #[case::custom_cluster(
+        "my-cluster.cluster-custom-abc123.us-east-1.rds.amazonaws.com",
+        HostRole::Writer
+    )]
+    #[case::instance("instance-1.abc123.us-east-1.rds.amazonaws.com", HostRole::Writer)]
+    #[case::plain_host("localhost", HostRole::Writer)]
+    fn test_default_role_for_endpoint(#[case] host: &str, #[case] expected: HostRole) {
+        assert_eq!(default_role_for_endpoint(host), expected);
     }
 
     #[rstest]
