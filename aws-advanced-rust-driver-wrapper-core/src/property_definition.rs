@@ -33,9 +33,9 @@ use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
 };
 use crate::plugins::federated_auth::properties::{
-    DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,
-    IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_PORT,
-    IDP_REQUIRE_HTTPS, IDP_USERNAME, RELAYING_PARTY_ID, SSL_INSECURE,
+    APP_ID, DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN,
+    IAM_ROLE_ARN, IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
+    IDP_PORT, IDP_REQUIRE_HTTPS, IDP_USERNAME, RELAYING_PARTY_ID, SSL_INSECURE,
 };
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
@@ -219,6 +219,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     IDP_ALLOWED_REDIRECT_HOSTS.name,
     IDP_PORT.name,
     RELAYING_PARTY_ID.name,
+    APP_ID.name,
     // Host-selector strategy config (defined in host_selector/).
     ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
     ROUND_ROBIN_DEFAULT_WEIGHT.name,
@@ -305,7 +306,7 @@ mod tests {
     /// connection string. Enumerated from the property constants rather than from
     /// the name lists, so a constant missing from its list fails here instead of
     /// passing trivially.
-    #[cfg(feature = "federated-auth")]
+    #[cfg(any(feature = "federated-auth", feature = "okta"))]
     #[test]
     fn federated_auth_properties_are_wrapper_only() {
         use crate::plugins::federated_auth::base_saml_auth_plugin as base;
@@ -331,6 +332,12 @@ mod tests {
         {
             use crate::plugins::federated_auth::federated_auth_plugin as fed;
             props.extend([&fed::IDP_PORT, &fed::RELAYING_PARTY_ID]);
+        }
+
+        #[cfg(feature = "okta")]
+        {
+            use crate::plugins::federated_auth::okta_auth_plugin as okta;
+            props.push(&okta::APP_ID);
         }
 
         // Enumerates the property constants, not the list, so a name spelled into
@@ -398,6 +405,7 @@ mod tests {
             "idpAllowedRedirectHosts",
             "idpPort",
             "rpIdentifier",
+            "appId",
         ] {
             assert!(is_wrapper_only(name), "{name} would reach the driver");
         }
@@ -413,7 +421,7 @@ mod tests {
         // Only mutated when a plugin feature is on.
         #[allow(unused_mut)]
         let mut props = vec![&PASSWORD];
-        #[cfg(feature = "federated-auth")]
+        #[cfg(any(feature = "federated-auth", feature = "okta"))]
         props.push(&crate::plugins::federated_auth::base_saml_auth_plugin::IDP_PASSWORD);
 
         for prop in props {

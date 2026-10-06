@@ -17,7 +17,7 @@
 use crate::properties::WrapperProperty;
 
 pub(crate) const DEFAULT_HTTP_TIMEOUT_MILLIS: &str = "60000";
-#[cfg(feature = "federated-auth")]
+#[cfg(any(feature = "federated-auth", feature = "okta"))]
 pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: u64 = 60_000;
 
 pub const IDP_ENDPOINT: WrapperProperty = WrapperProperty::new(
@@ -100,4 +100,10 @@ pub const RELAYING_PARTY_ID: WrapperProperty = WrapperProperty::new(
     "rpIdentifier",
     Some("urn:amazon:webservices"),
     "The relying party identifier",
+);
+
+pub const APP_ID: WrapperProperty = WrapperProperty::new(
+    "appId",
+    None,
+    "The ID of the AWS application configured on Okta",
 );

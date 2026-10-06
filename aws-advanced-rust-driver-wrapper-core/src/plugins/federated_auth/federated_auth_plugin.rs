@@ -15,12 +15,13 @@
 //! Configuration for the `federatedAuth` plugin code — ADFS.
 //!
 //! The plugin itself is [`crate::plugins::federated_auth::SamlAuthPlugin`], shared
-//! with the other SAML codes; this module holds the plugin code, the properties only
-//! ADFS reads, and re-exports of the properties they all share.
+//! with the `okta` code; this module holds the plugin code, the properties only ADFS
+//! reads, and re-exports of the properties both share.
 
 pub use crate::plugins::federated_auth::properties::{IDP_PORT, RELAYING_PARTY_ID};
 
-pub const PLUGIN_CODE: &str = "federatedAuth";
+pub const PLUGIN_CODE: &str =
+    crate::plugins::connection_plugin::ConnectionPlugin::FEDERATED_AUTH_CODE;
 
 pub use crate::plugins::federated_auth::base_saml_auth_plugin::{
     DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,

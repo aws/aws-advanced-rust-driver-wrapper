@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover_plugin::FailoverPlugin;
-#[cfg(feature = "federated-auth")]
+#[cfg(any(feature = "federated-auth", feature = "okta"))]
 use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
@@ -44,7 +44,7 @@ pub type PluginFactory =
 /// Registered rather than omitted so the plugin code still resolves and the error
 /// names the feature to turn on, instead of reporting the code as unknown.
 // Not compiled when every gated plugin is in the build, or it would be dead code.
-#[cfg(not(feature = "federated-auth"))]
+#[cfg(not(all(feature = "federated-auth", feature = "okta")))]
 fn feature_gated(code: &'static str, feature: &'static str) -> PluginFactory {
     Box::new(move |_| {
         Err(PluginError::configuration(format!(
@@ -114,7 +114,7 @@ impl PluginRegistry {
         );
         #[cfg(feature = "federated-auth")]
         registry.register(
-            "federatedAuth",
+            ConnectionPlugin::FEDERATED_AUTH_CODE,
             Box::new(|_| {
                 Ok(ConnectionPlugin::SamlAuthPlugin(
                     SamlAuthPlugin::federated_auth(),
@@ -123,8 +123,19 @@ impl PluginRegistry {
         );
         #[cfg(not(feature = "federated-auth"))]
         registry.register(
-            "federatedAuth",
-            feature_gated("federatedAuth", "federated-auth"),
+            ConnectionPlugin::FEDERATED_AUTH_CODE,
+            feature_gated(ConnectionPlugin::FEDERATED_AUTH_CODE, "federated-auth"),
+        );
+
+        #[cfg(feature = "okta")]
+        registry.register(
+            ConnectionPlugin::OKTA_CODE,
+            Box::new(|_| Ok(ConnectionPlugin::SamlAuthPlugin(SamlAuthPlugin::okta()))),
+        );
+        #[cfg(not(feature = "okta"))]
+        registry.register(
+            ConnectionPlugin::OKTA_CODE,
+            feature_gated(ConnectionPlugin::OKTA_CODE, "okta"),
         );
 
         registry
@@ -162,6 +173,7 @@ mod tests {
         #[cfg(feature = "aws-secrets-manager")]
         assert!(registry.get("awsSecretsManager").is_some());
         assert!(registry.get("federatedAuth").is_some());
+        assert!(registry.get("okta").is_some());
     }
 
     #[test]
@@ -218,14 +230,15 @@ mod tests {
 
         // The always-present codes, plus the feature-gated ones. Build the
         // expected set from the same cfgs that drive registration so this test
-        // holds for every feature permutation. `federatedAuth` is always present:
-        // without its feature the code still resolves, to a factory that names
-        // the feature.
+        // holds for every feature permutation. `federatedAuth` and `okta` are
+        // always present: without their feature the code still resolves, to a
+        // factory that names the feature.
         let mut expected = vec![
             "bg",
             "failover",
             "federatedAuth",
             "initialConnection",
+            "okta",
             "sqlParser",
         ];
         #[cfg(feature = "iam")]

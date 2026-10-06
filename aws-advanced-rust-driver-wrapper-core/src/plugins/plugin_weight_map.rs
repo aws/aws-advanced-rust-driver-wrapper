@@ -40,6 +40,7 @@ use std::collections::HashMap;
 /// | `iam`                | 1800   |
 /// | `awsSecretsManager`  | 1900   |
 /// | `federatedAuth`      | 2000   |
+/// | `okta`               | 2000   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
@@ -54,7 +55,8 @@ impl PluginWeightMap {
     /// - `sqlParser` → 1050 (SQL statement parsing)
     /// - `iam` → 1800 (IAM authentication)
     /// - `awsSecretsManager` → 1900 (AWS Secrets Manager credentials)
-    /// - `federatedAuth` → 2000 (SAML federated authentication)
+    /// - `federatedAuth` → 2000 (ADFS)
+    /// - `okta` → 2000 (Okta)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
         weights.insert(ConnectionPlugin::BLUE_GREEN_CODE, 200);
@@ -65,7 +67,8 @@ impl PluginWeightMap {
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         #[cfg(feature = "aws-secrets-manager")]
         weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1900);
-        weights.insert("federatedAuth", 2000);
+        weights.insert(ConnectionPlugin::FEDERATED_AUTH_CODE, 2000);
+        weights.insert(ConnectionPlugin::OKTA_CODE, 2000);
         Self { weights }
     }
 
@@ -92,6 +95,7 @@ mod tests {
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
     #[case::federated_auth("federatedAuth", Some(2000))]
+    #[case::okta("okta", Some(2000))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {

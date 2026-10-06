@@ -307,8 +307,7 @@ mod tests {
 
     #[rstest]
     fn allowed_redirect_hosts_rejects_a_wildcard() {
-        let err =
-            parse_allowed_redirect_hosts("idp.example.com", Some("*.example.com")).unwrap_err();
+        let err = parse_allowed_redirect_hosts("idp.example.com", Some("*.okta.com")).unwrap_err();
         assert!(err.to_string().contains("wildcards are not supported"));
     }
 

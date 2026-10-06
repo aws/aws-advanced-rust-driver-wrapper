@@ -103,7 +103,10 @@ macro_rules! define_cache_ops {
 
 fn mask_token_cache_key(key: &str) -> String {
     const KEPT_SAML_SEGMENTS: usize = 4; // plugin, region, host, port
-    const SAML_PLUGIN_CODES: [&str; 1] = ["federatedAuth"];
+    const SAML_PLUGIN_CODES: [&str; 2] = [
+        crate::plugins::connection_plugin::ConnectionPlugin::FEDERATED_AUTH_CODE,
+        crate::plugins::connection_plugin::ConnectionPlugin::OKTA_CODE,
+    ];
 
     if SAML_PLUGIN_CODES
         .iter()
@@ -386,6 +389,13 @@ mod tests {
         assert!(!masked.contains("dbadmin"), "{masked}");
         assert!(!masked.contains("federated@example.com"), "{masked}");
         assert!(!masked.contains("idp.example.com"), "{masked}");
+    }
+
+    #[rstest]
+    fn an_okta_key_is_masked_too() {
+        let masked = mask_token_cache_key("okta|S9:us-east-1|S3:h|S4:3306|S7:dbadmin|S6:0oa123");
+        assert_eq!(masked, "okta|S9:us-east-1|S3:h|S4:3306|***");
+        assert!(!masked.contains("0oa123"), "{masked}");
     }
 
     /// The IAM branch: `host:port` is the target, the rest is the identity.

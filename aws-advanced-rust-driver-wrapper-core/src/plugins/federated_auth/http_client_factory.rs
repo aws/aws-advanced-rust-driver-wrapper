@@ -112,8 +112,8 @@ fn allowed_hosts_policy(allowed: Vec<String>, require_https: bool) -> redirect::
 /// Map a transport error without leaking the request URL.
 ///
 /// `reqwest::Error` renders the full URL, query string included, in both its
-/// `Display` and `Debug` forms, and a SAML assertion request can carry a live
-/// one-time token there. This is the only place a `reqwest::Error` is formatted.
+/// `Display` and `Debug` forms. The Okta SAML request carries a live one-time
+/// token there. This is the only place a `reqwest::Error` is formatted.
 pub(crate) fn map_http_error(context: &str, error: reqwest::Error) -> PluginError {
     let is_timeout = error.is_timeout();
     let error = error.without_url();
@@ -399,8 +399,8 @@ mod tests {
 
     // ─── map_http_error ─────────────────────────────────────────────────────
 
-    /// `reqwest::Error`'s `Display` appends the request URL, and a SAML assertion
-    /// request can carry a live one-time token in its query string.
+    /// `reqwest::Error`'s `Display` appends the request URL, and the Okta SAML
+    /// request carries a live one-time token in its query string.
     #[rstest]
     #[tokio::test]
     async fn map_http_error_keeps_the_url_out_of_the_message() {
@@ -411,11 +411,11 @@ mod tests {
             .await
             .expect_err("a connection to a closed port must fail");
 
-        let message = map_http_error("SAML Assertion request failed", error).to_string();
+        let message = map_http_error("Okta SAML Assertion request failed", error).to_string();
         assert!(!message.contains("SECRET-TOKEN"), "leaked: {message}");
         assert!(!message.contains("for url"), "leaked: {message}");
         assert!(
-            message.contains("SAML Assertion request failed:"),
+            message.contains("Okta SAML Assertion request failed:"),
             "message: {message}"
         );
     }

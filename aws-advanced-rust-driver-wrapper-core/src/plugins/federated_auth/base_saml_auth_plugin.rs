@@ -31,10 +31,12 @@ use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPlugi
 #[cfg(feature = "federated-auth")]
 use crate::plugins::federated_auth::adfs_credentials_provider_factory;
 use crate::plugins::federated_auth::credentials_provider_factory::CredentialsProviderFactory;
+#[cfg(feature = "okta")]
+use crate::plugins::federated_auth::okta_credentials_provider_factory;
 use crate::plugins::federated_auth::properties::DEFAULT_HTTP_TIMEOUT_MS;
-// Re-exported rather than merely imported: the plugin module re-exports these
+// Re-exported rather than merely imported: both plugin modules re-export these
 // onward, and a private import here would make them unreachable from
-// `federated_auth_plugin`.
+// `federated_auth_plugin` and `okta_auth_plugin`.
 pub use crate::plugins::federated_auth::properties::{
     DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN, IAM_ROLE_ARN,
     IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
@@ -52,7 +54,7 @@ use crate::property_definition::{PASSWORD, USER};
 use crate::rds_utils;
 use crate::storage::StorageService;
 
-// ─── Configuration properties shared by the SAML authentication plugins ──────────────────────────
+// ─── Configuration properties shared by both ADFS and Okta authentication plugins ────────────────
 
 /// The Identity Provider HTTP timeouts, as `(socket, connect)` milliseconds.
 pub(crate) fn http_timeouts(props: &Properties) -> (u64, u64) {
@@ -315,6 +317,9 @@ pub enum SamlIdp {
     /// Active Directory Federation Services, selected by `wrapperPlugins=federatedAuth`.
     #[cfg(feature = "federated-auth")]
     Adfs,
+    /// Okta, selected by `wrapperPlugins=okta`.
+    #[cfg(feature = "okta")]
+    Okta,
 }
 
 impl SamlIdp {
@@ -323,6 +328,8 @@ impl SamlIdp {
         match self {
             #[cfg(feature = "federated-auth")]
             SamlIdp::Adfs => crate::plugins::federated_auth::federated_auth_plugin::PLUGIN_CODE,
+            #[cfg(feature = "okta")]
+            SamlIdp::Okta => crate::plugins::federated_auth::okta_auth_plugin::PLUGIN_CODE,
         }
     }
 
@@ -330,6 +337,8 @@ impl SamlIdp {
         match self {
             #[cfg(feature = "federated-auth")]
             SamlIdp::Adfs => &adfs_credentials_provider_factory::AdfsCredentialsProviderFactory,
+            #[cfg(feature = "okta")]
+            SamlIdp::Okta => &okta_credentials_provider_factory::OktaCredentialsProviderFactory,
         }
     }
 }
@@ -353,6 +362,12 @@ impl SamlAuthPlugin {
     #[cfg(feature = "federated-auth")]
     pub fn federated_auth() -> Self {
         Self::new(SamlIdp::Adfs)
+    }
+
+    /// The `okta` plugin.
+    #[cfg(feature = "okta")]
+    pub fn okta() -> Self {
+        Self::new(SamlIdp::Okta)
     }
 
     /// Which Identity Provider this instance authenticates against.
@@ -693,10 +708,14 @@ mod tests {
     // ─── SamlAuthPlugin ─────────────────────────────────────────────────────
 
     /// An Identity Provider that exists in whatever feature set is being built, so
-    /// the provider-agnostic tests below compile under any single feature.
+    /// the provider-agnostic tests below compile under either single feature.
     #[cfg(feature = "federated-auth")]
     fn any_idp() -> SamlIdp {
         SamlIdp::Adfs
+    }
+    #[cfg(all(not(feature = "federated-auth"), feature = "okta"))]
+    fn any_idp() -> SamlIdp {
+        SamlIdp::Okta
     }
 
     #[rstest]
@@ -708,9 +727,8 @@ mod tests {
         assert_eq!(methods.len(), 2);
     }
 
-    /// One type serves every SAML code, so the code must come from the IdP field
-    /// rather than being baked in. A constructor wired to the wrong variant fails
-    /// here.
+    /// One type serves both codes, so the code must come from the IdP field rather
+    /// than being baked in. A constructor wired to the wrong variant fails here.
     #[cfg(feature = "federated-auth")]
     #[rstest]
     fn adfs_carries_the_federated_auth_code() {
@@ -719,6 +737,44 @@ mod tests {
         assert_eq!(
             SamlAuthPlugin::federated_auth().idp().plugin_code(),
             "federatedAuth"
+        );
+    }
+
+    #[cfg(feature = "okta")]
+    #[rstest]
+    fn okta_carries_the_okta_code() {
+        assert_eq!(SamlIdp::Okta.plugin_code(), "okta");
+        assert_eq!(SamlAuthPlugin::okta().idp(), SamlIdp::Okta);
+        assert_eq!(SamlAuthPlugin::okta().idp().plugin_code(), "okta");
+    }
+
+    #[cfg(feature = "okta")]
+    #[rstest]
+    fn the_wrapped_okta_plugin_reports_the_okta_code() {
+        let wrapped = ConnectionPluginEnum::SamlAuthPlugin(SamlAuthPlugin::okta());
+        assert_eq!(wrapped.plugin_code(), Some(ConnectionPluginEnum::OKTA_CODE));
+    }
+
+    #[cfg(feature = "federated-auth")]
+    #[rstest]
+    fn the_wrapped_adfs_plugin_reports_the_federated_auth_code() {
+        let wrapped = ConnectionPluginEnum::SamlAuthPlugin(SamlAuthPlugin::federated_auth());
+        assert_eq!(
+            wrapped.plugin_code(),
+            Some(ConnectionPluginEnum::FEDERATED_AUTH_CODE)
+        );
+    }
+
+    /// The open chain filters plugins by value (`Some(*p) != skip`), so two SAML
+    /// plugins for different Identity Providers must not compare equal. They did
+    /// when each provider had its own field-less type.
+    #[cfg(all(feature = "federated-auth", feature = "okta"))]
+    #[rstest]
+    fn plugins_for_different_idps_are_not_equal() {
+        assert_ne!(SamlAuthPlugin::federated_auth(), SamlAuthPlugin::okta());
+        assert_eq!(
+            SamlAuthPlugin::federated_auth(),
+            SamlAuthPlugin::federated_auth()
         );
     }
 
@@ -1098,6 +1154,23 @@ mod tests {
         let mut other = parts("federatedAuth");
         other.idp_username = Some("other@example.com");
         assert_ne!(parts("federatedAuth").to_cache_key(), other.to_cache_key());
+    }
+
+    #[rstest]
+    fn cache_key_separates_okta_apps() {
+        let mut a = parts("okta");
+        a.plugin_segments = vec![Some("0oa1")];
+        let mut b = parts("okta");
+        b.plugin_segments = vec![Some("0oa2")];
+        assert_ne!(a.to_cache_key(), b.to_cache_key());
+    }
+
+    #[rstest]
+    fn cache_key_separates_plugins() {
+        assert_ne!(
+            parts("federatedAuth").to_cache_key(),
+            parts("okta").to_cache_key()
+        );
     }
 
     /// The IAM plugin's key is a different shape entirely, so a token minted from

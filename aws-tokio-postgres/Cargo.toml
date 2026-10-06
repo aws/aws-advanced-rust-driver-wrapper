@@ -35,6 +35,7 @@ aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manage
 # generation, so each also turns on `iam` here — core enables its own `iam` under
 # these features, and this crate's `#[cfg(feature = "iam")]` has to agree with it.
 federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
+okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
 
 [dependencies]
 async-trait = "0.1"
@@ -77,3 +78,7 @@ required-features = ["aws-secrets-manager"]
 [[example]]
 name = "aws_federated_auth"
 required-features = ["federated-auth"]
+
+[[example]]
+name = "aws_okta_auth"
+required-features = ["okta"]
