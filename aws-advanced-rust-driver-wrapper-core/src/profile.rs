@@ -19,3 +19,4 @@ pub mod preset_codes;
 
 pub use builder::{Builder, Named, Unnamed};
 pub use configuration_profile::ConfigurationProfile;
+pub use driver_configuration_profiles::DriverConfigurationProfiles;

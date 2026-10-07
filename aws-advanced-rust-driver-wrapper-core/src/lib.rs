@@ -23,6 +23,8 @@
 
 pub mod allowed_blocked_hosts;
 pub mod app;
+#[cfg(feature = "iam")]
+pub mod authentication;
 pub mod client_wrapper;
 pub mod connection_props;
 pub mod connection_provider;
@@ -46,9 +48,11 @@ pub mod monitoring;
 pub mod node_change_options;
 pub mod node_list_diff;
 pub mod old_connection_suggested_action;
+pub mod parser;
 pub mod pipeline_context;
 pub mod plugin_manager;
 pub mod plugins;
+pub mod pooled_conn;
 pub mod properties;
 pub mod property_definition;
 pub mod rds_utils;
@@ -56,6 +60,7 @@ pub mod retry_util;
 pub mod service_container;
 pub mod service_utility;
 pub mod sql_method_analyzer;
+pub mod states;
 pub mod storage;
 pub mod utils;
 
@@ -64,6 +69,11 @@ mod tests;
 
 pub use allowed_blocked_hosts::AllowedAndBlockedHosts;
 pub use app::App;
+#[cfg(feature = "iam")]
+pub use authentication::{
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
+};
 pub use client_wrapper::{ClientWrapper, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
@@ -72,20 +82,35 @@ pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
-pub use driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor};
+pub use driver_dialect::{
+    CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
+    QueryExecutor, RecyclePooledFuture, WrapperInner,
+};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
 pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
 };
+pub use monitoring::blue_green::{
+    BlueGreenMonitorConfig, BlueGreenMonitorError, BlueGreenStatusMonitor, DnsResolver,
+    StatusProvider, TokioDnsResolver,
+};
 pub use monitoring::{MonitorService, MonitorServiceError};
+pub use parser::{
+    RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements, has_lock_clause,
+    parse_routing_hint,
+};
 pub use pipeline_context::PipelineContext;
 pub use plugins::{
-    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, PluginChain, PluginService,
-    build_plugin_chain, run_execute, run_open,
+    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE,
+    INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
+    OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS, PluginChain,
+    PluginService, SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, VERIFY_OPENED_CONNECTION_ROLE,
+    WAIT_FOR_INITIAL_TOPOLOGY_MS, build_plugin_chain, run_execute, run_open,
 };
-pub use profile::ConfigurationProfile;
+pub use pooled_conn::PooledConn;
+pub use profile::{ConfigurationProfile, DriverConfigurationProfiles};
 pub use properties::{Properties, WrapperProperty};
 pub use rds_utils::{
     RdsUrlType, get_rds_cluster_id, get_rds_instance_host_pattern, get_rds_instance_id,
@@ -96,6 +121,7 @@ pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
+    is_method_closing_sql_object,
 };
 pub use storage::StorageService;
 

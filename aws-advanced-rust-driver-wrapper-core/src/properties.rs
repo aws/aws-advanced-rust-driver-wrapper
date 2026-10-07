@@ -31,11 +31,18 @@ pub struct Properties {
     inner: HashMap<String, String>,
 }
 
+/// Property names whose values are secrets and must never be rendered.
+///
+/// Matched whole-key, not by substring: `iamTokenExpiration` and
+/// `iamAccessTokenPropertyName` both contain "token" but are not secrets, and
+/// masking the latter would hide where the auth token was routed.
+pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword"];
+
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut map = f.debug_map();
         for (k, v) in &self.inner {
-            if k == "password" {
+            if MASKED_PROPERTIES.contains(&k.as_str()) {
                 map.entry(k, &"***");
             } else {
                 map.entry(k, v);
@@ -162,6 +169,15 @@ impl WrapperProperty {
             .and_then(|v| v.parse().ok())
     }
 
+    /// Millisecond value that must be positive. Falls back to `default_ms` when the
+    /// property is absent, unparseable, negative, or zero.
+    pub fn get_positive_ms(&self, props: &Properties, default_ms: u64) -> u64 {
+        self.get_i64(props)
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|ms| *ms > 0)
+            .unwrap_or(default_ms)
+    }
+
     pub fn set(&self, props: &mut Properties, value: impl Into<String>) {
         props.set(self.name, value);
     }
@@ -259,6 +275,17 @@ mod tests {
         assert!(debug.contains("\"***\""));
         assert!(!debug.contains("secret123"));
         assert!(debug.contains("admin"));
+    }
+
+    #[rstest]
+    fn debug_does_not_mask_token_named_non_secrets() {
+        let mut props = Properties::new();
+        props.set("iamTokenExpiration", "870");
+        props.set("iamAccessTokenPropertyName", "authToken");
+
+        let debug = format!("{:?}", props);
+        assert!(debug.contains("870"));
+        assert!(debug.contains("authToken"));
     }
 
     #[rstest]
@@ -409,6 +436,32 @@ mod tests {
         let mut props = Properties::new();
         props.set("intProp", "99999999999999999999999");
         assert_eq!(int_wrapper_prop().get_i64(&props), None);
+    }
+
+    // -- get_positive_ms --
+
+    #[rstest]
+    #[case::positive("5000", 5000)]
+    #[case::negative("-100", 42)]
+    #[case::zero("0", 42)]
+    #[case::non_numeric("not_a_number", 42)]
+    #[case::overflow("99999999999999999999999", 42)]
+    fn get_positive_ms_falls_back_on_unusable_values(#[case] value: &str, #[case] expected: u64) {
+        let mut props = Properties::new();
+        props.set("intProp", value);
+        assert_eq!(int_wrapper_prop().get_positive_ms(&props, 42), expected);
+    }
+
+    #[rstest]
+    fn get_positive_ms_uses_property_default_when_not_set() {
+        let props = Properties::new();
+        assert_eq!(int_wrapper_prop().get_positive_ms(&props, 7), 42);
+    }
+
+    #[rstest]
+    fn get_positive_ms_uses_fallback_when_no_value_or_default() {
+        let props = Properties::new();
+        assert_eq!(wrapper_prop_no_default().get_positive_ms(&props, 7), 7);
     }
 
     // -- set --

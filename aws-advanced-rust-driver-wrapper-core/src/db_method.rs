@@ -27,6 +27,31 @@ pub const CONNECTION_ISCLOSED: &str = "is_closed";
 pub const CONNECTION_ABORT: &str = "abort";
 pub const ALL: &str = "*";
 
+// Transaction lifecycle. Used by every wrapper.
+pub const BEGIN: &str = "begin";
+pub const COMMIT: &str = "commit";
+pub const ROLLBACK: &str = "rollback";
+
+// Statement execution. Used by every wrapper.
+pub const EXECUTE: &str = "execute";
+
+// tokio-postgres specific.
+pub const EXECUTE_WITH: &str = "execute_with";
+pub const QUERY: &str = "query";
+pub const QUERY_ONE: &str = "query_one";
+pub const QUERY_OPT: &str = "query_opt";
+pub const PREPARE: &str = "prepare";
+pub const PREPARE_TYPED: &str = "prepare_typed";
+pub const BATCH_EXECUTE: &str = "batch_execute";
+pub const SIMPLE_QUERY: &str = "simple_query";
+
+// sqlx specific, shared by the postgres and mysql wrappers.
+pub const FETCH_MANY: &str = "fetch_many";
+pub const FETCH_OPTIONAL: &str = "fetch_optional";
+
+// Resource cleanup.
+pub const CLOSE: &str = "close";
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct DBMethod {
     name: String,

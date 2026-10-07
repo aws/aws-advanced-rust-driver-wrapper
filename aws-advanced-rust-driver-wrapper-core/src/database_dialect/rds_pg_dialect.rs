@@ -17,7 +17,7 @@
 use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::Dialect;
+use crate::database_dialect::dialect_trait::{BlueGreenInfo, Dialect};
 use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
@@ -75,5 +75,15 @@ impl Dialect for RdsPgDialect {
 
     fn server_version_query(&self) -> &'static str {
         PG_SERVER_VERSION_QUERY
+    }
+
+    fn blue_green_info(&self) -> Option<BlueGreenInfo> {
+        Some(BlueGreenInfo {
+            status_exists_query: BG_RDS_PG_STATUS_EXISTS_QUERY,
+            status_query: format!(
+                "SELECT version, endpoint, port, status, role FROM rds_tools.show_topology('aws_rust_driver-{}')",
+                env!("CARGO_PKG_VERSION")
+            ),
+        })
     }
 }

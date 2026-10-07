@@ -8,28 +8,37 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
+  schedule:
+    # Every working day (Tue-Sat UTC) at 04:00 UTC, three hours ahead of
+    # bg-integration-test.yml so the two suites do not provision clusters at the same time.
+    - cron: '0 4 * * 2-6'
 
 permissions:
   id-token: write   # required for requesting the OIDC JWT for AWS credentials
   contents: read    # required for actions/checkout
 
+# Queue rather than cancel: a cancelled run leaves its cluster and SG rule behind.
+concurrency:
+  group: integration-test
+  cancel-in-progress: false
+
 jobs:
   run-integration-tests:
-    name: Run Integration Tests
+    name: Run Integration Tests (${{ matrix.deployment }}, ${{ matrix.driver }})
     runs-on: ubuntu-latest
+    # Bounds a 04:00 UTC start so an overrun cannot reach the 07:00 B/G run.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        dbEngine: ["pg", "mysql"]
-        deployment: ["aurora", "multi-az-cluster", "multi-az-instance"]
-        exclude:
-          - deployment: "multi-az-cluster"
+        driver: ["tokio-postgres", "sqlx-postgres", "sqlx-mysql"]
+        deployment: ["aurora", "multi-az-instance"]
     steps:
       - name: 'Clone repository'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 'Set up JDK 17'
-        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: "corretto"
           java-version: 17
@@ -46,7 +55,7 @@ jobs:
 
       - name: 'Configure AWS credentials'
         id: creds
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ secrets.AWS_DEPLOY_ROLE }}
           role-session-name: rust_integration_test
@@ -57,7 +66,7 @@ jobs:
       - name: 'Run integration tests'
         run: |
           cd test/integration/host
-          ./gradlew --no-parallel --no-daemon test-all-${{ matrix.dbEngine }}-${{ matrix.deployment }} --info
+          ./gradlew --no-parallel --no-daemon test-all-${{ matrix.deployment }}-${{ matrix.driver }} --info
         env:
           RDS_DB_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           AWS_ACCESS_KEY_ID: ${{ steps.creds.outputs.aws-access-key-id }}
@@ -70,20 +79,38 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: integration-report-${{ matrix.dbEngine }}-${{ matrix.deployment }}
+          name: integration-report-${{ matrix.deployment }}-${{ matrix.driver }}
           path: ./test/integration/host/build/reports
           retention-days: 5
-
-      - name: 'Get GitHub Action IP'
-        if: always()
-        id: ip
-        uses: haythem/public-ip@bdddd92c198b0955f0b494a8ebeac529754262ff # v1.3
 
       - name: 'Remove GitHub Action IP from security group'
         if: always()
         run: |
-          aws ec2 revoke-security-group-ingress \
-            --group-name default \
-            --protocol all \
-            --port 0-65535 \
-            --cidr ${{ steps.ip.outputs.ipv4 }}/32 || true
+          set -uo pipefail
+          RUNNER_IP=""
+          for attempt in 1 2 3 4 5; do
+            if RUNNER_IP=$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]'); then
+              break
+            fi
+            echo "Attempt ${attempt} to resolve the runner public IP failed; retrying in 5s" >&2
+            RUNNER_IP=""
+            sleep 5
+          done
+
+          if [ -z "${RUNNER_IP}" ]; then
+            echo "::error::Could not determine the runner public IP. Any security group ingress rule for this run was NOT revoked and must be removed manually." >&2
+            exit 1
+          fi
+
+          if err=$(aws ec2 revoke-security-group-ingress \
+              --group-name default \
+              --protocol all \
+              --port 0-65535 \
+              --cidr "${RUNNER_IP}/32" 2>&1); then
+            echo "Revoked ingress for ${RUNNER_IP}/32"
+          elif printf '%s' "${err}" | grep -q 'InvalidPermission.NotFound'; then
+            echo "No ingress rule for ${RUNNER_IP}/32; nothing to revoke."
+          else
+            echo "::error::Failed to revoke ingress for ${RUNNER_IP}/32: ${err}" >&2
+            exit 1
+          fi

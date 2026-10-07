@@ -36,9 +36,13 @@ use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
+use crate::plugins::sql_parser_plugin::SqlParserPlugin;
 use crate::properties::Properties;
 use enumset::EnumSet;
 use std::any::Any;
@@ -48,6 +52,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::errors::plugin_error::PluginError;
+#[cfg(any(feature = "federated-auth", feature = "okta"))]
+use crate::plugins::federated_auth::SamlAuthPlugin;
+#[cfg(feature = "iam")]
+use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 
 /// Type-erased return value flowing through the execute pipeline.
 pub type AnyResult = Box<dyn Any + Send>;
@@ -88,9 +96,17 @@ pub type ExecuteFunc<'a, D> = Box<
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*),
+            #[cfg(feature = "iam")]
+            ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*),
         }
     };
 }
@@ -99,9 +115,17 @@ macro_rules! delegate {
 macro_rules! delegate_async {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*).await,
+            #[cfg(feature = "iam")]
+            ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*).await,
         }
     };
 }
@@ -110,9 +134,37 @@ macro_rules! delegate_async {
 
 #[derive(Debug)]
 pub enum ConnectionPlugin {
+    #[cfg(feature = "aws-secrets-manager")]
+    AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
+    /// Both SAML codes — `federatedAuth` and `okta` — resolve to this one plugin;
+    /// the Identity Provider is a field on it.
+    #[cfg(any(feature = "federated-auth", feature = "okta"))]
+    SamlAuthPlugin(SamlAuthPlugin),
+    #[cfg(feature = "iam")]
+    IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
+    BlueGreenPlugin(BlueGreenPlugin),
+    SqlParserPlugin(SqlParserPlugin),
+}
+
+/// Whether the IAM authentication plugin is present in this chain.
+///
+/// Reports false when the `iam` feature is disabled, since the variant does not
+/// exist then. Callers therefore need no conditional compilation of their own.
+pub(crate) fn chain_has_iam_auth(plugins: &[ConnectionPlugin]) -> bool {
+    #[cfg(feature = "iam")]
+    {
+        plugins
+            .iter()
+            .any(|p| matches!(p, ConnectionPlugin::IamAuthPlugin(_)))
+    }
+    #[cfg(not(feature = "iam"))]
+    {
+        let _ = plugins;
+        false
+    }
 }
 
 // Used when determining which plugin to skip. We don't need the full plugin.
@@ -124,6 +176,22 @@ pub enum PluginType {
 }
 
 impl ConnectionPlugin {
+    /// Canonical plugin codes. These are the single source of truth for the
+    /// string codes, shared by the registry, weight map, and `plugin_code()`.
+    pub const INITIAL_CONNECTION_CODE: &'static str = "initialConnection";
+    pub const FAILOVER_CODE: &'static str = "failover";
+    pub const BLUE_GREEN_CODE: &'static str = "bg";
+    #[cfg(feature = "iam")]
+    pub const IAM_CODE: &'static str = "iam";
+    #[cfg(feature = "aws-secrets-manager")]
+    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager";
+    // Ungated, unlike the codes above: the registry registers both SAML codes even
+    // when their feature is off, so the error can name the feature to enable rather
+    // than reporting the code as unknown. The weight map keeps them for the same
+    // reason.
+    pub const FEDERATED_AUTH_CODE: &'static str = "federatedAuth";
+    pub const OKTA_CODE: &'static str = "okta";
+
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
         delegate!(self, subscribed_methods)
@@ -134,6 +202,27 @@ impl ConnectionPlugin {
             ConnectionPlugin::DefaultConnectionPlugin(_) => PluginType::Default,
             ConnectionPlugin::FailoverPlugin(_) => PluginType::Failover,
             ConnectionPlugin::InitialConnectionPlugin(_) => PluginType::InitialConnection,
+        }
+    }
+
+    /// The canonical plugin code for this plugin, used to look up its sort
+    /// weight when auto-sorting the chain. The terminal `DefaultConnectionPlugin`
+    /// is appended after sorting and has no code.
+    pub(crate) fn plugin_code(&self) -> Option<&'static str> {
+        match self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(_) => Some(Self::AWS_SECRETS_MANAGER_CODE),
+            ConnectionPlugin::DefaultConnectionPlugin(_) => None,
+            ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
+            #[cfg(feature = "iam")]
+            ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(p) => Some(p.idp().plugin_code()),
+            ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
+            ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
+            ConnectionPlugin::SqlParserPlugin(_) => {
+                Some(crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE)
+            }
         }
     }
 
@@ -270,5 +359,36 @@ impl ConnectionPlugin {
         changes: &HashMap<String, EnumSet<NodeChangeOptions>>,
     ) {
         delegate!(self, notify_node_list_changed, changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_plugin() -> ConnectionPlugin {
+        ConnectionPlugin::DefaultConnectionPlugin(DefaultConnectionPlugin::new())
+    }
+
+    #[test]
+    fn an_empty_chain_has_no_iam_auth() {
+        assert!(!chain_has_iam_auth(&[]));
+    }
+
+    #[test]
+    fn a_chain_without_the_iam_plugin_reports_false() {
+        assert!(!chain_has_iam_auth(&[default_plugin()]));
+    }
+
+    // With the `iam` feature off the variant does not exist, so the predicate has
+    // nothing to find and the two cases above are the whole of its behaviour.
+    #[cfg(feature = "iam")]
+    #[test]
+    fn a_chain_containing_the_iam_plugin_reports_true() {
+        let chain = vec![
+            default_plugin(),
+            ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()),
+        ];
+        assert!(chain_has_iam_auth(&chain));
     }
 }

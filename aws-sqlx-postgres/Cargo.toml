@@ -16,13 +16,34 @@
 name = "aws-sqlx-postgres"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 description = "AWS Advanced Rust Wrapper for sqlx-postgres"
+
+[features]
+default = []
+# Forwards to the core crate's `iam` feature, enabling IAM authentication and
+# pulling in the AWS SDK dependencies.
+iam = ["aws-advanced-rust-driver-wrapper-core/iam"]
+# Enables connection pooling via the aws-deadpool provider. Pulls in the
+# aws-deadpool dependency and the crate's pooling seam (`pooled_profile`,
+# `PoolSizing`, and the `PooledDialect` impl).
+aws-deadpool = ["dep:aws-deadpool"]
+# Forwards to the core crate's `aws-secrets-manager` feature, enabling the AWS
+# Secrets Manager plugin and pulling in the AWS SDK dependencies.
+aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manager"]
+# Forward to the core crate's SAML plugin features. They depend on the IAM token
+# generation, so each also turns on `iam` here — core enables its own `iam` under
+# these features, and this crate's `#[cfg(feature = "iam")]` has to agree with it.
+federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
+okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
 
 [dependencies]
 async-stream = "0.3"
 async-trait = "0.1"
-aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core" }
+aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
+aws-deadpool = { path = "../aws-deadpool", optional = true }
 url = "2"
+percent-encoding = "2"
 futures-core = "0.3"
 futures-util = "0.3"
 env_logger = "0.11"
@@ -35,3 +56,27 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 dotenvy = "0.15"
 rstest = "0.26"
+
+[[example]]
+name = "aws_iam_auth"
+required-features = ["iam"]
+
+[[example]]
+name = "basic_usage_pooled"
+required-features = ["aws-deadpool"]
+
+[[example]]
+name = "pooled_transaction"
+required-features = ["aws-deadpool"]
+
+[[example]]
+name = "aws_secrets_manager"
+required-features = ["aws-secrets-manager"]
+
+[[example]]
+name = "aws_federated_auth"
+required-features = ["federated-auth"]
+
+[[example]]
+name = "aws_okta_auth"
+required-features = ["okta"]

@@ -20,15 +20,16 @@ use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
+use crate::statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute,
 };
 use std::marker::PhantomData;
 use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::{Row, SimpleQueryMessage, Socket, Statement, ToStatement};
+use tokio_postgres::{Row, SimpleQueryMessage, Socket};
 
 fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
     match state {
@@ -79,7 +80,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("commit", false, false, false, false),
+            &DBMethod::new(db_method::COMMIT, false, false, false, false),
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
@@ -109,7 +110,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("rollback", false, false, false, false),
+            &DBMethod::new(db_method::ROLLBACK, false, false, false, false),
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
@@ -150,22 +151,26 @@ where
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send,
+        T: ?Sized + ToAwsStatement,
     {
-        let ctx = self.container.pipeline_context();
+        let sql_owned = statement.sql().map(str::to_owned);
+        let mut ctx = self.container.pipeline_context();
+        if let Some(sql) = &sql_owned {
+            ctx = ctx.with_sql(sql);
+        }
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("execute", false, false, false, false),
+            &DBMethod::new(db_method::EXECUTE, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
-                    .execute(statement, params)
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = match statement.to_aws_statement() {
+                    ToAwsStatementType::Query(s) => w.inner_mut().execute(s, params).await,
+                    ToAwsStatementType::Statement(s) => w.inner_mut().execute(s, params).await,
+                }
+                .map_err(pg_plugin_error);
                 (w, r)
             },
         )
@@ -178,22 +183,26 @@ where
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send,
+        T: ?Sized + ToAwsStatement,
     {
-        let ctx = self.container.pipeline_context();
+        let sql_owned = statement.sql().map(str::to_owned);
+        let mut ctx = self.container.pipeline_context();
+        if let Some(sql) = &sql_owned {
+            ctx = ctx.with_sql(sql);
+        }
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("query", false, false, false, false),
+            &DBMethod::new(db_method::QUERY, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
-                    .query(statement, params)
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = match statement.to_aws_statement() {
+                    ToAwsStatementType::Query(s) => w.inner_mut().query(s, params).await,
+                    ToAwsStatementType::Statement(s) => w.inner_mut().query(s, params).await,
+                }
+                .map_err(pg_plugin_error);
                 (w, r)
             },
         )
@@ -206,22 +215,26 @@ where
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send,
+        T: ?Sized + ToAwsStatement,
     {
-        let ctx = self.container.pipeline_context();
+        let sql_owned = statement.sql().map(str::to_owned);
+        let mut ctx = self.container.pipeline_context();
+        if let Some(sql) = &sql_owned {
+            ctx = ctx.with_sql(sql);
+        }
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("query_one", false, false, false, false),
+            &DBMethod::new(db_method::QUERY_ONE, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
-                    .query_one(statement, params)
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = match statement.to_aws_statement() {
+                    ToAwsStatementType::Query(s) => w.inner_mut().query_one(s, params).await,
+                    ToAwsStatementType::Statement(s) => w.inner_mut().query_one(s, params).await,
+                }
+                .map_err(pg_plugin_error);
                 (w, r)
             },
         )
@@ -234,34 +247,38 @@ where
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send,
+        T: ?Sized + ToAwsStatement,
     {
-        let ctx = self.container.pipeline_context();
+        let sql_owned = statement.sql().map(str::to_owned);
+        let mut ctx = self.container.pipeline_context();
+        if let Some(sql) = &sql_owned {
+            ctx = ctx.with_sql(sql);
+        }
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("query_opt", false, false, false, false),
+            &DBMethod::new(db_method::QUERY_OPT, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
                 }
-                let r = w
-                    .inner_mut()
-                    .query_opt(statement, params)
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = match statement.to_aws_statement() {
+                    ToAwsStatementType::Query(s) => w.inner_mut().query_opt(s, params).await,
+                    ToAwsStatementType::Statement(s) => w.inner_mut().query_opt(s, params).await,
+                }
+                .map_err(pg_plugin_error);
                 (w, r)
             },
         )
         .await
     }
 
-    async fn prepare(&mut self, query: &str) -> Result<Statement, PluginError> {
-        let ctx = self.container.pipeline_context();
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
+        let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("prepare", false, false, false, false),
+            &DBMethod::new(db_method::PREPARE, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -271,18 +288,19 @@ where
             },
         )
         .await
+        .map(|stmt| AwsStatement::new(stmt, query))
     }
 
     async fn prepare_typed(
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<Statement, PluginError> {
-        let ctx = self.container.pipeline_context();
+    ) -> Result<AwsStatement, PluginError> {
+        let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("prepare_typed", false, false, false, false),
+            &DBMethod::new(db_method::PREPARE_TYPED, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -296,6 +314,7 @@ where
             },
         )
         .await
+        .map(|stmt| AwsStatement::new(stmt, query))
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
@@ -303,7 +322,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("batch_execute", false, false, false, false),
+            &DBMethod::new(db_method::BATCH_EXECUTE, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));
@@ -324,7 +343,7 @@ where
         run_execute(
             self.container.plugins(),
             &ctx,
-            &DBMethod::new("simple_query", false, false, false, false),
+            &DBMethod::new(db_method::SIMPLE_QUERY, false, false, false, false),
             |mut w| async move {
                 if let Some(e) = transaction_state_error(w.transaction_state()) {
                     return (w, Err(e));

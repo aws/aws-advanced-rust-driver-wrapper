@@ -155,8 +155,12 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
                               : TestEnvironmentFeatures.IAM,
                           config.noSecretsManager ? null : TestEnvironmentFeatures.SECRETS_MANAGER,
                           config.noPerformance ? null : TestEnvironmentFeatures.PERFORMANCE,
-                          config.noMysqlDriver ? TestEnvironmentFeatures.SKIP_MYSQL_DRIVER_TESTS : null,
-                          config.noPgDriver ? TestEnvironmentFeatures.SKIP_PG_DRIVER_TESTS : null,
+                          config.noTokioPostgresDriver
+                              ? TestEnvironmentFeatures.SKIP_TOKIO_POSTGRES_DRIVER_TESTS : null,
+                          config.noSqlxPostgresDriver
+                              ? TestEnvironmentFeatures.SKIP_SQLX_POSTGRES_DRIVER_TESTS : null,
+                          config.noSqlxMysqlDriver
+                              ? TestEnvironmentFeatures.SKIP_SQLX_MYSQL_DRIVER_TESTS : null,
                           config.noTracesTelemetry ? null : TestEnvironmentFeatures.TELEMETRY_TRACES_ENABLED,
                           config.noMetricsTelemetry ? null : TestEnvironmentFeatures.TELEMETRY_METRICS_ENABLED,
                           withBlueGreenFeature ? TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT : null)));

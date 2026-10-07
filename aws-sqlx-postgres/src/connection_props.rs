@@ -14,7 +14,9 @@
 
 //! PostgreSQL-specific connection string parser for sqlx.
 
-use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
+use aws_advanced_rust_driver_wrapper_core::connection_props::{
+    ConnectionStringParser, decode_userinfo, encode_userinfo,
+};
 use aws_advanced_rust_driver_wrapper_core::properties::Properties;
 use aws_advanced_rust_driver_wrapper_core::property_definition;
 
@@ -33,12 +35,14 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         if let Some(port) = parsed.port() {
             property_definition::PORT.set(&mut props, port.to_string());
         }
+        // `Url` hands back userinfo percent-encoded. The bag holds decoded values,
+        // so an authentication plugin can write a token straight into `password`.
         let user = parsed.username();
         if !user.is_empty() {
-            property_definition::USER.set(&mut props, user);
+            property_definition::USER.set(&mut props, decode_userinfo(user));
         }
         if let Some(password) = parsed.password() {
-            property_definition::PASSWORD.set(&mut props, password);
+            property_definition::PASSWORD.set(&mut props, decode_userinfo(password));
         }
         if let Some(db) = parsed
             .path_segments()
@@ -54,12 +58,17 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
     }
 
     fn build_url(&self, props: &Properties, host: &str, port: u16) -> String {
-        let user = property_definition::USER
-            .get_string(props)
-            .unwrap_or("postgres");
+        // Escaped here, not by the caller: the bag holds the raw value, and an RDS
+        // authentication token is a presigned URL full of characters that would
+        // otherwise terminate the userinfo component.
+        let user = encode_userinfo(
+            property_definition::USER
+                .get_string(props)
+                .unwrap_or("postgres"),
+        );
         let pass = property_definition::PASSWORD
             .get_string(props)
-            .map(|p| format!(":{}", p))
+            .map(|p| format!(":{}", encode_userinfo(p)))
             .unwrap_or_default();
         let db = property_definition::DATABASE
             .get_string(props)
@@ -69,7 +78,15 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         // clusterId) so they never reach PgConnection::connect.
         let extra: String = props
             .iter()
-            .filter(|(k, _)| !matches!(*k, "host" | "port" | "user" | "password" | "database"))
+            // `hostaddr` is dropped alongside `host`: sqlx applies it by overwriting the
+            // host outright, so forwarding it would pin every rebuild to the original
+            // address and silently defeat the `host` argument this function honours.
+            .filter(|(k, _)| {
+                !matches!(
+                    *k,
+                    "host" | "hostaddr" | "port" | "user" | "password" | "database"
+                )
+            })
             .filter(|(k, _)| !property_definition::is_wrapper_only(k))
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
@@ -95,6 +112,26 @@ mod tests {
         property_definition::PASSWORD.set(&mut props, "secret");
         property_definition::DATABASE.set(&mut props, "test_db");
         props
+    }
+
+    /// `build_url` takes `host` separately so the wrapper can redirect a connection —
+    /// failover, and blue/green substitution. sqlx applies a `hostaddr` query parameter
+    /// by overwriting the host, so forwarding it would send every rebuilt connection
+    /// back to the original address.
+    #[test]
+    fn build_url_does_not_forward_hostaddr_over_the_redirect_host() {
+        let mut props = base_props();
+        property_definition::HOST.set(&mut props, "original-host.example.com");
+        props.set("hostaddr", "10.0.0.1");
+
+        let url =
+            SqlxPgConnectionStringParser.build_url(&props, "redirect-target.example.com", 5432);
+
+        assert!(
+            !url.contains("hostaddr"),
+            "hostaddr would override the redirect host: {url}"
+        );
+        assert!(url.contains("@redirect-target.example.com:5432"), "{url}");
     }
 
     #[test]
@@ -191,6 +228,110 @@ mod tests {
 
         let url = parser.build_url(&props, "host.com", 5432);
         assert!(url.contains("sslmode=require"));
+    }
+
+    // ─── userinfo escaping ──────────────────────────────────────────────────
+
+    /// The shape of an RDS IAM authentication token: a presigned URL. Unescaped,
+    /// its `/` ends the authority and its `?` starts a query, so the password the
+    /// server receives is a truncated fragment of the token.
+    const RDS_TOKEN: &str = "db.cluster-abc.us-east-1.rds.amazonaws.com:5432/?Action=connect\
+         &DBUser=dbadmin&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=9f8e%2F7d6";
+
+    /// The regression this guards: the token is stored raw in the bag, so the
+    /// parser must escape it. Asserting `parse(build_url(x)) == x` rather than
+    /// matching the escaped text, so it holds for any correct escape set.
+    #[rstest]
+    #[case::token(RDS_TOKEN)]
+    #[case::at_sign("p@ssword")]
+    #[case::slash("pass/word")]
+    #[case::colon("pass:word")]
+    #[case::question("pass?word")]
+    #[case::hash("pass#word")]
+    #[case::percent("pass%41word")]
+    #[case::ampersand("pass&word")]
+    #[case::space("pass word")]
+    #[case::plain("simple")]
+    fn build_url_escapes_the_password_so_it_round_trips(#[case] password: &str) {
+        let parser = SqlxPgConnectionStringParser;
+        let mut props = Properties::new();
+        property_definition::USER.set(&mut props, "dbadmin");
+        property_definition::PASSWORD.set(&mut props, password);
+        property_definition::DATABASE.set(&mut props, "mydb");
+
+        let url = parser.build_url(&props, "db.example.com", 5432);
+        let parsed = parser
+            .parse(&url)
+            .unwrap_or_else(|e| panic!("build_url produced an unparseable URL: {url}: {e}"));
+
+        assert_eq!(parsed.get("password"), Some(password), "url: {url}");
+        assert_eq!(parsed.get("user"), Some("dbadmin"), "url: {url}");
+        assert_eq!(parsed.get("host"), Some("db.example.com"));
+        assert_eq!(parsed.get("database"), Some("mydb"));
+    }
+
+    /// A `/` in the token would otherwise end the authority, so the assertion is
+    /// that the raw form does not appear — not merely that the URL parses.
+    #[rstest]
+    fn build_url_does_not_emit_the_token_verbatim() {
+        let parser = SqlxPgConnectionStringParser;
+        let mut props = Properties::new();
+        property_definition::PASSWORD.set(&mut props, RDS_TOKEN);
+
+        let url = parser.build_url(&props, "db.example.com", 5432);
+        assert!(!url.contains(RDS_TOKEN), "token emitted unescaped: {url}");
+        assert!(url.contains("%2F"), "token was not escaped: {url}");
+    }
+
+    /// The real consumer. `build_url`'s output goes to sqlx, so sqlx's own parser
+    /// must accept it — a test that only round-trips through our parser would pass
+    /// on an escape set sqlx rejects.
+    #[rstest]
+    #[case::token(RDS_TOKEN)]
+    #[case::at_sign("p@ssword")]
+    #[case::percent("pass%41word")]
+    fn sqlx_accepts_the_built_url(#[case] password: &str) {
+        use std::str::FromStr;
+
+        let parser = SqlxPgConnectionStringParser;
+        let mut props = Properties::new();
+        property_definition::USER.set(&mut props, "dbadmin");
+        property_definition::PASSWORD.set(&mut props, password);
+        property_definition::DATABASE.set(&mut props, "mydb");
+
+        let url = parser.build_url(&props, "db.example.com", 5432);
+        let options = sqlx::postgres::PgConnectOptions::from_str(&url)
+            .unwrap_or_else(|e| panic!("sqlx rejected build_url output: {url}: {e}"));
+
+        assert_eq!(options.get_username(), "dbadmin");
+        assert_eq!(options.get_database(), Some("mydb"));
+    }
+
+    /// A password that arrives already escaped in the input URL is stored decoded,
+    /// so it is not escaped twice on the way out.
+    #[rstest]
+    fn parse_decodes_the_password_once() {
+        let parser = SqlxPgConnectionStringParser;
+        let props = parser
+            .parse("postgres://admin:p%40ss%2Fword@myhost.com:5432/mydb")
+            .unwrap();
+        assert_eq!(props.get("password"), Some("p@ss/word"));
+
+        let rebuilt = parser.build_url(&props, "myhost.com", 5432);
+        assert_eq!(
+            parser.parse(&rebuilt).unwrap().get("password"),
+            Some("p@ss/word"),
+            "rebuilt: {rebuilt}"
+        );
+    }
+
+    #[rstest]
+    fn parse_decodes_the_username() {
+        let parser = SqlxPgConnectionStringParser;
+        let props = parser
+            .parse("postgres://us%40er@myhost.com:5432/mydb")
+            .unwrap();
+        assert_eq!(props.get("user"), Some("us@er"));
     }
 
     #[rstest]

@@ -18,6 +18,7 @@
 //! managing background monitors (topology refresh, enhanced failure monitoring,
 //! custom endpoint monitoring, etc.).
 
+pub mod blue_green;
 pub mod monitor;
 pub mod monitor_service;
 

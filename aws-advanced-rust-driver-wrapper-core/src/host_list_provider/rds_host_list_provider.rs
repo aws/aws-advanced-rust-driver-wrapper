@@ -137,12 +137,10 @@ impl RdsHostListProvider {
         let rds_url_type = rds_utils::identify_rds_type(&initial_host_spec.host);
 
         // 6. Refresh rates (ms → ns).
-        let refresh_rate_ms = property_definition::CLUSTER_TOPOLOGY_REFRESH_RATE_MS
-            .get_i64(&props)
-            .unwrap_or(30_000) as u64;
-        let high_refresh_rate_ms = property_definition::CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS
-            .get_i64(&props)
-            .unwrap_or(100) as u64;
+        let refresh_rate_ms =
+            property_definition::CLUSTER_TOPOLOGY_REFRESH_RATE_MS.get_positive_ms(&props, 30_000);
+        let high_refresh_rate_ms =
+            property_definition::CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.get_positive_ms(&props, 100);
 
         Ok(Self {
             props,
@@ -215,82 +213,92 @@ impl RdsHostListProvider {
             .remove_cluster_topology(&self.cluster_id);
     }
 
-    async fn get_or_create_monitor(&self) -> Result<&Arc<dyn ClusterTopologyMonitor>, PluginError> {
-        self.monitor
-            .get_or_try_init(|| async {
-                let core = &self.core_services;
+    /// Resolve the topology monitor for this cluster.
+    ///
+    /// The monitor is looked up through the `MonitorService` on every call rather than
+    /// being cached on this provider. The service may retire a monitor it considers
+    /// unused, and a cached handle would then refer to a stopped monitor whose
+    /// `force_refresh` never completes — permanently, for the life of this provider.
+    /// Resolving each time lets a retired monitor be replaced transparently, and also
+    /// renews its expiration, so an actively used monitor is far less likely to be
+    /// retired in the first place.
+    async fn get_or_create_monitor(&self) -> Result<Arc<dyn ClusterTopologyMonitor>, PluginError> {
+        // Tests inject a monitor directly; nothing in production sets this.
+        if let Some(injected) = self.monitor.get() {
+            return Ok(Arc::clone(injected));
+        }
 
-                // Register with MonitorService for lifecycle management.
-                core.monitor_service.register_monitor_type_if_absent(
-                    MonitorClass::ClusterTopologyMonitor,
-                    MonitorTypeConfig {
-                        expiration_timeout: Duration::from_nanos(self.refresh_rate_ns),
-                        inactive_timeout: Duration::from_secs(5 * 60),
-                        error_responses: vec![MonitorErrorResponse::Recreate],
-                        produced_data_class: Some(DataClass::ClusterTopology),
-                    },
-                );
+        let core = &self.core_services;
 
-                let cluster_id = self.cluster_id.clone();
-                let initial_host_spec = self.initial_host_spec.clone();
-                let instance_template = self.instance_template.clone();
-                let props = self.props.clone();
-                let refresh_rate_ns = self.refresh_rate_ns;
-                let high_refresh_rate_ns = self.high_refresh_rate_ns;
-                let dialect = self.dialect;
-                let connect_fn = self
-                    .connect_fn
-                    .lock()
-                    .clone()
-                    .expect("connect_fn must be set before monitor creation");
+        // Register with MonitorService for lifecycle management.
+        core.monitor_service.register_monitor_type_if_absent(
+            MonitorClass::ClusterTopologyMonitor,
+            MonitorTypeConfig {
+                expiration_timeout: Duration::from_nanos(self.refresh_rate_ns),
+                inactive_timeout: Duration::from_secs(5 * 60),
+                error_responses: vec![MonitorErrorResponse::Recreate],
+                produced_data_class: Some(DataClass::ClusterTopology),
+            },
+        );
 
-                // run_if_absent ensures only one monitor per cluster ID globally.
-                // If a monitor already exists, the closure is not called and the
-                // existing shared monitor is returned.
-                let registered = core
-                    .monitor_service
-                    .run_if_absent(
-                        MonitorClass::ClusterTopologyMonitor,
-                        &self.cluster_id,
-                        MonitorInitContext {
-                            core_services: Some(Arc::clone(core)),
-                            original_url: None,
-                            properties: Some(self.props.clone()),
-                            database_dialect: Some(dialect),
+        let cluster_id = self.cluster_id.clone();
+        let initial_host_spec = self.initial_host_spec.clone();
+        let instance_template = self.instance_template.clone();
+        let props = self.props.clone();
+        let refresh_rate_ns = self.refresh_rate_ns;
+        let high_refresh_rate_ns = self.high_refresh_rate_ns;
+        let dialect = self.dialect;
+        let connect_fn = self
+            .connect_fn
+            .lock()
+            .clone()
+            .expect("connect_fn must be set before monitor creation");
+
+        // run_if_absent ensures only one monitor per cluster ID globally.
+        // If a monitor already exists, the closure is not called and the
+        // existing shared monitor is returned.
+        let registered = core
+            .monitor_service
+            .run_if_absent(
+                MonitorClass::ClusterTopologyMonitor,
+                &self.cluster_id,
+                MonitorInitContext {
+                    core_services: Some(Arc::clone(core)),
+                    original_url: None,
+                    properties: Some(self.props.clone()),
+                    database_dialect: Some(dialect),
+                },
+                Arc::new(move |ctx| {
+                    let core = ctx
+                        .core_services
+                        .clone()
+                        .expect("core_services must be set in MonitorInitContext");
+                    Ok(Arc::new(ClusterTopologyMonitorImpl::new(
+                        ClusterTopologyMonitorConfig {
+                            core_services: core,
+                            cluster_id: cluster_id.clone(),
+                            initial_host_spec: initial_host_spec.clone(),
+                            instance_template: instance_template.clone(),
+                            props: props.clone(),
+                            refresh_rate_ns,
+                            high_refresh_rate_ns,
+                            dialect,
+                            connect_fn: connect_fn.clone(),
                         },
-                        Arc::new(move |ctx| {
-                            let core = ctx
-                                .core_services
-                                .clone()
-                                .expect("core_services must be set in MonitorInitContext");
-                            Ok(Arc::new(ClusterTopologyMonitorImpl::new(
-                                ClusterTopologyMonitorConfig {
-                                    core_services: core,
-                                    cluster_id: cluster_id.clone(),
-                                    initial_host_spec: initial_host_spec.clone(),
-                                    instance_template: instance_template.clone(),
-                                    props: props.clone(),
-                                    refresh_rate_ns,
-                                    high_refresh_rate_ns,
-                                    dialect,
-                                    connect_fn: connect_fn.clone(),
-                                },
-                            )) as Arc<dyn Monitor>)
-                        }),
-                    )
-                    .map_err(|e| {
-                        PluginError::configuration(format!("monitor registration failed: {}", e))
-                    })?;
+                    )) as Arc<dyn Monitor>)
+                }),
+            )
+            .map_err(|e| {
+                PluginError::configuration(format!("monitor registration failed: {}", e))
+            })?;
 
-                // Downcast to ClusterTopologyMonitor — safe because all monitors
-                // at this key are ClusterTopologyMonitorImpl.
-                let any = registered.as_any_arc();
-                let concrete = any.downcast::<ClusterTopologyMonitorImpl>().map_err(|_| {
-                    PluginError::configuration("ClusterTopologyMonitor downcast failed")
-                })?;
-                Ok(concrete as Arc<dyn ClusterTopologyMonitor>)
-            })
-            .await
+        // Downcast to ClusterTopologyMonitor — safe because all monitors
+        // at this key are ClusterTopologyMonitorImpl.
+        let any = registered.as_any_arc();
+        let concrete = any
+            .downcast::<ClusterTopologyMonitorImpl>()
+            .map_err(|_| PluginError::configuration("ClusterTopologyMonitor downcast failed"))?;
+        Ok(concrete as Arc<dyn ClusterTopologyMonitor>)
     }
 
     async fn force_refresh_monitor(

@@ -152,33 +152,20 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait_async!(self, refresh_host_list, plugins, props)
     }
 
-    pub async fn force_refresh_host_list(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-    ) -> Result<bool, PluginError> {
-        delegate_trait_async!(self, force_refresh_host_list, plugins, props)
-    }
-
-    pub async fn force_refresh_host_list_with_timeout(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-        verify_writer: bool,
-        timeout_ms: u64,
-    ) -> Result<bool, PluginError> {
-        delegate_trait_async!(
-            self,
-            force_refresh_host_list_with_timeout,
-            plugins,
-            props,
-            verify_writer,
-            timeout_ms
-        )
-    }
-
     pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
         delegate_trait!(self, take_client_wrapper)
+    }
+
+    /// The host the open pipeline actually routed the connection to, if a plugin
+    /// substituted the requested host.
+    pub fn routed_host_spec(&self) -> Option<HostSpec> {
+        delegate_trait!(self, routed_host_spec)
+    }
+
+    /// Record the host the open pipeline routed the connection to, or clear the record
+    /// with `None` once the connection has been registered against that host.
+    pub fn set_routed_host_spec(&self, host_spec: Option<HostSpec>) {
+        delegate_trait!(self, set_routed_host_spec, host_spec)
     }
 
     /// Establish a new connection to the given host through the plugin chain.
@@ -243,6 +230,46 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Replace the cluster host list.
     pub fn set_hosts(&self, hosts: Vec<HostSpec>) {
         delegate_trait!(self, set_hosts, hosts)
+    }
+
+    /// Force-refresh the host list, bypassing any cached topology.
+    ///
+    /// Returns `true` if the topology was refreshed, `false` if no host list
+    /// provider has been set. Both service variants support this, so unlike the
+    /// other full-only helpers there is no panicking path for monitors.
+    pub async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<bool, PluginError> {
+        match self {
+            Self::Full(p) => p.force_refresh_host_list(plugins, props).await,
+            Self::Partial(p) => p.force_refresh_host_list(plugins, props).await,
+        }
+    }
+
+    /// Force-refresh the host list, waiting up to `timeout_ms` for the topology monitor to
+    /// publish a new topology.
+    ///
+    /// Returns `true` when the topology was refreshed, `false` when no host list provider
+    /// has been set, and an error when the wait expired.
+    pub async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        match self {
+            Self::Full(p) => {
+                p.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
+                    .await
+            }
+            Self::Partial(p) => {
+                p.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
+                    .await
+            }
+        }
     }
 
     /// The current writer, if any.
@@ -445,5 +472,37 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         Fut: Future<Output = (D::Wrapper, R)>,
     {
         full_only_async!(self, with_client_wrapper_async, f)
+    }
+
+    /// Mark the current connection as unusable, closing it once the in-flight call
+    /// returns. `reason` is reported to the caller on every subsequent call.
+    ///
+    /// A no-op for monitors, which own no client wrapper.
+    pub fn request_dispose(&self, reason: impl Into<String>) {
+        match self {
+            Self::Full(p) => p.request_dispose(reason),
+            Self::Partial(_) => {}
+        }
+    }
+
+    /// Why the connection was disposed, if it was. Always `None` for monitors.
+    pub fn dispose_reason(&self) -> Option<String> {
+        match self {
+            Self::Full(p) => p.dispose_reason(),
+            Self::Partial(_) => None,
+        }
+    }
+
+    /// The blue/green monitor connection factory, if one was installed.
+    ///
+    /// Always `None` for monitors: a monitor's own chain has no handles to hand out,
+    /// and the blue/green plugin does not initialize monitors from one.
+    pub fn bg_connect_factory(
+        &self,
+    ) -> Option<crate::monitoring::blue_green::BlueGreenConnectFactory> {
+        match self {
+            Self::Full(p) => p.bg_connect_factory(),
+            Self::Partial(_) => None,
+        }
     }
 }

@@ -34,29 +34,15 @@
 mod common;
 
 use aws_rust_integration_tests::{
-    DatabaseEngine, Target, TestEnvironmentInfo, instance_id_sql, sqlx_mysql_url,
+    Target, TestDriver, instance_id_sql, require_driver, sqlx_mysql_url,
 };
 use aws_sqlx_mysql::{App, AwsMySqlConnection};
-
-/// Assert the environment is MySQL, or soft-skip. The MySQL CI cells only
-/// provision MySQL; this guards against a misrouted PG env.
-fn require_mysql(info: &TestEnvironmentInfo) -> bool {
-    if info.request.engine == DatabaseEngine::Mysql {
-        true
-    } else {
-        eprintln!(
-            "[skip] engine {:?} is not MySQL; skipping MySQL connectivity test",
-            info.request.engine
-        );
-        false
-    }
-}
 
 #[tokio::test]
 async fn sqlx_mysql_connectivity() {
     use sqlx::Row;
     let info = common::env_info();
-    if !require_mysql(&info) {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -87,11 +73,46 @@ async fn sqlx_mysql_connectivity() {
     }
 }
 
+/// SQL-visibility regression check (sqlx MySQL): a raw `BEGIN` executed through the
+/// wrapper must reach the plugin chain (`Execute::sql()` → `with_sql()` →
+/// `ctx.current_sql()`) and mark the transaction open. This upgrades the otherwise
+/// incidental coverage to an intentional assertion.
+///
+/// The statement-backed (`Either::Right`) path is intentionally *not* asserted for
+/// MySQL: whether MySQL's prepared-statement protocol accepts transaction-control
+/// statements (`BEGIN`/`COMMIT`) needs confirmation, and the backend-agnostic
+/// `Execute::sql()` contract for prepared statements is already pinned by the
+/// Postgres statement-backed test.
+#[tokio::test]
+async fn sqlx_mysql_sql_visibility_transaction_state() {
+    use sqlx::Executor;
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
+        .await
+        .expect("sqlx-mysql connect");
+
+    conn.execute("BEGIN").await.expect("raw BEGIN");
+    assert!(
+        conn.container().plugin_service().is_in_transaction(),
+        "raw BEGIN must mark the wrapper in-transaction"
+    );
+    conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
+    assert!(
+        !conn.container().plugin_service().is_in_transaction(),
+        "raw ROLLBACK must clear the in-transaction flag"
+    );
+}
+
 #[tokio::test]
 async fn sqlx_mysql_parameterized_query() {
     use sqlx::Row;
     let info = common::env_info();
-    if !require_mysql(&info) {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");

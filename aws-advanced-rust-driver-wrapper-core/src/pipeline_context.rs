@@ -20,26 +20,32 @@
 //! invocation. This keeps plugins lightweight and stateless while giving them
 //! access to everything they need at call time.
 
+#[cfg(feature = "iam")]
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
+use crate::parser::SqlContext;
 use crate::properties::Properties;
+use parking_lot::Mutex;
 use std::sync::Arc;
 
 /// Runtime context threaded through the plugin pipeline.
 ///
 /// Owns a snapshot of `Properties` (cloned from `PluginService` at pipeline
 /// start) and borrows all other services. Plugins that need to modify
-/// properties for downstream plugins can use [`with_props`](Self::with_props)
-/// to create a new context with modified properties.
+/// properties for downstream plugins can use [`props()`](Self::props) and
+/// [`props_mut()`](Self::props_mut) for read/write access.
 ///
 /// Generic over `D` (driver dialect) and `P` (connection string parser),
 /// giving monomorphized access to both without dynamic dispatch.
 pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Connection properties (owned snapshot, cloned at pipeline start).
-    pub props: Properties,
+    /// Wrapped in a Mutex so plugins can modify properties (e.g., IAM plugin
+    /// injecting a token) while the context is shared by reference.
+    props_inner: Mutex<Properties>,
 
     /// Driver dialect for creating connections.
     pub driver_dialect: &'a D,
@@ -56,11 +62,19 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Resolves and opens physical connections (non-default provider vs. default).
     pub connection_provider_manager: &'a ConnectionProviderManager<D>,
 
-    /// SQL statement being executed, if applicable.
-    /// Set by the user-facing API when the pipeline call involves a SQL query.
-    /// Used by `DefaultConnectionPlugin` for transaction state tracking via
-    /// `sql_method_analyzer`.
+    /// Optional AWS credentials provider handler for IAM authentication.
+    #[cfg(feature = "iam")]
+    pub credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
+
+    /// SQL statement being executed on this pipeline call, if any.
     pub sql: Option<&'a str>,
+
+    /// Per-operation SQL analysis shared between plugins.
+    ///
+    /// A producer plugin (the SQL parser) fills in individual values from the
+    /// current SQL; downstream plugins (routing, encryption) read them instead of
+    /// re-parsing.
+    sql_context: Mutex<SqlContext>,
 }
 
 impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> {
@@ -72,15 +86,19 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         plugin_service: &'a PluginServiceHolder<D>,
         core_services: Arc<CoreServicesContainer>,
         connection_provider_manager: &'a ConnectionProviderManager<D>,
+        #[cfg(feature = "iam")] credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
     ) -> Self {
         Self {
-            props,
+            props_inner: Mutex::new(props),
             driver_dialect,
             parser,
             plugin_service,
             core_services,
             connection_provider_manager,
+            #[cfg(feature = "iam")]
+            credentials_handler,
             sql: None,
+            sql_context: Mutex::new(SqlContext::default()),
         }
     }
 
@@ -90,19 +108,50 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         self
     }
 
+    /// A snapshot of the shared SQL analysis for this operation.
+    pub fn sql_context(&self) -> SqlContext {
+        self.sql_context.lock().clone()
+    }
+
+    /// Update the shared SQL analysis for this operation.
+    pub fn update_sql_context(&self, f: impl FnOnce(&mut SqlContext)) {
+        let mut ctx = self.sql_context.lock();
+        f(&mut ctx);
+    }
+
     /// Create a new context with different properties (clone-on-modify pattern).
     ///
     /// Used by plugins that need to override properties for downstream plugins
     /// (e.g., IAM plugin injecting a token as the password).
     pub fn with_props(&self, props: Properties) -> PipelineContext<'_, D, P> {
         PipelineContext {
-            props,
+            props_inner: Mutex::new(props),
             driver_dialect: self.driver_dialect,
             parser: self.parser,
             plugin_service: self.plugin_service,
             core_services: Arc::clone(&self.core_services),
             connection_provider_manager: self.connection_provider_manager,
+            #[cfg(feature = "iam")]
+            credentials_handler: self.credentials_handler,
             sql: self.sql,
+            sql_context: Mutex::new(SqlContext::default()),
         }
+    }
+
+    /// Get a clone of the current properties snapshot.
+    ///
+    /// Use this when you need to read multiple properties atomically or pass
+    /// properties to a function that requires owned `Properties`.
+    pub fn props(&self) -> Properties {
+        self.props_inner.lock().clone()
+    }
+
+    /// Execute a closure with mutable access to the properties.
+    ///
+    /// Used by plugins that need to modify properties in-place (e.g., IAM plugin
+    /// setting the password). The lock is held for the duration of the closure.
+    pub fn with_props_mut(&self, f: impl FnOnce(&mut Properties)) {
+        let mut guard = self.props_inner.lock();
+        f(&mut guard);
     }
 }

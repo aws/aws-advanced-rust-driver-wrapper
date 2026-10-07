@@ -14,32 +14,58 @@
 
 //! sqlx PostgreSQL ClientWrapper implementation.
 //!
-//! The connection is opened during construction via `connect(url)`.
+//! One wrapper type serves both roles: a `Direct` connection opened during
+//! construction via `connect(url)` (owns the PgConnection), and a `Pooled`
+//! connection that holds a pool-neutral guard reaching the underlying
+//! PgConnection. Dropping a `Pooled` wrapper returns the connection to its
+//! pool by RAII through the guard.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::Connection;
 use sqlx::postgres::PgConnection;
 
-/// sqlx PostgreSQL connection wrapper. Holds the inner PgConnection.
-#[derive(Debug)]
-pub struct SqlxPgConnectionWrapper {
-    pub(crate) conn: PgConnection,
-    tx_state: TransactionState,
+/// sqlx PostgreSQL connection wrapper serving both the direct and pooled paths.
+pub enum SqlxPgConnectionWrapper {
+    /// A directly-opened connection: owns the PgConnection opened during
+    /// construction.
+    Direct {
+        conn: PgConnection,
+        tx_state: TransactionState,
+    },
+    /// A pooled connection held behind a pool-neutral guard. The guard yields
+    /// `&mut PgConnection` and returns the connection on drop.
+    ///
+    /// `tx_state` is per-checkout transaction bookkeeping the pipeline reads to
+    /// gate in-transaction statements. Recycle-on-checkout rolls back any leftover
+    /// transaction when the connection returns to the pool; this field tracks the
+    /// state only for the lifetime of the current checkout.
+    Pooled {
+        guard: Box<dyn PooledConn<PgConnection>>,
+        tx_state: TransactionState,
+    },
 }
 
 impl SqlxPgConnectionWrapper {
     /// Open a connection to the given URL and construct the wrapper.
-    /// The connection is opened here (during construction).
+    /// Builds the `Direct` variant; the connection is opened here.
     pub fn connect(url: &str) -> BoxFuture<'_, Result<Self, sqlx::Error>> {
         let url = url.to_string();
         Box::pin(async move {
             let conn = PgConnection::connect(&url).await?;
-            Ok(Self {
+            Ok(Self::Direct {
                 conn,
                 tx_state: TransactionState::None,
             })
         })
+    }
+
+    /// Build the `Pooled` variant from a checked-out pool-neutral guard.
+    pub fn from_pool_guard(guard: Box<dyn PooledConn<PgConnection>>) -> Self {
+        Self::Pooled {
+            guard,
+            tx_state: TransactionState::None,
+        }
     }
 }
 
@@ -47,14 +73,88 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
     type Inner = PgConnection;
 
     fn inner_mut(&mut self) -> &mut Self::Inner {
-        &mut self.conn
+        match self {
+            Self::Direct { conn, .. } => conn,
+            Self::Pooled { guard, .. } => guard.inner_mut(),
+        }
     }
 
     fn transaction_state(&self) -> TransactionState {
-        self.tx_state
+        match self {
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state,
+        }
     }
 
     fn set_transaction_state(&mut self, state: TransactionState) {
-        self.tx_state = state;
+        match self {
+            Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
+        }
+    }
+}
+
+impl std::fmt::Debug for SqlxPgConnectionWrapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct { conn, tx_state } => f
+                .debug_struct("SqlxPgConnectionWrapper::Direct")
+                .field("conn", conn)
+                .field("tx_state", tx_state)
+                .finish(),
+            // The boxed guard is not Debug; show the variant and tx state only.
+            Self::Pooled { tx_state, .. } => f
+                .debug_struct("SqlxPgConnectionWrapper::Pooled")
+                .field("tx_state", tx_state)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A fake pool guard used only to build the `Pooled` variant offline.
+    //
+    // Offline tests never touch `inner_mut()` (that would require a live
+    // `PgConnection`, which cannot be constructed without a real connection).
+    // The paths under test — `transaction_state`, `set_transaction_state`, and
+    // `Debug` — never call it.
+    struct FakeGuard;
+
+    impl PooledConn<PgConnection> for FakeGuard {
+        fn inner_mut(&mut self) -> &mut PgConnection {
+            unimplemented!("offline tests never dereference the pooled guard")
+        }
+    }
+
+    fn pooled_wrapper() -> SqlxPgConnectionWrapper {
+        SqlxPgConnectionWrapper::from_pool_guard(Box::new(FakeGuard))
+    }
+
+    #[test]
+    fn pooled_transaction_state_starts_none() {
+        let wrapper = pooled_wrapper();
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_set_transaction_state_round_trips() {
+        // A pooled connection tracks its own transaction state for the lifetime of
+        // the checkout, so the pipeline can gate in-transaction statements. Recycle
+        // rollback cleans up on return; it does not replace this per-checkout state.
+        let mut wrapper = pooled_wrapper();
+        wrapper.set_transaction_state(TransactionState::Active);
+        assert_eq!(wrapper.transaction_state(), TransactionState::Active);
+
+        wrapper.set_transaction_state(TransactionState::None);
+        assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_debug_names_the_variant_and_tx_state() {
+        let wrapper = pooled_wrapper();
+        let repr = format!("{wrapper:?}");
+        assert!(repr.contains("SqlxPgConnectionWrapper::Pooled"));
+        assert!(repr.contains("tx_state"));
     }
 }

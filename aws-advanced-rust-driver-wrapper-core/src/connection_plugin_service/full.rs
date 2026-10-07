@@ -40,6 +40,10 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
+use crate::states::{
+    session_state_service::{SessionStateFn, SessionStateService},
+    session_state_service_impl::SessionStateServiceImpl,
+};
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
@@ -81,9 +85,16 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) hosts: Vec<HostSpec>,
     pub(crate) host_list_provider: Option<Arc<dyn HostListProvider>>,
     pub(crate) initial_connection_host: Option<HostSpec>,
+    pub(crate) routed_host: Option<HostSpec>,
     pub(crate) dialect: DatabaseDialect,
     pub(crate) is_dialect_confirmed: bool,
     pub(crate) can_update_dialect: bool,
+    pub(crate) _session_state_service: Box<dyn Send + Sync + SessionStateService>,
+    /// Set by a plugin that has determined the current connection must not be used
+    /// again. The wrapper is dropped instead of restored when the in-flight call
+    /// returns, and the reason is reported for every call afterwards, until a new
+    /// connection is installed.
+    pub(crate) dispose_reason: Option<String>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -107,10 +118,19 @@ pub struct PluginService<D: DriverDialect> {
     dialect_confirmed_flag: Arc<AtomicBool>,
     /// Database family, used to derive the driver protocol for provider resolution.
     family: DatabaseFamily,
+    _transfer_session_state_on_switch: Option<SessionStateFn>,
+    _reset_session_state_on_close: Option<SessionStateFn>,
     /// Type-erased connection factory for topology monitors.
     /// Set once during container initialization; used when re-creating the host
     /// list provider after dialect upgrades.
     monitoring_connect_fn: Mutex<Option<crate::host_list_provider::MonitoringConnectFn>>,
+    /// Builds the blue/green monitors' connection factories, so those connections
+    /// are opened through the plugin chain and pick up auth plugins.
+    ///
+    /// Set once during container initialization. The blue/green plugin cannot build
+    /// this itself: the plugin chain needs owned handles that a plugin only ever
+    /// borrows from its pipeline context.
+    bg_connect_factory: Mutex<Option<crate::monitoring::blue_green::BlueGreenConnectFactory>>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -134,18 +154,26 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         props: Properties,
         original_url: String,
         family: DatabaseFamily,
+        profile_dialect: Option<DatabaseDialect>,
     ) -> Result<Self, PluginError> {
         let host = props.get("host").unwrap_or("localhost");
         let host_url = host.to_string();
 
         // TODO: initialize ErrorHandler from configuration profile if present
-        // TODO: initialize SessionStateService (tracks autoCommit, readOnly, isolation, schema, etc.
-        //       for transfer-on-switch and reset-on-close)
+        let session_state_service = Box::new(SessionStateServiceImpl::new(props.clone()));
 
-        // Phase 1: resolve dialect from props/cache/host pattern (no live connection yet)
-        let info = dialect_manager::get_dialect(&original_url, &props, family)?;
+        // A profile-supplied dialect is treated as confirmed and overrides
+        // detection. Otherwise resolve from props/cache/host pattern (no live
+        // connection yet).
+        let (dialect, is_confirmed, can_update) = match profile_dialect {
+            Some(dialect) => (dialect, true, false),
+            None => {
+                let info = dialect_manager::get_dialect(&original_url, &props, family)?;
+                (info.dialect, info.confirmed, info.can_update)
+            }
+        };
 
-        let dialect_confirmed_flag = Arc::new(AtomicBool::new(info.confirmed));
+        let dialect_confirmed_flag = Arc::new(AtomicBool::new(is_confirmed));
 
         Ok(Self {
             state: Mutex::new(PipelineState {
@@ -155,15 +183,21 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 hosts: Vec::new(),
                 host_list_provider: None,
                 initial_connection_host: None,
-                dialect: info.dialect,
-                is_dialect_confirmed: info.confirmed,
-                can_update_dialect: info.can_update,
+                routed_host: None,
+                dialect,
+                is_dialect_confirmed: is_confirmed,
+                can_update_dialect: can_update,
+                _session_state_service: session_state_service,
+                dispose_reason: None,
             }),
             original_url,
             host_url,
             dialect_confirmed_flag,
             family,
+            _reset_session_state_on_close: None,
+            _transfer_session_state_on_switch: None,
             monitoring_connect_fn: Mutex::new(None),
+            bg_connect_factory: Mutex::new(None),
         })
     }
 
@@ -186,6 +220,22 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         connect_fn: crate::host_list_provider::MonitoringConnectFn,
     ) {
         *self.monitoring_connect_fn.lock().unwrap() = Some(connect_fn);
+    }
+
+    /// Store the factory the blue/green plugin uses to build its monitors'
+    /// connection factories.
+    pub fn set_bg_connect_factory(
+        &self,
+        factory: crate::monitoring::blue_green::BlueGreenConnectFactory,
+    ) {
+        *self.bg_connect_factory.lock().unwrap() = Some(factory);
+    }
+
+    /// The blue/green monitor connection factory, if one was installed.
+    pub fn bg_connect_factory(
+        &self,
+    ) -> Option<crate::monitoring::blue_green::BlueGreenConnectFactory> {
+        self.bg_connect_factory.lock().unwrap().clone()
     }
 
     // -- Connection state (short locks only) --
@@ -232,6 +282,10 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Run an async closure with owned D::Wrapper.
     /// Takes the wrapper out, passes ownership to the closure, puts it back.
+    ///
+    /// If a plugin called [`request_dispose`](Self::request_dispose) during the
+    /// call, the wrapper is dropped rather than restored, which closes the
+    /// underlying connection.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(D::Wrapper) -> Fut,
@@ -239,8 +293,36 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     {
         let wrapper = self.take_client_wrapper()?;
         let (wrapper, result) = f(wrapper).await;
-        self.set_client_wrapper(wrapper);
+        if self.dispose_requested() {
+            log::debug!("PluginService::with_client_wrapper_async() — disposing wrapper");
+            drop(wrapper);
+        } else {
+            self.set_client_wrapper(wrapper);
+        }
         Some(result)
+    }
+
+    /// Mark the current connection as unusable. The wrapper is dropped when the
+    /// in-flight call unwinds, and `reason` is reported for every later call until
+    /// a new connection is installed, which clears it.
+    ///
+    /// Idempotent: the first reason recorded is kept.
+    pub fn request_dispose(&self, reason: impl Into<String>) {
+        let mut state = self.state.lock().unwrap();
+        if state.dispose_reason.is_none() {
+            let reason = reason.into();
+            log::debug!("PluginService::request_dispose() — {reason}");
+            state.dispose_reason = Some(reason);
+        }
+    }
+
+    /// Why the connection was disposed, if it was.
+    pub fn dispose_reason(&self) -> Option<String> {
+        self.state.lock().unwrap().dispose_reason.clone()
+    }
+
+    fn dispose_requested(&self) -> bool {
+        self.state.lock().unwrap().dispose_reason.is_some()
     }
 
     // -- Connection properties --
@@ -272,6 +354,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 let mut state = self.state.lock().unwrap();
                 state.client_wrapper = Some(new_wrapper);
                 state.current_host = Some(new_host);
+                // The disposal verdict belongs to the connection that was disposed,
+                // not to the one replacing it.
+                state.dispose_reason = None;
             }
             // TODO: session_state_service.reset()
             let changes: EnumSet<NodeChangeOptions> = NodeChangeOptions::InitialConnection.into();
@@ -301,6 +386,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             let mut state = self.state.lock().unwrap();
             let old = state.client_wrapper.replace(new_wrapper);
             state.current_host = Some(new_host);
+            // The disposal verdict belongs to the connection being swapped out,
+            // not to the one replacing it.
+            state.dispose_reason = None;
             old
         };
 
@@ -573,6 +661,14 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
     fn set_current_host(&self, host: HostSpec) {
         self.state.lock().unwrap().current_host = Some(host);
+    }
+
+    fn routed_host_spec(&self) -> Option<HostSpec> {
+        self.state.lock().unwrap().routed_host.clone()
+    }
+
+    fn set_routed_host_spec(&self, host_spec: Option<HostSpec>) {
+        self.state.lock().unwrap().routed_host = host_spec;
     }
 
     async fn connect<P>(

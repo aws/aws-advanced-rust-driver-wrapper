@@ -20,7 +20,7 @@ use crate::connection::plugin_error_to_sqlx;
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
 };
@@ -57,7 +57,7 @@ impl<'a> AwsMySqlTransaction<'a> {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("commit", false, false, false, false),
+                &DBMethod::new(db_method::COMMIT, false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));
@@ -82,7 +82,7 @@ impl<'a> AwsMySqlTransaction<'a> {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("rollback", false, false, false, false),
+                &DBMethod::new(db_method::ROLLBACK, false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));
@@ -133,11 +133,14 @@ where
         let this = self;
         let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.sql.
+            // Exercised by the sqlx connectivity integration tests.
             let ctx = this.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
-                    &DBMethod::new("fetch_many", false, false, false, false),
+                    &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
                         if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
                         if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
@@ -166,11 +169,14 @@ where
         let this = self;
         let sql_owned = query.sql().to_owned();
         Box::pin(async move {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.sql.
+            // Exercised by the sqlx connectivity integration tests.
             let ctx = this.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 this.container.plugins(),
                 &ctx,
-                &DBMethod::new("fetch_optional", false, false, false, false),
+                &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
                         return (w, Err(tx_unknown_error()));

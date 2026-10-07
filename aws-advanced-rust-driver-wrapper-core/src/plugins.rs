@@ -14,15 +14,22 @@
 
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
+pub mod blue_green_plugin;
 pub mod connection_plugin;
 pub mod connection_plugin_chain_builder;
 pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover;
+pub mod federated_auth;
+pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
+#[cfg(feature = "aws-secrets-manager")]
+pub mod secrets_manager;
+pub mod sql_parser_plugin;
 pub mod stale_dns;
+pub mod token_info;
 
 pub use crate::connection_plugin_service::PluginService;
 pub use crate::plugin_manager::{
@@ -31,3 +38,9 @@ pub use crate::plugin_manager::{
 };
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
+pub use initial_connection_plugin::{
+    ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
+    OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
+    VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
+};
+pub use sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};

@@ -26,22 +26,45 @@ mod client_wrapper;
 mod connection_props;
 mod dialect;
 mod generic_client;
+#[cfg(feature = "aws-deadpool")]
+mod pooled;
+#[cfg(feature = "aws-deadpool")]
+mod pooled_profile;
 pub mod query_executor;
+mod statement;
 mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
+#[cfg(feature = "iam")]
+pub use aws_advanced_rust_driver_wrapper_core::{
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
+};
+#[cfg(feature = "aws-deadpool")]
+pub use aws_deadpool::PoolSizing;
 pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
 pub use generic_client::AwsGenericClient;
+#[cfg(feature = "aws-deadpool")]
+pub use pooled::TokioPooledConn;
+#[cfg(feature = "aws-deadpool")]
+pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
+pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 
 pub use tokio_postgres::NoTls;
 
-/// Connect using a libpq-style connection string and TLS connector.
+/// Connect using a libpq-style connection string and TLS connector, applying
+/// the default configuration.
+///
+/// To apply a registered configuration profile, use [`connect_with_profile`].
+///
+/// Pass `Some(profile_name)` to apply a registered configuration profile, or
+/// `None` for the default configuration.
 ///
 /// ```ignore
 /// let app = aws_tokio_postgres::App::new();
@@ -60,5 +83,25 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    AwsClient::connect(app, conn_str, tls).await
+    AwsClient::connect(conn_str, tls, app).await
+}
+
+/// Connect using a libpq-style connection string and TLS connector, applying
+/// the registered configuration profile `profile_name`.
+///
+/// An unregistered profile name is a configuration error.
+pub async fn connect_with_profile<Tls>(
+    app: &App<TokioDriverDialect<Tls>>,
+    conn_str: &str,
+    tls: Tls,
+    profile_name: &str,
+) -> Result<AwsClient<Tls>, PluginError>
+where
+    Tls:
+        tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    Tls::Stream: Send + 'static,
+    Tls::TlsConnect: Send,
+    <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
+{
+    AwsClient::connect_with_profile(conn_str, tls, app, profile_name).await
 }

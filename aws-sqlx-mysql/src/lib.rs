@@ -23,6 +23,10 @@ pub mod client_wrapper;
 pub mod connection;
 pub mod connection_props;
 pub mod dialect;
+#[cfg(feature = "aws-deadpool")]
+pub mod pooled;
+#[cfg(feature = "aws-deadpool")]
+pub mod pooled_profile;
 pub mod query_executor;
 
 pub use aws_advanced_rust_driver_wrapper_core::{
@@ -31,8 +35,17 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     build_plugin_chain, create_standard_service_container, database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect, run_execute, run_open,
 };
+#[cfg(feature = "iam")]
+pub use aws_advanced_rust_driver_wrapper_core::{
+    AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
+    SharedCredentialsProvider,
+};
+#[cfg(feature = "aws-deadpool")]
+pub use aws_deadpool::PoolSizing;
 pub use client_wrapper::SqlxMySqlConnectionWrapper;
 pub use connection::AwsMySqlConnection;
 pub use connection_props::SqlxMySqlConnectionStringParser;
 pub use dialect::SqlxMySqlDriverDialect;
+#[cfg(feature = "aws-deadpool")]
+pub use pooled_profile::pooled_profile;
 pub use query_executor::SqlxMySqlQueryExecutor;

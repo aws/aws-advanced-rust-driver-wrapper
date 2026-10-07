@@ -53,20 +53,35 @@ pub trait ClientWrapper: Send + fmt::Debug {
 
     fn rollback(&self) -> Result<(), PluginError>;
 
-    /// Run a sync closure with the inner connection.
-    fn with_inner<F, R>(&mut self, f: F) -> R
-    where
-        F: FnOnce(&mut Self::Inner) -> R,
-    {
-        f(self.inner_mut())
+    // TODO: Implement these methods. Might be able to set these the SqlParserPlugin later
+    fn set_auto_commit(&mut self, _auto_commit: bool) {}
+
+    fn get_auto_commit(&self) -> bool {
+        true
     }
 
-    /// Run an async closure with the inner connection. Returns the future for the caller to await.
-    fn with_inner_async<'s, F, Fut, R>(&'s mut self, f: F) -> Fut
-    where
-        F: FnOnce(&'s mut Self::Inner) -> Fut,
-        Fut: std::future::Future<Output = R> + 's,
-    {
-        f(self.inner_mut())
+    fn set_read_only(&mut self, _read_only: bool) {}
+
+    fn get_read_only(&self) -> bool {
+        false
+    }
+
+    fn set_catalog(&mut self, _catalog: &str) {}
+
+    fn get_catalog(&self) -> String {
+        String::new()
+    }
+
+    fn set_schema(&mut self, _schema: &str) {}
+
+    fn get_schema(&self) -> String {
+        String::new()
+    }
+
+    // TODO: determine if transaction_isolation should still be a u32 or an enum instead
+    fn set_transaction_isolation(&mut self, _transaction_isolation: u32) {}
+
+    fn get_transaction_isolation(&self) -> u32 {
+        0
     }
 }

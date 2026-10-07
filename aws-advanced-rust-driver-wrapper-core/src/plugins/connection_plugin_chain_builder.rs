@@ -48,9 +48,13 @@ impl ConnectionPluginChainBuilder {
     }
 
     /// Allow external code to register additional plugin factories.
+    ///
+    /// The factory receives the target driver's network-bound method names so a
+    /// plugin that must observe every network call can subscribe to them at
+    /// construction. Factories with a fixed subscription ignore the argument.
     pub fn register_plugin<F>(&mut self, code: impl Into<String>, factory: F)
     where
-        F: Fn() -> Result<ConnectionPlugin, PluginError> + Send + Sync + 'static,
+        F: Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync + 'static,
     {
         self.registry.register(code, Box::new(factory));
     }
@@ -61,9 +65,14 @@ impl ConnectionPluginChainBuilder {
     /// each code against the registry, instantiates plugins, and appends
     /// `DefaultConnectionPlugin` as the terminal element.
     ///
-    /// Plugins are constructed without context — all services are available at
-    /// call time through `PipelineContext`.
-    pub fn get_plugins(&self, props: &Properties) -> Result<Vec<ConnectionPlugin>, PluginError> {
+    /// Plugins receive only the target driver's network-bound method names at
+    /// construction, so their subscription is complete from the start. All
+    /// services are available at call time through `PipelineContext`.
+    pub fn get_plugins(
+        &self,
+        props: &Properties,
+        network_bound_methods: &[&'static str],
+    ) -> Result<Vec<ConnectionPlugin>, PluginError> {
         let mut codes = Self::get_plugin_codes(props);
 
         if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
@@ -78,8 +87,8 @@ impl ConnectionPluginChainBuilder {
                 format!("Unknown plugin code \"{}\". Valid codes: {}", code, valid)
             })?;
 
-            let plugin =
-                factory().map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
+            let plugin = factory(network_bound_methods)
+                .map_err(|e| format!("Failed to create plugin \"{}\": {}", code, e))?;
 
             plugins.push(plugin);
         }
@@ -142,6 +151,32 @@ impl ConnectionPluginChainBuilder {
         weighted.sort_by_key(|(_, w)| *w);
         weighted.into_iter().map(|(code, _)| code).collect()
     }
+
+    /// Sort built plugin instances by weight (stable sort, ascending).
+    pub(crate) fn sort_plugins(&self, plugins: Vec<ConnectionPlugin>) -> Vec<ConnectionPlugin> {
+        let mut last_weight: i32 = 0;
+        let mut weighted: Vec<(ConnectionPlugin, i32)> = Vec::with_capacity(plugins.len());
+
+        for plugin in plugins {
+            let assigned = match plugin
+                .plugin_code()
+                .and_then(|code| self.weight_map.get(code))
+            {
+                Some(w) => {
+                    last_weight = w;
+                    w
+                }
+                None => {
+                    last_weight += 1;
+                    last_weight
+                }
+            };
+            weighted.push((plugin, assigned));
+        }
+
+        weighted.sort_by_key(|(_, w)| *w);
+        weighted.into_iter().map(|(plugin, _)| plugin).collect()
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +229,23 @@ mod tests {
     }
 
     #[test]
+    fn test_sort_plugins_ascending() {
+        use crate::plugins::failover_plugin::FailoverPlugin;
+        use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+
+        // failover=900, initialConnection=500 → initialConnection first after sort
+        let plugins = vec![
+            ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()),
+            ConnectionPlugin::InitialConnectionPlugin(InitialConnectionPlugin::new()),
+        ];
+        let builder = ConnectionPluginChainBuilder::new();
+        let sorted = builder.sort_plugins(plugins);
+
+        assert_eq!(sorted[0].plugin_code(), Some("initialConnection"));
+        assert_eq!(sorted[1].plugin_code(), Some("failover"));
+    }
+
+    #[test]
     fn test_sort_preserves_order_for_unknown_codes() {
         let codes = vec![
             "failover".to_string(),
@@ -211,7 +263,7 @@ mod tests {
         let props = Properties::new();
         let builder = ConnectionPluginChainBuilder::new();
 
-        let plugins = builder.get_plugins(&props).unwrap();
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
 
         // initialConnection + failover + DefaultConnectionPlugin = 3
         assert_eq!(plugins.len(), 3);
@@ -223,7 +275,7 @@ mod tests {
         props.set("wrapperPlugins", "nonexistent");
         let builder = ConnectionPluginChainBuilder::new();
 
-        let result = builder.get_plugins(&props);
+        let result = builder.get_plugins(&props, &[]);
 
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
@@ -235,13 +287,34 @@ mod tests {
     }
 
     #[test]
+    fn test_sql_parser_plugin_included_and_ordered_before_terminal() {
+        let mut props = Properties::new();
+        // sqlParser (1050) sorts after failover (900); DefaultConnectionPlugin is
+        // always appended last as the terminal.
+        props.set("wrapperPlugins", "failover,sqlParser");
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
+
+        // failover, sqlParser, default
+        assert_eq!(plugins.len(), 3);
+        assert!(matches!(plugins[1], ConnectionPlugin::SqlParserPlugin(_)));
+        // The producer must precede the terminal so its analysis is available to
+        // any consumer between it and the terminal.
+        assert!(matches!(
+            plugins[2],
+            ConnectionPlugin::DefaultConnectionPlugin(_)
+        ));
+    }
+
+    #[test]
     fn test_get_plugins_auto_sort_disabled_preserves_order() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");
         props.set("autoSortWrapperPluginOrder", "false");
         let builder = ConnectionPluginChainBuilder::new();
 
-        let plugins = builder.get_plugins(&props).unwrap();
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
 
         // With auto-sort disabled, order should be: failover, initialConnection, default
         assert_eq!(plugins.len(), 3);

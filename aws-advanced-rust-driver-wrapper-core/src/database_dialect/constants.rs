@@ -82,3 +82,13 @@ pub(crate) const RDS_MYSQL_VERSION_CHECK_QUERY: &str = "SHOW VARIABLES LIKE 'ver
 pub(crate) const RDS_MYSQL_REPORT_HOST_QUERY: &str = "SHOW VARIABLES LIKE 'report_host'";
 pub(crate) const RDS_MYSQL_HOST_ID_QUERY: &str =
     "SELECT id, SUBSTRING_INDEX(endpoint, '.', 1) FROM mysql.rds_topology WHERE id = @@server_id";
+
+// ─── Blue/Green Deployment ───────────────────────────────────────────────────
+
+pub(crate) const BG_AURORA_PG_STATUS_EXISTS_QUERY: &str =
+    "SELECT 'pg_catalog.get_blue_green_fast_switchover_metadata'::pg_catalog.regproc";
+pub(crate) const BG_RDS_PG_STATUS_EXISTS_QUERY: &str =
+    "SELECT 'rds_tools.show_topology'::pg_catalog.regproc";
+pub(crate) const BG_MYSQL_STATUS_EXISTS_QUERY: &str = "SELECT 1 AS tmp FROM information_schema.tables WHERE table_schema = 'mysql' AND table_name = 'rds_topology'";
+pub(crate) const BG_MYSQL_STATUS_QUERY: &str =
+    "SELECT version, endpoint, port, status, role FROM mysql.rds_topology";

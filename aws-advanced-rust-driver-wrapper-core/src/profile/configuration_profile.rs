@@ -14,14 +14,19 @@
 
 //! Configuration profile — named bundles of plugin factories and property presets.
 
+use std::sync::Arc;
+
 use crate::{
-    DatabaseDialect, error_handler::ErrorHandler, plugins::plugin_registry::PluginFactory,
-    properties::Properties,
+    DatabaseDialect, connection_provider::ConnectionProvider, error_handler::ErrorHandler,
+    plugins::plugin_registry::PluginFactory, properties::Properties,
 };
 
 /// A named configuration profile that bundles plugin factories and property presets.
-#[allow(dead_code)]
-pub struct ConfigurationProfile {
+///
+/// Generic over `D: DriverDialect` because it holds a driver-specific
+/// connection provider instance. Trait bounds are kept off the struct definition
+/// (placed on impl blocks) per project conventions.
+pub struct ConfigurationProfile<D> {
     /// Profile name (e.g., "aurora-pg", "rds-mysql").
     pub(crate) name: String,
 
@@ -32,5 +37,20 @@ pub struct ConfigurationProfile {
 
     pub(crate) dialect: Option<DatabaseDialect>,
 
+    // Stored by the profile builder but not yet consumed; the allow is scoped to
+    // this field so it still warns once a consumer is wired in.
+    #[allow(dead_code)]
     pub(crate) error_handler: Option<Box<dyn ErrorHandler>>,
+
+    /// The shared connection provider instance for this profile (the effective
+    /// slot). A single `Arc` shared by every connection resolving this profile,
+    /// so they all reuse the same per-host pools — not a per-connection factory.
+    pub(crate) connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
+}
+
+impl<D> ConfigurationProfile<D> {
+    /// Clone of the effective-slot provider handle, or `None` when absent.
+    pub fn connection_provider(&self) -> Option<Arc<dyn ConnectionProvider<D>>> {
+        self.connection_provider.clone()
+    }
 }

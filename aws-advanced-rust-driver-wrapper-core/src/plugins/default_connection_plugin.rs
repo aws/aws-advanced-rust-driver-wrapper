@@ -208,7 +208,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             PluginError::configuration(format!("Unsupported host selection strategy: {}", strategy))
         })?;
 
-        selector.get_host(hosts, role.copied(), &ctx.props)
+        selector.get_host(hosts, role.copied(), &ctx.props())
     }
 }
 
@@ -245,7 +245,7 @@ impl DefaultConnectionPlugin {
 
         let url = ctx
             .parser
-            .build_url(&ctx.props, &host_spec.host, host_spec.port);
+            .build_url(&ctx.props(), &host_spec.host, host_spec.port);
         log::debug!(
             "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
         );

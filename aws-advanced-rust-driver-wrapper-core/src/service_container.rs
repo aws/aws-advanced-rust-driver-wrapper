@@ -26,6 +26,8 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "iam")]
+use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::PluginServiceHolder;
 use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
@@ -58,8 +60,10 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     core_services: Arc<CoreServicesContainer>,
 
     // -- Per-connection (optional/configurable) --
-    configuration_profile: Option<Arc<ConfigurationProfile>>,
+    configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
     connection_provider_manager: ConnectionProviderManager<D>,
+    #[cfg(feature = "iam")]
+    credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 }
 
 impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
@@ -89,14 +93,16 @@ where
     /// The plugin service may be the full [`PluginService`] (standard
     /// connections) or a `PartialPluginService` (monitors), wrapped in a
     /// [`PluginServiceHolder`].
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plugins: PluginChain,
         plugin_service: PluginServiceHolder<D>,
         driver_dialect: D,
         parser: P,
         core_services: Arc<CoreServicesContainer>,
-        configuration_profile: Option<Arc<ConfigurationProfile>>,
+        configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
         connection_provider_manager: ConnectionProviderManager<D>,
+        #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     ) -> Self {
         Self {
             plugins,
@@ -106,6 +112,8 @@ where
             core_services,
             configuration_profile,
             connection_provider_manager,
+            #[cfg(feature = "iam")]
+            credentials_handler,
         }
     }
 
@@ -123,6 +131,8 @@ where
             &self.plugin_service,
             Arc::clone(&self.core_services),
             &self.connection_provider_manager,
+            #[cfg(feature = "iam")]
+            self.credentials_handler.as_deref(),
         )
     }
 
@@ -171,13 +181,19 @@ where
 
     // -- Accessors: per-connection optional services --
 
-    pub fn configuration_profile(&self) -> Option<&ConfigurationProfile> {
+    pub fn configuration_profile(&self) -> Option<&ConfigurationProfile<D>> {
         self.configuration_profile.as_deref()
+    }
+
+    /// Get the AWS credentials provider handler, if one was configured.
+    #[cfg(feature = "iam")]
+    pub fn credentials_handler(&self) -> Option<&dyn AwsCredentialsProviderHandler> {
+        self.credentials_handler.as_deref()
     }
 
     // -- Setters for late initialization --
 
-    pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile>>) {
+    pub fn set_configuration_profile(&mut self, profile: Option<Arc<ConfigurationProfile<D>>>) {
         self.configuration_profile = profile;
     }
 }
@@ -199,13 +215,14 @@ mod tests {
 
     fn make_container(
         core_services: Arc<CoreServicesContainer>,
-        profile: Option<ConfigurationProfile>,
+        profile: Option<ConfigurationProfile<MockDialect>>,
     ) -> TestContainer {
         let props = Properties::new();
         let plugin_service = PluginService::<MockDialect>::new(
             props,
             "mock://somehost:5432".to_string(),
             crate::driver_dialect::DatabaseFamily::Postgres,
+            None,
         )
         .unwrap();
         let plugins: PluginChain = Vec::new();
@@ -218,6 +235,8 @@ mod tests {
             core_services,
             profile.map(Arc::new),
             ConnectionProviderManager::new(),
+            #[cfg(feature = "iam")]
+            None,
         )
     }
 
@@ -233,7 +252,7 @@ mod tests {
 
     #[fixture]
     fn container_with_profile(core_services: Arc<CoreServicesContainer>) -> TestContainer {
-        let profile = Builder::new()
+        let profile = Builder::<MockDialect, _>::new()
             .name("test-profile".to_string())
             .build()
             .unwrap();
@@ -281,7 +300,7 @@ mod tests {
     fn set_configuration_profile_updates_value(mut container: TestContainer) {
         assert!(container.configuration_profile().is_none());
 
-        let profile = Builder::new()
+        let profile = Builder::<MockDialect, _>::new()
             .name("new-profile".to_string())
             .build()
             .unwrap();

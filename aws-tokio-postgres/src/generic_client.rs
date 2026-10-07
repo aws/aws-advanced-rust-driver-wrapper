@@ -20,14 +20,25 @@
 
 use async_trait::async_trait;
 use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::{Row, SimpleQueryMessage, Statement, ToStatement};
+use tokio_postgres::{Row, SimpleQueryMessage};
 
+use crate::statement::{AwsStatement, ToAwsStatement};
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 
 /// Trait abstracting over `AwsClient` and `AwsTransaction`.
 ///
 /// Mirrors `tokio_postgres::GenericClient` but routes all operations through
 /// the plugin pipeline and returns `PluginError`.
+///
+/// ## SQL visibility
+/// The execute-family methods are generic over [`ToAwsStatement`] rather than
+/// tokio's sealed `ToStatement`. That lets the wrapper read a statement's SQL
+/// (`ctx.sql`) whenever the text is available:
+/// - a raw `&str` / `String` — the SQL is the argument;
+/// - an [`AwsStatement`] from `prepare`/`prepare_typed` — it retains its origin SQL.
+///
+/// A bare native `tokio_postgres::Statement` is still accepted, but it exposes no
+/// SQL (`sql()` is `None`), because the driver keeps no recoverable text for it.
 #[async_trait]
 pub trait AwsGenericClient: Send {
     /// Like [`tokio_postgres::Client::execute`].
@@ -37,7 +48,7 @@ pub trait AwsGenericClient: Send {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send;
+        T: ?Sized + ToAwsStatement;
 
     /// Like [`tokio_postgres::Client::query`].
     async fn query<T>(
@@ -46,7 +57,7 @@ pub trait AwsGenericClient: Send {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send;
+        T: ?Sized + ToAwsStatement;
 
     /// Like [`tokio_postgres::Client::query_one`].
     async fn query_one<T>(
@@ -55,7 +66,7 @@ pub trait AwsGenericClient: Send {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send;
+        T: ?Sized + ToAwsStatement;
 
     /// Like [`tokio_postgres::Client::query_opt`].
     async fn query_opt<T>(
@@ -64,17 +75,19 @@ pub trait AwsGenericClient: Send {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, PluginError>
     where
-        T: ?Sized + ToStatement + Sync + Send;
+        T: ?Sized + ToAwsStatement;
 
-    /// Like [`tokio_postgres::Client::prepare`].
-    async fn prepare(&mut self, query: &str) -> Result<Statement, PluginError>;
+    /// Like [`tokio_postgres::Client::prepare`]. Returns an [`AwsStatement`] that
+    /// retains its origin SQL so later execution can expose it to the pipeline.
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError>;
 
-    /// Like [`tokio_postgres::Client::prepare_typed`].
+    /// Like [`tokio_postgres::Client::prepare_typed`]. Returns an [`AwsStatement`]
+    /// that retains its origin SQL.
     async fn prepare_typed(
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<Statement, PluginError>;
+    ) -> Result<AwsStatement, PluginError>;
 
     /// Like [`tokio_postgres::Client::batch_execute`].
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError>;
@@ -124,8 +137,8 @@ mod consistency_check {
         let _: Result<Vec<tokio_postgres::Row>, PluginError> = c.query("", &[]).await;
         let _: Result<tokio_postgres::Row, PluginError> = c.query_one("", &[]).await;
         let _: Result<Option<tokio_postgres::Row>, PluginError> = c.query_opt("", &[]).await;
-        let _: Result<tokio_postgres::Statement, PluginError> = c.prepare("").await;
-        let _: Result<tokio_postgres::Statement, PluginError> = c.prepare_typed("", &[]).await;
+        let _: Result<crate::AwsStatement, PluginError> = c.prepare("").await;
+        let _: Result<crate::AwsStatement, PluginError> = c.prepare_typed("", &[]).await;
         let _: Result<(), PluginError> = c.batch_execute("").await;
         let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, PluginError> =
             c.simple_query("").await;

@@ -21,7 +21,8 @@ use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::App;
-use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
+use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_url;
+use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
@@ -62,22 +63,53 @@ pub struct AwsPgConnection {
 }
 
 impl AwsPgConnection {
-    /// Open a connection using the shared `App` for cluster-scoped services.
+    /// Open a connection using the shared `App` for cluster-scoped services,
+    /// applying the default configuration (no named profile).
     pub fn connect<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         url: &'a str,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, None)
+    }
+
+    /// Open a connection using the shared `App`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, Some(profile_name))
+    }
+
+    fn open<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        url: &'a str,
+        profile_name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
-            log::debug!("[AwsPgConnection] connect() called with url={}", url);
+            // Redacted: the URL carries the database password, and with an
+            // authentication plugin it carries a generated token or a federated
+            // Identity Provider password.
+            log::debug!(
+                "[AwsPgConnection] connect() called with url={}",
+                redact_connection_url(url)
+            );
             let parser = SqlxPgConnectionStringParser;
             let core_services = app.core_services();
+            let configuration_profile = app
+                .resolve_profile(profile_name)
+                .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
                 url,
                 core_services,
-                None,
-                None,
+                #[cfg(feature = "iam")]
+                app.credentials_handler(),
+                configuration_profile,
+                app.connection_provider(),
             )
             .await
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
@@ -87,13 +119,29 @@ impl AwsPgConnection {
         })
     }
 
+    /// Open a connection from `PgConnectOptions`, applying the default
+    /// configuration (no named profile).
     pub fn connect_with<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         options: &'a PgConnectOptions,
     ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
         Box::pin(async move {
             let url = options.to_url_lossy().to_string();
-            Self::connect(app, &url).await
+            Self::open(app, &url, None).await
+        })
+    }
+
+    /// Open a connection from `PgConnectOptions`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile_options<'a>(
+        app: &'a App<SqlxPgDriverDialect>,
+        options: &'a PgConnectOptions,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Box::pin(async move {
+            let url = options.to_url_lossy().to_string();
+            Self::open(app, &url, Some(profile_name)).await
         })
     }
 
@@ -110,7 +158,7 @@ impl AwsPgConnection {
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("begin", false, false, false, false),
+                &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
                     let r = PgTransactionManager::begin(w.inner_mut(), None)
                         .await
@@ -143,11 +191,14 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
     {
         let sql_owned = query.sql().to_owned();
         Box::pin(async_stream::stream! {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.sql.
+            // Exercised by the sqlx connectivity integration tests.
             let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
-                    &DBMethod::new("fetch_many", false, false, false, false),
+                    &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
                         let stream = w.inner_mut().fetch_many(query);
@@ -177,11 +228,14 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
     {
         let sql_owned = query.sql().to_owned();
         Box::pin(async move {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.sql.
+            // Exercised by the sqlx connectivity integration tests.
             let ctx = self.container.pipeline_context().with_sql(&sql_owned);
             run_execute(
                 self.container.plugins(),
                 &ctx,
-                &DBMethod::new("fetch_optional", false, false, false, false),
+                &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
                     let r = w
                         .inner_mut()

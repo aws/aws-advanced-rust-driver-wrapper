@@ -95,7 +95,7 @@ mod tests {
     use rstest::*;
 
     // A dialect whose connection creation always fails, used to verify error mapping.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     struct FailingDialect;
 
     impl DriverDialect for FailingDialect {
@@ -135,6 +135,10 @@ mod tests {
 
         fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
             vec![]
+        }
+
+        fn network_bound_methods(&self) -> &'static [&'static str] {
+            &[]
         }
     }
 

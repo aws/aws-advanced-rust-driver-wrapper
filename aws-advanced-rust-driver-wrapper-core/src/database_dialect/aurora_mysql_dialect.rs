@@ -16,7 +16,9 @@
 
 use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::constants::*;
-use crate::database_dialect::dialect_trait::{Dialect, HostListProviderType, TopologyInfo};
+use crate::database_dialect::dialect_trait::{
+    BlueGreenInfo, Dialect, HostListProviderType, TopologyInfo,
+};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
@@ -77,5 +79,12 @@ impl Dialect for AuroraMysqlDialect {
 
     fn host_list_provider_type(&self) -> HostListProviderType {
         HostListProviderType::Rds
+    }
+
+    fn blue_green_info(&self) -> Option<BlueGreenInfo> {
+        Some(BlueGreenInfo {
+            status_exists_query: BG_MYSQL_STATUS_EXISTS_QUERY,
+            status_query: BG_MYSQL_STATUS_QUERY.to_string(),
+        })
     }
 }
