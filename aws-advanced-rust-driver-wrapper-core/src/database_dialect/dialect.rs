@@ -249,7 +249,7 @@ impl DatabaseDialect {
         }
     }
 
-    /// All dialect codes a user may set via the `wrapper_dialect` property.
+    /// All dialect codes a user may set via the `wrapperDialect` property.
     /// `unknown` is intentionally excluded — it is only used transiently during
     /// dialect resolution and is never a valid user-specified value.
     pub fn valid_codes() -> &'static [&'static str] {

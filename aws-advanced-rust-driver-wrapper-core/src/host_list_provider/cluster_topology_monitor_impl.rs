@@ -59,7 +59,7 @@ const STABLE_TOPOLOGIES_DURATION_NS: u64 = 15_000_000_000;
 const INITIAL_BACKOFF_MS: u64 = 100;
 const MAX_BACKOFF_MS: u64 = 10_000;
 const NODE_WORKER_POLL_MS: u64 = 100;
-const MONITORING_PROPERTY_PREFIX: &str = "topology-monitoring-";
+use crate::property_definition::TOPOLOGY_MONITORING_PREFIX as MONITORING_PROPERTY_PREFIX;
 const DEFAULT_MONITORING_CONNECT_TIMEOUT_MS: &str = "5000";
 
 // ─── MonitoringConnection trait ───────────────────────────────────────────────

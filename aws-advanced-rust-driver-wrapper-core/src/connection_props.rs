@@ -139,8 +139,14 @@ pub trait ConnectionStringParser: Send + Sync + std::fmt::Debug {
     /// Parse a driver-specific connection string into Properties.
     fn parse(&self, url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>>;
 
-    /// Build a driver-specific connection string for a given host/port,
-    /// preserving all other properties from the bag.
+    /// Build a driver-specific connection string for a given host/port.
+    ///
+    /// Forwards the bag's remaining properties, **except** those
+    /// [`crate::property_definition::is_wrapper_only`] reports — wrapper-owned names are
+    /// not valid driver parameters, and the libpq `key=value` form rejects an unknown key
+    /// outright while sqlx-postgres logs it at `WARN` *with its value*, which for a
+    /// secret-valued property means a credential in cleartext. An implementor that
+    /// forwards them unfiltered leaks wrapper configuration into the driver.
     fn build_url(&self, props: &Properties, host: &str, port: u16) -> String;
 }
 

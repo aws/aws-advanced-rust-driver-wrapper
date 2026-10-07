@@ -85,7 +85,7 @@ const DEFAULT_STATUS_QUERY_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_SWITCHOVER_TIMEOUT_MS: u64 = 180_000; // 3 minutes
 
-const MONITORING_PROPERTY_PREFIX: &str = "blue-green-monitoring-";
+use crate::property_definition::BLUE_GREEN_MONITORING_PREFIX as MONITORING_PROPERTY_PREFIX;
 
 pub const BG_INTERVAL_BASELINE_MS: WrapperProperty = WrapperProperty::new(
     "bgBaselineMs",

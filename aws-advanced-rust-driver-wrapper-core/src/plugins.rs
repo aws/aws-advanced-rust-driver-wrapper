@@ -26,7 +26,6 @@ pub mod iam;
 pub mod initial_connection_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
-#[cfg(feature = "aws-secrets-manager")]
 pub mod secrets_manager;
 pub mod sql_parser_plugin;
 pub mod token_info;

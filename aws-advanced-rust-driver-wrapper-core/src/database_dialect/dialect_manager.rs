@@ -28,6 +28,7 @@ use crate::driver_dialect::DatabaseFamily;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::properties::Properties;
+use crate::property_definition;
 
 /// Cache expiration: 24 hours.
 const ENDPOINT_CACHE_EXPIRATION: Duration = Duration::from_secs(24 * 60 * 60);
@@ -51,7 +52,7 @@ pub struct DialectInfo {
 /// Phase 1: Resolve the initial dialect without a live connection.
 ///
 /// Priority order:
-/// 1. User-specified dialect override via `wrapper_dialect` property
+/// 1. User-specified dialect override via `wrapperDialect` property
 /// 2. Endpoint cache lookup
 /// 3. Guess from host URL pattern
 pub fn get_dialect(
@@ -59,7 +60,11 @@ pub fn get_dialect(
     props: &Properties,
     family: DatabaseFamily,
 ) -> Result<DialectInfo, PluginError> {
-    if let Some(user_dialect) = props.get("wrapper_dialect") {
+    // An explicitly empty value should fallthrough to detection instead of erroring.
+    if let Some(user_dialect) = property_definition::DIALECT
+        .get_string(props)
+        .filter(|code| !code.is_empty())
+    {
         let dialect = DatabaseDialect::from_code(user_dialect).ok_or_else(|| {
             PluginError::Configuration(format!(
                 "Unknown dialect code '{}'. Valid codes: {}",
@@ -110,12 +115,12 @@ pub async fn get_dialect_on_connect(
     let confirmed = dialect.try_upgrade(executor).await?;
 
     if matches!(confirmed, DatabaseDialect::Unknown) {
-        return Err(PluginError::Configuration(
+        return Err(PluginError::Configuration(format!(
             "Unable to determine the database dialect. \
              No candidate matched the live connection. \
-             Set the 'wrapper_dialect' property to specify it explicitly."
-                .to_string(),
-        ));
+             Set the '{}' property to specify it explicitly.",
+            property_definition::DIALECT.name
+        )));
     }
 
     cache_dialect(original_url, host_url, confirmed);
@@ -158,7 +163,7 @@ mod tests {
         #[case] expected: DatabaseDialect,
     ) {
         let mut props = Properties::new();
-        props.set("wrapper_dialect", code);
+        property_definition::DIALECT.set(&mut props, code);
         let info = get_dialect("localhost", &props, DatabaseFamily::Postgres).unwrap();
         assert_eq!(info.dialect, expected);
         assert!(!info.can_update);
@@ -168,15 +173,29 @@ mod tests {
     #[test]
     fn test_user_specified_unknown_dialect_is_rejected() {
         let mut props = Properties::new();
-        props.set("wrapper_dialect", "unknown");
+        property_definition::DIALECT.set(&mut props, "unknown");
         let result = get_dialect("localhost", &props, DatabaseFamily::Postgres);
         assert!(matches!(result, Err(PluginError::Configuration(_))));
+    }
+
+    /// An explicitly empty `wrapperDialect=` falls through to detection instead of
+    /// erroring.
+    #[test]
+    fn test_explicitly_empty_dialect_falls_through_to_detection() {
+        let mut props = Properties::new();
+        property_definition::DIALECT.set(&mut props, "");
+        let info = get_dialect("localhost", &props, DatabaseFamily::Postgres)
+            .expect("an empty dialect must not fail the connection");
+        assert!(
+            info.can_update,
+            "detection should still be free to upgrade the guessed dialect"
+        );
     }
 
     #[test]
     fn test_user_specified_invalid_dialect_is_rejected() {
         let mut props = Properties::new();
-        props.set("wrapper_dialect", "not-a-real-code");
+        property_definition::DIALECT.set(&mut props, "not-a-real-code");
         let result = get_dialect("localhost", &props, DatabaseFamily::Postgres);
         assert!(matches!(result, Err(PluginError::Configuration(_))));
     }
