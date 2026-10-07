@@ -113,13 +113,6 @@ impl AuroraStaleDnsHelper {
                 if is_connected_to_reader {
                     // Stale DNS: cluster writer endpoint resolved to a reader node.
                     // Close the bad connection and throw so the connection pool retries.
-                    /*
-                    try {
-                        conn.close();
-                    } catch (final SQLException ex) {
-                        // ignore
-                    }
-                    */
                     drop(conn);
                     //conn;
                     //LOGGER.finest(() -> Messages.get("AuroraStaleDnsHelper.staleDnsDetected",
