@@ -31,8 +31,9 @@ pub use aws_advanced_rust_driver_wrapper_core::{
     build_plugin_chain, create_standard_service_container, database_dialect::DatabaseDialect,
     driver_dialect::DriverDialect, run_execute, run_open,
 };
+pub use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 pub use client_wrapper::SqlxPgConnectionWrapper;
-pub use connection::AwsPgConnection;
+pub use connection::{AwsPgConnection, as_failover_error};
 pub use connection_props::SqlxPgConnectionStringParser;
 pub use dialect::SqlxPgDriverDialect;
 pub use query_executor::SqlxPgQueryExecutor;

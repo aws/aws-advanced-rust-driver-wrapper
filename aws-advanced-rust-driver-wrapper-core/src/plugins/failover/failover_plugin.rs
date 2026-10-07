@@ -23,7 +23,6 @@ use crate::{
     db_method::{self, DBMethod},
     error_handler::ErrorCategory,
     failover_error::FailoverError,
-    host_list_provider::HostListProviderService,
     plugins::{
         ExecuteFunc, OpenFunc,
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
@@ -70,7 +69,6 @@ pub struct FailoverPlugin {
     subscribed_methods: HashSet<&'static str>,
     rds_url_type: Mutex<Option<RdsUrlType>>,
     failover_mode: Mutex<Option<FailoverMode>>,
-    host_list_provider_service: Option<&'static dyn HostListProviderService>,
     stale_dns_helper: AsyncMutex<AuroraStaleDnsHelper>,
     closed_explicitly: Mutex<bool>,
     is_in_transaction: Mutex<bool>,
@@ -106,7 +104,8 @@ impl ConnectionPlugin for FailoverPlugin {
         P: ConnectionStringParser + 'static,
     {
         let props = &ctx.props;
-        self.init_failover_mode(props)?;
+        let plugin_service = ctx.plugin_service;
+        self.init_failover_mode(plugin_service, props)?;
 
         if !ENABLE_CONNECT_FAILOVER.get_bool(props) {
             let conn = self
@@ -115,7 +114,6 @@ impl ConnectionPlugin for FailoverPlugin {
                 .await
                 .get_verified_connection(
                     is_initial_connection,
-                    self.host_list_provider_service.unwrap(),
                     host_spec.clone(),
                     props,
                     plugins,
@@ -131,7 +129,6 @@ impl ConnectionPlugin for FailoverPlugin {
             }
         }
 
-        let plugin_service = ctx.plugin_service;
         let hosts = plugin_service.hosts(&ctx.core_services);
         let host_spec_with_availability = hosts
             .iter()
@@ -148,7 +145,6 @@ impl ConnectionPlugin for FailoverPlugin {
                 .await
                 .get_verified_connection(
                     is_initial_connection,
-                    self.host_list_provider_service.unwrap(),
                     host_spec.clone(),
                     props,
                     plugins,
@@ -219,8 +215,14 @@ impl ConnectionPlugin for FailoverPlugin {
     {
         let plugin_service = ctx.plugin_service;
         let props = &ctx.props;
-        let conn_exists = plugin_service.with_client_wrapper_mut(|_| ()).is_some();
-        if conn_exists && !self.can_direct_execute(method.name()) && !self.is_closed_explicitly() {
+        // Proactively fail over only when the in-hand connection is already
+        // closed (e.g. a prior failover on another path left it dead). A healthy
+        // connection runs the query directly; a mid-query break is handled
+        // reactively below via `deal_with_original_error`.
+        if wrapper.is_closed()
+            && !self.can_direct_execute(method.name())
+            && !self.is_closed_explicitly()
+        {
             let res = self
                 .pick_new_connection(plugins, plugin_service, props, ctx)
                 .await;
@@ -249,29 +251,18 @@ impl ConnectionPlugin for FailoverPlugin {
             ),
         }
     }
-
-    fn init_host_provider(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        host_list_provider_service: &'static dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        self.host_list_provider_service = Some(host_list_provider_service);
-        init_host_provider_func()
-    }
 }
 
 impl FailoverPlugin {
     pub fn new() -> Self {
         Self {
-            subscribed_methods: HashSet::from([
-                db_method::OPEN,
-                db_method::NOTIFY_NODE_LIST_CHANGED,
-            ]),
+            // Subscribe to all methods so query/execute calls route through the
+            // failover `execute` override. A broken connection surfaced by any
+            // network-bound call then triggers failover. The `execute` override
+            // lets close/is_closed/abort pass straight through.
+            subscribed_methods: HashSet::from([db_method::ALL]),
             rds_url_type: None.into(),
             failover_mode: None.into(),
-            host_list_provider_service: None,
             stale_dns_helper: AuroraStaleDnsHelper::new().into(),
             closed_explicitly: false.into(),
             is_in_transaction: false.into(),
@@ -312,7 +303,7 @@ impl FailoverPlugin {
         D: DriverDialect + 'static,
     {
         let conn = plugin_service.take_client_wrapper();
-        if let Some(conn) = conn {
+        if let Some(mut conn) = conn {
             if plugin_service.is_in_transaction() {
                 *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
                 let _ = conn.rollback();
@@ -352,7 +343,11 @@ impl FailoverPlugin {
             || method_name == db_method::CONNECTION_ABORT
     }
 
-    fn init_failover_mode(&self, props: &Properties) -> Result<(), PluginError> {
+    fn init_failover_mode<D: DriverDialect + 'static>(
+        &self,
+        plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
+    ) -> Result<(), PluginError> {
         if self.rds_url_type().is_none() {
             let mut failover_mode = self.failover_mode.lock().unwrap();
             *failover_mode = FAILOVER_MODE
@@ -361,13 +356,10 @@ impl FailoverPlugin {
                 .transpose()?;
 
             let mut rds_url_type = self.rds_url_type.lock().unwrap();
-            let initial_host_spec = self
-                .host_list_provider_service
-                .unwrap()
-                .initial_connection_host_spec();
-            *rds_url_type = Some(rds_utils::identify_rds_type(
-                &initial_host_spec.unwrap().host,
-            ));
+            let initial_host_spec = plugin_service.initial_connection_host_spec().ok_or_else(|| {
+                PluginError::configuration("failover: initial connection host spec is not set")
+            })?;
+            *rds_url_type = Some(rds_utils::identify_rds_type(&initial_host_spec.host));
 
             if failover_mode.is_none() {
                 *failover_mode = Some(if *rds_url_type == Some(RdsUrlType::RdsReaderCluster) {

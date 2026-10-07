@@ -17,7 +17,7 @@
 //! The connection is opened during construction via `connect(conn_str, tls)`.
 //! Holds both Client and Connection; spawns the Connection so the Client remains usable.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PluginError, TransactionState};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
 
@@ -62,6 +62,15 @@ impl ClientWrapper for TokioPgClientWrapper {
 
     fn set_transaction_state(&mut self, state: TransactionState) {
         self.tx_state = state;
+    }
+
+    fn rollback(&mut self) -> Result<(), PluginError> {
+        self.tx_state = TransactionState::None;
+        Ok(())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.client.is_closed()
     }
 }
 

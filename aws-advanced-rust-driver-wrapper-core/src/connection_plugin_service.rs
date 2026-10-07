@@ -38,6 +38,7 @@ use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
+use crate::host_list_provider::HostListProviderService;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::PluginChain;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
@@ -369,6 +370,22 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Explicitly set the in-transaction flag.
     pub fn set_in_transaction(&self, in_transaction: bool) {
         delegate_trait!(self, set_in_transaction, in_transaction)
+    }
+
+    /// The host spec the initial connection was (or will be) made to.
+    pub fn initial_connection_host_spec(&self) -> Option<HostSpec> {
+        match self {
+            Self::Full(p) => HostListProviderService::initial_connection_host_spec(p),
+            Self::Partial(p) => HostListProviderService::initial_connection_host_spec(p),
+        }
+    }
+
+    /// Record the host spec the initial connection resolved to.
+    pub fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
+        match self {
+            Self::Full(p) => HostListProviderService::set_initial_connection_host_spec(p, host_spec),
+            Self::Partial(p) => HostListProviderService::set_initial_connection_host_spec(p, host_spec),
+        }
     }
 
     // ─── Error classification (PluginServiceTrait) ───

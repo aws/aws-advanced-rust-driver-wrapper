@@ -47,14 +47,23 @@ fn decode_column(row: &Row, i: usize) -> SqlValue {
 }
 
 /// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
+///
+/// A server-sent error carries its own SQLSTATE. A transport-level failure
+/// (closed socket) has no DB error payload, so it is tagged with SQLSTATE
+/// "08006" (connection failure) — part of the "08" connection-exception class —
+/// so error classification treats it as a network error and failover can react.
 pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
-    let info = err
-        .as_db_error()
-        .map(|db_err| ErrorInfo {
+    let info = match err.as_db_error() {
+        Some(db_err) => ErrorInfo {
             sql_state: Some(db_err.code().code().to_string()),
             error_code: None,
-        })
-        .unwrap_or_default();
+        },
+        None if err.is_closed() => ErrorInfo {
+            sql_state: Some("08006".to_string()),
+            error_code: None,
+        },
+        None => ErrorInfo::default(),
+    };
     DriverError::new(err, info)
 }
 

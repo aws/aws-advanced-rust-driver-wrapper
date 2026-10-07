@@ -35,3 +35,7 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 dotenvy = "0.15"
 rstest = "0.26"
+# Used by the failover example to trigger an Aurora failover via the RDS API
+# (FailoverDBCluster) instead of shelling out to the AWS CLI.
+aws-config = { version = "1.11.0", features = ["behavior-version-latest"] }
+aws-sdk-rds = { version = "1", features = ["behavior-version-latest"] }

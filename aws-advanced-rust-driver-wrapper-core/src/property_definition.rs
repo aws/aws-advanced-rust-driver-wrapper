@@ -147,6 +147,11 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     DEFAULT_HOST_AVAILABILITY_STRATEGY.name,
     HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name,
     HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name,
+    // Failover plugin config (defined in plugins/failover/failover_plugin.rs).
+    crate::plugins::failover::failover_plugin::FAILOVER_MODE.name,
+    crate::plugins::failover::failover_plugin::FAILOVER_TIMEOUT_MS.name,
+    crate::plugins::failover::failover_plugin::ENABLE_CONNECT_FAILOVER.name,
+    crate::plugins::failover::failover_plugin::SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
 ];
 
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped

@@ -51,7 +51,18 @@ pub trait ClientWrapper: Send + fmt::Debug {
     /// Update transaction lifecycle state for this wrapper.
     fn set_transaction_state(&mut self, _state: TransactionState) {}
 
-    fn rollback(&self) -> Result<(), PluginError>;
+    /// Roll back any active transaction on the inner connection and reset the
+    /// wrapper's transaction state to `None`.
+    fn rollback(&mut self) -> Result<(), PluginError>;
+
+    /// Whether the underlying connection to the server has already closed.
+    ///
+    /// Used by failover to proactively detect a dead connection before issuing
+    /// a query. Defaults to `false` for drivers that cannot report this
+    /// synchronously; those rely on the query itself failing instead.
+    fn is_closed(&self) -> bool {
+        false
+    }
 
     /// Run a sync closure with the inner connection.
     fn with_inner<F, R>(&mut self, f: F) -> R

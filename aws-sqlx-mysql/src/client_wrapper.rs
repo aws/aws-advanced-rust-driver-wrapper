@@ -16,7 +16,7 @@
 //!
 //! The connection is opened during construction via `connect(url)`.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PluginError, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::Connection;
 use sqlx::mysql::MySqlConnection;
@@ -55,5 +55,10 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
 
     fn set_transaction_state(&mut self, state: TransactionState) {
         self.tx_state = state;
+    }
+
+    fn rollback(&mut self) -> Result<(), PluginError> {
+        self.tx_state = TransactionState::None;
+        Ok(())
     }
 }
