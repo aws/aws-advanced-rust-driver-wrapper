@@ -21,9 +21,6 @@
 //! `TEST_ENV_INFO_JSON` environment variable. The integration tests in `tests/`
 //! (separate crates) `use` this library to read that contract and connect to the
 //! provisioned database through the wrapper crates under test.
-//!
-//! This mirrors the sibling wrappers' `test_utils` (Go) / `Container/Utils`
-//! (.NET) harness code.
 
 use std::io::BufReader;
 use std::sync::Arc;
@@ -33,6 +30,7 @@ use rustls::crypto::ring;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 
+pub mod aurora_util;
 pub mod toxiproxy;
 
 // ===== Host <-> container contract (TEST_ENV_INFO_JSON) =====
@@ -44,8 +42,7 @@ pub mod toxiproxy;
 // AWS creds, telemetry, the RDS endpoint, etc.).
 //
 // Field names verified against the Java host model classes
-// (`test/integration/host/src/test/java/integration/host/Test*.java`) and
-// cross-checked against the Go container's structs.
+// (`test/integration/host/src/test/java/integration/host/Test*.java`).
 
 /// Top-level environment info passed from the host.
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +70,11 @@ pub struct TestEnvironmentInfo {
     /// `BLUE_GREEN_DEPLOYMENT` feature is set.
     #[serde(default)]
     pub blue_green_deployment_id: Option<String>,
+    /// RDS cluster/database identifier, used as the `DBClusterIdentifier` for
+    /// RDS SDK calls (e.g. triggering a failover). `None` for deployments the
+    /// host does not provision in AWS.
+    #[serde(default)]
+    pub rds_db_name: Option<String>,
     /// AWS credentials passed from the host runner.
     #[serde(default)]
     pub aws_access_key_id: Option<String>,
@@ -155,7 +157,20 @@ pub struct TestDatabaseInfo {
     pub cluster_read_only_endpoint: Option<String>,
     #[serde(default)]
     pub cluster_read_only_endpoint_port: u16,
-    /// Per-instance endpoints (writer first after topology resolution).
+    /// Shared DNS suffix for instance endpoints (e.g.
+    /// `xyz.us-east-2.rds.amazonaws.com`). Combined with a `?` placeholder to
+    /// build the `clusterInstanceHostPattern`. `None` when the host did not set
+    /// it (e.g. Docker).
+    #[serde(default)]
+    pub instance_endpoint_suffix: Option<String>,
+    /// Port shared by instance endpoints. For the proxied database info this is
+    /// the Toxiproxy listen port.
+    #[serde(default)]
+    pub instance_endpoint_port: u16,
+    /// Per-instance endpoints, in the order the host discovered them. NOT
+    /// ordered writer-first — the host does no reordering, so a test that needs
+    /// the writer must resolve it through the RDS API
+    /// ([`aurora_util::AuroraTestUtility::writer_instance_id`]).
     #[serde(default)]
     pub instances: Vec<TestInstanceInfo>,
 }
@@ -217,8 +232,7 @@ pub struct Target {
 }
 
 impl Target {
-    /// Resolve the endpoint to connect to based on the deployment type, matching
-    /// the reference wrappers' deployment-aware resolver:
+    /// Resolve the endpoint to connect to based on the deployment type:
     ///
     /// - `AURORA` / `RDS_MULTI_AZ_CLUSTER` → cluster endpoint (+ port)
     /// - `RDS_MULTI_AZ_INSTANCE` → first instance's host (+ port)
@@ -296,6 +310,74 @@ impl Target {
             dbname: db.default_db_name.clone(),
         })
     }
+
+    /// Build a `Target` pointing at a specific non-proxied instance (by index
+    /// into the real instance list). Used by tests that must reach one named
+    /// instance directly rather than the deployment's default endpoint.
+    pub fn from_instance(info: &TestEnvironmentInfo, index: usize) -> Result<Self, BoxError> {
+        let db = &info.database_info;
+        let instance = db
+            .instances
+            .get(index)
+            .ok_or_else(|| format!("instance index {index} out of range"))?;
+        Ok(Self {
+            host: instance.host.clone(),
+            port: instance.port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
+
+    /// Build a `Target` pointing at the proxied cluster read-only (reader)
+    /// endpoint.
+    pub fn from_proxy_reader(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
+        let proxy = info
+            .proxy_database_info
+            .as_ref()
+            .ok_or("proxyDatabaseInfo missing (is NETWORK_OUTAGES_ENABLED set?)")?;
+        let db = &proxy.database_info;
+        let host = db
+            .cluster_read_only_endpoint
+            .as_ref()
+            .filter(|ep| !ep.is_empty())
+            .ok_or("proxied cluster read-only endpoint missing")?;
+        Ok(Self {
+            host: host.clone(),
+            port: db.cluster_read_only_endpoint_port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
+
+    /// Build a `Target` pointing at the proxied cluster (writer) endpoint. Used
+    /// by tests that connect through the proxy and let the wrapper resolve
+    /// topology to the proxied instances. Note that the endpoint adds a DNS
+    /// indirection, so the host the wrapper reports changes once it attaches to
+    /// a concrete instance — connect to an instance endpoint instead when a test
+    /// asserts on the current host.
+    pub fn from_proxy_cluster(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
+        let proxy = info
+            .proxy_database_info
+            .as_ref()
+            .ok_or("proxyDatabaseInfo missing (is NETWORK_OUTAGES_ENABLED set?)")?;
+        let db = &proxy.database_info;
+        let host = db
+            .cluster_endpoint
+            .as_ref()
+            .filter(|ep| !ep.is_empty())
+            .ok_or(
+                "proxied cluster endpoint missing (not an Aurora/multi-az-cluster deployment?)",
+            )?;
+        Ok(Self {
+            host: host.clone(),
+            port: db.cluster_endpoint_port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
 }
 
 // ===== TLS =====
@@ -326,6 +408,25 @@ pub fn rustls_config() -> Result<ClientConfig, BoxError> {
             .with_root_certificates(root_store)
             .with_no_client_auth(),
     )
+}
+
+/// TLS connector for connections that go through a Toxiproxy endpoint: trusts
+/// the RDS CA but does **not** verify the hostname.
+///
+/// A proxied host is `<real-host>.proxied`, which never matches the RDS
+/// certificate, so hostname verification would reject it. Hostname checking is
+/// disabled here and nowhere else — use [`rustls_config`] for every
+/// non-proxied connection. native-tls is used because rustls cannot skip
+/// hostname verification without a custom certificate verifier.
+pub fn proxied_tls_connector() -> Result<postgres_native_tls::MakeTlsConnector, BoxError> {
+    let pem = std::fs::read(RDS_CA_BUNDLE)?;
+    let mut builder = native_tls::TlsConnector::builder();
+    let mut reader = BufReader::new(pem.as_slice());
+    for cert in rustls_pemfile::certs(&mut reader) {
+        builder.add_root_certificate(native_tls::Certificate::from_der(&cert?)?);
+    }
+    builder.danger_accept_invalid_hostnames(true);
+    Ok(postgres_native_tls::MakeTlsConnector::new(builder.build()?))
 }
 
 // ===== Connection-string builders =====
@@ -473,9 +574,9 @@ pub fn iam_username(info: &TestEnvironmentInfo) -> String {
         .expect("iamUsername is required when the IAM feature is enabled")
 }
 
-/// Mirrors the JDBC IAM suite's class-level `@EnableOnTestFeature(IAM)` plus
-/// `@DisableOnTestFeature({PERFORMANCE, BLUE_GREEN_DEPLOYMENT, ...})`. Logs and
-/// returns false when the environment does not carry IAM.
+/// Whether the IAM cases apply to this environment: it must carry the `IAM`
+/// feature and must not be a performance or blue/green environment. Logs and
+/// returns false when it does not qualify.
 pub fn iam_enabled(info: &TestEnvironmentInfo) -> bool {
     let guards = [
         require_feature(info, TestEnvironmentFeatures::Iam),
@@ -485,8 +586,8 @@ pub fn iam_enabled(info: &TestEnvironmentInfo) -> bool {
     !guards.into_iter().any(GuardOutcome::skip_logged)
 }
 
-/// Resolve a hostname to its first IPv4 address. Mirrors the JDBC suite's `hostToIP`,
-/// minus its dual-stack ambiguity — an AAAA answer would fail for unrelated reasons.
+/// Resolve a hostname to its first IPv4 address. IPv4 only on purpose: an AAAA
+/// answer would fail for reasons unrelated to what these tests assert.
 pub fn host_to_ip(hostname: &str) -> String {
     use std::net::ToSocketAddrs;
     (hostname, 0u16)
@@ -887,11 +988,11 @@ impl SecretFixture {
     }
 }
 
-// ===== Instance-id SQL (Go-style connectivity assertion) =====
+// ===== Instance-id SQL (connectivity assertion) =====
 
 /// SQL that returns the identifier of the instance the connection landed on.
-/// Ported from the reference wrappers' `GetInstanceIdSql`. Running this proves a
-/// real database node was reached (stronger than `SELECT 1`).
+/// Running this proves a real database node was reached (stronger than
+/// `SELECT 1`).
 ///
 /// Returns `None` for unsupported (deployment, engine) combinations.
 pub fn instance_id_sql(
@@ -912,13 +1013,14 @@ pub fn instance_id_sql(
             "SELECT SUBSTRING_INDEX(endpoint, '.', 1) as id \
              FROM mysql.rds_topology WHERE id=@@server_id",
         ),
-        // RDS_MULTI_AZ_INSTANCE has a single instance; no instance-id query in
-        // the reference wrappers. Callers fall back to a plain connectivity check.
+        // RDS_MULTI_AZ_INSTANCE has a single instance, so asking which one the
+        // connection landed on proves nothing. Callers fall back to a plain
+        // connectivity check.
         _ => None,
     }
 }
 
-// ===== Feature guards (skip/require), mirroring the sibling wrappers =====
+// ===== Feature guards (skip/require) =====
 
 /// Outcome of a feature guard: either proceed, or skip with a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,7 +1051,6 @@ impl GuardOutcome {
 }
 
 /// Require a feature to be present; returns `Skip` (with a reason) if absent.
-/// Mirrors Go's `RequireTestEnvironmentFeatures` / .NET's `Assert.Skip` guard.
 pub fn require_feature(
     info: &TestEnvironmentInfo,
     feature: TestEnvironmentFeatures,
@@ -974,7 +1075,7 @@ pub fn require_engine(info: &TestEnvironmentInfo, engine: DatabaseEngine) -> Gua
     }
 }
 
-/// Skip if a feature is present. Mirrors Go's `SkipForTestEnvironmentFeatures`.
+/// Skip if a feature is present; returns `Skip` (with a reason) when it is.
 pub fn skip_for_feature(
     info: &TestEnvironmentInfo,
     feature: TestEnvironmentFeatures,
@@ -1087,6 +1188,245 @@ pub fn bg_conn_str(driver: TestDriver, target: &Target) -> String {
     }
 }
 
+// ===== Failover test helpers =====
+
+/// Build the `clusterInstanceHostPattern` for the proxied topology:
+/// `?.<proxied-instance-suffix>:<proxied-instance-port>`. The `?` placeholder is
+/// where the wrapper substitutes each instance id read from the topology table,
+/// so discovered hosts resolve to the Toxiproxy endpoints rather than the real
+/// instances. Reads the proxied database info (requires `NETWORK_OUTAGES_ENABLED`).
+pub fn proxied_host_pattern(info: &TestEnvironmentInfo) -> Result<String, BoxError> {
+    let proxy = info
+        .proxy_database_info
+        .as_ref()
+        .ok_or("proxyDatabaseInfo missing (is NETWORK_OUTAGES_ENABLED set?)")?;
+    let db = &proxy.database_info;
+    let suffix = db
+        .instance_endpoint_suffix
+        .as_ref()
+        .filter(|s| !s.is_empty())
+        .ok_or("proxied instanceEndpointSuffix missing")?;
+    Ok(format!("?.{}:{}", suffix, db.instance_endpoint_port))
+}
+
+/// Percent-encode the reserved characters (`?` and `:`) that appear in a
+/// `clusterInstanceHostPattern` value so it survives URL query parsing. The
+/// wrapper percent-decodes query values, recovering the original pattern.
+fn encode_query_value(value: &str) -> String {
+    value.replace('?', "%3F").replace(':', "%3A")
+}
+
+/// Build a plugin-enabled connection URL for a failover test: the `failover`
+/// plugin plus a proxied `clusterInstanceHostPattern`, with any `extra`
+/// wrapper properties (e.g. `failoverMode`, `failoverTimeoutMs`) appended as
+/// query parameters.
+///
+/// Both Postgres drivers take the `postgres://` URL form (the wrapper parses
+/// `wrapperPlugins` only from URL query parameters, matching `bg_conn_str`).
+pub fn failover_conn_str(
+    driver: TestDriver,
+    target: &Target,
+    host_pattern: &str,
+    extra: &[(&str, &str)],
+) -> String {
+    // tokio-postgres takes the libpq key=value form. Using it here is deliberate:
+    // that parser REJECTS an unrecognized key, so a wrapper property missing from
+    // `ALL_WRAPPER_PROPERTIES` fails the connection instead of being silently
+    // dropped the way the sqlx URL path drops it.
+    if driver == TestDriver::TokioPostgres {
+        let mut parts = vec![
+            format!("host={}", encode_libpq_value(&target.host)),
+            format!("port={}", target.port),
+            format!("user={}", encode_libpq_value(&target.user)),
+            format!("password={}", encode_libpq_value(&target.password)),
+            format!("dbname={}", encode_libpq_value(&target.dbname)),
+            "sslmode=require".to_string(),
+            "wrapperPlugins=failover".to_string(),
+            format!(
+                "clusterInstanceHostPattern={}",
+                encode_libpq_value(host_pattern)
+            ),
+        ];
+        for (k, v) in extra {
+            parts.push(format!("{k}={}", encode_libpq_value(v)));
+        }
+        return parts.join(" ");
+    }
+
+    let mut query = format!(
+        "wrapperPlugins=failover&clusterInstanceHostPattern={}",
+        encode_query_value(host_pattern)
+    );
+    for (k, v) in extra {
+        query.push('&');
+        query.push_str(k);
+        query.push('=');
+        query.push_str(&encode_query_value(v));
+    }
+    match driver {
+        TestDriver::SqlxPostgres => format!(
+            "postgres://{}:{}@{}:{}/{}?sslmode=require&{}",
+            target.user, target.password, target.host, target.port, target.dbname, query
+        ),
+        TestDriver::SqlxMysql => format!(
+            "mysql://{}:{}@{}:{}/{}?{}",
+            target.user, target.password, target.host, target.port, target.dbname, query
+        ),
+        TestDriver::TokioPostgres => unreachable!("handled above"),
+    }
+}
+
+/// Build a `Target` whose hostname is shaped like an RDS Proxy endpoint but
+/// resolves, via a Docker network alias, to the Toxiproxy fronting the first
+/// instance.
+///
+/// The wrapper decides whether an endpoint is an RDS Proxy purely by hostname
+/// regex (`rds_utils::is_rds_proxy_dns`), so no RDS Proxy resource is needed to
+/// exercise the "failover disabled for RDS Proxy" path. The prefix here must
+/// match `RDS_PROXY_SHAPED_ALIAS_PREFIX` in the Java host, which registers the
+/// alias.
+pub fn rds_proxy_shaped_target(info: &TestEnvironmentInfo) -> Result<Target, BoxError> {
+    let db = &info.database_info;
+    let suffix = db
+        .instance_endpoint_suffix
+        .as_ref()
+        .filter(|s| !s.is_empty())
+        .ok_or("instanceEndpointSuffix missing; cannot build an RDS-Proxy-shaped host")?;
+    let proxy = info
+        .proxy_database_info
+        .as_ref()
+        .ok_or("proxyDatabaseInfo missing (is NETWORK_OUTAGES_ENABLED set?)")?;
+    Ok(Target {
+        host: format!("test-proxy.proxy-{suffix}"),
+        // The alias points at the per-instance Toxiproxy, which listens on the
+        // shared proxy port.
+        port: proxy.database_info.instance_endpoint_port,
+        user: db.username.clone(),
+        password: db.password.clone(),
+        dbname: db.default_db_name.clone(),
+    })
+}
+
+/// Install a process-global host hook that strips the `.proxied` suffix before
+/// RDS classification, so proxied hostnames are still recognized as RDS/Aurora
+/// endpoints.
+///
+/// This sets process-global state (a single slot), so it is intended for a
+/// dedicated failover test binary rather than mixed with tests that assert on
+/// un-stripped hosts.
+pub fn install_proxied_host_hook() {
+    aws_advanced_rust_driver_wrapper_core::rds_utils::set_prepare_host_func(|host| {
+        host.strip_suffix(".proxied").map(str::to_string)
+    });
+}
+
+/// Gate for tests that assert real failover behavior. The failover plugin is a
+/// registered no-op stub, so these tests cannot pass yet. Set
+/// `TEST_FAILOVER_PLUGIN_READY=true` (or `1`) to run them; otherwise they skip.
+/// Remove this guard once the plugin is implemented.
+pub fn failover_plugin_ready() -> GuardOutcome {
+    match std::env::var("TEST_FAILOVER_PLUGIN_READY").as_deref() {
+        Ok("true") | Ok("1") => GuardOutcome::Proceed,
+        _ => GuardOutcome::Skip(
+            "failover plugin not implemented yet; set TEST_FAILOVER_PLUGIN_READY=true to run"
+                .to_string(),
+        ),
+    }
+}
+
+/// Gate for tests that exercise the reader side of failover, i.e. any mode
+/// other than `strict-writer`.
+///
+/// Reader failover is a separate milestone from writer failover: the plugin
+/// routes every non-`strict-writer` mode to a `failover_reader` that returns
+/// `Ok(())` without selecting a host or reconnecting, so no `FailoverError` is
+/// ever produced on that path. These tests encode the intended behaviour and
+/// must not run until it exists. Set `TEST_FAILOVER_READER_READY=true` (or `1`).
+pub fn failover_reader_ready() -> GuardOutcome {
+    match std::env::var("TEST_FAILOVER_READER_READY").as_deref() {
+        Ok("true") | Ok("1") => GuardOutcome::Proceed,
+        _ => GuardOutcome::Skip(
+            "reader failover not implemented yet; set TEST_FAILOVER_READER_READY=true to run"
+                .to_string(),
+        ),
+    }
+}
+
+/// Which failover outcome the wrapper reported.
+///
+/// The plugin signals an outcome by returning a `FailoverError`, so a test
+/// asserts on the kind of error it got back rather than on a success value.
+/// `FailoverError` carries no host, so there is nothing else to inspect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailoverKind {
+    /// Failover succeeded; the original operation should be retried.
+    Success,
+    /// Failover succeeded inside a transaction; the transaction outcome is
+    /// unknown and must be retried from the beginning.
+    TransactionStateUnknown,
+    /// Failover failed; the connection is dead.
+    Failed,
+    /// Not a failover signal — the connection simply died, or the error came
+    /// from somewhere else entirely.
+    NotFailover,
+}
+
+/// Map a typed [`FailoverError`] to its kind.
+fn failover_error_kind(
+    err: &aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError,
+) -> FailoverKind {
+    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    match err {
+        FailoverError::Success { .. } => FailoverKind::Success,
+        FailoverError::TransactionStateUnknown { .. } => FailoverKind::TransactionStateUnknown,
+        FailoverError::Failed { .. } => FailoverKind::Failed,
+    }
+}
+
+/// Classify a `PluginError`, which is what the tokio-postgres path returns
+/// directly from its public API.
+pub fn classify_plugin_error(
+    err: &aws_advanced_rust_driver_wrapper_core::PluginError,
+) -> FailoverKind {
+    use aws_advanced_rust_driver_wrapper_core::PluginError;
+    match err {
+        PluginError::Failover(fo) => failover_error_kind(fo),
+        _ => FailoverKind::NotFailover,
+    }
+}
+
+/// Classify a `sqlx::Error` from either sqlx path.
+///
+/// Prefers a typed match: the sqlx boundary carries a failover outcome as the
+/// `#[source]` of its error, so the `FailoverError` can be downcast back out.
+/// That is the same recovery the driver crates expose to users.
+///
+/// Falls back to matching the rendered message, because only the Postgres
+/// boundary preserves the typed error today — the MySQL one still flattens a
+/// failover `PluginError` into `Error::Protocol(<display>)`. Delete the fallback
+/// once both boundaries preserve the type.
+pub fn classify_sqlx_error(err: &sqlx::Error) -> FailoverKind {
+    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+
+    if let Some(fo) = std::error::Error::source(err).and_then(|s| s.downcast_ref::<FailoverError>())
+    {
+        return failover_error_kind(fo);
+    }
+
+    let msg = err.to_string();
+    if msg.contains("transaction outcome is unknown") {
+        // Checked before the "failover succeeded" arm: this rendering contains
+        // that phrase too, so order decides the answer.
+        FailoverKind::TransactionStateUnknown
+    } else if msg.contains("failover succeeded") {
+        FailoverKind::Success
+    } else if msg.contains("failover failed") {
+        FailoverKind::Failed
+    } else {
+        FailoverKind::NotFailover
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1108,6 +1448,8 @@ mod tests {
                 "clusterEndpointPort": 5432,
                 "clusterReadOnlyEndpoint": "cluster.cluster-ro-xyz.us-east-2.rds.amazonaws.com",
                 "clusterReadOnlyEndpointPort": 5432,
+                "instanceEndpointSuffix": "xyz.us-east-2.rds.amazonaws.com",
+                "instanceEndpointPort": 5432,
                 "instances": [
                     {"instanceId": "instance-1", "host": "instance-1.xyz.us-east-2.rds.amazonaws.com", "port": 5432}
                 ]
@@ -1118,8 +1460,8 @@ mod tests {
                 "defaultDbName": "test_db",
                 "clusterEndpoint": "cluster.cluster-xyz.us-east-2.rds.amazonaws.com",
                 "clusterEndpointPort": 5432,
-                "instanceEndpointSuffix": "xyz.us-east-2.rds.amazonaws.com",
-                "instanceEndpointPort": 5432,
+                "instanceEndpointSuffix": "xyz.us-east-2.rds.amazonaws.com.proxied",
+                "instanceEndpointPort": 8666,
                 "instances": [
                     {"instanceId": "instance-1", "host": "instance-1.xyz.us-east-2.rds.amazonaws.com", "port": 8000}
                 ],
@@ -1611,5 +1953,242 @@ mod tests {
             url.contains("secretsManagerSecretPasswordProperty=db_pass"),
             "{url}"
         );
+    }
+    // ===== Failover outcome classification =====
+    //
+    // `classify_sqlx_error` recognizes an outcome by matching substrings of the
+    // `#[error(...)]` renderings of `FailoverError`, which lives in the core
+    // crate. Nothing makes the compiler enforce that coupling, and a reword
+    // there would not break the build — it would make every classification fall
+    // through to `NotFailover`. Two failover tests assert exactly that outcome,
+    // so they would keep passing while verifying nothing. These tests pin the
+    // contract by rendering the real error types.
+
+    use aws_advanced_rust_driver_wrapper_core::PluginError;
+    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+
+    fn success_error() -> FailoverError {
+        FailoverError::Success {
+            cause: "connection reset".into(),
+        }
+    }
+
+    fn transaction_unknown_error() -> FailoverError {
+        FailoverError::TransactionStateUnknown {
+            cause: "connection reset".into(),
+        }
+    }
+
+    fn failed_error() -> FailoverError {
+        FailoverError::Failed {
+            cause: "all hosts unreachable".into(),
+        }
+    }
+
+    /// A failover outcome as the Postgres sqlx boundary delivers it: the typed
+    /// error carried as the `#[source]`, recoverable by downcast.
+    fn as_typed_sqlx_error(failover: FailoverError) -> sqlx::Error {
+        sqlx::Error::AnyDriverError(Box::new(failover))
+    }
+
+    /// A failover outcome as the MySQL sqlx boundary still delivers it: the
+    /// typed error destroyed, only its rendering left in a `Protocol` string.
+    fn as_flattened_sqlx_error(failover: FailoverError) -> sqlx::Error {
+        sqlx::Error::Protocol(PluginError::Failover(failover).to_string())
+    }
+
+    #[test]
+    fn classify_plugin_error_maps_every_variant() {
+        assert_eq!(
+            classify_plugin_error(&PluginError::Failover(success_error())),
+            FailoverKind::Success
+        );
+        assert_eq!(
+            classify_plugin_error(&PluginError::Failover(transaction_unknown_error())),
+            FailoverKind::TransactionStateUnknown
+        );
+        assert_eq!(
+            classify_plugin_error(&PluginError::Failover(failed_error())),
+            FailoverKind::Failed
+        );
+    }
+
+    #[test]
+    fn classify_plugin_error_treats_other_errors_as_not_failover() {
+        let other = PluginError::Configuration("bad config".to_string());
+        assert_eq!(classify_plugin_error(&other), FailoverKind::NotFailover);
+    }
+
+    /// The preferred path: no message parsing involved.
+    #[test]
+    fn classify_sqlx_error_downcasts_the_typed_failover_error() {
+        assert_eq!(
+            classify_sqlx_error(&as_typed_sqlx_error(success_error())),
+            FailoverKind::Success
+        );
+        assert_eq!(
+            classify_sqlx_error(&as_typed_sqlx_error(transaction_unknown_error())),
+            FailoverKind::TransactionStateUnknown
+        );
+        assert_eq!(
+            classify_sqlx_error(&as_typed_sqlx_error(failed_error())),
+            FailoverKind::Failed
+        );
+    }
+
+    /// The fallback path, still needed for MySQL. Delete alongside the fallback
+    /// once both sqlx boundaries preserve the typed error.
+    #[test]
+    fn classify_sqlx_error_falls_back_to_the_rendered_message() {
+        assert_eq!(
+            classify_sqlx_error(&as_flattened_sqlx_error(success_error())),
+            FailoverKind::Success
+        );
+        assert_eq!(
+            classify_sqlx_error(&as_flattened_sqlx_error(failed_error())),
+            FailoverKind::Failed
+        );
+    }
+
+    /// On the fallback path the transaction-unknown rendering also contains
+    /// "failover succeeded", so the order of the checks decides the answer. A
+    /// misclassification turns `TransactionStateUnknown` assertions into
+    /// `Success` ones.
+    #[test]
+    fn classify_sqlx_error_fallback_prefers_transaction_unknown_over_success() {
+        let rendered = PluginError::Failover(transaction_unknown_error()).to_string();
+        assert!(
+            rendered.contains("failover succeeded"),
+            "precondition: both renderings share this phrase, which is why order matters"
+        );
+        assert_eq!(
+            classify_sqlx_error(&sqlx::Error::Protocol(rendered)),
+            FailoverKind::TransactionStateUnknown
+        );
+    }
+
+    #[test]
+    fn classify_sqlx_error_treats_a_plain_driver_error_as_not_failover() {
+        assert_eq!(
+            classify_sqlx_error(&sqlx::Error::Protocol(
+                "connection closed by peer".to_string()
+            )),
+            FailoverKind::NotFailover
+        );
+    }
+
+    // ===== Failover connection strings =====
+
+    #[test]
+    fn proxied_host_pattern_uses_the_proxied_suffix_and_port() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        assert_eq!(
+            proxied_host_pattern(&info).unwrap(),
+            "?.xyz.us-east-2.rds.amazonaws.com.proxied:8666"
+        );
+    }
+
+    /// `?` and `:` are reserved in a URL query value. If they survive unencoded
+    /// the wrapper receives a truncated `clusterInstanceHostPattern`, topology
+    /// resolves to the real instance endpoints instead of the proxied ones, and
+    /// the whole proxied suite silently stops injecting faults.
+    #[test]
+    fn encode_query_value_escapes_the_pattern_metacharacters() {
+        assert_eq!(
+            encode_query_value("?.host.example.com:8666"),
+            "%3F.host.example.com%3A8666"
+        );
+        assert_eq!(encode_query_value("plain"), "plain");
+    }
+
+    fn failover_target() -> Target {
+        Target {
+            host: "instance-1.xyz.us-east-2.rds.amazonaws.com.proxied".into(),
+            port: 8666,
+            user: "test_user".into(),
+            password: "secret".into(),
+            dbname: "test_db".into(),
+        }
+    }
+
+    const TEST_PATTERN: &str = "?.xyz.us-east-2.rds.amazonaws.com.proxied:8666";
+
+    #[test]
+    fn failover_conn_str_percent_encodes_the_pattern_on_the_url_paths() {
+        let target = failover_target();
+        let extra = [("failoverMode", "strict-reader")];
+
+        for driver in [TestDriver::SqlxPostgres, TestDriver::SqlxMysql] {
+            let url = failover_conn_str(driver, &target, TEST_PATTERN, &extra);
+            assert!(
+                url.contains(
+                    "clusterInstanceHostPattern=%3F.xyz.us-east-2.rds.amazonaws.com.proxied%3A8666"
+                ),
+                "{driver:?} did not percent-encode the pattern: {url}"
+            );
+            assert!(url.contains("wrapperPlugins=failover"), "{url}");
+            assert!(url.contains("failoverMode=strict-reader"), "{url}");
+        }
+
+        assert!(
+            failover_conn_str(TestDriver::SqlxPostgres, &target, TEST_PATTERN, &extra)
+                .starts_with("postgres://")
+        );
+        assert!(
+            failover_conn_str(TestDriver::SqlxMysql, &target, TEST_PATTERN, &extra)
+                .starts_with("mysql://")
+        );
+    }
+
+    /// The tokio path is libpq `key=value`, which does NOT percent-decode. The
+    /// pattern must therefore be passed through verbatim — percent-encoding it
+    /// here would send the literal `%3F` to the wrapper.
+    #[test]
+    fn failover_conn_str_passes_the_pattern_verbatim_on_the_libpq_path() {
+        let conn_str = failover_conn_str(
+            TestDriver::TokioPostgres,
+            &failover_target(),
+            TEST_PATTERN,
+            &[("failoverTimeoutMs", "1000")],
+        );
+        assert!(
+            conn_str.contains(&format!("clusterInstanceHostPattern={TEST_PATTERN}")),
+            "{conn_str}"
+        );
+        assert!(!conn_str.contains("%3F"), "{conn_str}");
+        assert!(conn_str.contains("wrapperPlugins=failover"), "{conn_str}");
+        assert!(conn_str.contains("failoverTimeoutMs=1000"), "{conn_str}");
+        assert!(conn_str.contains("sslmode=require"), "{conn_str}");
+    }
+
+    // ===== RDS-Proxy-shaped endpoint =====
+
+    /// `failover_disabled_for_rds_proxy_endpoint` rests entirely on the wrapper
+    /// classifying this hostname as an RDS Proxy endpoint, which it decides by
+    /// regex. The prefix here must also stay in sync with
+    /// `RDS_PROXY_SHAPED_ALIAS_PREFIX` on the Java host side, which nothing but a
+    /// comment enforces — so pin both the shape and the classification.
+    #[test]
+    fn rds_proxy_shaped_host_is_classified_as_a_proxy_endpoint() {
+        use aws_advanced_rust_driver_wrapper_core::rds_utils;
+
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        let target = rds_proxy_shaped_target(&info).unwrap();
+
+        assert_eq!(
+            target.host,
+            "test-proxy.proxy-xyz.us-east-2.rds.amazonaws.com"
+        );
+        assert_eq!(target.port, 8666, "must reach the per-instance Toxiproxy");
+        assert!(
+            rds_utils::is_rds_proxy_dns(&target.host),
+            "'{}' must classify as an RDS Proxy endpoint, or the test proves nothing",
+            target.host
+        );
+        // Sanity check the other direction: a plain instance endpoint must not
+        // be mistaken for a proxy, or the assertion above would be vacuous.
+        assert!(!rds_utils::is_rds_proxy_dns(
+            "instance-1.xyz.us-east-2.rds.amazonaws.com"
+        ));
     }
 }

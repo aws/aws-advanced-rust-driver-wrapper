@@ -26,6 +26,9 @@ import com.github.dockerjava.api.exception.DockerException;
 import eu.rekawek.toxiproxy.ToxiproxyClient;
 import integration.host.TestInstanceInfo;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.testcontainers.DockerClientFactory;
@@ -86,14 +89,13 @@ public class ContainerHelper {
   // (the workspace root is mounted at /app).
   private static final String CONTAINER_TEST_MANIFEST = "/app/test/integration/container/Cargo.toml";
 
-  // Note: engine/deployment are intentionally NOT parameters here. Unlike the .NET
-  // host (which builds a `dotnet test --filter "Engine=...&Database=..."` string),
-  // the Rust container runs its entire `cargo test` suite for every provisioned
-  // cell and each test self-gates at runtime from TEST_ENV_INFO_JSON. Which cells
-  // exist is decided upstream by the Gradle tasks' `test-no-*` flags.
+  // Note: engine/deployment are intentionally NOT parameters here. The Rust
+  // container runs its entire `cargo test` suite for every provisioned cell and
+  // each test self-gates at runtime from TEST_ENV_INFO_JSON. Which cells exist is
+  // decided upstream by the Gradle tasks' `test-no-*` flags.
   //
-  // includeTags/excludeTags are accepted for parity with the sibling host runners;
-  // they are not consumed yet (Rust tests self-gate rather than filter by tag).
+  // includeTags/excludeTags are accepted but not consumed yet: the Rust tests
+  // self-gate at runtime rather than filter by tag.
   public void runTest(GenericContainer<?> container, String includeTags, String excludeTags)
       throws IOException, InterruptedException {
     System.out.println("==== Container console feed ==== >>>>");
@@ -115,8 +117,8 @@ public class ContainerHelper {
     //   --test-threads=1  run serially: readable interleaved logs, and (critically for
     //                     the proxied tests) no races on shared Toxiproxy state.
     //
-    // An optional FILTER env var narrows which tests run (name substring), mirroring
-    // the Go/Python host runners. When unset, all non-ignored tests run.
+    // An optional FILTER env var narrows which tests run (name substring). When
+    // unset, all non-ignored tests run.
     final String filter = System.getenv("FILTER");
 
     // --no-fail-fast: without it cargo stops at the first failing test binary, so one
@@ -149,8 +151,7 @@ public class ContainerHelper {
     execInContainer(container, consumer, "printenv", "TEST_ENV_DESCRIPTION");
 
     // Run the crate's inline unit tests (fast, no cluster needed) as a debug/plumbing
-    // check. Full integration tests run via runTest(). (Replaces a `dotnet test` call
-    // left over from the .NET fork this host was adapted from.)
+    // check. Full integration tests run via runTest().
     Long exitCode = execInContainer(container, consumer,
         "cargo", "test", "--lib", "--manifest-path", CONTAINER_TEST_MANIFEST);
     System.out.println("==== Container console feed ==== <<<<");
@@ -237,14 +238,14 @@ public class ContainerHelper {
       }
     }
 
-    // Compile-in-container model (mirrors the .NET/JDBC/Go hosts): the image carries the Rust
-    // toolchain, the whole cargo workspace is mounted at /app, and the integration test binary
-    // is built and run at exec time (see runTest). The entrypoint just idles so the host can
-    // docker-exec build/run commands into a long-lived container.
+    // Compile-in-container model: the image carries the Rust toolchain, the whole cargo
+    // workspace is mounted at /app, and the integration test binary is built and run at exec
+    // time (see runTest). The entrypoint just idles so the host can docker-exec build/run
+    // commands into a long-lived container.
     //
-    // The image is built programmatically via DockerfileBuilder (like the JDBC/Go/.NET hosts),
-    // not from a checked-in Dockerfile. A programmatic build has no build context, so files
-    // cannot be COPYied in; everything is delivered at run time via bind-mounts below.
+    // The image is built programmatically via DockerfileBuilder, not from a checked-in
+    // Dockerfile. A programmatic build has no build context, so files cannot be COPYied in;
+    // everything is delivered at run time via bind-mounts below.
     // CARGO_TARGET_DIR keeps cargo's build output off the mounted host workspace so host and
     // container build artifacts never clash.
     return new FixedExposedPortContainer<>(
@@ -395,12 +396,17 @@ public class ContainerHelper {
   }
 
   public ToxiproxyContainer createProxyContainer(
-      final Network network, TestInstanceInfo instance, String proxyDomainNameSuffix) {
+      final Network network,
+      TestInstanceInfo instance,
+      String proxyDomainNameSuffix,
+      String... extraAliases) {
+    final List<String> aliases = new ArrayList<>();
+    aliases.add("proxy-instance-" + instance.getInstanceId());
+    aliases.add(instance.getHost() + proxyDomainNameSuffix);
+    aliases.addAll(Arrays.asList(extraAliases));
     return new ToxiproxyContainer(TOXIPROXY_IMAGE)
         .withNetwork(network)
-        .withNetworkAliases(
-            "proxy-instance-" + instance.getInstanceId(),
-            instance.getHost() + proxyDomainNameSuffix);
+        .withNetworkAliases(aliases.toArray(new String[0]));
   }
 
   public static class FixedExposedPortContainer<T extends FixedExposedPortContainer<T>> extends GenericContainer<T> {
