@@ -14,8 +14,7 @@
 
 use crate::{
     ConnectionPlugin, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
-    PluginError, Properties, RdsUrlType, WrapperProperty,
-    host_list_provider::HostListProviderService, plugins::OpenFunc, rds_utils, utils,
+    PluginError, Properties, RdsUrlType, WrapperProperty, plugins::OpenFunc, rds_utils, utils,
 };
 
 pub const SKIP_INACTIVE_WRITER_CLUSTER_CHECK: WrapperProperty = WrapperProperty::new(
@@ -39,7 +38,6 @@ impl AuroraStaleDnsHelper {
     pub async fn get_verified_connection<D, P>(
         &mut self,
         is_initial_connection: bool,
-        hlp_service: &'static dyn HostListProviderService,
         host_spec: HostSpec,
         props: &Properties,
         plugins: &[ConnectionPlugin],
@@ -163,7 +161,7 @@ impl AuroraStaleDnsHelper {
                     .connect(plugins, &writer_host, ctx, None)
                     .await?;
                 if is_initial_connection {
-                    hlp_service.set_initial_connection_host_spec(writer_host);
+                    plugin_service.set_initial_connection_host_spec(writer_host);
                 }
 
                 /*

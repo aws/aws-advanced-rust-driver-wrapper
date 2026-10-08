@@ -428,6 +428,28 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait_async!(self, identify_connection, executor)
     }
 
+    /// The host spec the initial connection was (or will be) made to.
+    pub fn initial_connection_host_spec(&self) -> Option<HostSpec> {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => HostListProviderService::initial_connection_host_spec(p),
+            Self::Partial(p) => HostListProviderService::initial_connection_host_spec(p),
+        }
+    }
+
+    /// Record the host spec the initial connection resolved to.
+    pub fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => {
+                HostListProviderService::set_initial_connection_host_spec(p, host_spec)
+            }
+            Self::Partial(p) => {
+                HostListProviderService::set_initial_connection_host_spec(p, host_spec)
+            }
+        }
+    }
+
     // ─── Full-only inherent methods (monitors panic) ───
 
     /// Driver protocol string used for connection-provider URL acceptance checks.

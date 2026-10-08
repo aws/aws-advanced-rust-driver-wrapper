@@ -87,36 +87,31 @@ mod tests {
 
     #[rstest]
     #[case::success(
-        FailoverError::Success { cause: "connection reset".into(), new_host: "reader-1.cluster.rds.amazonaws.com".into() },
+        FailoverError::Success { cause: "connection reset".into() },
         true,  // is_connection_valid
         true,  // is_operation_retriable
         false, // is_connection_dead
-        Some("reader-1.cluster.rds.amazonaws.com"),
     )]
     #[case::transaction_unknown(
-        FailoverError::TransactionStateUnknown { cause: "connection reset".into(), new_host: "writer-2.cluster.rds.amazonaws.com".into() },
+        FailoverError::TransactionStateUnknown { cause: "connection reset".into() },
         true,  // is_connection_valid
         false, // is_operation_retriable
         false, // is_connection_dead
-        Some("writer-2.cluster.rds.amazonaws.com"),
     )]
     #[case::failed(
         FailoverError::Failed { cause: "all hosts unreachable".into() },
         false, // is_connection_valid
         false, // is_operation_retriable
         true,  // is_connection_dead
-        None,
     )]
     fn test_failover_error_properties(
         #[case] err: FailoverError,
         #[case] expected_valid: bool,
         #[case] expected_retriable: bool,
         #[case] expected_dead: bool,
-        #[case] expected_new_host: Option<&str>,
     ) {
         assert_eq!(err.is_connection_valid(), expected_valid);
         assert_eq!(err.is_operation_retriable(), expected_retriable);
         assert_eq!(err.is_connection_dead(), expected_dead);
-        assert_eq!(err.new_host(), expected_new_host);
     }
 }
