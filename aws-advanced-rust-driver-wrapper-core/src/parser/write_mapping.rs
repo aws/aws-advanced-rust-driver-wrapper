@@ -114,12 +114,6 @@ pub fn analyze_write_each(
 }
 
 #[cfg(test)]
-mod ported_tests;
-
-#[cfg(test)]
-mod write_shape_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use AnalysisLimitation::{

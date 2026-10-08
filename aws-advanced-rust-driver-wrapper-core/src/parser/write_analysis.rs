@@ -985,6 +985,7 @@ mod tests {
         "MERGE INTO users USING staging s ON users.id = s.id \
          WHEN NOT MATCHED THEN INSERT VALUES ($1, $2)"
     )]
+    #[case::copy_from_without_columns("COPY users FROM STDIN")]
     fn unestablished_columns_are_recorded_without_a_mapping(#[case] sql: &str) {
         let analysis = pg(sql);
         assert!(analysis.param_mapping.is_empty(), "sql = {sql:?}");
@@ -1025,6 +1026,7 @@ mod tests {
         vec![compared(1, "users.ssn"), compared(2, "users.ssn")]
     )]
     #[case::like("DELETE FROM users WHERE ssn LIKE $1", vec![compared(1, "users.ssn")])]
+    #[case::any("DELETE FROM users WHERE id = ANY($1)", vec![compared(1, "users.id")])]
     #[case::cast("DELETE FROM users WHERE ssn = $1::text", vec![compared(1, "users.ssn")])]
     #[case::and_or(
         "DELETE FROM users WHERE (ssn = $1 OR city = $2) AND NOT id = $3",
@@ -1103,6 +1105,14 @@ mod tests {
     }
 
     #[test]
+    fn merge_expression_write_is_not_substitutable() {
+        let analysis = pg("MERGE INTO accounts USING txns ON accounts.id = txns.acct \
+             WHEN MATCHED THEN UPDATE SET ssn = upper($1)");
+        assert!(analysis.param_mapping.is_empty());
+        assert!(analysis.limitations.contains(&non_param("accounts.ssn")));
+    }
+
+    #[test]
     fn merge_records_source_comparisons_and_non_parameter_writes() {
         let analysis = pg("MERGE INTO users u USING staging s ON u.id = $1 \
              WHEN MATCHED AND u.city = $2 THEN UPDATE SET ssn = s.ssn \
@@ -1172,6 +1182,7 @@ mod tests {
     #[case::drop_table("DROP TABLE users")]
     #[case::truncate("TRUNCATE TABLE users")]
     #[case::grant("GRANT SELECT ON users TO reader")]
+    #[case::copy_to_reads_not_writes("COPY users TO STDOUT")]
     #[case::empty("")]
     fn statements_binding_no_column_value_are_silent(#[case] sql: &str) {
         assert_eq!(pg(sql), WriteAnalysis::default(), "sql = {sql:?}");
