@@ -170,9 +170,17 @@ pub(crate) fn chain_has_iam_auth(plugins: &[ConnectionPlugin]) -> bool {
 // Used when determining which plugin to skip. We don't need the full plugin.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PluginType {
+    #[cfg(feature = "aws-secrets-manager")]
+    SecretsManager,
     Default,
     Failover,
     InitialConnection,
+    #[cfg(feature = "iam")]
+    IamAuth,
+    #[cfg(any(feature = "federated-auth", feature = "okta"))]
+    SamlAuth,
+    BlueGreen,
+    SqlParser,
 }
 
 impl ConnectionPlugin {
@@ -199,9 +207,17 @@ impl ConnectionPlugin {
 
     pub(crate) fn plugin_type(&self) -> PluginType {
         match self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(_) => PluginType::SecretsManager,
             ConnectionPlugin::DefaultConnectionPlugin(_) => PluginType::Default,
             ConnectionPlugin::FailoverPlugin(_) => PluginType::Failover,
             ConnectionPlugin::InitialConnectionPlugin(_) => PluginType::InitialConnection,
+            #[cfg(feature = "iam")]
+            ConnectionPlugin::IamAuthPlugin(_) => PluginType::IamAuth,
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(p) => PluginType::SamlAuth,
+            ConnectionPlugin::BlueGreenPlugin(_) => PluginType::BlueGreen,
+            ConnectionPlugin::SqlParserPlugin(_) => PluginType::SqlParser,
         }
     }
 

@@ -37,7 +37,9 @@ use crate::errors::plugin_error::PluginError;
 use crate::parser::sql_analysis::{analyze_sql, parse_routing_hint};
 use crate::parser::sql_context::SqlContext;
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc};
+use crate::plugins::connection_plugin::{
+    AnyResult, ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc,
+};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::storage::CacheMap;
 
@@ -124,6 +126,7 @@ impl ConnectionPlugin for SqlParserPlugin {
     /// delegate downstream. Runs before consumers so they can read the result.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
         _method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,

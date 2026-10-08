@@ -105,7 +105,7 @@ impl ConnectionPlugin for FailoverPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let props = &ctx.props;
+        let props = &ctx.props();
         self.init_failover_mode(props)?;
 
         if !ENABLE_CONNECT_FAILOVER.get_bool(props) {
@@ -218,7 +218,7 @@ impl ConnectionPlugin for FailoverPlugin {
         D::Wrapper: 'a,
     {
         let plugin_service = ctx.plugin_service;
-        let props = &ctx.props;
+        let props = &ctx.props();
         let conn_exists = plugin_service.with_client_wrapper_mut(|_| ()).is_some();
         if conn_exists && !self.can_direct_execute(method.name()) && !self.is_closed_explicitly() {
             let res = self

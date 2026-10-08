@@ -908,6 +908,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
         plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -930,6 +931,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
         plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -958,6 +960,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
     /// network-bound and is held or released as a group.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
         _method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,

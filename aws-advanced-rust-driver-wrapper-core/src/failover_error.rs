@@ -78,15 +78,6 @@ impl FailoverError {
     pub fn is_connection_dead(&self) -> bool {
         matches!(self, Self::Failed { .. })
     }
-
-    /// Returns the new host if failover succeeded, or None if it failed.
-    pub fn new_host(&self) -> Option<&str> {
-        match self {
-            Self::Success { new_host, .. } => Some(new_host),
-            Self::TransactionStateUnknown { new_host, .. } => Some(new_host),
-            Self::Failed { .. } => None,
-        }
-    }
 }
 
 #[cfg(test)]

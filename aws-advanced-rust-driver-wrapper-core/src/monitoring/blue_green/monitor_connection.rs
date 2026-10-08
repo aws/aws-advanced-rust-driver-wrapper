@@ -184,7 +184,7 @@ where
             self.credentials_handler.as_deref(),
         );
 
-        run_force_open::<D, P>(&plugins, host, &ctx, None).await
+        run_force_open::<D, P>(&plugins, host, &ctx, None, true).await
     }
 
     /// The factory the monitors use for their status connections.
