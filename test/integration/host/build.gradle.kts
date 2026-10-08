@@ -157,7 +157,6 @@ tasks.register<Test>("test-all-aurora-sqlx-postgres") {
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -208,7 +207,6 @@ tasks.register<Test>("test-all-multi-az-instance-tokio-postgres") {
         // is provisioned (this deployment is fixed at 1 instance, with no cluster endpoint).
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -232,7 +230,6 @@ tasks.register<Test>("test-all-multi-az-instance-sqlx-postgres") {
         // Same single-instance Multi-AZ PG cell as test-all-multi-az-instance-tokio-postgres.
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -262,7 +259,6 @@ tasks.register<Test>("test-all-aurora-sqlx-mysql") {
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -286,7 +282,6 @@ tasks.register<Test>("test-all-mysql-multi-az-cluster") {
         // stay ENABLED (default). 3-instance multi-az cluster.
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
@@ -310,7 +305,6 @@ tasks.register<Test>("test-all-multi-az-instance-sqlx-mysql") {
         // outages stay ENABLED (default). Single RDS instance.
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
         systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
