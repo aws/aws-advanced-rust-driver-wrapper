@@ -32,8 +32,6 @@ mod pooled;
 #[cfg(feature = "aws-deadpool")]
 mod pooled_profile;
 pub mod query_executor;
-#[cfg(test)]
-mod rewrite_seam;
 mod row;
 mod statement;
 #[cfg(test)]
