@@ -16,42 +16,37 @@
 //! network-outage (proxied) integration tests.
 //!
 //! Hand-rolled on `reqwest` rather than pulling an unmaintained crate — the
-//! suite needs only a handful of operations. The wire format matches
-//! Toxiproxy's own client (`Shopify/toxiproxy/client/toxic.go`):
+//! suite needs only a handful of operations.
 //!
-//! ```json
-//! { "name": "DOWN-STREAM", "type": "bandwidth", "stream": "downstream",
-//!   "toxicity": 1.0, "attributes": { "rate": 0 } }
-//! ```
+//! ## How connectivity is cut
+//! By toggling the proxy's `enabled` flag, not by injecting toxics. Disabling a
+//! proxy tears down its listener **and closes every established connection**, so
+//! the driver's next read fails immediately and a new dial is refused. A
+//! `bandwidth rate=0` toxic would instead leave the socket open and silent,
+//! which hangs any driver that has no socket read timeout — and neither
+//! tokio-postgres nor sqlx exposes one.
 //!
-//! Control API endpoints used (all JSON, daemon on the control port, default 8474):
-//! - `GET    /proxies`                        — list proxies
-//! - `GET    /proxies/{name}/toxics`          — list toxics on a proxy
-//! - `POST   /proxies/{name}/toxics`          — add a toxic
-//! - `DELETE /proxies/{name}/toxics/{toxic}`  — remove a toxic
+//! Control API endpoints used (all JSON, daemon on the control port, default
+//! 8474):
+//! - `GET  /proxies`         — list proxies
+//! - `POST /proxies/{name}`  — update a proxy (`enabled`)
+//!
+//! The toxic endpoints are deliberately not wrapped. Nothing here needs a fault
+//! shape other than "the link is down", and toxics are the wrong tool for that
+//! one (see above).
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{BoxError, TestEnvironmentInfo};
 
-/// Toxic names we manage. Matching the sibling wrappers so behavior is identical.
-const DOWN_STREAM: &str = "DOWN-STREAM";
-const UP_STREAM: &str = "UP-STREAM";
-
-/// A Toxiproxy toxic, matching Toxiproxy's `client.Toxic` JSON shape.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Toxic {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub toxic_type: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub stream: String,
-    pub toxicity: f32,
-    #[serde(default)]
-    pub attributes: HashMap<String, serde_json::Value>,
-}
+/// How long [`ProxyRegistry::simulate_temporary_failure`] waits after spawning
+/// the outage task before returning. Without it the caller can issue the query
+/// that is supposed to fail before the toxics are actually in place, and the
+/// query succeeds instead.
+const OUTAGE_START_UP_DELAY: Duration = Duration::from_millis(500);
 
 /// A Toxiproxy proxy, as returned by `GET /proxies`.
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +56,13 @@ pub struct Proxy {
     pub upstream: String,
     #[serde(default)]
     pub enabled: bool,
+}
+
+/// Body of `POST /proxies/{name}`. Only `enabled` is sent, so the daemon leaves
+/// the proxy's listen/upstream addresses untouched.
+#[derive(Debug, Clone, Serialize)]
+struct ProxyUpdate {
+    enabled: bool,
 }
 
 /// Client for a single Toxiproxy control endpoint (`http://{control_host}:{control_port}`).
@@ -107,51 +109,20 @@ impl ToxiproxyClient {
         .into())
     }
 
-    /// `GET /proxies/{name}/toxics` — active toxics on a proxy.
-    pub async fn list_toxics(&self, proxy_name: &str) -> Result<Vec<Toxic>, BoxError> {
-        let url = format!("{}/proxies/{}/toxics", self.base_url, proxy_name);
-        let resp = self.http.get(&url).send().await?.error_for_status()?;
-        Ok(resp.json().await?)
-    }
-
-    /// `POST /proxies/{name}/toxics` — add a toxic.
-    pub async fn add_toxic(&self, proxy_name: &str, toxic: &Toxic) -> Result<(), BoxError> {
-        let url = format!("{}/proxies/{}/toxics", self.base_url, proxy_name);
+    /// `POST /proxies/{name}` — flip the proxy's `enabled` flag.
+    ///
+    /// Disabling closes the listener and every connection already established
+    /// through it; re-enabling brings the listener back. This is the mechanism
+    /// the outage tests use to cut and restore connectivity.
+    pub async fn set_proxy_enabled(&self, proxy_name: &str, enabled: bool) -> Result<(), BoxError> {
+        let url = format!("{}/proxies/{}", self.base_url, proxy_name);
         self.http
             .post(&url)
-            .json(toxic)
+            .json(&ProxyUpdate { enabled })
             .send()
             .await?
             .error_for_status()?;
         Ok(())
-    }
-
-    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. Missing toxic is
-    /// treated as success (idempotent enable), matching the sibling wrappers.
-    pub async fn remove_toxic(&self, proxy_name: &str, toxic_name: &str) -> Result<(), BoxError> {
-        let url = format!(
-            "{}/proxies/{}/toxics/{}",
-            self.base_url, proxy_name, toxic_name
-        );
-        let resp = self.http.delete(&url).send().await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(());
-        }
-        resp.error_for_status()?;
-        Ok(())
-    }
-}
-
-/// Build a `bandwidth` toxic with `rate: 0` for the given stream (mirrors Go).
-fn bandwidth_zero(name: &str, stream: &str) -> Toxic {
-    let mut attributes = HashMap::new();
-    attributes.insert("rate".to_string(), serde_json::json!(0));
-    Toxic {
-        name: name.to_string(),
-        toxic_type: "bandwidth".to_string(),
-        stream: stream.to_string(),
-        toxicity: 1.0,
-        attributes,
     }
 }
 
@@ -169,39 +140,31 @@ struct ProxyEntry {
 }
 
 impl ProxyEntry {
-    /// Cut connectivity by adding `DOWN-STREAM` + `UP-STREAM` `bandwidth rate=0`
-    /// toxics. Data stalls in both directions.
+    /// Cut connectivity by disabling the proxy. Open connections are closed and
+    /// further dials are refused, so a driver with no socket read timeout still
+    /// sees an error rather than hanging.
     async fn disable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
             .find_proxy_by_upstream(&self.upstream_host, self.upstream_port)
             .await?;
-        self.client
-            .add_toxic(&proxy.name, &bandwidth_zero(DOWN_STREAM, "downstream"))
-            .await?;
-        self.client
-            .add_toxic(&proxy.name, &bandwidth_zero(UP_STREAM, "upstream"))
-            .await?;
-        Ok(())
+        self.client.set_proxy_enabled(&proxy.name, false).await
     }
 
-    /// Restore connectivity by removing the toxics. Idempotent: missing toxics
-    /// are ignored, so this is safe in cleanup even if `disable` never ran or
-    /// only partially ran.
+    /// Restore connectivity by re-enabling the proxy. Idempotent: enabling an
+    /// already-enabled proxy is a no-op, so this is safe in cleanup even if
+    /// `disable` never ran.
     async fn enable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
             .find_proxy_by_upstream(&self.upstream_host, self.upstream_port)
             .await?;
-        self.client.remove_toxic(&proxy.name, DOWN_STREAM).await?;
-        self.client.remove_toxic(&proxy.name, UP_STREAM).await?;
-        Ok(())
+        self.client.set_proxy_enabled(&proxy.name, true).await
     }
 }
 
-/// Registry of every proxy the host provisioned, mirroring the sibling
-/// wrappers' `ProxyHelper` / `initProxies`. Covers all three proxy kinds the
-/// host creates (see `TestEnvironmentConfig.createProxyContainers`):
+/// Registry of every proxy the host provisioned. Covers all three proxy kinds
+/// the host creates (see `TestEnvironmentConfig.createProxyContainers`):
 ///   - one per DB instance (keyed by instance id),
 ///   - the cluster (writer) endpoint,
 ///   - the cluster read-only (reader) endpoint.
@@ -401,6 +364,115 @@ impl ProxyRegistry {
             log::warn!("[toxiproxy] failed to enable cluster read-only connectivity: {e}");
         }
     }
+
+    /// Cut connectivity to every registered proxy (all instances + cluster +
+    /// reader endpoints). Best-effort: logs and continues on per-proxy errors.
+    pub async fn disable_all_connectivity(&self) {
+        for (id, entry) in &self.by_instance {
+            if let Err(e) = entry.disable().await {
+                log::warn!("[toxiproxy] failed to disable connectivity to instance '{id}': {e}");
+            }
+        }
+        if let Some(entry) = &self.cluster
+            && let Err(e) = entry.disable().await
+        {
+            log::warn!("[toxiproxy] failed to disable cluster endpoint connectivity: {e}");
+        }
+        if let Some(entry) = &self.cluster_read_only
+            && let Err(e) = entry.disable().await
+        {
+            log::warn!("[toxiproxy] failed to disable cluster read-only connectivity: {e}");
+        }
+    }
+
+    /// Confirm every registered proxy is present on its Toxiproxy control API
+    /// (so the host provisioned the expected per-instance and endpoint proxies).
+    /// Returns an error naming every proxy that could not be found.
+    pub async fn verify_all_proxies_reachable(&self) -> Result<(), BoxError> {
+        let mut failures = Vec::new();
+        for (id, entry) in &self.by_instance {
+            if let Err(e) = entry
+                .client
+                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
+                .await
+            {
+                failures.push(format!("instance '{id}': {e}"));
+            }
+        }
+        if let Some(entry) = &self.cluster
+            && let Err(e) = entry
+                .client
+                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
+                .await
+        {
+            failures.push(format!("cluster endpoint: {e}"));
+        }
+        if let Some(entry) = &self.cluster_read_only
+            && let Err(e) = entry
+                .client
+                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
+                .await
+        {
+            failures.push(format!("cluster read-only endpoint: {e}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unreachable proxies: {}", failures.join("; ")).into())
+        }
+    }
+
+    /// Cut connectivity to an instance for a bounded window, then restore it, on
+    /// a spawned task so the caller can keep querying while the outage is open.
+    /// Used where the same instance is expected to come back and be re-elected,
+    /// rather than replaced.
+    ///
+    /// `delay` lets the outage start slightly after the caller continues;
+    /// `duration` is how long connectivity stays cut. When
+    /// `include_cluster_endpoints` is set (RDS multi-az-cluster), the cluster and
+    /// reader endpoint proxies are cut alongside the instance, matching the
+    /// reference behavior.
+    ///
+    /// Returns only once the spawned task has had [`OUTAGE_START_UP_DELAY`] to
+    /// apply the toxics, so the caller's next query runs against a cut link.
+    pub async fn simulate_temporary_failure(
+        &self,
+        instance_id: &str,
+        delay: Duration,
+        duration: Duration,
+        include_cluster_endpoints: bool,
+    ) -> tokio::task::JoinHandle<()> {
+        let registry = self.clone();
+        let id = instance_id.to_string();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Err(e) = registry.disable_connectivity(&id).await {
+                log::warn!("[toxiproxy] simulate_temporary_failure: disable '{id}' failed: {e}");
+            }
+            if include_cluster_endpoints {
+                if registry.has_cluster() {
+                    let _ = registry.disable_cluster_connectivity().await;
+                }
+                if registry.has_cluster_read_only() {
+                    let _ = registry.disable_cluster_read_only_connectivity().await;
+                }
+            }
+            tokio::time::sleep(duration).await;
+            if let Err(e) = registry.enable_connectivity(&id).await {
+                log::warn!("[toxiproxy] simulate_temporary_failure: enable '{id}' failed: {e}");
+            }
+            if include_cluster_endpoints {
+                if registry.has_cluster() {
+                    let _ = registry.enable_cluster_connectivity().await;
+                }
+                if registry.has_cluster_read_only() {
+                    let _ = registry.enable_cluster_read_only_connectivity().await;
+                }
+            }
+        });
+        tokio::time::sleep(OUTAGE_START_UP_DELAY).await;
+        handle
+    }
 }
 
 #[cfg(test)]
@@ -408,27 +480,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toxic_serializes_to_toxiproxy_wire_format() {
-        let toxic = bandwidth_zero(DOWN_STREAM, "downstream");
-        let json = serde_json::to_value(&toxic).unwrap();
-        assert_eq!(json["name"], "DOWN-STREAM");
-        assert_eq!(json["type"], "bandwidth");
-        assert_eq!(json["stream"], "downstream");
-        assert_eq!(json["toxicity"], 1.0);
-        assert_eq!(json["attributes"]["rate"], 0);
-    }
-
-    #[test]
-    fn toxic_omits_empty_stream() {
-        let toxic = Toxic {
-            name: "x".into(),
-            toxic_type: "bandwidth".into(),
-            stream: String::new(),
-            toxicity: 1.0,
-            attributes: HashMap::new(),
-        };
-        let json = serde_json::to_value(&toxic).unwrap();
-        assert!(json.get("stream").is_none(), "empty stream must be omitted");
+    fn proxy_update_sends_only_the_enabled_flag() {
+        let json = serde_json::to_value(ProxyUpdate { enabled: false }).unwrap();
+        assert_eq!(json["enabled"], false);
+        assert_eq!(
+            json.as_object().unwrap().len(),
+            1,
+            "listen/upstream must not be sent, or the daemon would rewrite them"
+        );
     }
 
     #[test]

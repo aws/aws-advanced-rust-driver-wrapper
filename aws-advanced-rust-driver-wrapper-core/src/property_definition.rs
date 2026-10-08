@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Known wrapper property definitions — mirrors Java's `PropertyDefinition`.
+//! Known wrapper property definitions.
 //!
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
@@ -31,6 +31,10 @@ use crate::monitoring::blue_green::{
 };
 use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
+};
+use crate::plugins::failover::failover_plugin::{
+    ENABLE_CONNECT_FAILOVER, FAILOVER_MODE, FAILOVER_TIMEOUT_MS,
+    SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
 };
 use crate::plugins::federated_auth::properties::{
     APP_ID, DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN,
@@ -188,6 +192,11 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     CLUSTER_INSTANCE_HOST_PATTERN.name,
     CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
     CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
+    // Failover plugin config
+    FAILOVER_MODE.name,
+    FAILOVER_TIMEOUT_MS.name,
+    ENABLE_CONNECT_FAILOVER.name,
+    SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
     // IAM plugin
     IAM_HOST.name,
     IAM_DEFAULT_PORT.name,
@@ -312,6 +321,30 @@ mod tests {
         assert!(is_wrapper_only(
             HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name
         ));
+    }
+
+    /// Every failover property must be stripped from the driver's connection
+    /// string. Enumerated from the constants rather than from
+    /// `ALL_WRAPPER_PROPERTIES`, so a constant missing from that list fails here
+    /// instead of passing trivially.
+    ///
+    /// A missing entry is not a loud failure at runtime: the URL-based parsers
+    /// forward the unknown key and sqlx merely logs it, so the property is
+    /// silently dropped and the plugin reads its default.
+    #[test]
+    fn failover_properties_are_wrapper_only() {
+        for prop in [
+            &FAILOVER_MODE,
+            &FAILOVER_TIMEOUT_MS,
+            &ENABLE_CONNECT_FAILOVER,
+            &SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
+        ] {
+            assert!(
+                is_wrapper_only(prop.name),
+                "'{}' is missing from ALL_WRAPPER_PROPERTIES",
+                prop.name
+            );
+        }
     }
 
     /// Every property the SAML plugins own must be stripped from the driver's
