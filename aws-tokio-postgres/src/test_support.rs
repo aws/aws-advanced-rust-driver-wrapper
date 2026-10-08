@@ -14,13 +14,11 @@
 
 //! Shared test helpers for this crate's unit tests.
 
-use crate::client_wrapper::TokioPgClientWrapper;
 use crate::{TokioDriverDialect, TokioPgConnectionStringParser};
 use aws_advanced_rust_driver_wrapper_core::connection_plugin_service::PluginService;
 use aws_advanced_rust_driver_wrapper_core::connection_provider::ConnectionProviderManager;
 use aws_advanced_rust_driver_wrapper_core::{
-    App, DatabaseFamily, FullServiceContainer, PipelineContext, PluginServiceHolder, PooledConn,
-    Properties,
+    App, DatabaseFamily, FullServiceContainer, PipelineContext, PluginServiceHolder, Properties,
 };
 use bytes::BytesMut;
 use tokio_postgres::NoTls;
@@ -113,23 +111,6 @@ pub(crate) fn live_tls() -> tokio_postgres_rustls::MakeRustlsConnect {
     .with_root_certificates(roots)
     .with_no_client_auth();
     tokio_postgres_rustls::MakeRustlsConnect::new(config)
-}
-
-/// A pool guard that never yields a connection, so a wrapper can be built
-/// offline. A live `tokio_postgres::Client` cannot be constructed without a
-/// server, so any test using this must stay clear of `inner_mut`.
-struct OfflineGuard;
-
-impl PooledConn<tokio_postgres::Client> for OfflineGuard {
-    fn inner_mut(&mut self) -> &mut tokio_postgres::Client {
-        unimplemented!("offline tests never reach the connection")
-    }
-}
-
-/// A client wrapper that carries no connection, for exercising pipeline paths
-/// that stop short of the driver call.
-pub(crate) fn offline_wrapper() -> TokioPgClientWrapper {
-    TokioPgClientWrapper::from_pool_guard(Box::new(OfflineGuard))
 }
 
 /// The wire bytes a parameter serializes to for `ty`, for asserting how a value
