@@ -59,12 +59,8 @@ pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty
     &["true", "false"],
 );
 
-/// Stub failover plugin.
-///
-/// Subscribes to all methods but performs no custom logic — delegates entirely
-/// to the next plugin in the chain via the trait's default implementations.
-/// Full enhanced failover is future work.
-
+/// Failover plugin: reacts to connection failures by switching to a healthy
+/// host and reports the outcome as a `FailoverError`.
 pub struct FailoverPlugin {
     subscribed_methods: HashSet<&'static str>,
     rds_url_type: Mutex<Option<RdsUrlType>>,
@@ -120,8 +116,8 @@ impl ConnectionPlugin for FailoverPlugin {
                     open_func,
                 )
                 .await?;
-            if let Some(_) = conn {
-                return Ok(conn.unwrap());
+            if let Some(conn) = conn {
+                return Ok(conn);
             } else {
                 return Err(PluginError::from(""));
                 //throw new SQLException(Messages.get("Failover.unableToConnect"));
@@ -131,9 +127,7 @@ impl ConnectionPlugin for FailoverPlugin {
         let plugin_service = ctx.plugin_service;
         let hosts = plugin_service.hosts(&ctx.core_services);
         let host_spec_with_availability = hosts
-            .iter()
-            .filter(|x| x.host_and_port() == host_spec.host_and_port())
-            .next();
+            .iter().find(|x| x.host_and_port() == host_spec.host_and_port());
 
         let mut conn: Option<D::Wrapper> = None;
         if host_spec_with_availability.is_none()
@@ -173,7 +167,7 @@ impl ConnectionPlugin for FailoverPlugin {
                 },
             }
         } else {
-            plugin_service.refresh_host_list(plugins, &props).await?;
+            plugin_service.refresh_host_list(plugins, props).await?;
             match self.failover(plugins, plugin_service, props, ctx).await {
                 Ok(_) => {}
                 Err(err) => match err {
@@ -247,6 +241,12 @@ impl ConnectionPlugin for FailoverPlugin {
     }
 }
 
+impl Default for FailoverPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FailoverPlugin {
     pub fn new() -> Self {
         Self {
@@ -296,12 +296,11 @@ impl FailoverPlugin {
         D: DriverDialect + 'static,
     {
         let conn = plugin_service.take_client_wrapper();
-        if let Some(conn) = conn {
-            if plugin_service.is_in_transaction() {
+        if let Some(conn) = conn
+            && plugin_service.is_in_transaction() {
                 *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
                 let _ = conn.rollback();
             }
-        }
     }
 
     fn is_closed_explicitly(&self) -> bool {
@@ -327,9 +326,10 @@ impl FailoverPlugin {
         self.failover(plugins, plugin_service, props, ctx).await
     }
 
-    /// Check whether the method provided can be executed directly without the failover functionality.
-    /// * `method_name` - The name of the method that is being called
-    /// Returns true if the method can be executed directly; false otherwise.
+    /// Whether `method_name` can be executed directly, bypassing failover.
+    ///
+    /// Returns true for close/isClosed/abort, which must work on an already-failed
+    /// connection; false otherwise.
     fn can_direct_execute(&self, method_name: &str) -> bool {
         method_name == db_method::CONNECTION_CLOSE
             || method_name == db_method::CONNECTION_ISCLOSED

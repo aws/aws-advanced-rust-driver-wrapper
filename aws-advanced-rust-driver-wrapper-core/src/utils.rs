@@ -30,7 +30,5 @@ pub fn contains_host_and_port(hosts: Vec<HostSpec>, host_and_port: &str) -> bool
 
 pub fn get_writer(topology: Vec<HostSpec>) -> Option<HostSpec> {
     topology
-        .into_iter()
-        .filter(|host| host.role == HostRole::Writer)
-        .next()
+        .into_iter().find(|host| host.role == HostRole::Writer)
 }

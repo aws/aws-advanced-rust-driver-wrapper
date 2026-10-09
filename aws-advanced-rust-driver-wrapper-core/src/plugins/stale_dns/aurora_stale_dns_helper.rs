@@ -66,7 +66,7 @@ impl AuroraStaleDnsHelper {
                 && rds_utils::is_rds_instance(&writer.host)
             {
                 if is_initial_connection
-                    && SKIP_INACTIVE_WRITER_CLUSTER_CHECK.get_bool(&props)
+                    && SKIP_INACTIVE_WRITER_CLUSTER_CHECK.get_bool(props)
                     && !rds_utils::is_same_region(&writer.host, &host_spec.host)
                 {
                     // The cluster writer endpoint belongs to a different region than the current writer region.
@@ -92,9 +92,9 @@ impl AuroraStaleDnsHelper {
             // This is if-statement is only reached if the connection url is a writer cluster endpoint.
             // If the new connection resolves to a reader instance, this means the topology is outdated.
             // Force refresh to update the topology.
-            plugin_service.force_refresh_host_list(plugins, props);
+            plugin_service.force_refresh_host_list(plugins, props).await?;
         } else {
-            plugin_service.refresh_host_list(plugins, props);
+            plugin_service.refresh_host_list(plugins, props).await?;
         }
 
         // Uncomment this line when debugging
@@ -146,7 +146,7 @@ impl AuroraStaleDnsHelper {
 
                 let allowed_hosts = plugin_service.hosts(&core_services);
                 if !utils::contains_host_and_port(allowed_hosts, &writer_host.host_and_port()) {
-                    return Err(PluginError::from(format!("")));
+                    return Err(PluginError::from(String::new()));
                     /*
                     throw new SQLException(
                         Messages.get("AuroraStaleDnsHelper.currentWriterNotAllowed",
