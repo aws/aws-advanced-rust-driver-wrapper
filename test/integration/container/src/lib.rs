@@ -632,6 +632,261 @@ pub fn sqlx_mysql_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
     )
 }
 
+// ===== AWS Secrets Manager authentication =====
+
+/// The `awsSecretsManager` plugin fetches the database credentials from an AWS
+/// Secrets Manager secret and injects them as the connection user/password. The
+/// tests create the secret in-test (see [`SecretFixture`]) and connect with
+/// **no** user/password in the URL, so only the fetched credentials can
+/// authenticate. Mirrors the JDBC `AwsSecretsManager2IntegrationTest`.
+///
+/// The Rust wrapper exposes a single Secrets Manager plugin (stale-while-
+/// revalidate behavior) registered under `awsSecretsManager`.
+#[derive(Debug, Clone)]
+pub struct AwsSecretsManagerProps {
+    /// The secret name or ARN (`secretsManagerSecretId`).
+    pub secret_id: String,
+    /// The region (`secretsManagerRegion`). `None` lets the plugin resolve it
+    /// from the secret ARN (or fall back to its own default), exercising the
+    /// ARN-region path.
+    pub region: Option<String>,
+    /// Optional custom Secrets Manager endpoint (`secretsManagerEndpoint`).
+    pub endpoint: Option<String>,
+    /// Optional JSON key holding the username (`secretsManagerSecretUsernameProperty`).
+    pub username_key: Option<String>,
+    /// Optional JSON key holding the password (`secretsManagerSecretPasswordProperty`).
+    pub password_key: Option<String>,
+}
+
+impl AwsSecretsManagerProps {
+    /// Build props for a secret id, defaulting the region to the environment's
+    /// region. Pass a bare id (region defaults) or an ARN.
+    pub fn new(info: &TestEnvironmentInfo, secret_id: &str) -> Self {
+        Self {
+            secret_id: secret_id.to_string(),
+            region: info.region.clone(),
+            endpoint: None,
+            username_key: None,
+            password_key: None,
+        }
+    }
+
+    /// Build props that omit the region, so the plugin resolves it from the ARN.
+    pub fn with_arn(secret_arn: &str) -> Self {
+        Self {
+            secret_id: secret_arn.to_string(),
+            region: None,
+            endpoint: None,
+            username_key: None,
+            password_key: None,
+        }
+    }
+
+    /// The wrapper-owned properties every Secrets Manager case adds. The plugin
+    /// code is `awsSecretsManager`; credentials are injected by the plugin, so no
+    /// user/password appears here.
+    fn wrapper_props(&self) -> Vec<(&'static str, &str)> {
+        let mut props = vec![("wrapperPlugins", "awsSecretsManager")];
+        props.push(("secretsManagerSecretId", self.secret_id.as_str()));
+        if let Some(region) = &self.region {
+            props.push(("secretsManagerRegion", region.as_str()));
+        }
+        if let Some(endpoint) = &self.endpoint {
+            props.push(("secretsManagerEndpoint", endpoint.as_str()));
+        }
+        if let Some(username_key) = &self.username_key {
+            props.push((
+                "secretsManagerSecretUsernameProperty",
+                username_key.as_str(),
+            ));
+        }
+        if let Some(password_key) = &self.password_key {
+            props.push((
+                "secretsManagerSecretPasswordProperty",
+                password_key.as_str(),
+            ));
+        }
+        props
+    }
+
+    fn url_query(&self) -> String {
+        self.wrapper_props()
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    /// libpq `key=value` connection string for the tokio-postgres wrapper. No
+    /// `user`/`password` keys: the plugin injects them from the fetched secret.
+    pub fn tokio_conn_str(&self, target: &Target) -> String {
+        let mut parts = vec![
+            format!("host={}", encode_libpq_value(&target.host)),
+            format!("port={}", target.port),
+            format!("dbname={}", encode_libpq_value(&target.dbname)),
+            "sslmode=require".to_string(),
+        ];
+        parts.extend(
+            self.wrapper_props()
+                .iter()
+                .map(|(k, v)| format!("{k}={}", encode_libpq_value(v))),
+        );
+        parts.join(" ")
+    }
+
+    /// `postgres://` URL for the sqlx-postgres wrapper. No userinfo: the plugin
+    /// injects the fetched credentials before the terminal plugin builds the
+    /// driver URL.
+    pub fn sqlx_pg_url(&self, target: &Target) -> String {
+        format!(
+            "postgres://{}:{}/{}?sslmode=require&{}",
+            target.host,
+            target.port,
+            target.dbname,
+            self.url_query(),
+        )
+    }
+
+    /// `mysql://` URL for the sqlx-mysql wrapper. No userinfo (the plugin injects
+    /// the fetched credentials) and no `allowsCleartextPassword`: unlike IAM,
+    /// Secrets Manager supplies a real password, so this authenticates normally.
+    /// `ssl-mode=required` keeps the credential exchange encrypted.
+    pub fn sqlx_mysql_url(&self, target: &Target) -> String {
+        format!(
+            "mysql://{}:{}/{}?ssl-mode=required&{}",
+            target.host,
+            target.port,
+            target.dbname,
+            self.url_query(),
+        )
+    }
+}
+
+/// Mirrors the JDBC Secrets Manager suite's class-level
+/// `@EnableOnTestFeature({SECRETS_MANAGER, IAM})` plus its `@DisableOnTestFeature`.
+///
+/// IAM is required alongside SECRETS_MANAGER for the same reason the JDBC suite
+/// requires it: IAM is only enabled for real RDS/Aurora environments (never
+/// Docker), which guarantees valid AWS credentials are available for the
+/// `CreateSecret`/`GetSecretValue`/`DeleteSecret` calls the tests make. Logs and
+/// returns false when the environment does not apply.
+pub fn secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
+    let guards = [
+        require_feature(info, TestEnvironmentFeatures::SecretsManager),
+        require_feature(info, TestEnvironmentFeatures::Iam),
+        skip_for_feature(info, TestEnvironmentFeatures::Performance),
+        skip_for_feature(info, TestEnvironmentFeatures::BlueGreenDeployment),
+    ];
+    for guard in guards {
+        if let GuardOutcome::Skip(reason) = guard {
+            eprintln!("[skip] {reason}");
+            return false;
+        }
+    }
+    true
+}
+
+/// The region to provision the test secret in: the environment's region, or
+/// `us-east-1` as a last resort (matching the plugin's default). The JDBC suite
+/// falls back to `us-east-2`; the environment always carries a region when the
+/// SECRETS_MANAGER+IAM features are present, so the fallback is only defensive.
+pub fn secrets_manager_region(info: &TestEnvironmentInfo) -> String {
+    info.region
+        .clone()
+        .unwrap_or_else(|| "us-east-1".to_string())
+}
+
+/// Assert a failed Secrets Manager connection was not caused by the plugin being
+/// absent (i.e. the `aws-secrets-manager` cargo feature is missing). Without this
+/// a test could pass on `Unknown plugin code` — the same trap the IAM asserts guard.
+pub fn assert_secrets_manager_plugin_present(error: &BoxError) {
+    let described = describe_error(error.as_ref());
+    assert!(
+        !described.contains("Unknown plugin code"),
+        "the Secrets Manager plugin is not compiled in — the integration-test crate \
+         needs the `aws-secrets-manager` cargo feature: {described}"
+    );
+}
+
+/// A Secrets Manager secret provisioned for the lifetime of a test.
+///
+/// [`create`](SecretFixture::create) writes a secret holding the given
+/// credentials as JSON; [`delete`](SecretFixture::delete) removes it. Teardown is
+/// an explicit `delete().await` (Rust `Drop` cannot be async), so each test calls
+/// it before asserting. The secret name is unique per run
+/// (`aws-rust-wrapper-it-sm-<uuid>`) so a leaked secret from a panicking test is
+/// self-identifying and cheap to sweep. Credentials for the SDK calls come from
+/// the default AWS credential chain.
+pub struct SecretFixture {
+    client: aws_sdk_secretsmanager::Client,
+    secret_id: String,
+    arn: String,
+}
+
+impl SecretFixture {
+    /// Create a secret whose JSON body is exactly `json_body`. Use this to
+    /// provision secrets with custom key names or malformed payloads.
+    pub async fn create_with_body(region: &str, json_body: &str) -> Result<Self, BoxError> {
+        let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new(region.to_string()))
+            .load()
+            .await;
+        let client = aws_sdk_secretsmanager::Client::new(&config);
+
+        let secret_id = format!("aws-rust-wrapper-it-sm-{}", uuid::Uuid::new_v4());
+        let response = client
+            .create_secret()
+            .name(&secret_id)
+            .secret_string(json_body)
+            .send()
+            .await?;
+        let arn = response
+            .arn()
+            .ok_or("CreateSecret response did not contain an ARN")?
+            .to_string();
+
+        Ok(Self {
+            client,
+            secret_id,
+            arn,
+        })
+    }
+
+    /// Create a secret holding standard `{"username":..,"password":..}` credentials.
+    pub async fn create(region: &str, username: &str, password: &str) -> Result<Self, BoxError> {
+        let body = serde_json::json!({ "username": username, "password": password }).to_string();
+        Self::create_with_body(region, &body).await
+    }
+
+    /// The secret's name (usable as `secretsManagerSecretId`).
+    pub fn secret_id(&self) -> &str {
+        &self.secret_id
+    }
+
+    /// The secret's ARN (usable as `secretsManagerSecretId`; the region is
+    /// parsed from it when no explicit region is supplied).
+    pub fn arn(&self) -> &str {
+        &self.arn
+    }
+
+    /// Delete the secret. Call this at the end of each test (explicit async
+    /// teardown, since `Drop` cannot be async). Uses force-delete-without-recovery
+    /// so the name is immediately reusable and no recovery window lingers.
+    pub async fn delete(self) {
+        if let Err(e) = self
+            .client
+            .delete_secret()
+            .secret_id(&self.secret_id)
+            .force_delete_without_recovery(true)
+            .send()
+            .await
+        {
+            // A failed cleanup must not mask the test result; log and move on.
+            eprintln!("[warn] failed to delete test secret: {e}");
+        }
+    }
+}
+
 // ===== Instance-id SQL (Go-style connectivity assertion) =====
 
 /// SQL that returns the identifier of the instance the connection landed on.
@@ -1250,5 +1505,111 @@ mod tests {
             GuardOutcome::Proceed
         );
         assert!(require_engine(&info, DatabaseEngine::Mysql).skip_logged());
+    }
+
+    // ===== AWS Secrets Manager props builders =====
+
+    fn sm_props(secret_id: &str) -> AwsSecretsManagerProps {
+        AwsSecretsManagerProps {
+            secret_id: secret_id.into(),
+            region: Some("us-east-2".into()),
+            endpoint: None,
+            username_key: None,
+            password_key: None,
+        }
+    }
+
+    /// Every driver's string carries the plugin code, the secret id, and the
+    /// region — and, crucially, no user/password, because the plugin injects the
+    /// fetched credentials.
+    #[test]
+    fn sm_conn_strings_carry_the_plugin_secret_and_region() {
+        let target = iam_target();
+        let props = sm_props("my-secret");
+        for conn_str in [
+            props.tokio_conn_str(&target),
+            props.sqlx_pg_url(&target),
+            props.sqlx_mysql_url(&target),
+        ] {
+            assert!(
+                conn_str.contains("wrapperPlugins=awsSecretsManager"),
+                "{conn_str}"
+            );
+            assert!(
+                conn_str.contains("secretsManagerSecretId=my-secret"),
+                "{conn_str}"
+            );
+            assert!(
+                conn_str.contains("secretsManagerRegion=us-east-2"),
+                "{conn_str}"
+            );
+        }
+    }
+
+    /// No userinfo appears in any driver's string: the sqlx URLs have no `@`, and
+    /// the tokio conn-str carries neither `user=` nor `password=`. Only the
+    /// plugin-fetched credentials can authenticate.
+    #[test]
+    fn sm_conn_strings_omit_userinfo() {
+        let target = iam_target();
+        let props = sm_props("my-secret");
+
+        let pg = props.sqlx_pg_url(&target);
+        assert_eq!(pg.matches('@').count(), 0, "{pg}");
+        let mysql = props.sqlx_mysql_url(&target);
+        assert_eq!(mysql.matches('@').count(), 0, "{mysql}");
+
+        let tokio = props.tokio_conn_str(&target);
+        assert!(!tokio.contains("user="), "{tokio}");
+        assert!(!tokio.contains("password="), "{tokio}");
+    }
+
+    /// Unlike IAM, Secrets Manager supplies a real password, so the MySQL URL must
+    /// NOT request cleartext auth; it still requires TLS.
+    #[test]
+    fn sm_mysql_url_requires_tls_without_cleartext() {
+        let props = sm_props("my-secret");
+        let url = props.sqlx_mysql_url(&iam_target());
+        assert!(url.contains("ssl-mode=required"), "{url}");
+        assert!(!url.contains("allowsCleartextPassword"), "{url}");
+    }
+
+    /// The ARN form omits the region so the plugin resolves it from the ARN; the
+    /// string must therefore carry the ARN as the secret id and no region key.
+    #[test]
+    fn sm_arn_props_omit_region() {
+        let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:MySecret-a1b2c3";
+        let props = AwsSecretsManagerProps::with_arn(arn);
+        let url = props.sqlx_pg_url(&iam_target());
+        assert!(
+            url.contains(&format!("secretsManagerSecretId={arn}")),
+            "{url}"
+        );
+        assert!(!url.contains("secretsManagerRegion="), "{url}");
+    }
+
+    /// Optional endpoint and custom JSON key overrides reach the driver string.
+    #[test]
+    fn sm_optional_overrides_are_rendered() {
+        let props = AwsSecretsManagerProps {
+            secret_id: "my-secret".into(),
+            region: Some("us-east-2".into()),
+            endpoint: Some("https://secrets.example.com".into()),
+            username_key: Some("db_user".into()),
+            password_key: Some("db_pass".into()),
+        };
+        let url = props.sqlx_pg_url(&iam_target());
+        assert!(
+            url.contains("secretsManagerEndpoint=https://secrets.example.com"),
+            "{url}"
+        );
+        assert!(
+            url.contains("secretsManagerSecretUsernameProperty=db_user"),
+            "{url}"
+        );
+        assert!(
+            url.contains("secretsManagerSecretPasswordProperty=db_pass"),
+            "{url}"
+        );
     }
 }

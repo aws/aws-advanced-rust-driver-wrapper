@@ -34,12 +34,32 @@ path = "src/lib.rs"
 # it, `wrapperPlugins=iam` fails with `Unknown plugin code "iam"`. The host runner
 # invokes plain `cargo build --tests` / `cargo test`, so the feature has to be
 # requested here.
-aws-tokio-postgres = { path = "../../../aws-tokio-postgres", features = ["iam"] }
-aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres", features = ["iam"] }
-aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = ["iam"] }
+aws-tokio-postgres = { path = "../../../aws-tokio-postgres", features = [
+    "iam",
+    "aws-secrets-manager",
+] }
+aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres", features = [
+    "iam",
+    "aws-secrets-manager",
+] }
+aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
+    "iam",
+    "aws-secrets-manager",
+] }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
     "iam",
+    "aws-secrets-manager",
 ] }
+
+# AWS SDK for provisioning a Secrets Manager secret in-test (create/delete),
+# mirroring the JDBC `AwsSecretsManager2IntegrationTest` setup/teardown. Versions
+# match the core crate's SDK deps. Credentials come from the default chain.
+aws-config = { version = "1.11.0", features = ["behavior-version-latest"] }
+aws-sdk-secretsmanager = { version = "1.114.0", features = [
+    "behavior-version-latest",
+] }
+# Unique secret names per test run so a leaked secret is self-identifying.
+uuid = { version = "1", features = ["v4"] }
 
 # sqlx is used directly for the sqlx driver paths (query builder + Row).
 sqlx = { version = "0.8", features = [
@@ -71,7 +91,6 @@ tokio-postgres-rustls = "0.13"
 
 # AWS SDK for triggering Blue/Green switchover in integration tests.
 aws-sdk-rds = "1"
-aws-config = "1"
 
 # Cancellation and synchronization primitives for multi-task tests.
 tokio-util = { version = "0.7", features = ["rt"] }
