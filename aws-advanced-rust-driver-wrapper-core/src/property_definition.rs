@@ -48,6 +48,9 @@ use crate::plugins::gdb::gdb_failover_plugin::{
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
+use crate::plugins::read_write_splitting::{
+    READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE,
+};
 use crate::plugins::initial_connection_plugin::{
     ENDPOINT_SUBSTITUTION_ROLE, INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE,
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, OPEN_CONNECTION_RETRY_INTERVAL_MS,
@@ -314,6 +317,9 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     enc::AUDIT_LOGGING_ENABLED.name,
     enc::WRITE_MAPPING.name,
     enc::RETURN_UNVERIFIED_DATA.name,
+    // Read/write splitting plugin config (defined in plugins/read_write_splitting/).
+    READER_HOST_SELECTOR_STRATEGY.name,
+    VERIFY_INITIAL_CONNECTION_ROLE.name,
 ];
 
 /// Prefix applied to a topology-monitoring connection's property overrides.

@@ -28,6 +28,7 @@ pub mod initial_connection_plugin;
 pub mod kms_encryption_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
+pub mod read_write_splitting;
 pub mod secrets_manager;
 pub mod sql_parser_plugin;
 pub mod stale_dns;
@@ -40,6 +41,9 @@ pub use crate::plugin_manager::{
 };
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
+pub use read_write_splitting::auto_rw_plugin::{
+    AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
+};
 pub use initial_connection_plugin::{
     ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
     OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,

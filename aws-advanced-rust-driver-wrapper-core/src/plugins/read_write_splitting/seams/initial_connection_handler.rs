@@ -1,0 +1,58 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Initial connection handler seam — verifies the role of the initial connection.
+//!
+//! Per the design decision, the read/write splitting plugin verifies the initial
+//! connection's role itself rather than relying on the initial-connection plugin. The
+//! `auto` variant uses [`VerifyRoleOnConnect`], configured from
+//! `verifyInitialConnectionRole`. Stage 7 implements the `get_host_role` probe and the
+//! handling of a role mismatch.
+
+/// Handles the initial connection: optionally verifies its role against the database.
+pub trait InitialConnectionHandler: Send + Sync {
+    /// Whether role verification is enabled.
+    fn verifies_role(&self) -> bool;
+
+    /// The reader-selection strategy carried for use during initial-connection
+    /// handling (so a verified reader can be chosen consistently with later routing).
+    fn reader_strategy(&self) -> &str;
+}
+
+/// Verifies the initial connection's role by querying the database. Owns its own
+/// verification independent of the initial-connection plugin.
+#[derive(Debug)]
+pub struct VerifyRoleOnConnect {
+    reader_strategy: String,
+    verify_role: bool,
+}
+
+impl VerifyRoleOnConnect {
+    pub fn new(reader_strategy: impl Into<String>, verify_role: bool) -> Self {
+        Self {
+            reader_strategy: reader_strategy.into(),
+            verify_role,
+        }
+    }
+}
+
+impl InitialConnectionHandler for VerifyRoleOnConnect {
+    fn verifies_role(&self) -> bool {
+        self.verify_role
+    }
+
+    fn reader_strategy(&self) -> &str {
+        &self.reader_strategy
+    }
+}

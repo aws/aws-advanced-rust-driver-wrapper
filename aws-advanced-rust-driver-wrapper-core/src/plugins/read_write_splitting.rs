@@ -1,0 +1,78 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Read/write splitting plugins — route reads to readers and writes to the writer.
+//!
+//! This module ports the AWS Advanced JDBC Wrapper's read/write splitting family.
+//! It is built around one shared orchestration engine
+//! ([`RwSplitEngine`](engine::RwSplitEngine)) that delegates every decision that
+//! varies between plugin variants to a bundle of injected helpers
+//! ([`RwSplitHelpers`](helpers::RwSplitHelpers)). The variants differ only in which
+//! helper implementations they inject:
+//!
+//! - `autoReadWriteSplitting` ([`AutoReadWriteSplittingPlugin`]) — SQL-routed,
+//!   topology-aware splitting with a sticky reader. The first variant implemented.
+//! - `simpleReadWriteSplitting` (future) — endpoint-based splitting without topology.
+//! - GDB variants (future) — Global Database region rules and Global Write Forwarding.
+//!
+//! Because the Rust plugin chain is enum-dispatched, only the leaf plugin becomes a
+//! [`ConnectionPlugin`](crate::plugins::connection_plugin::ConnectionPlugin) variant;
+//! the helper seams are an implementation detail of the engine, invisible to the chain.
+//!
+//! # Deferred (documented here so the gaps are explicit)
+//!
+//! - **`setReadOnly`-driven routing.** [`ClientWrapper::set_read_only`](crate::client_wrapper::ClientWrapper::set_read_only)
+//!   is a no-op stub today and no `setReadOnly` method is routed through the pipeline,
+//!   so [`ReadOnlyFlagSignal`](seams::routing_signal::ReadOnlyFlagSignal) is a no-op and
+//!   routing is SQL-driven only.
+//! - **`assumeWriteTransaction`.** Needs session-state read-only/autocommit tracking,
+//!   which is only partially wired.
+//! - **Query-level load balancing** (per-query reader rotation).
+//! - **Simple and GDB variants** — each is a new helper bundle plus a thin assembling
+//!   plugin; the engine does not change.
+
+use crate::properties::WrapperProperty;
+
+pub mod auto_rw_plugin;
+pub mod context;
+pub mod engine;
+pub mod helpers;
+pub mod seams;
+
+pub use auto_rw_plugin::AutoReadWriteSplittingPlugin;
+
+// ─── Properties ──────────────────────────────────────────────────────────────
+
+/// The host-selection strategy used to pick a reader when routing a read.
+///
+/// Distinct from `initialConnectionHostSelectorStrategy`
+/// ([`INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY`](crate::plugins::initial_connection_plugin::INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY)):
+/// that one picks the host for the one-time initial connection, while this one picks a
+/// reader on every read-routing switch. They are separate knobs on purpose.
+pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
+    "readerHostSelectorStrategy",
+    Some(crate::host_selector::STRATEGY_RANDOM),
+    "The strategy used to select a reader host when routing a read-only query.",
+);
+
+/// Whether to verify the role of the initial connection by querying the database.
+///
+/// The read/write splitting plugin owns this verification itself rather than relying
+/// on the initial-connection plugin. Defaults to `true`, matching the JDBC reference.
+pub const VERIFY_INITIAL_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
+    "verifyInitialConnectionRole",
+    Some("true"),
+    "Whether to verify the role of the initial connection by querying the database.",
+    &["true", "false"],
+);

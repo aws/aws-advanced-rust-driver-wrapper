@@ -42,6 +42,7 @@ use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
 use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
+use crate::plugins::read_write_splitting::auto_rw_plugin::AutoReadWriteSplittingPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::SqlParserPlugin;
@@ -111,6 +112,7 @@ macro_rules! delegate {
             ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(d) => d.$method($($arg),*),
         }
     };
 }
@@ -133,6 +135,7 @@ macro_rules! delegate_async {
             ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(d) => d.$method($($arg),*).await,
         }
     };
 }
@@ -160,6 +163,7 @@ pub enum ConnectionPlugin {
     // other variants; this keeps the enum compact.
     #[cfg(feature = "kms")]
     KmsEncryptionPlugin(Box<KmsEncryptionPlugin>),
+    AutoReadWriteSplittingPlugin(AutoReadWriteSplittingPlugin),
 }
 
 /// Whether the IAM authentication plugin is present in this chain.
@@ -197,6 +201,7 @@ pub enum PluginType {
     SqlParser,
     #[cfg(feature = "kms")]
     KmsEncryption,
+    AutoReadWriteSplittingPlugin,
 }
 
 impl ConnectionPlugin {
@@ -238,6 +243,9 @@ impl ConnectionPlugin {
             ConnectionPlugin::SqlParserPlugin(_) => PluginType::SqlParser,
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(_) => PluginType::KmsEncryption,
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(_) => {
+                PluginType::AutoReadWriteSplittingPlugin
+            }
         }
     }
 
@@ -264,6 +272,9 @@ impl ConnectionPlugin {
             ConnectionPlugin::KmsEncryptionPlugin(_) => {
                 Some(crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE)
             }
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(_) => Some(
+                crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE,
+            ),
         }
     }
 
