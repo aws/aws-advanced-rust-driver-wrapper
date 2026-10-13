@@ -43,8 +43,7 @@ where
         || {
             let updated_hosts = plugin_service.all_hosts();
 
-            let writer_candidate = updated_hosts
-                .iter().find(|x| x.role == HostRole::Writer);
+            let writer_candidate = updated_hosts.iter().find(|x| x.role == HostRole::Writer);
 
             if let Some(writer_candidate) = writer_candidate {
                 let allowed_hosts = plugin_service.hosts(&ctx.core_services);
@@ -216,7 +215,7 @@ where
         HostRole::Unknown
     } else {
         let mut query_executor = ctx.driver_dialect.query_executor(&mut conn);
-        
+
         plugin_service.get_host_role(&mut query_executor).await?
     };
     Ok((conn, role))

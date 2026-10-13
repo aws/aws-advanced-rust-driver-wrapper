@@ -1,9 +1,0 @@
-# Pin the toolchain used for local builds and CI so lint behavior is
-# deterministic. `ubuntu-latest` ships an older clippy that flags
-# `double_must_use` on `#[async_trait]` methods (the macro adds `#[must_use]`
-# to a method already returning a `#[must_use]` boxed future); newer clippy no
-# longer does. This channel must stay >= the workspace MSRV (1.88).
-[toolchain]
-channel = "1.97"
-profile = "minimal"
-components = ["clippy", "rustfmt"]

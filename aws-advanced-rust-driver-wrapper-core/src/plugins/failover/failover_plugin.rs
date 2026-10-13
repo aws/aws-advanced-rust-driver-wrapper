@@ -127,7 +127,8 @@ impl ConnectionPlugin for FailoverPlugin {
         let plugin_service = ctx.plugin_service;
         let hosts = plugin_service.hosts(&ctx.core_services);
         let host_spec_with_availability = hosts
-            .iter().find(|x| x.host_and_port() == host_spec.host_and_port());
+            .iter()
+            .find(|x| x.host_and_port() == host_spec.host_and_port());
 
         let mut conn: Option<D::Wrapper> = None;
         if host_spec_with_availability.is_none()
@@ -297,10 +298,11 @@ impl FailoverPlugin {
     {
         let conn = plugin_service.take_client_wrapper();
         if let Some(conn) = conn
-            && plugin_service.is_in_transaction() {
-                *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
-                let _ = conn.rollback();
-            }
+            && plugin_service.is_in_transaction()
+        {
+            *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
+            let _ = conn.rollback();
+        }
     }
 
     fn is_closed_explicitly(&self) -> bool {
