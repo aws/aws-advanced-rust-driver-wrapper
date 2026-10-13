@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
+use aws_advanced_rust_driver_wrapper_core::errors::sql_state;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
 use jiff::Timestamp;
@@ -47,12 +48,23 @@ fn decode_column(row: &Row, i: usize) -> SqlValue {
 }
 
 /// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
+///
+/// Prefers the server SQL state when the error came from the database. A dropped
+/// connection carries no `DbError`; detect it via `is_closed()` and derive the
+/// connection-failure state (`08006`) so classification treats it as a network
+/// error and failover can react.
 pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
     let info = err
         .as_db_error()
         .map(|db_err| ErrorInfo {
             sql_state: Some(db_err.code().code().to_string()),
             error_code: None,
+        })
+        .or_else(|| {
+            err.is_closed().then(|| ErrorInfo {
+                sql_state: Some(sql_state::CONNECTION_FAILURE.to_string()),
+                error_code: None,
+            })
         })
         .unwrap_or_default();
     DriverError::new(err, info)
