@@ -251,10 +251,7 @@ impl Default for FailoverPlugin {
 impl FailoverPlugin {
     pub fn new() -> Self {
         Self {
-            subscribed_methods: HashSet::from([
-                db_method::OPEN,
-                db_method::NOTIFY_NODE_LIST_CHANGED,
-            ]),
+            subscribed_methods: HashSet::from([db_method::ALL]),
             rds_url_type: None.into(),
             failover_mode: None.into(),
             stale_dns_helper: AuroraStaleDnsHelper::new().into(),
