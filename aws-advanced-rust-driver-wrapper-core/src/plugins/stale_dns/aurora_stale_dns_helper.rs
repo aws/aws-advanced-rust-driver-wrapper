@@ -14,8 +14,7 @@
 
 use crate::{
     ConnectionPlugin, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
-    PluginError, Properties, RdsUrlType, WrapperProperty,
-    host_list_provider::HostListProviderService, plugins::OpenFunc, rds_utils, utils,
+    PluginError, Properties, RdsUrlType, WrapperProperty, plugins::OpenFunc, rds_utils, utils,
 };
 
 pub const SKIP_INACTIVE_WRITER_CLUSTER_CHECK: WrapperProperty = WrapperProperty::new(
@@ -39,7 +38,6 @@ impl AuroraStaleDnsHelper {
     pub async fn get_verified_connection<D, P>(
         &mut self,
         is_initial_connection: bool,
-        hlp_service: &'static dyn HostListProviderService,
         host_spec: HostSpec,
         props: &Properties,
         plugins: &[ConnectionPlugin],
@@ -68,7 +66,7 @@ impl AuroraStaleDnsHelper {
                 && rds_utils::is_rds_instance(&writer.host)
             {
                 if is_initial_connection
-                    && SKIP_INACTIVE_WRITER_CLUSTER_CHECK.get_bool(&props)
+                    && SKIP_INACTIVE_WRITER_CLUSTER_CHECK.get_bool(props)
                     && !rds_utils::is_same_region(&writer.host, &host_spec.host)
                 {
                     // The cluster writer endpoint belongs to a different region than the current writer region.
@@ -94,9 +92,11 @@ impl AuroraStaleDnsHelper {
             // This is if-statement is only reached if the connection url is a writer cluster endpoint.
             // If the new connection resolves to a reader instance, this means the topology is outdated.
             // Force refresh to update the topology.
-            plugin_service.force_refresh_host_list(plugins, props);
+            plugin_service
+                .force_refresh_host_list(plugins, props)
+                .await?;
         } else {
-            plugin_service.refresh_host_list(plugins, props);
+            plugin_service.refresh_host_list(plugins, props).await?;
         }
 
         // Uncomment this line when debugging
@@ -148,7 +148,7 @@ impl AuroraStaleDnsHelper {
 
                 let allowed_hosts = plugin_service.hosts(&core_services);
                 if !utils::contains_host_and_port(allowed_hosts, &writer_host.host_and_port()) {
-                    return Err(PluginError::from(format!("")));
+                    return Err(PluginError::from(String::new()));
                     /*
                     throw new SQLException(
                         Messages.get("AuroraStaleDnsHelper.currentWriterNotAllowed",
@@ -163,7 +163,7 @@ impl AuroraStaleDnsHelper {
                     .connect(plugins, &writer_host, ctx, None)
                     .await?;
                 if is_initial_connection {
-                    hlp_service.set_initial_connection_host_spec(writer_host);
+                    plugin_service.set_initial_connection_host_spec(writer_host);
                 }
 
                 /*

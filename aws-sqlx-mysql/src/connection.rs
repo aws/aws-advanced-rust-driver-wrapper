@@ -365,7 +365,6 @@ mod tests {
     fn plugin_error_to_sqlx_failover_becomes_protocol() {
         let plugin_err = PluginError::Failover(FailoverError::TransactionStateUnknown {
             cause: "connection reset".into(),
-            new_host: "new-host.rds.amazonaws.com".into(),
         });
 
         let recovered = plugin_error_to_sqlx(plugin_err);

@@ -296,6 +296,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         if self.dispose_requested() {
             log::debug!("PluginService::with_client_wrapper_async() — disposing wrapper");
             drop(wrapper);
+        } else if self.has_client_wrapper() {
+            // A plugin swapped in a new connection during the call (e.g. failover
+            // installed the connection to the new writer). Keep that one and drop
+            // the stale wrapper taken at entry, which is the old failed connection.
+            log::debug!(
+                "PluginService::with_client_wrapper_async() — a new connection was installed; dropping the stale wrapper"
+            );
+            drop(wrapper);
         } else {
             self.set_client_wrapper(wrapper);
         }

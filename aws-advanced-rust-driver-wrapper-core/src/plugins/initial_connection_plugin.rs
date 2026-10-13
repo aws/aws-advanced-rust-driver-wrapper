@@ -1328,6 +1328,7 @@ mod tests {
                 &env.plugins,
                 &host(INSTANCE_1, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1569,6 +1570,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1590,6 +1592,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1617,6 +1620,7 @@ mod tests {
                 &env.plugins,
                 &host(host_name, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1642,6 +1646,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1663,6 +1668,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1688,6 +1694,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1711,6 +1718,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1734,6 +1742,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1755,6 +1764,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1776,6 +1786,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1803,6 +1814,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1829,6 +1841,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1849,6 +1862,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1869,6 +1883,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1894,6 +1909,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1922,6 +1938,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1946,6 +1963,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -1973,6 +1991,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -2005,6 +2024,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -2038,6 +2058,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;
@@ -2061,6 +2082,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
+                false,
                 &*terminal_fn,
             )
             .await;

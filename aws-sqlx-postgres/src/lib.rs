@@ -29,6 +29,7 @@ pub mod pooled;
 pub mod pooled_profile;
 pub mod query_executor;
 
+pub use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 pub use aws_advanced_rust_driver_wrapper_core::{
     App, ClientWrapper, ConnectionStringParser, FullServiceContainer, HostAvailability,
     HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder, PluginChain, Properties,
@@ -43,7 +44,7 @@ pub use aws_advanced_rust_driver_wrapper_core::{
 #[cfg(feature = "aws-deadpool")]
 pub use aws_deadpool::PoolSizing;
 pub use client_wrapper::SqlxPgConnectionWrapper;
-pub use connection::AwsPgConnection;
+pub use connection::{AwsPgConnection, as_failover_error};
 pub use connection_props::SqlxPgConnectionStringParser;
 pub use dialect::SqlxPgDriverDialect;
 #[cfg(feature = "aws-deadpool")]

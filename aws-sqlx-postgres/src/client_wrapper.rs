@@ -20,7 +20,9 @@
 //! PgConnection. Dropping a `Pooled` wrapper returns the connection to its
 //! pool by RAII through the guard.
 
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, PluginError, PooledConn, TransactionState,
+};
 use futures_core::future::BoxFuture;
 use sqlx::Connection;
 use sqlx::postgres::PgConnection;
@@ -89,6 +91,10 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
         match self {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
         }
+    }
+
+    fn rollback(&self) -> Result<(), PluginError> {
+        Ok(())
     }
 }
 

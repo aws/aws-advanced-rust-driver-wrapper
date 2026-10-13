@@ -215,7 +215,7 @@ impl ConnectionPlugin {
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(_) => PluginType::IamAuth,
             #[cfg(any(feature = "federated-auth", feature = "okta"))]
-            ConnectionPlugin::SamlAuthPlugin(p) => PluginType::SamlAuth,
+            ConnectionPlugin::SamlAuthPlugin(_) => PluginType::SamlAuth,
             ConnectionPlugin::BlueGreenPlugin(_) => PluginType::BlueGreen,
             ConnectionPlugin::SqlParserPlugin(_) => PluginType::SqlParser,
         }

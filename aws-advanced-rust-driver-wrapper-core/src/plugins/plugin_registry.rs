@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 
+use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
@@ -29,7 +30,6 @@ use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
-use crate::{PluginError, Properties};
 
 /// Constructs a plugin, given the target driver's network-bound method names.
 ///

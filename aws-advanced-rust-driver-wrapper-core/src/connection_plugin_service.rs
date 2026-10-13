@@ -39,7 +39,6 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::PluginChain;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use std::future::Future;
@@ -426,6 +425,28 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, PluginError> {
         delegate_trait_async!(self, identify_connection, executor)
+    }
+
+    /// The host spec the initial connection was (or will be) made to.
+    pub fn initial_connection_host_spec(&self) -> Option<HostSpec> {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => HostListProviderService::initial_connection_host_spec(p),
+            Self::Partial(p) => HostListProviderService::initial_connection_host_spec(p),
+        }
+    }
+
+    /// Record the host spec the initial connection resolved to.
+    pub fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => {
+                HostListProviderService::set_initial_connection_host_spec(p, host_spec)
+            }
+            Self::Partial(p) => {
+                HostListProviderService::set_initial_connection_host_spec(p, host_spec)
+            }
+        }
     }
 
     // ─── Full-only inherent methods (monitors panic) ───

@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn test_sort_plugins_ascending() {
-        use crate::plugins::failover_plugin::FailoverPlugin;
+        use crate::plugins::failover::failover_plugin::FailoverPlugin;
         use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
         // failover=900, initialConnection=500 → initialConnection first after sort
