@@ -71,6 +71,9 @@ impl ClientWrapper for MockWrapper {
             MockWrapper::Pooled(guard) => guard.inner_mut(),
         }
     }
+    fn rollback(&self) -> Result<(), PluginError> {
+        unimplemented!("MockWrapper::rollback is not needed for the pooling tests")
+    }
 }
 
 /// A `QueryExecutor` whose methods the pooling tests do not exercise.
