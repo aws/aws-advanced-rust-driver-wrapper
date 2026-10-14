@@ -22,6 +22,13 @@
 
 /// Handles the initial connection: optionally verifies its role against the database.
 pub trait InitialConnectionHandler: Send + Sync {
+    // TODO(Stage 7): add the JDBC `on_connect` member — the `open`-pipeline hook. An
+    // async, fallible method taking the host, props, the `is_initial_connection` flag,
+    // and the downstream `OpenFunc`; it opens the connection, verifies the role via
+    // `PluginService::get_host_role` when `verifies_role()` is set, and handles a role
+    // mismatch. Maps onto the plugin's `open` override. This handler owns verification
+    // rather than relying on the initial-connection plugin.
+
     /// Whether role verification is enabled.
     fn verifies_role(&self) -> bool;
 

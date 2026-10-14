@@ -29,7 +29,12 @@
 //! in-flight owned wrapper the plugin receives. This context therefore tracks the sticky
 //! *host specs* and the split flag — everything needed to decide routing — while the
 //! actual cached-wrapper reuse (Option B's connection swap) is handled through call-time
-//! state in Stage 5/6. See the module deferral notes.
+//! state. See the module deferral notes.
+//!
+//! TODO(Stage 5/6): implement cached-wrapper reuse. Option B swaps the in-flight owned
+//! wrapper and returns the new one from `execute`; the sticky `D::Wrapper` connections
+//! are held through call-time `PluginService` state (not stored on this non-generic
+//! context). The host specs tracked here are what the engine keys that reuse on.
 
 use crate::host_info::HostSpec;
 

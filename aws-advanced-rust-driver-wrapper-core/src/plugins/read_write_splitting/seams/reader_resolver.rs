@@ -23,9 +23,17 @@ pub trait ReaderResolver: Send + Sync {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
 
+    // TODO(Stage 4): add the JDBC `switch_to_reader` member — an async, fallible
+    // method taking the call-time context that selects a reader via
+    // `PluginService::get_host_spec_by_strategy`, opens a connection to it, and
+    // switches the current connection (with single-host-cluster -> writer fallback).
+    // TODO(Stage 6): add `close_stale_reader_if_necessary` for the sticky-cache
+    // lifecycle (close the cached reader when its host leaves the allowed host list).
+
     /// Whether a fresh reader is picked on every read (query-level load balancing)
-    /// rather than reusing one sticky reader. Always `false` for now; query-level load
-    /// balancing is deferred.
+    /// rather than reusing one sticky reader.
+    // TODO(deferred): query-level load balancing is not implemented; this stays
+    // `false` (sticky reader) until that feature lands.
     fn is_per_query(&self) -> bool {
         false
     }
@@ -33,9 +41,8 @@ pub trait ReaderResolver: Send + Sync {
 
 /// Topology-based reader resolver used by the `auto` variant.
 ///
-/// Holds the host-selection strategy name read from `readerHostSelectorStrategy`.
-/// Stage 4 implements reader selection via `PluginService::get_host_spec_by_strategy`
-/// and opening a connection to the chosen reader (with writer fallback).
+/// Holds the host-selection strategy name read from `readerHostSelectorStrategy`, which
+/// the Stage 4 `switch_to_reader` implementation will pass to the host selector.
 #[derive(Debug)]
 pub struct TopologyReaderResolver {
     reader_strategy: String,

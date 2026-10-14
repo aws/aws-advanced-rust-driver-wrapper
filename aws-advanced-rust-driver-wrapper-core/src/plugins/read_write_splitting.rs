@@ -32,6 +32,21 @@
 //!
 //! # Deferred (documented here so the gaps are explicit)
 //!
+//! Behavior arrives in later stages; search for `TODO(Stage N)` in this module for the
+//! exact call sites. The staged plan is:
+//!
+//! - **Stage 3** — SQL routing decision (`SqlRoutingSignal::resolve`), log-only.
+//! - **Stage 4** — reader/writer resolution (`ReaderResolver::switch_to_reader`,
+//!   `WriterResolver::resolve_writer`).
+//! - **Stage 5** — live connection switch (engine `perform_switch`, `SwitchGate`,
+//!   `TopologyRefresher::refresh`).
+//! - **Stage 6** — sticky-cache lifecycle (`notify_connection_changed`,
+//!   `ConnectionUpdatePolicy`, `ReaderResolver::close_stale_reader_if_necessary`).
+//! - **Stage 7** — initial-connection role verification
+//!   (`InitialConnectionHandler::on_connect`).
+//!
+//! Longer-term deferrals (no stage assigned yet):
+//!
 //! - **`setReadOnly`-driven routing.** [`ClientWrapper::set_read_only`](crate::client_wrapper::ClientWrapper::set_read_only)
 //!   is a no-op stub today and no `setReadOnly` method is routed through the pipeline,
 //!   so [`ReadOnlyFlagSignal`](seams::routing_signal::ReadOnlyFlagSignal) is a no-op and

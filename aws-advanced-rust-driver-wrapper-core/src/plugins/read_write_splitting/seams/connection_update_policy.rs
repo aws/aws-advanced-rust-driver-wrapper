@@ -36,8 +36,13 @@ pub enum UpdateTarget {
 pub trait ConnectionUpdatePolicy: Send + Sync {
     /// The slot to update for a connection now attached to `host`.
     ///
-    /// Stage 1 is a stub returning [`UpdateTarget::None`]; Stage 6 wires the
-    /// role-based decision.
+    // NOTE: this intentionally diverges from the JDBC `ConnectionUpdatePolicy`, which
+    // exposes two booleans (`shouldUpdateWriter`/`shouldUpdateReader`) against the live
+    // `Connection`. A connection cannot be both writer and reader, so a single
+    // enum-returning method keyed on the host's role is used instead.
+    // TODO(Stage 6): decide the slot from the host's role (via `RoleClassifier`) and
+    // wire this into the engine's `notify_connection_changed` handling. If strict JDBC
+    // parity is preferred, split back into two boolean methods here.
     fn update_target(&self, host: &HostSpec) -> UpdateTarget;
 }
 
@@ -47,7 +52,8 @@ pub struct RoleBasedUpdatePolicy;
 
 impl ConnectionUpdatePolicy for RoleBasedUpdatePolicy {
     fn update_target(&self, _host: &HostSpec) -> UpdateTarget {
-        // Stage 6 implements role-based slot selection.
+        // TODO(Stage 6): return Writer/Reader based on the host's role; returns `None`
+        // (leave cached slots unchanged) until then.
         UpdateTarget::None
     }
 }

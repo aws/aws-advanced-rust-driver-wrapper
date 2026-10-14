@@ -94,6 +94,16 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     }
 
     // open / execute use the trait defaults (pure pass-through) in this stage.
+    //
+    // TODO(Stage 3): override `execute` to resolve the target role from the engine's
+    //   routing signal and log the decision (no switch yet).
+    // TODO(Stage 5): override `execute` to perform the connection switch (Option B:
+    //   open the target, swap the in-flight wrapper, return the new one), gated by the
+    //   switch gate and preceded by the topology refresh.
+    // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle
+    //   (adopt/close cached writer/reader via the connection-update policy).
+    // TODO(Stage 7): override `open` to verify the initial connection's role via the
+    //   initial-connection handler.
 }
 
 #[cfg(test)]

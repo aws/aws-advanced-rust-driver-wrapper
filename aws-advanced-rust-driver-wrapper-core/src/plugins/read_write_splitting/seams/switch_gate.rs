@@ -24,8 +24,9 @@ use super::routing_signal::TargetRole;
 pub trait SwitchGate: Send + Sync {
     /// Whether a switch to `desired` is currently permitted.
     ///
-    /// Stage 1 is a stub (always allows); Stage 5 wires the real transaction check via
-    /// `PluginService::is_in_transaction`.
+    // TODO(Stage 5): wire the real transaction-aware check via
+    // `PluginService::is_in_transaction` (and, once session state exists, the
+    // autocommit-off case). This likely needs the call-time context passed in.
     fn can_switch(&self, desired: TargetRole) -> bool;
 }
 
@@ -35,6 +36,7 @@ pub trait SwitchGate: Send + Sync {
 /// plugins (autocommit-off and in-transaction handling); they are stored now and read by
 /// the real `can_switch` check added in Stage 5.
 #[derive(Debug, Default)]
+// TODO(Stage 5): remove this allow once `can_switch` reads these fields.
 #[allow(dead_code)] // Fields are read by the Stage 5 transaction-aware switch check.
 pub struct TransactionAwareGate {
     pin_on_autocommit_off: bool,
@@ -52,7 +54,9 @@ impl TransactionAwareGate {
 
 impl SwitchGate for TransactionAwareGate {
     fn can_switch(&self, _desired: TargetRole) -> bool {
-        // Stage 5 implements the transaction-aware check.
+        // TODO(Stage 5): refuse to switch while a transaction is active (and, per the
+        // two flags, while autocommit is off), so a switch never strands a transaction
+        // on the old connection. Returns `true` unconditionally until then.
         true
     }
 }

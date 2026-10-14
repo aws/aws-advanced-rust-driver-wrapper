@@ -46,6 +46,9 @@ use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 /// Lifecycle hooks (`init_host_provider`, `open`, `notify_connection_changed`) plus the
 /// execute-family. `set_read_only` / `set_auto_commit` are intentionally absent: no such
 /// routable method is wired through the pipeline yet (see the module deferral notes).
+// TODO(Stage 3): the JDBC design composes the subscription set from the routing
+// signal's `extra_subscribed_methods`. Here it is hardcoded; reconcile the two (have
+// the signal contribute its methods) when `RoutingSignal` gains that member.
 pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
     HashSet::from([
         db_method::INIT_HOST_PROVIDER,
@@ -90,6 +93,10 @@ impl RwSplitEngine {
     /// time in later stages, where routing and selection actually happen. This keeps
     /// construction prop-free so it fits the plugin-registry factory signature (which
     /// does not receive `Properties`).
+    ///
+    // TODO(Stage 3+): read per-call property values (reader strategy,
+    // verifyInitialConnectionRole, etc.) from `PipelineContext` where routing and
+    // selection run, rather than only from the defaults seeded at construction.
     pub fn auto() -> Self {
         Self::auto_from_props(&Properties::new())
     }

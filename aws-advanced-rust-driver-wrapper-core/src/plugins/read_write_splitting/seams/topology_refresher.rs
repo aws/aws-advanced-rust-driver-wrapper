@@ -20,13 +20,19 @@
 
 /// Refreshes the topology the engine selects hosts from.
 pub trait TopologyRefresher: Send + Sync {
+    // TODO(Stage 5): add the JDBC `refresh` member — an async, fallible method taking
+    // the call-time context that refreshes the host list (and records the writer host)
+    // via the host list provider, e.g. `PluginService::force_refresh_host_list`. It is
+    // called from the engine's `perform_switch` before a routing decision. The
+    // endpoint-based (Simple) refresher implements it as a no-op.
+
     /// Whether this refresher actually consults a topology source. `false` for the
     /// endpoint-based (no-op) refresher; lets the engine skip topology-only work.
     fn refreshes_topology(&self) -> bool;
 }
 
-/// Topology-backed refresher used by the `auto` variant. Stage 1 only reports that it
-/// is topology-aware; the actual refresh call is wired in a later stage.
+/// Topology-backed refresher used by the `auto` variant. Reports that it is
+/// topology-aware; the actual `refresh` call is added in Stage 5 (see the trait TODO).
 #[derive(Debug, Default)]
 pub struct TopologyRefresherImpl;
 

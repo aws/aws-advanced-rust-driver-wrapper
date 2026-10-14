@@ -22,10 +22,14 @@
 pub trait WriterResolver: Send + Sync {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
+
+    // TODO(Stage 4): add the JDBC `resolve_writer` member — an async, fallible method
+    // taking the call-time context that returns a `WriterResolution` (either a newly
+    // opened writer connection + host, or STAY to remain on the current connection for
+    // Global Write Forwarding). The STAY variant only matters once GDB is implemented.
 }
 
-/// Topology-based writer resolver used by the `auto` variant. Stage 4 implements
-/// selecting the writer from `PluginService::writer()` and opening a connection to it.
+/// Topology-based writer resolver used by the `auto` variant.
 #[derive(Debug, Default)]
 pub struct TopologyWriterResolver;
 

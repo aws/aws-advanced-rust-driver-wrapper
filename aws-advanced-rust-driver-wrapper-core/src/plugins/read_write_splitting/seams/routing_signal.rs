@@ -37,7 +37,11 @@ pub enum TargetRole {
 pub trait RoutingSignal: Send + Sync {
     /// The target role for the given method and SQL analysis.
     ///
-    /// Stage 1 is a stub; Stage 3 implements the real logic.
+    // TODO(Stage 3): widen this toward the JDBC `RoutingSignal.resolve` surface —
+    // take the invoked method name and the per-call inputs from `PipelineContext`
+    // (SQL text / shared `SqlContext`) and return a fallible result. Also add the
+    // JDBC `extra_subscribed_methods` and `resolve_for_bound_statement` members
+    // (the latter only matters once bound-statement rebinding is supported).
     fn resolve(&self) -> TargetRole;
 }
 
@@ -61,7 +65,10 @@ impl SqlRoutingSignal {
 
 impl RoutingSignal for SqlRoutingSignal {
     fn resolve(&self) -> TargetRole {
-        // Stage 3 implements SQL-context-driven routing.
+        // TODO(Stage 3): implement SQL-context-driven routing with the JDBC
+        // precedence — explicit routing hint wins, then non-SELECT / FOR UPDATE =>
+        // Writer, plain read => Reader, no parse result => Writer (safe fallback).
+        // Also honor `assume_write_transaction` once session state is available.
         TargetRole::NoDecision
     }
 }
@@ -73,6 +80,9 @@ pub struct ReadOnlyFlagSignal;
 
 impl RoutingSignal for ReadOnlyFlagSignal {
     fn resolve(&self) -> TargetRole {
+        // TODO(deferred): implement once `setReadOnly` is routed through the pipeline
+        // and `ClientWrapper::set_read_only` is wired per driver. Until then this
+        // signal always abstains, making the `auto` composite effectively SQL-only.
         TargetRole::NoDecision
     }
 }
