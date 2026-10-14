@@ -26,6 +26,7 @@ use crate::host_info::HostRole;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------
@@ -393,6 +394,9 @@ pub fn get_rds_cluster_id(host: &str) -> Option<String> {
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
         &AURORA_GOV_DNS_PATTERN,
+        // The global endpoint names the global cluster, which is the only identifier its
+        // members share. Listed last so a regional endpoint is still read regionally.
+        &AURORA_GLOBAL_WRITER_DNS_PATTERN,
     ];
 
     for pattern in patterns {
@@ -472,6 +476,47 @@ pub fn get_rds_region(host: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Parses a comma-separated region list into a set of lowercased region names.
+/// Returns `None` when the value is absent or names no region, which
+/// callers read as "no restriction" rather than "no region is reachable".
+pub fn parse_accessible_regions(value: Option<&str>) -> Option<HashSet<String>> {
+    let regions: HashSet<String> = value?
+        .split(',')
+        .map(str::trim)
+        .filter(|region| !region.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+
+    (!regions.is_empty()).then_some(regions)
+}
+
+/// Whether `host` is known to be in one of `accessible_regions`. `None` means no restriction.
+///
+/// An unreadable region counts as inaccessible. Use where a wrong "yes" only costs a
+/// connection attempt; [`is_region_known_inaccessible`] is the lenient counterpart.
+pub fn is_region_accessible(host: &str, accessible_regions: Option<&HashSet<String>>) -> bool {
+    let Some(regions) = accessible_regions else {
+        return true;
+    };
+
+    get_rds_region(host).is_some_and(|region| regions.contains(&region.to_lowercase()))
+}
+
+/// Whether `host` is known to be outside `accessible_regions`. `None` means no restriction.
+///
+/// Not the negation of [`is_region_accessible`]: an unreadable region counts as "cannot
+/// tell", so a region-less global endpoint is never dropped.
+pub fn is_region_known_inaccessible(
+    host: &str,
+    accessible_regions: Option<&HashSet<String>>,
+) -> bool {
+    let Some(regions) = accessible_regions else {
+        return false;
+    };
+
+    get_rds_region(host).is_some_and(|region| !regions.contains(&region.to_lowercase()))
 }
 
 // --- Convenience boolean methods ---
@@ -591,6 +636,12 @@ pub fn is_ip(host: &str) -> bool {
 /// Returns true if the pattern contains at least one `?` character.
 pub fn is_dns_pattern_valid(pattern: &str) -> bool {
     pattern.contains('?')
+}
+
+/// Whether `pattern` carries no domain — what [`get_rds_instance_host_pattern`] returns
+/// when the host matches no RDS endpoint shape.
+pub fn is_bare_instance_pattern(pattern: &str) -> bool {
+    pattern == "?"
 }
 
 /// Returns true if both hosts are in the same AWS region (case-insensitive).
@@ -822,6 +873,105 @@ mod tests {
         assert_eq!(get_rds_region(host), expected.map(|s| s.to_string()));
     }
 
+    // --- Accessible regions ---
+
+    #[test]
+    fn test_parse_accessible_regions_splits_and_lowercases() {
+        let regions = parse_accessible_regions(Some("us-east-1, US-WEST-2 ,eu-west-1")).unwrap();
+
+        assert_eq!(regions.len(), 3);
+        assert!(regions.contains("us-east-1"));
+        assert!(regions.contains("us-west-2"));
+        assert!(regions.contains("eu-west-1"));
+    }
+
+    #[test]
+    fn test_parse_accessible_regions_collapses_duplicates() {
+        let regions = parse_accessible_regions(Some("us-east-1,US-East-1")).unwrap();
+
+        assert_eq!(regions.len(), 1);
+        assert!(regions.contains("us-east-1"));
+    }
+
+    /// An absent or contentless value means "no restriction", which is distinct from an
+    /// empty set — the latter would make every host unreachable.
+    #[rstest]
+    #[case::absent(None)]
+    #[case::empty(Some(""))]
+    #[case::whitespace(Some("   "))]
+    #[case::separators_only(Some(",,"))]
+    #[case::whitespace_between_separators(Some(" , , "))]
+    fn test_parse_accessible_regions_treats_no_value_as_no_restriction(
+        #[case] value: Option<&str>,
+    ) {
+        assert!(parse_accessible_regions(value).is_none());
+    }
+
+    #[test]
+    fn test_is_region_accessible_without_a_restriction_accepts_any_host() {
+        assert!(is_region_accessible("example.com", None));
+        assert!(is_region_accessible(
+            "instance-1.123456789012.us-east-2.rds.amazonaws.com",
+            None
+        ));
+    }
+
+    #[rstest]
+    #[case::listed("instance-1.123456789012.us-east-2.rds.amazonaws.com", true)]
+    #[case::not_listed("instance-1.123456789012.ap-south-1.rds.amazonaws.com", false)]
+    // A host whose region cannot be read off the hostname is not shown to be reachable.
+    #[case::region_unreadable("instance-1.custom-domain.example.com", false)]
+    fn test_is_region_accessible(#[case] host: &str, #[case] expected: bool) {
+        let regions = parse_accessible_regions(Some("us-east-2,eu-west-1")).unwrap();
+
+        assert_eq!(is_region_accessible(host, Some(&regions)), expected);
+    }
+
+    /// The region read off a hostname is compared case-insensitively against the configured
+    /// set, which is stored lowercased.
+    #[test]
+    fn test_is_region_accessible_ignores_case_in_the_configured_region() {
+        let regions = parse_accessible_regions(Some("US-EAST-2")).unwrap();
+
+        assert!(is_region_accessible(
+            "instance-1.123456789012.us-east-2.rds.amazonaws.com",
+            Some(&regions)
+        ));
+    }
+
+    /// An Aurora Global Database is reached through its global endpoint, and that hostname
+    /// carries no region — `get_rds_region` returns `None` for it. Rejecting it would make
+    /// the property unusable on the very deployment it exists for, so only a region that can
+    /// be read and is absent from the list counts as inaccessible.
+    #[test]
+    fn test_a_global_endpoint_is_not_known_inaccessible() {
+        let global = "my-global-db.global-abc123.global.rds.amazonaws.com";
+        let regions = parse_accessible_regions(Some("us-east-1,eu-west-1")).unwrap();
+
+        assert_eq!(get_rds_region(global), None);
+        assert!(!is_region_known_inaccessible(global, Some(&regions)));
+        // The two predicates deliberately disagree here.
+        assert!(!is_region_accessible(global, Some(&regions)));
+    }
+
+    #[rstest]
+    #[case::listed("instance-1.123456789012.us-east-2.rds.amazonaws.com", false)]
+    #[case::not_listed("instance-1.123456789012.ap-south-1.rds.amazonaws.com", true)]
+    #[case::region_unreadable("instance-1.custom-domain.example.com", false)]
+    fn test_is_region_known_inaccessible(#[case] host: &str, #[case] expected: bool) {
+        let regions = parse_accessible_regions(Some("us-east-2,eu-west-1")).unwrap();
+
+        assert_eq!(is_region_known_inaccessible(host, Some(&regions)), expected);
+    }
+
+    #[test]
+    fn test_nothing_is_known_inaccessible_without_a_restriction() {
+        assert!(!is_region_known_inaccessible(
+            "instance-1.123456789012.ap-south-1.rds.amazonaws.com",
+            None
+        ));
+    }
+
     #[rstest]
     #[case::writer(
         "test-postgres.cluster-123456789012.us-east-2.rds.amazonaws.com",
@@ -846,6 +996,12 @@ mod tests {
     #[case::china(
         "test-postgres.cluster-123456789012.rds.cn-northwest-1.amazonaws.com.cn",
         Some("test-postgres")
+    )]
+    // A global endpoint names the global cluster, which is the only identifier its members
+    // share across regions.
+    #[case::global(
+        "my-global-db.global-abc123.global.rds.amazonaws.com",
+        Some("my-global-db")
     )]
     fn test_get_rds_cluster_id(#[case] host: &str, #[case] expected: Option<&str>) {
         assert_eq!(get_rds_cluster_id(host), expected.map(|s| s.to_string()));
@@ -889,6 +1045,38 @@ mod tests {
     #[case::non_rds("example.com", "?")]
     fn test_get_rds_instance_host_pattern(#[case] host: &str, #[case] expected: &str) {
         assert_eq!(get_rds_instance_host_pattern(host), expected);
+    }
+
+    /// A pattern with a domain is not bare, however little of it there is. Callers read
+    /// "bare" as "derivation failed", so only the placeholder on its own qualifies.
+    #[rstest]
+    #[case::bare("?", true)]
+    #[case::global_endpoint("my-global-db.global-abc123.global.rds.amazonaws.com", false)]
+    #[case::with_domain("?.123456789012.us-east-2.rds.amazonaws.com", false)]
+    #[case::short_domain("?.a", false)]
+    #[case::empty("", false)]
+    #[case::no_placeholder("example.com", false)]
+    fn test_is_bare_instance_pattern(#[case] pattern: &str, #[case] expected: bool) {
+        assert_eq!(is_bare_instance_pattern(pattern), expected);
+    }
+
+    /// The predicate must agree with what the derivation actually returns, which is the
+    /// coupling that makes it safe to read as "no pattern could be derived".
+    #[rstest]
+    #[case::non_rds("example.com", true)]
+    #[case::global_endpoint("my-global-db.global-abc123.global.rds.amazonaws.com", true)]
+    #[case::rds_instance(
+        "test-postgres-instance-1.123456789012.us-east-2.rds.amazonaws.com",
+        false
+    )]
+    fn test_is_bare_instance_pattern_matches_derivation(
+        #[case] host: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            is_bare_instance_pattern(&get_rds_instance_host_pattern(host)),
+            expected
+        );
     }
 
     // Property-based tests

@@ -18,6 +18,7 @@ use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::{BlueGreenInfo, Dialect};
+use crate::database_dialect::global_aurora_pg_dialect::GlobalAuroraPgDialect;
 use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
@@ -66,7 +67,10 @@ impl Dialect for RdsPgDialect {
     }
 
     fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
-        &[DatabaseDialect::AuroraPg(AuroraPgDialect)]
+        &[
+            DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
+            DatabaseDialect::AuroraPg(AuroraPgDialect),
+        ]
     }
 
     fn host_alias_query(&self) -> &'static str {

@@ -18,6 +18,7 @@ use crate::database_dialect::DatabaseDialect;
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
+use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
@@ -55,6 +56,7 @@ impl Dialect for MysqlDialect {
 
     fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
         &[
+            DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
             DatabaseDialect::AuroraMysql(AuroraMysqlDialect),
             DatabaseDialect::RdsMysql(RdsMysqlDialect),
         ]

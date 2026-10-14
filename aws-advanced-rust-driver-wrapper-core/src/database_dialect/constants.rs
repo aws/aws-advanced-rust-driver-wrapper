@@ -44,6 +44,20 @@ pub(crate) const AURORA_PG_WRITER_ID_QUERY: &str = "SELECT SERVER_ID FROM pg_cat
      WHERE SESSION_ID OPERATOR(pg_catalog.=) 'MASTER_SESSION_ID' \
      AND SERVER_ID OPERATOR(pg_catalog.=) pg_catalog.aurora_db_instance_identifier()";
 
+// ─── Global Aurora PostgreSQL ────────────────────────────────────────────────
+
+pub(crate) const GLOBAL_AURORA_PG_STATUS_EXISTS_QUERY: &str =
+    "SELECT 'pg_catalog.aurora_global_db_status'::pg_catalog.regproc";
+pub(crate) const GLOBAL_AURORA_PG_INSTANCE_STATUS_EXISTS_QUERY: &str =
+    "SELECT 'pg_catalog.aurora_global_db_instance_status'::pg_catalog.regproc";
+pub(crate) const GLOBAL_AURORA_PG_REGION_COUNT_QUERY: &str =
+    "SELECT pg_catalog.count(1) FROM pg_catalog.aurora_global_db_status()";
+pub(crate) const GLOBAL_AURORA_PG_TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
+     CASE WHEN SESSION_ID OPERATOR(pg_catalog.=) 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
+     CAST(pg_catalog.ROUND(COALESCE(VISIBILITY_LAG_IN_MSEC, 0)) AS bigint), \
+     AWS_REGION \
+     FROM pg_catalog.aurora_global_db_instance_status()";
+
 // ─── RDS PostgreSQL ──────────────────────────────────────────────────────────
 
 pub(crate) const RDS_PG_EXTENSIONS_EXIST_QUERY: &str = "SELECT (setting OPERATOR(pg_catalog.~~) '%rds_tools%') AS rds_tools, \
@@ -75,6 +89,22 @@ pub(crate) const AURORA_MYSQL_TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
      WHERE time_to_sec(timediff(now(), LAST_UPDATE_TIMESTAMP)) <= 300 OR SESSION_ID = 'MASTER_SESSION_ID' ";
 pub(crate) const AURORA_MYSQL_WRITER_ID_QUERY: &str = "SELECT SERVER_ID FROM information_schema.replica_host_status \
      WHERE SESSION_ID = 'MASTER_SESSION_ID' AND SERVER_ID = @@aurora_server_id";
+
+// ─── Global Aurora MySQL ─────────────────────────────────────────────────────
+
+pub(crate) const GLOBAL_AURORA_MYSQL_STATUS_EXISTS_QUERY: &str = "SELECT 1 AS tmp FROM information_schema.tables \
+     WHERE upper(table_schema) = 'INFORMATION_SCHEMA' \
+     AND upper(table_name) = 'AURORA_GLOBAL_DB_STATUS'";
+pub(crate) const GLOBAL_AURORA_MYSQL_INSTANCE_STATUS_EXISTS_QUERY: &str = "SELECT 1 AS tmp FROM information_schema.tables \
+     WHERE upper(table_schema) = 'INFORMATION_SCHEMA' \
+     AND upper(table_name) = 'AURORA_GLOBAL_DB_INSTANCE_STATUS'";
+pub(crate) const GLOBAL_AURORA_MYSQL_REGION_COUNT_QUERY: &str =
+    "SELECT CAST(count(1) AS SIGNED) FROM information_schema.aurora_global_db_status";
+pub(crate) const GLOBAL_AURORA_MYSQL_TOPOLOGY_QUERY: &str = "SELECT SERVER_ID, \
+     CASE WHEN SESSION_ID = 'MASTER_SESSION_ID' THEN TRUE ELSE FALSE END, \
+     CAST(ROUND(COALESCE(VISIBILITY_LAG_IN_MSEC, 0)) AS SIGNED), \
+     AWS_REGION \
+     FROM information_schema.aurora_global_db_instance_status";
 
 // ─── RDS MySQL ───────────────────────────────────────────────────────────────
 

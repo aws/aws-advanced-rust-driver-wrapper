@@ -18,6 +18,8 @@ pub mod aurora_topology_utils;
 pub mod cluster_topology_monitor;
 pub mod cluster_topology_monitor_impl;
 pub mod connection_string_host_list_provider;
+pub mod global_aurora_host_list_provider;
+pub mod global_aurora_topology_utils;
 pub mod host_list_provider_service;
 pub mod monitoring_connection_adapter;
 pub mod rds_host_list_provider;
@@ -28,6 +30,8 @@ pub use aurora_topology_utils::AuroraTopologyUtils;
 pub use cluster_topology_monitor::ClusterTopologyMonitor;
 pub use cluster_topology_monitor_impl::{MonitoringConnectFn, MonitoringConnection};
 pub use connection_string_host_list_provider::ConnectionStringHostListProvider;
+pub use global_aurora_host_list_provider::GlobalAuroraHostListProvider;
+pub use global_aurora_topology_utils::GlobalAuroraTopologyUtils;
 pub use host_list_provider_service::HostListProviderService;
 pub use rds_host_list_provider::RdsHostListProvider;
 pub use topology_utils::TopologyUtils;
@@ -131,24 +135,43 @@ where
 /// If `connect_fn` is provided and the provider is an `RdsHostListProvider`,
 /// it will be set on the provider so that the topology monitor can open
 /// connections to cluster nodes.
+///
+/// # Errors
+///
+/// Fails when the provider cannot be built from the given properties. A Global Aurora
+/// provider requires `globalClusterInstanceHostPatterns`, so a missing or malformed value
+/// surfaces here as a connection error rather than a panic.
 pub fn create_host_list_provider(
     dialect: DatabaseDialect,
     props: &Properties,
     dialect_confirmed: Arc<AtomicBool>,
     connect_fn: Option<MonitoringConnectFn>,
     core_services: Arc<CoreServicesContainer>,
-) -> Arc<dyn HostListProvider> {
+) -> Result<Arc<dyn HostListProvider>, PluginError> {
     match dialect.host_list_provider_type() {
         HostListProviderType::Rds => {
             let provider =
-                RdsHostListProvider::new(props.clone(), dialect_confirmed, dialect, core_services)
-                    .expect("Failed to create RdsHostListProvider");
+                RdsHostListProvider::new(props.clone(), dialect_confirmed, dialect, core_services)?;
 
             if let Some(connect_fn) = connect_fn {
                 provider.set_connect_fn(connect_fn);
             }
 
-            Arc::new(provider)
+            Ok(Arc::new(provider))
+        }
+        HostListProviderType::GlobalAurora => {
+            let provider = GlobalAuroraHostListProvider::new(
+                props.clone(),
+                dialect_confirmed,
+                dialect,
+                core_services,
+            )?;
+
+            if let Some(connect_fn) = connect_fn {
+                provider.set_connect_fn(connect_fn);
+            }
+
+            Ok(Arc::new(provider))
         }
         HostListProviderType::ConnectionString => {
             let host = props.get("host").unwrap_or("localhost").to_string();
@@ -157,7 +180,9 @@ pub fn create_host_list_provider(
                 .and_then(|p| p.parse::<u16>().ok())
                 .unwrap_or_else(|| dialect.default_port());
 
-            Arc::new(ConnectionStringHostListProvider::from_host_port(host, port))
+            Ok(Arc::new(ConnectionStringHostListProvider::from_host_port(
+                host, port,
+            )))
         }
     }
 }
@@ -165,10 +190,108 @@ pub fn create_host_list_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+    use crate::database_dialect::global_aurora_pg_dialect::GlobalAuroraPgDialect;
+    use crate::database_dialect::pg_dialect::PgDialect;
     use crate::host_info::HostRole;
     use crate::tests::mock::{MockParser, ScriptedDialect};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     const WRITER_CLUSTER: &str = "db.cluster-xyz.us-east-1.rds.amazonaws.com";
+    const GLOBAL_HOST: &str = "my-global-db.global-xyz.global.rds.amazonaws.com";
+    const CLUSTER_HOST: &str = "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com";
+    const PATTERNS: &str = "us-east-1:?.abc123.us-east-1.rds.amazonaws.com";
+
+    /// Tests share the global storage service, so each needs its own cluster id.
+    fn unique_cluster_id() -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        format!(
+            "factory-test-cluster-{}",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    fn props_for(host: &str, extra: &[(&str, &str)]) -> Properties {
+        let mut props = Properties::new();
+        props.set("host", host);
+        props.set("port", "5432");
+        props.set("clusterId", unique_cluster_id());
+        for (key, value) in extra {
+            props.set(*key, *value);
+        }
+        props
+    }
+
+    fn build(
+        dialect: DatabaseDialect,
+        props: &Properties,
+    ) -> Result<Arc<dyn HostListProvider>, PluginError> {
+        create_host_list_provider(
+            dialect,
+            props,
+            Arc::new(AtomicBool::new(false)),
+            None,
+            Arc::new(CoreServicesContainer::new()),
+        )
+    }
+
+    /// The dialect's provider type is what routes a global cluster to the cross-region
+    /// provider; without this the Global Aurora path is unreachable in production.
+    #[test]
+    fn a_global_dialect_builds_the_global_aurora_provider() {
+        let props = props_for(
+            GLOBAL_HOST,
+            &[("globalClusterInstanceHostPatterns", PATTERNS)],
+        );
+        let expected = props.get("clusterId").unwrap().to_string();
+
+        let provider = build(
+            DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
+            &props,
+        )
+        .unwrap();
+
+        assert_eq!(provider.cluster_id(), expected);
+    }
+
+    /// The factory's contract: a missing pattern list surfaces here as an error rather than
+    /// a panic, since there is no way to derive each region's DNS token.
+    #[test]
+    fn a_global_dialect_without_host_patterns_is_an_error() {
+        let props = props_for(GLOBAL_HOST, &[]);
+
+        assert!(
+            build(
+                DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
+                &props
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_aurora_dialect_builds_the_rds_provider() {
+        let props = props_for(CLUSTER_HOST, &[]);
+        let expected = props.get("clusterId").unwrap().to_string();
+
+        let provider = build(DatabaseDialect::AuroraPg(AuroraPgDialect), &props).unwrap();
+
+        assert_eq!(provider.cluster_id(), expected);
+    }
+
+    /// A plain engine dialect has no topology to discover, so the host list is whatever the
+    /// connection properties named.
+    #[tokio::test]
+    async fn a_plain_dialect_builds_a_static_provider_from_the_connection_properties() {
+        let props = props_for("db.example.com", &[]);
+
+        let provider = build(DatabaseDialect::Pg(PgDialect), &props).unwrap();
+        let hosts = provider.refresh(&Properties::new()).await.unwrap();
+
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].host, "db.example.com");
+        assert_eq!(hosts[0].port, 5432);
+    }
 
     /// A monitor must reach the host it asked for, without endpoint substitution or
     /// role verification. The empty role script fails any role query, so this only
