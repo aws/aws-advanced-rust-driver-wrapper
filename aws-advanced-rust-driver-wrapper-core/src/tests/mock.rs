@@ -54,7 +54,7 @@ impl ClientWrapper for MockWrapper {
     fn transaction_state(&self) -> TransactionState {
         TransactionState::None
     }
-    fn rollback(&self) -> Result<(), crate::errors::plugin_error::PluginError> {
+    fn rollback(&mut self) -> crate::client_wrapper::RollbackFuture<'_> {
         unimplemented!("MockWrapper::rollback")
     }
 }
