@@ -18,6 +18,13 @@
 //! or `with_inner_async()` for both normal and transaction paths.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+/// Future returned by ClientWrapper::rollback. Boxed to match the crate's
+/// async-in-trait style and to keep the trait usable behind generic bounds.
+pub type RollbackFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
 
 use crate::PluginError;
 
@@ -51,7 +58,11 @@ pub trait ClientWrapper: Send + fmt::Debug {
     /// Update transaction lifecycle state for this wrapper.
     fn set_transaction_state(&mut self, _state: TransactionState) {}
 
-    fn rollback(&self) -> Result<(), PluginError>;
+    /// Roll back the active transaction on the inner connection and reset the
+    /// wrapper's transaction state to None. A no-op when not in an active
+    /// transaction. Runs the driver's real rollback, so it is async and takes
+    /// &mut self.
+    fn rollback(&mut self) -> RollbackFuture<'_>;
 
     // TODO: Implement these methods. Might be able to set these the SqlParserPlugin later
     fn set_auto_commit(&mut self, _auto_commit: bool) {}

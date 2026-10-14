@@ -286,7 +286,7 @@ impl FailoverPlugin {
         P: ConnectionStringParser + 'static,
     {
         if self.should_err_trigger_connection_switch(&err, plugin_service, props) {
-            self.invalidate_current_connection(plugin_service);
+            self.invalidate_current_connection(plugin_service).await;
             plugin_service.set_availability(
                 plugins,
                 &plugin_service.current_host().unwrap(),
@@ -302,16 +302,18 @@ impl FailoverPlugin {
         err
     }
 
-    fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
+    async fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
     where
         D: DriverDialect + 'static,
     {
+        // Read the transaction state off the connection being taken; the plugin
+        // service no longer reports it once the wrapper is removed.
         let conn = plugin_service.take_client_wrapper();
-        if let Some(conn) = conn
-            && plugin_service.is_in_transaction()
+        if let Some(mut conn) = conn
+            && conn.transaction_state() == TransactionState::Active
         {
-            *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
-            let _ = conn.rollback();
+            *self.is_in_transaction.lock().unwrap() = true;
+            let _ = conn.rollback().await;
         }
     }
 

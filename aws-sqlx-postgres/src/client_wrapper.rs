@@ -20,12 +20,14 @@
 //! PgConnection. Dropping a `Pooled` wrapper returns the connection to its
 //! pool by RAII through the guard.
 
+use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PluginError, PooledConn, TransactionState,
+    ClientWrapper, PooledConn, TransactionState,
 };
 use futures_core::future::BoxFuture;
-use sqlx::Connection;
-use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnection, PgTransactionManager};
+use sqlx::{Connection, TransactionManager};
 
 /// sqlx PostgreSQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxPgConnectionWrapper {
@@ -93,8 +95,17 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
         }
     }
 
-    fn rollback(&self) -> Result<(), PluginError> {
-        Ok(())
+    fn rollback(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if self.transaction_state() != TransactionState::Active {
+                return Ok(());
+            }
+            PgTransactionManager::rollback(self.inner_mut())
+                .await
+                .map_err(sqlx_plugin_error)?;
+            self.set_transaction_state(TransactionState::None);
+            Ok(())
+        })
     }
 }
 

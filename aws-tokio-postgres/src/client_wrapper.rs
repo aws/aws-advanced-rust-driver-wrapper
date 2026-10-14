@@ -20,8 +20,10 @@
 //! reaching the underlying Client. Dropping a `Pooled` wrapper returns the
 //! connection to its pool by RAII through the guard.
 
+use crate::query_executor::pg_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PluginError, PooledConn, TransactionState,
+    ClientWrapper, PooledConn, TransactionState,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
@@ -94,8 +96,18 @@ impl ClientWrapper for TokioPgClientWrapper {
         }
     }
 
-    fn rollback(&self) -> Result<(), PluginError> {
-        Ok(())
+    fn rollback(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if self.transaction_state() != TransactionState::Active {
+                return Ok(());
+            }
+            self.inner_mut()
+                .batch_execute("ROLLBACK")
+                .await
+                .map_err(pg_plugin_error)?;
+            self.set_transaction_state(TransactionState::None);
+            Ok(())
+        })
     }
 }
 
