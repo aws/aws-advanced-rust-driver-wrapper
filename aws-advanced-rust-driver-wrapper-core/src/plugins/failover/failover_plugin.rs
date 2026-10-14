@@ -19,7 +19,8 @@ use async_trait::async_trait;
 
 use crate::{
     AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec,
-    PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType, WrapperProperty,
+    PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType, TransactionState,
+    WrapperProperty,
     db_method::{self, DBMethod},
     error_handler::ErrorCategory,
     failover_error::FailoverError,
@@ -230,14 +231,26 @@ impl ConnectionPlugin for FailoverPlugin {
             return execute_func(wrapper).await;
         }
 
+        // Capture whether the connection is mid-transaction before the call
+        // consumes the wrapper. The pipeline takes the wrapper out of the plugin
+        // service for the duration of execute, so once the call fails the service
+        // can no longer report the transaction state; record it here so a
+        // mid-transaction failover is reported as TransactionStateUnknown.
+        let in_transaction = wrapper.transaction_state() == TransactionState::Active;
+
         match execute_func(wrapper).await {
             (w, Ok(out)) => (w, Ok(out)),
-            (w, Err(err)) => (
-                w,
-                Err(self
-                    .deal_with_original_error(plugins, plugin_service, props, ctx, err)
-                    .await),
-            ),
+            (w, Err(err)) => {
+                if in_transaction {
+                    *self.is_in_transaction.lock().unwrap() = true;
+                }
+                (
+                    w,
+                    Err(self
+                        .deal_with_original_error(plugins, plugin_service, props, ctx, err)
+                        .await),
+                )
+            }
         }
     }
 }
