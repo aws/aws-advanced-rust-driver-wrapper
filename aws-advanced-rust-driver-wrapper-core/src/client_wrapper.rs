@@ -23,8 +23,7 @@ use std::pin::Pin;
 
 /// Future returned by ClientWrapper::rollback. Boxed to match the crate's
 /// async-in-trait style and to keep the trait usable behind generic bounds.
-pub type RollbackFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
+pub type RollbackFuture<'a> = Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
 
 use crate::PluginError;
 

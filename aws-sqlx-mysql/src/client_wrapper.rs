@@ -22,9 +22,7 @@
 
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
-use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PooledConn, TransactionState,
-};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
 use sqlx::{ConnectOptions, Connection, TransactionManager};

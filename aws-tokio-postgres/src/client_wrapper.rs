@@ -22,9 +22,7 @@
 
 use crate::query_executor::pg_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
-use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PooledConn, TransactionState,
-};
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
 
