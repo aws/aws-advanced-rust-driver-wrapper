@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! RdsHostListProvider — dynamic topology discovery for Aurora clusters.
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -61,6 +62,8 @@ pub struct RdsHostListProvider {
     dialect_confirmed: Arc<AtomicBool>,
     dialect: DatabaseDialect,
     connect_fn: Mutex<Option<MonitoringConnectFn>>,
+    topology_utils: Mutex<Option<Arc<dyn TopologyUtils>>>,
+    accessible_regions: Option<Arc<HashSet<String>>>,
 }
 
 impl RdsHostListProvider {
@@ -131,6 +134,15 @@ impl RdsHostListProvider {
             .get_string(&props)
             .map(|s| s.to_string())
             .or_else(|| rds_utils::get_rds_cluster_id(&instance_template.host))
+            // A global endpoint yields no instance pattern, leaving the bare placeholder
+            // every global cluster shares. The endpoint itself names the cluster.
+            .or_else(|| {
+                if rds_utils::is_bare_instance_pattern(&instance_template.host) {
+                    rds_utils::get_rds_cluster_id(&initial_host_spec.host)
+                } else {
+                    None
+                }
+            })
             .unwrap_or_else(|| instance_template.host.clone());
 
         // 5. Identify RDS URL type.
@@ -141,6 +153,20 @@ impl RdsHostListProvider {
             property_definition::CLUSTER_TOPOLOGY_REFRESH_RATE_MS.get_positive_ms(&props, 30_000);
         let high_refresh_rate_ms =
             property_definition::CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.get_positive_ms(&props, 100);
+
+        let spans_regions = dialect.spans_regions();
+
+        // Only a cluster whose topology spans regions can have inaccessible ones, so a
+        // regional cluster ignores the property rather than risking a stray value filtering
+        // its single region away.
+        let accessible_regions = if spans_regions {
+            rds_utils::parse_accessible_regions(
+                property_definition::GDB_ACCESSIBLE_REGIONS.get_string(&props),
+            )
+            .map(Arc::new)
+        } else {
+            None
+        };
 
         Ok(Self {
             props,
@@ -156,6 +182,8 @@ impl RdsHostListProvider {
             dialect_confirmed,
             dialect,
             connect_fn: Mutex::new(None),
+            topology_utils: Mutex::new(None),
+            accessible_regions,
         })
     }
 
@@ -173,6 +201,22 @@ impl RdsHostListProvider {
 
     pub fn set_connect_fn(&self, connect_fn: MonitoringConnectFn) {
         *self.connect_fn.lock() = Some(connect_fn);
+    }
+
+    /// Override how the topology monitor reads topology.
+    ///
+    /// Must be called before the monitor is created, since the utils are captured in the
+    /// monitor's configuration. Leaving it unset keeps single-region Aurora topology.
+    pub(crate) fn set_topology_utils(&self, topology_utils: Arc<dyn TopologyUtils>) {
+        *self.topology_utils.lock() = Some(topology_utils);
+    }
+
+    /// Regions the application can reach, as resolved for this provider's dialect.
+    ///
+    /// `None` places no restriction, which is also what a regional dialect always gets:
+    /// the property is only read for a cluster whose topology spans regions.
+    pub(crate) fn accessible_regions(&self) -> Option<Arc<HashSet<String>>> {
+        self.accessible_regions.clone()
     }
 
     async fn get_topology(&self) -> Result<Vec<HostSpec>, PluginError> {
@@ -253,6 +297,8 @@ impl RdsHostListProvider {
             .lock()
             .clone()
             .expect("connect_fn must be set before monitor creation");
+        let topology_utils = self.topology_utils.lock().clone();
+        let accessible_regions = self.accessible_regions.clone();
 
         // run_if_absent ensures only one monitor per cluster ID globally.
         // If a monitor already exists, the closure is not called and the
@@ -284,6 +330,8 @@ impl RdsHostListProvider {
                             high_refresh_rate_ns,
                             dialect,
                             connect_fn: connect_fn.clone(),
+                            topology_utils: topology_utils.clone(),
+                            accessible_regions: accessible_regions.clone(),
                         },
                     )) as Arc<dyn Monitor>)
                 }),
@@ -454,16 +502,34 @@ mod tests {
         Arc::new(CoreServicesContainer::new())
     }
 
-    /// Helper: construct an RdsHostListProvider with a unique cluster ID and dialect_confirmed = false.
-    fn make_provider(host: &str, port: u16) -> RdsHostListProvider {
-        let dialect_confirmed = Arc::new(AtomicBool::new(false));
+    /// Helper: construct a provider for a given dialect, with extra properties applied.
+    /// Unique cluster id per call, and dialect_confirmed = false.
+    fn make_provider_with(
+        dialect: DatabaseDialect,
+        extra_props: &[(&str, &str)],
+    ) -> RdsHostListProvider {
+        let mut props = props_for(CLUSTER_HOST, CLUSTER_PORT);
+        for (key, value) in extra_props {
+            props.set(*key, *value);
+        }
         RdsHostListProvider::new(
-            props_for(host, port),
-            dialect_confirmed,
-            test_dialect(),
+            props,
+            Arc::new(AtomicBool::new(false)),
+            dialect,
             test_core_services(),
         )
         .unwrap()
+    }
+
+    /// Helper: construct a provider with the default test dialect and no extra properties.
+    fn make_provider() -> RdsHostListProvider {
+        make_provider_with(test_dialect(), &[])
+    }
+
+    fn global_dialect() -> DatabaseDialect {
+        DatabaseDialect::GlobalAuroraMysql(
+            crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect,
+        )
     }
 
     /// Helper: construct a provider with dialect_confirmed = true and a mock monitor injected.
@@ -493,10 +559,39 @@ mod tests {
 
     #[test]
     fn test_new_valid_cluster_host() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         assert_eq!(provider.rds_url_type(), RdsUrlType::RdsWriterCluster);
         assert!(!provider.cluster_id.is_empty());
         assert_eq!(provider.initial_host_spec.port, CLUSTER_PORT);
+    }
+
+    // ─── Cross-region defaults ──────────────────────────────────────────────────
+
+    #[test]
+    fn test_global_cluster_honours_accessible_regions() {
+        let provider =
+            make_provider_with(global_dialect(), &[("gdbAccessibleRegions", "us-east-1")]);
+
+        let regions = provider.accessible_regions.as_ref().unwrap();
+        assert_eq!(regions.len(), 1);
+        assert!(regions.contains("us-east-1"));
+    }
+
+    /// A single-region cluster has no inaccessible regions to exclude, so a stray value
+    /// must not be able to filter its only region away.
+    #[test]
+    fn test_regional_cluster_ignores_accessible_regions() {
+        let provider =
+            make_provider_with(test_dialect(), &[("gdbAccessibleRegions", "ap-south-1")]);
+
+        assert!(provider.accessible_regions.is_none());
+    }
+
+    #[test]
+    fn test_accessible_regions_is_unset_when_the_property_is_absent() {
+        let provider = make_provider_with(global_dialect(), &[]);
+
+        assert!(provider.accessible_regions.is_none());
     }
 
     #[test]
@@ -584,15 +679,37 @@ mod tests {
         assert!(!provider.cluster_id.is_empty());
     }
 
+    /// A global endpoint yields no instance pattern, so without a fallback every global
+    /// cluster in the process would share the bare placeholder as its id — and therefore
+    /// one topology cache and one monitor.
+    #[test]
+    fn test_global_endpoint_derives_its_cluster_id_from_the_endpoint() {
+        let mut props = Properties::new();
+        props.set(
+            "host",
+            "my-global-db.global-abc123.global.rds.amazonaws.com",
+        );
+        props.set("port", "5432");
+        let provider = RdsHostListProvider::new(
+            props,
+            Arc::new(AtomicBool::new(false)),
+            global_dialect(),
+            test_core_services(),
+        )
+        .unwrap();
+
+        assert_eq!(provider.cluster_id, "my-global-db");
+    }
+
     #[test]
     fn test_instance_template_contains_placeholder() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         assert!(provider.instance_template().host.contains('?'));
     }
 
     #[test]
     fn test_initial_host_spec_from_props() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         assert_eq!(provider.initial_host_spec().host, CLUSTER_HOST);
         assert_eq!(provider.initial_host_spec().port, CLUSTER_PORT);
     }
@@ -601,13 +718,13 @@ mod tests {
 
     #[test]
     fn test_get_stored_topology_returns_none_when_empty() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         assert!(provider.get_stored_topology().is_none());
     }
 
     #[test]
     fn test_get_stored_topology_returns_cached_topology() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         let hosts = vec![
             HostSpec::new(
                 "host1".into(),
@@ -634,7 +751,7 @@ mod tests {
 
     #[test]
     fn test_clear_removes_cached_topology() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         let hosts = vec![HostSpec::new(
             "host1".into(),
             "host1.com".into(),
@@ -653,7 +770,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_topology_returns_cached_topology() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
         let hosts = vec![
             HostSpec::new(
                 "host1".into(),
@@ -680,7 +797,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_topology_returns_initial_host_list_when_dialect_not_confirmed() {
-        let provider = make_provider(CLUSTER_HOST, CLUSTER_PORT);
+        let provider = make_provider();
 
         let result = provider.get_topology().await.unwrap();
         assert_eq!(result.len(), 1);

@@ -143,7 +143,7 @@ where
         plugin_service.dialect_confirmed_flag(),
         Some(connect_fn.clone()),
         Arc::clone(&core_services),
-    );
+    )?;
     plugin_service.set_host_list_provider(provider);
     plugin_service.set_monitoring_connect_fn(connect_fn);
 
@@ -265,7 +265,7 @@ where
         dialect_confirmed,
         None,
         Arc::clone(&core_services),
-    );
+    )?;
     partial.set_host_list_provider(provider);
 
     let plugins = build_plugin_chain(

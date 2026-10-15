@@ -146,6 +146,27 @@ pub const CLUSTER_INSTANCE_HOST_PATTERN: WrapperProperty = WrapperProperty::new(
     "The cluster instance DNS pattern. Use '?' as a placeholder for instance names.",
 );
 
+pub const GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS: WrapperProperty = WrapperProperty::new(
+    "globalClusterInstanceHostPatterns",
+    None,
+    "Comma-separated instance DNS patterns for an Aurora Global Database, one per region. \
+     Use '?' as a placeholder for instance names, and prefix an entry with its region \
+     ('[us-east-1]?.host' or 'us-east-1:?.host') when the region cannot be read from the \
+     hostname. Required for Aurora Global Databases.",
+);
+
+pub const GDB_ACCESSIBLE_REGIONS: WrapperProperty = WrapperProperty::new(
+    "gdbAccessibleRegions",
+    None,
+    "Comma-separated list of AWS regions the application can reach. When set, topology \
+     monitoring only opens connections to Aurora Global Database nodes in these regions, \
+     and nodes outside them are left out of the host list that failover and host selection \
+     draw from. Leave unset to treat every region as reachable. A node's region is read \
+     from its hostname, so this cannot be combined with custom-domain entries in \
+     'globalClusterInstanceHostPatterns' — their region is not recoverable from the \
+     resulting endpoint, and every node would be treated as unreachable.",
+);
+
 pub const CLUSTER_TOPOLOGY_REFRESH_RATE_MS: WrapperProperty = WrapperProperty::new(
     "clusterTopologyRefreshRateMs",
     Some("30000"),
@@ -192,6 +213,8 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     ROLLBACK_ON_SWITCH.name,
     CLUSTER_ID.name,
     CLUSTER_INSTANCE_HOST_PATTERN.name,
+    GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS.name,
+    GDB_ACCESSIBLE_REGIONS.name,
     CLUSTER_TOPOLOGY_REFRESH_RATE_MS.name,
     CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS.name,
     // IAM plugin

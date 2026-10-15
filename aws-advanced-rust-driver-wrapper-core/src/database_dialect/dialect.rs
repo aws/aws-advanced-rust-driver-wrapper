@@ -24,8 +24,10 @@
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::dialect_trait::{
-    BlueGreenInfo, Dialect, HostListProviderType, TopologyInfo,
+    BlueGreenInfo, Dialect, GlobalTopologyInfo, HostListProviderType, TopologyInfo,
 };
+use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
+use crate::database_dialect::global_aurora_pg_dialect::GlobalAuroraPgDialect;
 use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
@@ -45,9 +47,11 @@ macro_rules! delegate {
         match $self {
             DatabaseDialect::Pg(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*),
+            DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*),
             DatabaseDialect::Mysql(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
@@ -62,9 +66,11 @@ macro_rules! delegate_async {
         match $self {
             DatabaseDialect::Pg(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
@@ -83,9 +89,11 @@ macro_rules! delegate_async {
 pub enum DatabaseDialect {
     Pg(PgDialect),
     AuroraPg(AuroraPgDialect),
+    GlobalAuroraPg(GlobalAuroraPgDialect),
     RdsPg(RdsPgDialect),
     Mysql(MysqlDialect),
     AuroraMysql(AuroraMysqlDialect),
+    GlobalAuroraMysql(GlobalAuroraMysqlDialect),
     RdsMysql(RdsMysqlDialect),
     /// Placeholder for unidentified database engines.
     ///
@@ -147,9 +155,11 @@ impl DatabaseDialect {
     pub fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
         if matches!(self, Self::Unknown) {
             return &[
+                Self::GlobalAuroraPg(GlobalAuroraPgDialect),
                 Self::AuroraPg(AuroraPgDialect),
                 Self::RdsPg(RdsPgDialect),
                 Self::Pg(PgDialect),
+                Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
                 Self::AuroraMysql(AuroraMysqlDialect),
                 Self::RdsMysql(RdsMysqlDialect),
                 Self::Mysql(MysqlDialect),
@@ -204,6 +214,25 @@ impl DatabaseDialect {
         delegate!(self, topology_info)
     }
 
+    /// Get cross-region topology info if this dialect is backed by an Aurora Global
+    /// Database. Returns `None` for every regional dialect and for `Unknown`.
+    pub fn global_topology_info(&self) -> Option<GlobalTopologyInfo> {
+        if matches!(self, Self::Unknown) {
+            return None;
+        }
+        delegate!(self, global_topology_info)
+    }
+
+    /// Whether this dialect's topology spans more than one AWS region.
+    ///
+    /// True only for a dialect backed by an Aurora Global Database. Callers use this to
+    /// decide whether region is a meaningful dimension at all — whether hosts can sit in
+    /// regions the application cannot reach, and how long a cross-region reader set should
+    /// be given to converge.
+    pub fn spans_regions(&self) -> bool {
+        self.global_topology_info().is_some()
+    }
+
     /// Which host list provider type this dialect uses.
     pub fn host_list_provider_type(&self) -> HostListProviderType {
         if matches!(self, Self::Unknown) {
@@ -241,9 +270,11 @@ impl DatabaseDialect {
         match code {
             "pg" => Some(Self::Pg(PgDialect)),
             "aurora-pg" => Some(Self::AuroraPg(AuroraPgDialect)),
+            "global-aurora-pg" => Some(Self::GlobalAuroraPg(GlobalAuroraPgDialect)),
             "rds-pg" => Some(Self::RdsPg(RdsPgDialect)),
             "mysql" => Some(Self::Mysql(MysqlDialect)),
             "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
+            "global-aurora-mysql" => Some(Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect)),
             "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
             _ => None,
         }
@@ -256,9 +287,11 @@ impl DatabaseDialect {
         &[
             "pg",
             "aurora-pg",
+            "global-aurora-pg",
             "rds-pg",
             "mysql",
             "aurora-mysql",
+            "global-aurora-mysql",
             "rds-mysql",
         ]
     }
@@ -268,9 +301,11 @@ impl DatabaseDialect {
         match self {
             Self::Pg(_) => "pg",
             Self::AuroraPg(_) => "aurora-pg",
+            Self::GlobalAuroraPg(_) => "global-aurora-pg",
             Self::RdsPg(_) => "rds-pg",
             Self::Mysql(_) => "mysql",
             Self::AuroraMysql(_) => "aurora-mysql",
+            Self::GlobalAuroraMysql(_) => "global-aurora-mysql",
             Self::RdsMysql(_) => "rds-mysql",
             Self::Unknown => "unknown",
         }
@@ -282,7 +317,11 @@ impl DatabaseDialect {
 
         if is_postgres {
             match url_type {
-                RdsUrlType::RdsGlobalWriterCluster => (Self::AuroraPg(AuroraPgDialect), false),
+                // A global endpoint identifies a global database outright, so the dialect
+                // is taken as confirmed rather than probed.
+                RdsUrlType::RdsGlobalWriterCluster => {
+                    (Self::GlobalAuroraPg(GlobalAuroraPgDialect), false)
+                }
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
                 | RdsUrlType::RdsCustomCluster => (Self::AuroraPg(AuroraPgDialect), true),
@@ -291,8 +330,10 @@ impl DatabaseDialect {
             }
         } else {
             match url_type {
+                // A global endpoint identifies a global database outright, so the dialect
+                // is taken as confirmed rather than probed.
                 RdsUrlType::RdsGlobalWriterCluster => {
-                    (Self::AuroraMysql(AuroraMysqlDialect), false)
+                    (Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect), false)
                 }
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
@@ -341,6 +382,7 @@ mod tests {
     #[case::pg(DatabaseDialect::Pg(PgDialect))]
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
     fn test_pg_dialects_use_port_5432(#[case] dialect: DatabaseDialect) {
         assert_eq!(dialect.default_port(), 5432);
     }
@@ -386,6 +428,7 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     fn test_mysql_dialects_use_port_3306(#[case] dialect: DatabaseDialect) {
         assert_eq!(dialect.default_port(), 3306);
     }
@@ -397,6 +440,8 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     fn test_dialect_update_candidates_are_unique(#[case] dialect: DatabaseDialect) {
         let candidates = dialect.dialect_update_candidates();
         let unique: HashSet<&DatabaseDialect> = candidates.iter().collect();
@@ -410,6 +455,13 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    // The global dialects answer `None` here on purpose; see
+    // `test_global_dialects_withhold_the_regional_topology_info`.
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect), false)]
+    #[case::global_aurora_mysql(
+        DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
+        false
+    )]
     fn test_topology_query(#[case] dialect: DatabaseDialect, #[case] has_topology: bool) {
         assert_eq!(dialect.topology_query().is_some(), has_topology);
     }
@@ -421,6 +473,13 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    // The global dialects carry their writer-id query on `global_topology_info` instead;
+    // see `test_global_dialects_reuse_the_regional_writer_probe`.
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect), false)]
+    #[case::global_aurora_mysql(
+        DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
+        false
+    )]
     fn test_writer_id_query(#[case] dialect: DatabaseDialect, #[case] has_writer_id: bool) {
         assert_eq!(dialect.writer_id_query().is_some(), has_writer_id);
     }
@@ -432,8 +491,312 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect), true)]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect), true)]
     fn test_supports_topology(#[case] dialect: DatabaseDialect, #[case] expected: bool) {
         assert_eq!(dialect.supports_topology(), expected);
+    }
+
+    // ─── Global Aurora dialect tests ─────────────────────────────────────────────
+
+    /// Only the global dialects carry cross-region topology, and that is what the Global
+    /// Aurora host list provider keys off when deciding it can operate.
+    #[rstest]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect), true)]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect), true)]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), false)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), false)]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), false)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
+    #[case::unknown(DatabaseDialect::Unknown, false)]
+    fn test_global_topology_info_is_exclusive_to_global_dialects(
+        #[case] dialect: DatabaseDialect,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(dialect.global_topology_info().is_some(), expected);
+    }
+
+    /// The global view reports lag and region where the regional view reports CPU and a
+    /// last-update timestamp. Reading it with the regional five-column parser would
+    /// misinterpret the region as a number, so the column set is pinned here.
+    #[rstest]
+    #[case::pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
+    fn test_global_topology_query_selects_region_and_lag(#[case] dialect: DatabaseDialect) {
+        let query = dialect.global_topology_info().unwrap().topology_query;
+
+        assert!(query.contains("SERVER_ID"));
+        assert!(query.contains("MASTER_SESSION_ID"));
+        assert!(query.contains("VISIBILITY_LAG_IN_MSEC"));
+        assert!(query.contains("AWS_REGION"));
+        assert!(query.contains("aurora_global_db_instance_status"));
+        assert!(!query.contains("LAST_UPDATE_TIMESTAMP"));
+        assert!(!query.contains("CPU"));
+    }
+
+    /// The writer probe is inherited from the regional dialect, which resolves correctly
+    /// against any member of the global cluster.
+    /// A global cluster is still a blue/green-capable deployment, so the global dialects must
+    /// keep their regional sibling's blue/green probe rather than dropping support.
+    #[rstest]
+    #[case::pg(
+        DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
+        DatabaseDialect::AuroraPg(AuroraPgDialect)
+    )]
+    #[case::mysql(
+        DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
+        DatabaseDialect::AuroraMysql(AuroraMysqlDialect)
+    )]
+    fn test_global_dialects_keep_the_regional_blue_green_info(
+        #[case] global: DatabaseDialect,
+        #[case] regional: DatabaseDialect,
+    ) {
+        assert_eq!(global.blue_green_info(), regional.blue_green_info());
+    }
+
+    #[rstest]
+    #[case::pg(
+        DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
+        DatabaseDialect::AuroraPg(AuroraPgDialect)
+    )]
+    #[case::mysql(
+        DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
+        DatabaseDialect::AuroraMysql(AuroraMysqlDialect)
+    )]
+    fn test_global_dialects_reuse_the_regional_writer_probe(
+        #[case] global: DatabaseDialect,
+        #[case] regional: DatabaseDialect,
+    ) {
+        assert_eq!(
+            global.global_topology_info().unwrap().writer_id_query,
+            regional.writer_id_query().unwrap()
+        );
+    }
+
+    /// Answering `topology_info` hands the caller the single-region topology parser, which
+    /// would read the cross-region view's region column where it expects a number. The
+    /// cross-region queries are reachable only through `global_topology_info`, which comes
+    /// paired with a parser that understands them.
+    #[rstest]
+    #[case::pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
+    fn test_global_dialects_withhold_the_regional_topology_info(#[case] dialect: DatabaseDialect) {
+        assert!(dialect.topology_info().is_none());
+        assert!(dialect.global_topology_info().is_some());
+    }
+
+    /// Region only becomes a meaningful dimension for a dialect backed by a global cluster,
+    /// which is what gates accessible-region filtering and the wider convergence window.
+    #[rstest]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect), true)]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect), true)]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), false)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), false)]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), false)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false)]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), false)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false)]
+    #[case::unknown(DatabaseDialect::Unknown, false)]
+    fn test_spans_regions_is_true_only_for_global_dialects(
+        #[case] dialect: DatabaseDialect,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(dialect.spans_regions(), expected);
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
+    fn test_global_dialects_use_the_global_aurora_provider(#[case] dialect: DatabaseDialect) {
+        assert_eq!(
+            dialect.host_list_provider_type(),
+            HostListProviderType::GlobalAurora
+        );
+    }
+
+    #[rstest]
+    #[case::pg(
+        "global-aurora-pg",
+        DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect)
+    )]
+    #[case::mysql(
+        "global-aurora-mysql",
+        DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect)
+    )]
+    fn test_global_dialect_codes_round_trip(#[case] code: &str, #[case] expected: DatabaseDialect) {
+        assert_eq!(DatabaseDialect::from_code(code), Some(expected));
+        assert_eq!(expected.code(), code);
+        assert!(DatabaseDialect::valid_codes().contains(&code));
+    }
+
+    /// Detection requires the global objects to exist *and* the cluster to span more than
+    /// one region; a single-region global-capable cluster is a regional cluster.
+    #[rstest]
+    #[case::two_regions(Some(2), true)]
+    #[case::many_regions(Some(5), true)]
+    #[case::one_region(Some(1), false)]
+    #[case::no_regions(Some(0), false)]
+    #[case::no_rows(None, false)]
+    #[tokio::test]
+    async fn test_global_aurora_pg_detection_requires_multiple_regions(
+        #[case] region_count: Option<i64>,
+        #[case] expected: bool,
+    ) {
+        let dialect = DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool().returning(|_| Ok(Some(true)));
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(move |_| Ok(region_count));
+
+        assert_eq!(dialect.is_dialect(&mut mock).await.unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::two_regions(Some(2), true)]
+    #[case::one_region(Some(1), false)]
+    #[case::no_rows(None, false)]
+    #[tokio::test]
+    async fn test_global_aurora_mysql_detection_requires_multiple_regions(
+        #[case] region_count: Option<i64>,
+        #[case] expected: bool,
+    ) {
+        let dialect = DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(move |_| Ok(region_count));
+
+        assert_eq!(dialect.is_dialect(&mut mock).await.unwrap(), expected);
+    }
+
+    /// Without the Aurora extension there is nothing global to find, so the probe stops
+    /// before looking for the status functions.
+    #[tokio::test]
+    async fn test_global_aurora_pg_detection_stops_without_aurora_utils() {
+        let dialect = DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool()
+            .times(1)
+            .returning(|_| Ok(Some(false)));
+        mock.expect_check_exists().times(0);
+
+        assert!(!dialect.is_dialect(&mut mock).await.unwrap());
+    }
+
+    /// Both status objects are required; the instance-status probe runs only after the
+    /// cluster-status probe succeeds.
+    #[tokio::test]
+    async fn test_global_aurora_mysql_detection_requires_both_status_tables() {
+        let dialect = DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().times(1).returning(|_| Ok(false));
+        mock.expect_query_int().times(0);
+
+        assert!(!dialect.is_dialect(&mut mock).await.unwrap());
+    }
+
+    /// A broken connection must not read as "not a global database" — that would silently
+    /// downgrade the dialect and disable cross-region topology.
+    #[tokio::test]
+    async fn test_global_aurora_detection_propagates_a_connection_failure() {
+        let dialect = DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
+        });
+
+        assert!(dialect.is_dialect(&mut mock).await.is_err());
+    }
+
+    /// A status view that exists but cannot be read — most often a privilege problem —
+    /// answers "not a global database" rather than failing dialect resolution, which would
+    /// fail the connection for a cluster that is merely not global.
+    #[rstest]
+    #[case::insufficient_privilege("42501")]
+    #[case::undefined_table("42S02")]
+    #[tokio::test]
+    async fn test_global_aurora_detection_treats_an_unreadable_status_view_as_not_global(
+        #[case] sql_state: &str,
+    ) {
+        let dialect = DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect);
+        let sql_state = sql_state.to_string();
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(move |_| {
+            Err(crate::errors::plugin_error::DriverError::new(
+                std::io::Error::other("cannot read status view"),
+                crate::errors::plugin_error::ErrorInfo {
+                    sql_state: Some(sql_state.clone()),
+                    error_code: None,
+                },
+            ))
+        });
+
+        assert!(!dialect.is_dialect(&mut mock).await.unwrap());
+    }
+
+    /// The Aurora-utils probe is PostgreSQL-only, and the global PostgreSQL dialect is
+    /// probed ahead of every MySQL candidate. A server that cannot parse it has answered
+    /// "not a global PostgreSQL database", so dialect resolution must carry on to the next
+    /// candidate rather than failing outright.
+    #[tokio::test]
+    async fn test_global_aurora_pg_detection_treats_an_unparsable_probe_as_not_global() {
+        let dialect = DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool().returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::new(
+                std::io::Error::other("syntax error"),
+                crate::errors::plugin_error::ErrorInfo {
+                    sql_state: Some("42601".to_string()),
+                    error_code: None,
+                },
+            ))
+        });
+        mock.expect_check_exists().times(0);
+
+        assert!(!dialect.is_dialect(&mut mock).await.unwrap());
+    }
+
+    /// A broken connection must not read as "not a global database" on the first probe
+    /// either, which would silently downgrade the dialect.
+    #[tokio::test]
+    async fn test_global_aurora_pg_detection_propagates_a_broken_connection() {
+        let dialect = DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool().returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::new(
+                std::io::Error::other("connection does not exist"),
+                crate::errors::plugin_error::ErrorInfo {
+                    sql_state: Some("08006".to_string()),
+                    error_code: None,
+                },
+            ))
+        });
+
+        assert!(dialect.is_dialect(&mut mock).await.is_err());
+    }
+
+    /// A failure outside class 42 is a real fault, not an answer about the deployment.
+    #[tokio::test]
+    async fn test_global_aurora_detection_propagates_a_connection_failure_sqlstate() {
+        let dialect = DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::new(
+                std::io::Error::other("connection does not exist"),
+                crate::errors::plugin_error::ErrorInfo {
+                    sql_state: Some("08006".to_string()),
+                    error_code: None,
+                },
+            ))
+        });
+
+        assert!(dialect.is_dialect(&mut mock).await.is_err());
     }
 
     // ─── Async method tests using mockall's MockQueryExecutor ───────────────────
@@ -445,6 +808,8 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     #[tokio::test]
     async fn test_host_role_true_is_reader(#[case] dialect: DatabaseDialect) {
         let mut mock = MockQueryExecutor::new();
@@ -460,6 +825,8 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     #[tokio::test]
     async fn test_host_role_false_is_writer(#[case] dialect: DatabaseDialect) {
         let mut mock = MockQueryExecutor::new();
@@ -475,6 +842,8 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     #[tokio::test]
     async fn test_host_role_returns_error_on_none(#[case] dialect: DatabaseDialect) {
         let mut mock = MockQueryExecutor::new();
@@ -490,6 +859,8 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     #[tokio::test]
     async fn test_host_id_preserves_returned_string_pair(#[case] dialect: DatabaseDialect) {
         let mut mock = MockQueryExecutor::new();
@@ -516,6 +887,8 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::global_aurora_mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
     #[tokio::test]
     async fn test_host_id_returns_none_when_executor_returns_none(
         #[case] dialect: DatabaseDialect,
@@ -661,20 +1034,64 @@ mod tests {
 
     // ─── try_upgrade tests ───────────────────────────────────────────────────────
 
+    /// Answer each existence probe by the object it names, so a test states what the
+    /// deployment looks like rather than how many probes the candidate chain happens to
+    /// make.
+    fn mock_for_pg_objects(
+        pg_proc: bool,
+        aurora_replica_status: bool,
+        aurora_global_db: bool,
+    ) -> MockQueryExecutor {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(move |sql| {
+            if sql.contains("pg_proc") {
+                Ok(pg_proc)
+            } else if sql.contains("aurora_replica_status") {
+                Ok(aurora_replica_status)
+            } else if sql.contains("aurora_global_db") {
+                Ok(aurora_global_db)
+            } else {
+                Ok(false)
+            }
+        });
+        mock
+    }
+
     #[tokio::test]
     async fn test_try_upgrade_from_pg_to_aurora_pg() {
         let dialect = DatabaseDialect::Pg(PgDialect);
-        let mut mock = MockQueryExecutor::new();
-        // Pg candidates: [AuroraPg, RdsPg]
-        // AuroraPg.is_dialect: check_exists(true), query_bool(aurora_utils=true), check_exists(true) → true
-        // AuroraPg candidates: [RdsPg]
-        // RdsPg.is_dialect: check_exists(true), query_rows((true, true)) → false
-        let check_results =
-            std::sync::Mutex::new(std::collections::VecDeque::from([true, true, true]));
-        mock.expect_check_exists()
-            .returning(move |_| Ok(check_results.lock().unwrap().pop_front().unwrap()));
+        // Aurora, but not a global database: the global status functions are absent.
+        let mut mock = mock_for_pg_objects(true, true, false);
         mock.expect_query_bool().returning(|_| Ok(Some(true)));
-        // RdsPg reads (rds_tools, aurora_stat_utils) via query_rows.
+        // RdsPg reads (rds_tools, aurora_stat_utils); aurora_stat_utils present rules it out.
+        mock.expect_query_rows()
+            .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
+    }
+
+    /// The global dialect is probed ahead of the regional one, so a multi-region cluster
+    /// settles on it rather than on Aurora PostgreSQL.
+    #[tokio::test]
+    async fn test_try_upgrade_from_pg_to_global_aurora_pg() {
+        let dialect = DatabaseDialect::Pg(PgDialect);
+        let mut mock = mock_for_pg_objects(true, true, true);
+        mock.expect_query_bool().returning(|_| Ok(Some(true)));
+        mock.expect_query_int().returning(|_| Ok(Some(2)));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(
+            result,
+            DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect)
+        );
+    }
+
+    /// A global-capable engine spanning a single region is not a global database.
+    #[tokio::test]
+    async fn test_try_upgrade_stops_at_aurora_pg_for_a_single_region_cluster() {
+        let dialect = DatabaseDialect::Pg(PgDialect);
+        let mut mock = mock_for_pg_objects(true, true, true);
+        mock.expect_query_bool().returning(|_| Ok(Some(true)));
+        mock.expect_query_int().returning(|_| Ok(Some(1)));
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
@@ -684,16 +1101,9 @@ mod tests {
     #[tokio::test]
     async fn test_try_upgrade_from_pg_to_rds_pg_when_aurora_fails() {
         let dialect = DatabaseDialect::Pg(PgDialect);
-        let mut mock = MockQueryExecutor::new();
-        // Pg candidates: [AuroraPg, RdsPg]
-        // AuroraPg.is_dialect: check_exists(false) → false
-        // RdsPg.is_dialect: check_exists(true), query_rows((true, false)) → true
-        // RdsPg candidates: [AuroraPg]
-        // AuroraPg.is_dialect: check_exists(false) → false
-        let check_results =
-            std::sync::Mutex::new(std::collections::VecDeque::from([false, true, false]));
-        mock.expect_check_exists()
-            .returning(move |_| Ok(check_results.lock().unwrap().pop_front().unwrap()));
+        // RDS PostgreSQL: no Aurora objects at all.
+        let mut mock = mock_for_pg_objects(true, false, false);
+        mock.expect_query_bool().returning(|_| Ok(Some(false)));
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(false)]]));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
@@ -703,18 +1113,36 @@ mod tests {
     #[tokio::test]
     async fn test_try_upgrade_no_upgrade_available() {
         let dialect = DatabaseDialect::Pg(PgDialect);
-        let mut mock = MockQueryExecutor::new();
-        mock.expect_check_exists().returning(|_| Ok(false));
+        let mut mock = mock_for_pg_objects(false, false, false);
+        mock.expect_query_bool().returning(|_| Ok(Some(false)));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::Pg(PgDialect));
     }
 
+    /// Aurora MySQL's only candidate is the global dialect, so it stays put when the
+    /// cluster is not a global database.
     #[tokio::test]
-    async fn test_try_upgrade_aurora_mysql_has_no_candidates() {
+    async fn test_try_upgrade_aurora_mysql_stays_when_not_global() {
         let dialect = DatabaseDialect::AuroraMysql(AuroraMysqlDialect);
-        let mock = MockQueryExecutor::new();
-        let result = dialect.try_upgrade(&mut { mock }).await.unwrap();
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(false));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
+    }
+
+    /// Aurora MySQL used to be terminal, which left a global MySQL cluster unable to reach
+    /// its dialect once the endpoint had resolved to the regional one.
+    #[tokio::test]
+    async fn test_try_upgrade_from_aurora_mysql_to_global_aurora_mysql() {
+        let dialect = DatabaseDialect::AuroraMysql(AuroraMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(|_| Ok(Some(3)));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(
+            result,
+            DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect)
+        );
     }
 
     #[tokio::test]
@@ -722,8 +1150,32 @@ mod tests {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_check_exists().returning(|_| Ok(true));
+        // The global tables exist but span one region, so the global dialect does not match.
+        mock.expect_query_int().returning(|_| Ok(Some(1)));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
+    }
+
+    #[tokio::test]
+    async fn test_try_upgrade_from_mysql_to_global_aurora_mysql() {
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_query_int().returning(|_| Ok(Some(2)));
+        let result = dialect.try_upgrade(&mut mock).await.unwrap();
+        assert_eq!(
+            result,
+            DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect)
+        );
+    }
+
+    /// The global dialects are terminal, which is what keeps `try_upgrade`'s loop from
+    /// cycling between a regional dialect and its global sibling.
+    #[rstest]
+    #[case::pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
+    #[case::mysql(DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect))]
+    fn test_global_dialects_are_terminal(#[case] dialect: DatabaseDialect) {
+        assert!(dialect.dialect_update_candidates().is_empty());
     }
 
     // ─── guess_from_host tests ───────────────────────────────────────────────────
@@ -762,16 +1214,18 @@ mod tests {
         true
     )]
     #[case::plain_mysql("mysql.example.com", false, DatabaseDialect::Mysql(MysqlDialect), true)]
+    // A global endpoint names a global database outright, so the global dialect is taken
+    // as confirmed without probing.
     #[case::global_pg(
         "my-global-db.global-abc123.global.rds.amazonaws.com",
         true,
-        DatabaseDialect::AuroraPg(AuroraPgDialect),
+        DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
         false
     )]
     #[case::global_mysql(
         "my-global-db.global-abc123.global.rds.amazonaws.com",
         false,
-        DatabaseDialect::AuroraMysql(AuroraMysqlDialect),
+        DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
         false
     )]
     #[case::china_pg(

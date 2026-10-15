@@ -48,6 +48,7 @@ use crate::host_list_provider::cluster_topology_monitor::{
 use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::monitoring::monitor::{Monitor, MonitorState};
 use crate::properties::Properties;
+use crate::property_definition;
 use crate::rds_utils;
 
 use super::aurora_topology_utils::AuroraTopologyUtils;
@@ -55,7 +56,13 @@ use super::aurora_topology_utils::AuroraTopologyUtils;
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const HIGH_REFRESH_PERIOD_AFTER_PANIC_NS: u64 = 30_000_000_000;
+/// How long reader-reported topologies must agree before the monitor accepts one without
+/// ever having seen a writer.
 const STABLE_TOPOLOGIES_DURATION_NS: u64 = 15_000_000_000;
+/// The same window for a cluster whose topology spans regions. A cross-region reader set
+/// takes longer to converge — more nodes, replication lag, and cross-region query latency —
+/// so a shorter window risks accepting a topology that is still settling.
+const GLOBAL_STABLE_TOPOLOGIES_DURATION_NS: u64 = 30_000_000_000;
 const INITIAL_BACKOFF_MS: u64 = 100;
 const MAX_BACKOFF_MS: u64 = 10_000;
 const NODE_WORKER_POLL_MS: u64 = 100;
@@ -184,6 +191,18 @@ pub struct ClusterTopologyMonitorConfig {
     pub high_refresh_rate_ns: u64,
     pub dialect: DatabaseDialect,
     pub connect_fn: MonitoringConnectFn,
+    /// Overrides how the monitor and its node workers read topology.
+    ///
+    /// Supplied by host list providers whose topology is not the standard single-region
+    /// Aurora shape — an Aurora Global Database, for instance, reads a four-column
+    /// cross-region view and needs a DNS template per region. `None` builds
+    /// [`AuroraTopologyUtils`] from the dialect's `TopologyInfo`.
+    pub topology_utils: Option<Arc<dyn TopologyUtils>>,
+    /// Regions the application can reach, lowercased. `None` places no restriction.
+    ///
+    /// Only meaningful for a cluster whose topology spans regions — an Aurora Global
+    /// Database. The monitor will not open connections to hosts outside this set.
+    pub accessible_regions: Option<Arc<HashSet<String>>>,
 }
 
 pub struct ClusterTopologyMonitorImpl {
@@ -197,6 +216,8 @@ pub struct ClusterTopologyMonitorImpl {
     high_refresh_rate_ns: u64,
     dialect: DatabaseDialect,
     connect_fn: MonitoringConnectFn,
+    topology_utils: Option<Arc<dyn TopologyUtils>>,
+    accessible_regions: Option<Arc<HashSet<String>>>,
 
     stopped: Arc<AtomicBool>,
     last_activity: Arc<Mutex<Instant>>,
@@ -227,6 +248,8 @@ impl ClusterTopologyMonitorImpl {
             high_refresh_rate_ns: config.high_refresh_rate_ns,
             dialect: config.dialect,
             connect_fn: config.connect_fn,
+            topology_utils: config.topology_utils,
+            accessible_regions: config.accessible_regions,
             stopped: Arc::new(AtomicBool::new(false)),
             last_activity: Arc::new(Mutex::new(Instant::now())),
             request_to_update: Arc::new(AtomicBool::new(false)),
@@ -295,6 +318,8 @@ impl Monitor for ClusterTopologyMonitorImpl {
             high_refresh_rate_ns: self.high_refresh_rate_ns,
             dialect: self.dialect,
             connect_fn: self.connect_fn.clone(),
+            topology_utils: self.topology_utils.clone(),
+            accessible_regions: self.accessible_regions.clone(),
             stopped: Arc::clone(&self.stopped),
             last_activity: Arc::clone(&self.last_activity),
             request_to_update: Arc::clone(&self.request_to_update),
@@ -341,8 +366,9 @@ impl Monitor for ClusterTopologyMonitorImpl {
 
     fn process_event(&self, event: &EventEnvelope) {
         if let EventEnvelope::MonitorReset(reset_event) = event {
+            let label = monitor_label(self.dialect);
             log::debug!(
-                "[ClusterTopologyMonitor] received reset event for cluster '{}'",
+                "[{label}] received reset event for cluster '{}'",
                 self.cluster_id
             );
             if reset_event.cluster_id() == self.cluster_id {
@@ -453,6 +479,8 @@ struct MonitorLoopContext {
     high_refresh_rate_ns: u64,
     dialect: DatabaseDialect,
     connect_fn: MonitoringConnectFn,
+    topology_utils: Option<Arc<dyn TopologyUtils>>,
+    accessible_regions: Option<Arc<HashSet<String>>>,
     stopped: Arc<AtomicBool>,
     last_activity: Arc<Mutex<Instant>>,
     request_to_update: Arc<AtomicBool>,
@@ -464,7 +492,7 @@ struct MonitorLoopContext {
 // ─── Topology refresh context ─────────────────────────────────────────────────
 
 struct TopologyRefreshContext<'a> {
-    topology_utils: &'a AuroraTopologyUtils,
+    topology_utils: &'a dyn TopologyUtils,
     initial_host_spec: &'a HostSpec,
     instance_template: &'a HostSpec,
     core_services: &'a CoreServicesContainer,
@@ -478,21 +506,40 @@ struct TopologyRefreshContext<'a> {
 // ─── Monitor loop ─────────────────────────────────────────────────────────────
 
 async fn monitor_loop(ctx: MonitorLoopContext) {
-    let topology_info = ctx.dialect.topology_info();
-    let topology_utils: Option<AuroraTopologyUtils> = topology_info.map(AuroraTopologyUtils::new);
+    let label = monitor_label(ctx.dialect);
 
-    if topology_utils.is_none() {
-        log::error!(
-            "[ClusterTopologyMonitor] no topology info available for cluster '{}'; \
-             monitor cannot operate without topology queries, stopping",
-            ctx.cluster_id
-        );
-        return;
-    }
-    let topology_utils = topology_utils.unwrap();
+    // A provider may override how topology is read; otherwise it is the dialect's
+    // single-region Aurora topology.
+    let topology_utils: Arc<dyn TopologyUtils> = match ctx.topology_utils.as_ref() {
+        Some(utils) => Arc::clone(utils),
+        // A global dialect's topology lives in a view the single-region utils cannot read,
+        // and the utils are the provider's to supply. Reaching here means a provider was
+        // built with a global dialect but never had `set_topology_utils` called, so
+        // reading topology anyway would misparse the cross-region view.
+        None if ctx.dialect.spans_regions() => {
+            log::error!(
+                "[{label}] cluster '{}' resolved to a global dialect but the \
+                 monitor has no cross-region topology utils; stopping rather than reading \
+                 the cross-region view with the single-region parser",
+                ctx.cluster_id
+            );
+            return;
+        }
+        None => match ctx.dialect.topology_info() {
+            Some(info) => Arc::new(AuroraTopologyUtils::new(info)),
+            None => {
+                log::error!(
+                    "[{label}] no topology info available for cluster '{}'; \
+                     monitor cannot operate without topology queries, stopping",
+                    ctx.cluster_id
+                );
+                return;
+            }
+        },
+    };
 
     let topo_ctx = TopologyRefreshContext {
-        topology_utils: &topology_utils,
+        topology_utils: topology_utils.as_ref(),
         initial_host_spec: &ctx.initial_host_spec,
         instance_template: &ctx.instance_template,
         core_services: &ctx.core_services,
@@ -509,10 +556,16 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
     let mut upgrade_handle: Option<JoinHandle<Result<Box<dyn MonitoringConnection>, PluginError>>> =
         None;
 
-    log::debug!(
-        "[ClusterTopologyMonitor] starting monitor loop for cluster '{}' (initial host: {})",
+    // Logged at info because it is the one line that says which topology shape this
+    // monitor reads, and the settings that shape depends on.
+    log::info!(
+        "[{label}] starting monitor loop for cluster '{}' (initial host: {}, dialect: {}, \
+         accessible regions: {:?}, stable topology window: {}s)",
         ctx.cluster_id,
-        ctx.initial_host_spec.host
+        ctx.initial_host_spec.host,
+        ctx.dialect.code(),
+        ctx.accessible_regions.as_deref(),
+        stable_topologies_duration_ns(ctx.dialect) / 1_000_000_000
     );
 
     while !ctx.stopped.load(Ordering::SeqCst) {
@@ -524,7 +577,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
         // threads to ensure connections are handed off before spawning new ones.
         if ctx.shared.reset_requested.swap(false, Ordering::SeqCst) {
             log::debug!(
-                "[ClusterTopologyMonitor] processing reset for cluster '{}'",
+                "[{label}] processing reset for cluster '{}'",
                 ctx.cluster_id
             );
             ctx.shared.node_threads_stop.store(true, Ordering::SeqCst);
@@ -551,7 +604,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                 .store(false, Ordering::SeqCst);
 
             if submitted_nodes.is_empty() {
-                log::debug!("[ClusterTopologyMonitor] entering panic mode, spawning node workers");
+                log::debug!("[{label}] entering panic mode, spawning node workers");
 
                 ctx.shared.node_threads_stop.store(false, Ordering::SeqCst);
                 *ctx.shared.node_threads_writer.lock() = None;
@@ -566,6 +619,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         &ctx.props,
                         &topo_ctx,
                         &ctx.shared,
+                        ctx.accessible_regions.as_deref(),
                     )
                     .await
                     {
@@ -579,6 +633,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                     continue;
                 }
 
+                let are_hosts_from_topology = hosts.is_some();
                 let hosts = hosts.unwrap_or_else(|| vec![ctx.initial_host_spec.clone()]);
 
                 // Signal existing workers to stop and await them so they can
@@ -589,8 +644,14 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                 }
                 ctx.shared.node_threads_stop.store(false, Ordering::SeqCst);
 
+                let (monitored_hosts, some_regions_inaccessible) = hosts_to_monitor(
+                    &hosts,
+                    are_hosts_from_topology,
+                    ctx.accessible_regions.as_deref(),
+                );
+
                 let baseline_writer = ctx.shared.last_known_writer.lock().clone();
-                for host in &hosts {
+                for host in monitored_hosts {
                     if submitted_nodes.contains(&host.host) {
                         continue;
                     }
@@ -598,14 +659,14 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                     let worker = NodeMonitoringWorker {
                         host_spec: host.clone(),
                         baseline_writer: baseline_writer.clone(),
-                        some_regions_inaccessible: false,
+                        some_regions_inaccessible,
                         props: ctx.props.clone(),
                         initial_host_spec: ctx.initial_host_spec.clone(),
                         instance_template: ctx.instance_template.clone(),
                         dialect: ctx.dialect,
                         connect_fn: ctx.connect_fn.clone(),
                         shared: Arc::clone(&ctx.shared),
-                        topology_utils_info: topology_info,
+                        topology_utils: Arc::clone(&topology_utils),
                         core_services: Arc::clone(&ctx.core_services),
                         cluster_id: ctx.cluster_id.clone(),
                         refresh_rate_ns: ctx.refresh_rate_ns,
@@ -621,7 +682,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                 let writer_found = ctx.shared.node_threads_writer.lock().take();
                 if let Some(writer_host) = writer_found {
                     log::debug!(
-                        "[ClusterTopologyMonitor] writer found by node worker: {}",
+                        "[{label}] writer found by node worker: {}",
                         writer_host.host
                     );
 
@@ -665,8 +726,11 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
 
                 let new_topology = ctx.shared.node_threads_latest_topology.lock().clone();
                 if let Some(hosts) = new_topology {
+                    let (monitored_hosts, some_regions_inaccessible) =
+                        hosts_to_monitor(&hosts, true, ctx.accessible_regions.as_deref());
+
                     let baseline_writer = ctx.shared.last_known_writer.lock().clone();
-                    for host in &hosts {
+                    for host in monitored_hosts {
                         if submitted_nodes.contains(&host.host) {
                             continue;
                         }
@@ -674,14 +738,14 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         let worker = NodeMonitoringWorker {
                             host_spec: host.clone(),
                             baseline_writer: baseline_writer.clone(),
-                            some_regions_inaccessible: false,
+                            some_regions_inaccessible,
                             props: ctx.props.clone(),
                             initial_host_spec: ctx.initial_host_spec.clone(),
                             instance_template: ctx.instance_template.clone(),
                             dialect: ctx.dialect,
                             connect_fn: ctx.connect_fn.clone(),
                             shared: Arc::clone(&ctx.shared),
-                            topology_utils_info: topology_info,
+                            topology_utils: Arc::clone(&topology_utils),
                             core_services: Arc::clone(&ctx.core_services),
                             cluster_id: ctx.cluster_id.clone(),
                             refresh_rate_ns: ctx.refresh_rate_ns,
@@ -743,9 +807,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                 .drop_monitoring_connection
                 .swap(false, Ordering::SeqCst)
             {
-                log::debug!(
-                    "[ClusterTopologyMonitor] dropping monitoring connection for writer verification"
-                );
+                log::debug!("[{label}] dropping monitoring connection for writer verification");
                 monitoring_conn = None;
                 *ctx.shared.writer_host_spec.lock() = None;
                 if let Some(handle) = upgrade_handle.take() {
@@ -780,7 +842,13 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         // is not to the writer, spawn a background task to connect to it.
                         if upgrade_handle.is_none() {
                             let current_writer_host = ctx.shared.writer_host_spec.lock().clone();
-                            let should_upgrade = current_writer_host
+                            // A writer outside the accessible regions cannot be connected
+                            // to, so retrying the upgrade every refresh would only burn a
+                            // connect timeout per cycle.
+                            let should_upgrade = rds_utils::is_region_accessible(
+                                &writer.host,
+                                ctx.accessible_regions.as_deref(),
+                            ) && current_writer_host
                                 .as_ref()
                                 .is_none_or(|w| w.host != writer.host || w.port != writer.port);
                             if should_upgrade {
@@ -801,9 +869,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                     {
                         match handle.await {
                             Ok(Ok(conn)) => {
-                                log::debug!(
-                                    "[ClusterTopologyMonitor] upgraded monitoring connection to writer"
-                                );
+                                log::debug!("[{label}] upgraded monitoring connection to writer");
                                 monitoring_conn = Some(conn);
                                 let writer = ctx.shared.last_known_writer.lock().clone();
                                 if let Some(w) = writer {
@@ -835,9 +901,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                     .await;
                 }
                 None => {
-                    log::debug!(
-                        "[ClusterTopologyMonitor] monitoring connection lost, entering panic mode"
-                    );
+                    log::debug!("[{label}] monitoring connection lost, entering panic mode");
                     monitoring_conn = None;
                     *ctx.shared.writer_host_spec.lock() = None;
                     if let Some(handle) = upgrade_handle.take() {
@@ -858,7 +922,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
     drop(monitoring_conn);
 
     log::debug!(
-        "[ClusterTopologyMonitor] monitor loop stopped for cluster '{}'",
+        "[{label}] monitor loop stopped for cluster '{}'",
         ctx.cluster_id
     );
 }
@@ -884,7 +948,25 @@ async fn open_any_connection_and_update_topology(
     props: &Properties,
     topo_ctx: &TopologyRefreshContext<'_>,
     shared: &MonitorSharedState,
+    accessible_regions: Option<&HashSet<String>>,
 ) -> Option<(Box<dyn MonitoringConnection>, Option<Vec<HostSpec>>)> {
+    let label = monitor_label(topo_ctx.dialect);
+
+    // Topology is discovered through this host, so a host the application cannot reach
+    // leaves the monitor with no way in. Treated as fatal so callers waiting on topology
+    // fail with the configuration error instead of timing out against an unreachable host.
+    // Only a region that can be read and is absent from the list rejects the host: a global
+    // endpoint carries no region, and it is the usual way into a global cluster.
+    if rds_utils::is_region_known_inaccessible(&topo_ctx.initial_host_spec.host, accessible_regions)
+    {
+        shared.record_fatal_error(format!(
+            "Host '{}' is in a region that 'gdbAccessibleRegions' does not list. Topology \
+             cannot be discovered through a host the application cannot reach.",
+            topo_ctx.initial_host_spec.host
+        ));
+        return None;
+    }
+
     let mut conn =
         match connect_with_timeout(connect_fn, topo_ctx.initial_host_spec.clone(), props).await {
             Ok(c) => c,
@@ -892,7 +974,7 @@ async fn open_any_connection_and_update_topology(
         };
 
     log::debug!(
-        "[ClusterTopologyMonitor] opened connection to {}",
+        "[{label}] opened connection to {}",
         topo_ctx.initial_host_spec.host
     );
 
@@ -914,7 +996,7 @@ async fn open_any_connection_and_update_topology(
                 *shared.writer_host_spec.lock() = Some(topo_ctx.initial_host_spec.clone());
                 *shared.last_known_writer.lock() = Some(topo_ctx.initial_host_spec.clone());
                 log::debug!(
-                    "[ClusterTopologyMonitor] connection is writer: {}",
+                    "[{label}] connection is writer: {}",
                     topo_ctx.initial_host_spec.host
                 );
             } else if let Ok(Some((instance_id, _instance_name))) =
@@ -930,7 +1012,7 @@ async fn open_any_connection_and_update_topology(
                 *shared.writer_host_spec.lock() = Some(writer_host.clone());
                 *shared.last_known_writer.lock() = Some(writer_host);
                 log::debug!(
-                    "[ClusterTopologyMonitor] connection is writer (via cluster/custom endpoint): {}",
+                    "[{label}] connection is writer (via cluster/custom endpoint): {}",
                     topo_ctx.initial_host_spec.host
                 );
             }
@@ -947,20 +1029,14 @@ async fn open_any_connection_and_update_topology(
         .await
     {
         Ok(Some(hosts)) if !hosts.is_empty() => {
-            log::debug!(
-                "[ClusterTopologyMonitor] topology query returned {} hosts",
-                hosts.len()
-            );
+            log::debug!("[{label}] topology query returned {} hosts", hosts.len());
             // If we haven't identified the writer yet (connected via cluster/custom endpoint), derive it from topology.
             if shared.writer_host_spec.lock().is_none()
                 && let Some(writer) = hosts.iter().find(|h| h.role == HostRole::Writer)
             {
                 *shared.writer_host_spec.lock() = Some(writer.clone());
                 *shared.last_known_writer.lock() = Some(writer.clone());
-                log::debug!(
-                    "[ClusterTopologyMonitor] writer derived from topology: {}",
-                    writer.host
-                );
+                log::debug!("[{label}] writer derived from topology: {}", writer.host);
             }
 
             let ttl = Duration::from_nanos(topo_ctx.refresh_rate_ns);
@@ -976,15 +1052,15 @@ async fn open_any_connection_and_update_topology(
             Some(hosts)
         }
         Ok(Some(_hosts)) => {
-            log::debug!("[ClusterTopologyMonitor] topology query returned empty hosts list");
+            log::debug!("[{label}] topology query returned empty hosts list");
             None
         }
         Ok(None) => {
-            log::debug!("[ClusterTopologyMonitor] topology query returned None (no writer found)");
+            log::debug!("[{label}] topology query returned None (no writer found)");
             None
         }
         Err(e) => {
-            log::debug!("[ClusterTopologyMonitor] topology query failed: {e}");
+            log::debug!("[{label}] topology query failed: {e}");
             None
         }
     };
@@ -1019,6 +1095,42 @@ fn select_best_connection(
     None
 }
 
+/// Restrict a host list to the regions the application can reach.
+///
+/// Node workers open a connection to every host they are given, so a host outside the
+/// accessible set costs a connect timeout and a backoff cycle on each entry into panic
+/// mode without ever being usable. `None` places no restriction and keeps every host.
+fn filter_hosts_for_node_monitoring<'a>(
+    hosts: &'a [HostSpec],
+    accessible_regions: Option<&HashSet<String>>,
+) -> Vec<&'a HostSpec> {
+    hosts
+        .iter()
+        .filter(|host| rds_utils::is_region_accessible(&host.host, accessible_regions))
+        .collect()
+}
+
+/// The hosts a panic-mode cycle should monitor, and whether region filtering removed any.
+///
+/// Region filtering applies only to a host list that came from topology. Every such host
+/// is built from a configured region template, so its region is readable and the filter
+/// answers a question about the configured regions. The initial-host fallback is not one:
+/// a global endpoint carries no region, so filtering it would leave nothing to monitor for
+/// a reason that has nothing to do with which regions are reachable.
+fn hosts_to_monitor<'a>(
+    hosts: &'a [HostSpec],
+    are_hosts_from_topology: bool,
+    accessible_regions: Option<&HashSet<String>>,
+) -> (Vec<&'a HostSpec>, bool) {
+    if !are_hosts_from_topology {
+        return (hosts.iter().collect(), false);
+    }
+
+    let monitored = filter_hosts_for_node_monitoring(hosts, accessible_regions);
+    let some_regions_inaccessible = monitored.len() < hosts.len();
+    (monitored, some_regions_inaccessible)
+}
+
 /// Mark hosts as AVAILABLE or NOT_AVAILABLE based on whether a node worker
 /// successfully fetched topology from them (i.e. their host_id is present
 /// in reader_topologies_by_id).
@@ -1036,6 +1148,8 @@ async fn fetch_topology_and_update_cache(
     conn: &mut dyn MonitoringConnection,
     topo_ctx: &TopologyRefreshContext<'_>,
 ) -> Option<Vec<HostSpec>> {
+    let label = monitor_label(topo_ctx.dialect);
+
     match conn
         .query_for_topology(
             topo_ctx.topology_utils,
@@ -1074,10 +1188,7 @@ async fn fetch_topology_and_update_cache(
                 None => ErrorCategory::Network,
             };
             if category != ErrorCategory::Network {
-                log::warn!(
-                    "[ClusterTopologyMonitor] non-network error fetching topology: {}",
-                    e
-                );
+                log::warn!("[{label}] non-network error fetching topology: {}", e);
             }
             None
         }
@@ -1094,6 +1205,8 @@ fn check_stable_reader_topologies(
     let shared = &ctx.shared;
     let topology_watch_tx = &ctx.topology_watch_tx;
     let request_to_update = &ctx.request_to_update;
+
+    let label = monitor_label(ctx.dialect);
 
     // Lock ordering: always acquire completed_one_cycle (B) before
     // reader_topologies_by_id (A) to match the order used by NodeMonitoringWorker.
@@ -1173,7 +1286,7 @@ fn check_stable_reader_topologies(
         return false;
     }
 
-    if nanos_since_start() > start + STABLE_TOPOLOGIES_DURATION_NS {
+    if nanos_since_start() > start + stable_topologies_duration_ns(ctx.dialect) {
         shared.stable_topologies_start_ns.store(0, Ordering::SeqCst);
 
         if let Some(hosts) = stable_hosts {
@@ -1182,7 +1295,7 @@ fn check_stable_reader_topologies(
             }
 
             log::debug!(
-                "[ClusterTopologyMonitor] stable reader topology detected ({} hosts), accepting",
+                "[{label}] stable reader topology detected ({} hosts), accepting",
                 hosts.len()
             );
 
@@ -1255,7 +1368,7 @@ struct NodeMonitoringWorker {
     dialect: DatabaseDialect,
     connect_fn: MonitoringConnectFn,
     shared: Arc<MonitorSharedState>,
-    topology_utils_info: Option<crate::database_dialect::TopologyInfo>,
+    topology_utils: Arc<dyn TopologyUtils>,
     core_services: Arc<CoreServicesContainer>,
     cluster_id: String,
     refresh_rate_ns: u64,
@@ -1265,11 +1378,12 @@ struct NodeMonitoringWorker {
 
 impl NodeMonitoringWorker {
     async fn run(self) {
+        let label = worker_label(self.dialect);
         let mut connection_attempts: u32 = 0;
         let mut writer_changed = false;
         let mut conn: Option<Box<dyn MonitoringConnection>> = None;
 
-        let topology_utils = self.topology_utils_info.map(AuroraTopologyUtils::new);
+        let utils: &dyn TopologyUtils = self.topology_utils.as_ref();
 
         loop {
             if self.shared.node_threads_stop.load(Ordering::SeqCst) {
@@ -1296,9 +1410,17 @@ impl NodeMonitoringWorker {
                             &self.initial_host_spec,
                             &e,
                         ) {
+                            // A global cluster takes its instance patterns from a different
+                            // property, so naming the regional one would send the reader to
+                            // a knob that has no effect on their deployment.
+                            let pattern_property = if self.dialect.spans_regions() {
+                                property_definition::GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS.name
+                            } else {
+                                property_definition::CLUSTER_INSTANCE_HOST_PATTERN.name
+                            };
                             self.shared.record_fatal_error(format!(
                                 "Cannot resolve instance host for '{}'. \
-                                 Set 'clusterInstanceHostPattern' to a pattern containing '?'.",
+                                 Set '{pattern_property}' to a pattern containing '?'.",
                                 self.initial_host_spec.host
                             ));
                             self.topology_watch_tx.send_modify(|g| *g += 1);
@@ -1307,7 +1429,7 @@ impl NodeMonitoringWorker {
 
                         if category == ErrorCategory::Login {
                             log::warn!(
-                                "[NodeMonitoringWorker] login error connecting to {}, exiting",
+                                "[{label}] login error connecting to {}, exiting",
                                 self.host_spec.host
                             );
                             break;
@@ -1336,10 +1458,6 @@ impl NodeMonitoringWorker {
                 break;
             }
 
-            let Some(ref utils) = topology_utils else {
-                break;
-            };
-
             let c = conn.as_mut().unwrap();
 
             let is_writer = match c.is_writer_instance(utils).await {
@@ -1351,7 +1469,7 @@ impl NodeMonitoringWorker {
                         // from a misconfigured writer query) are also fatal — retrying would
                         // loop forever.
                         log::warn!(
-                            "[NodeMonitoringWorker] fatal error in is_writer_instance for {}: {}",
+                            "[{label}] fatal error in is_writer_instance for {}: {}",
                             self.host_spec.host,
                             e
                         );
@@ -1396,10 +1514,7 @@ impl NodeMonitoringWorker {
                     };
 
                     if claimed {
-                        log::debug!(
-                            "[NodeMonitoringWorker] detected writer: {}",
-                            self.host_spec.host
-                        );
+                        log::debug!("[{label}] detected writer: {}", self.host_spec.host);
 
                         if let Ok(Some(hosts)) = conn
                             .as_mut()
@@ -1461,6 +1576,7 @@ impl NodeMonitoringWorker {
         topology_utils: &dyn TopologyUtils,
         writer_changed: &mut bool,
     ) {
+        let label = worker_label(self.dialect);
         let hosts = match conn
             .query_for_topology(
                 topology_utils,
@@ -1501,7 +1617,7 @@ impl NodeMonitoringWorker {
         {
             *writer_changed = true;
             log::debug!(
-                "[NodeMonitoringWorker] reader detected writer change: {} -> {}",
+                "[{label}] reader detected writer change: {} -> {}",
                 baseline.host,
                 latest.host
             );
@@ -1542,6 +1658,41 @@ impl NodeMonitoringWorker {
 
 // ─── Utility functions ────────────────────────────────────────────────────────
 
+/// Log tag for a monitor, distinguishing a cross-region monitor from a single-region one.
+///
+/// Both run as the same type under the same registry key, so the tag is the only thing in
+/// a log line that says which topology shape is being read.
+fn monitor_label(dialect: DatabaseDialect) -> &'static str {
+    if dialect.spans_regions() {
+        "GlobalClusterTopologyMonitor"
+    } else {
+        "ClusterTopologyMonitor"
+    }
+}
+
+/// Log tag for a node monitoring worker, distinguished from the monitor loop's own tag so
+/// a line's source stays identifiable alongside the topology shape.
+fn worker_label(dialect: DatabaseDialect) -> &'static str {
+    if dialect.spans_regions() {
+        "GlobalNodeMonitoringWorker"
+    } else {
+        "NodeMonitoringWorker"
+    }
+}
+
+/// How long reader-reported topologies must agree before one is accepted without a writer
+/// ever being seen.
+///
+/// Derived from the dialect rather than configured, so the window and the topology shape
+/// it applies to cannot disagree.
+fn stable_topologies_duration_ns(dialect: DatabaseDialect) -> u64 {
+    if dialect.spans_regions() {
+        GLOBAL_STABLE_TOPOLOGIES_DURATION_NS
+    } else {
+        STABLE_TOPOLOGIES_DURATION_NS
+    }
+}
+
 fn nanos_since_start() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let start = START.get_or_init(Instant::now);
@@ -1564,14 +1715,14 @@ fn classify_error(dialect: DatabaseDialect, error: &PluginError) -> ErrorCategor
     }
 }
 
-/// Returns true if the error is a DNS failure caused by a missing `clusterInstanceHostPattern`
+/// Returns true if the error is a DNS failure caused by a missing instance host pattern
 /// (instance template is bare "?" and the initial host is not a recognized RDS endpoint).
 fn is_unresolvable_due_to_misconfiguration(
     instance_template: &HostSpec,
     initial_host_spec: &HostSpec,
     error: &PluginError,
 ) -> bool {
-    if instance_template.host != "?" {
+    if !rds_utils::is_bare_instance_pattern(&instance_template.host) {
         return false;
     }
     if rds_utils::is_rds_dns(&initial_host_spec.host) {
@@ -1648,6 +1799,7 @@ mod tests {
     use crate::events::monitor_reset_event::MonitorResetEvent;
     use crate::host_info::HostRole;
     use crate::monitoring::monitor::MonitorState;
+    use rstest::rstest;
     use std::collections::HashSet;
     use std::sync::atomic::AtomicU64;
 
@@ -1710,6 +1862,8 @@ mod tests {
             high_refresh_rate_ns: 5_000_000_000,
             dialect: test_dialect(),
             connect_fn: failing_connect_fn(),
+            topology_utils: None,
+            accessible_regions: None,
         })
     }
 
@@ -1914,6 +2068,156 @@ mod tests {
         let guard = state.fatal_error.lock();
         assert_eq!(guard.as_deref(), Some("first error"));
         assert!(state.node_threads_stop.load(Ordering::SeqCst));
+    }
+
+    // ─── Accessible region filtering ────────────────────────────────────────────
+
+    fn host_in(region: &str, instance_id: &str) -> HostSpec {
+        HostSpec::new(
+            instance_id.into(),
+            format!("{instance_id}.123456789012.{region}.rds.amazonaws.com"),
+            5432,
+            HostRole::Reader,
+            0,
+        )
+    }
+
+    fn regions(list: &str) -> HashSet<String> {
+        rds_utils::parse_accessible_regions(Some(list)).unwrap()
+    }
+
+    #[test]
+    fn unrestricted_monitoring_keeps_every_host() {
+        let hosts = vec![host_in("us-east-1", "a"), host_in("ap-south-1", "b")];
+
+        let monitored = filter_hosts_for_node_monitoring(&hosts, None);
+
+        assert_eq!(monitored, hosts.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn monitoring_drops_hosts_outside_the_accessible_regions() {
+        let hosts = vec![
+            host_in("us-east-1", "a"),
+            host_in("ap-south-1", "b"),
+            host_in("eu-west-1", "c"),
+        ];
+        let accessible = regions("us-east-1,eu-west-1");
+
+        let monitored = filter_hosts_for_node_monitoring(&hosts, Some(&accessible));
+
+        let ids: Vec<&str> = monitored.iter().map(|h| h.host_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+    }
+
+    /// A host whose region cannot be read from its hostname is excluded, so a custom domain
+    /// needs its region to be readable before node monitoring will reach it.
+    #[test]
+    fn monitoring_drops_a_host_whose_region_cannot_be_read() {
+        let hosts = vec![
+            host_in("us-east-1", "a"),
+            HostSpec::new(
+                "b".into(),
+                "b.custom.example.com".into(),
+                5432,
+                HostRole::Reader,
+                0,
+            ),
+        ];
+        let accessible = regions("us-east-1");
+
+        let monitored = filter_hosts_for_node_monitoring(&hosts, Some(&accessible));
+
+        assert_eq!(monitored.len(), 1);
+        assert_eq!(monitored[0].host_id, "a");
+    }
+
+    /// A cross-region reader set converges more slowly — more nodes, replication lag, and
+    /// cross-region query latency — so a global cluster is given longer before a reader
+    /// topology it never saw a writer in is accepted.
+    #[test]
+    fn a_global_dialect_widens_the_stable_topology_window() {
+        let global = DatabaseDialect::GlobalAuroraMysql(
+            crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect,
+        );
+
+        assert_eq!(
+            stable_topologies_duration_ns(global),
+            GLOBAL_STABLE_TOPOLOGIES_DURATION_NS
+        );
+    }
+
+    #[test]
+    fn a_regional_dialect_keeps_the_default_stable_topology_window() {
+        assert_eq!(
+            stable_topologies_duration_ns(test_dialect()),
+            STABLE_TOPOLOGIES_DURATION_NS
+        );
+    }
+
+    /// The monitor infers "some regions are inaccessible" from the size difference, which is
+    /// what tells a reader worker its writer observation may be the only way out of panic
+    /// mode.
+    #[rstest]
+    #[case::all_reachable("us-east-1,ap-south-1", false)]
+    #[case::one_filtered_out("us-east-1", true)]
+    fn some_regions_inaccessible_follows_the_size_difference(
+        #[case] accessible: &str,
+        #[case] expected: bool,
+    ) {
+        let hosts = vec![host_in("us-east-1", "a"), host_in("ap-south-1", "b")];
+        let accessible = regions(accessible);
+
+        let monitored = filter_hosts_for_node_monitoring(&hosts, Some(&accessible));
+
+        assert_eq!(monitored.len() < hosts.len(), expected);
+    }
+
+    #[test]
+    fn a_topology_host_list_is_region_filtered() {
+        let hosts = vec![host_in("us-east-1", "a"), host_in("ap-south-1", "b")];
+        let accessible = regions("us-east-1");
+
+        let (monitored, some_inaccessible) = hosts_to_monitor(&hosts, true, Some(&accessible));
+
+        let ids: Vec<&str> = monitored.iter().map(|h| h.host_id.as_str()).collect();
+        assert_eq!(ids, vec!["a"]);
+        assert!(some_inaccessible);
+    }
+
+    /// The fallback the monitor uses when no topology is available yet is the initial host,
+    /// and for a global cluster that is the global endpoint, whose hostname carries no
+    /// region. Filtering it would leave nothing to monitor and report a region
+    /// misconfiguration when the real cause is that the connection attempt failed.
+    #[test]
+    fn the_initial_host_fallback_is_monitored_unfiltered() {
+        let global_endpoint = HostSpec::new(
+            "my-global-db".into(),
+            "my-global-db.global-xyz.global.rds.amazonaws.com".into(),
+            5432,
+            HostRole::Writer,
+            0,
+        );
+        let hosts = vec![global_endpoint];
+        let accessible = regions("us-east-1");
+
+        let (monitored, some_inaccessible) = hosts_to_monitor(&hosts, false, Some(&accessible));
+
+        assert_eq!(monitored.len(), 1);
+        assert_eq!(monitored[0].host_id, "my-global-db");
+        assert!(!some_inaccessible);
+    }
+
+    #[test]
+    fn an_unrestricted_monitor_keeps_every_host_either_way() {
+        let hosts = vec![host_in("us-east-1", "a"), host_in("ap-south-1", "b")];
+
+        for from_topology in [true, false] {
+            let (monitored, some_inaccessible) = hosts_to_monitor(&hosts, from_topology, None);
+
+            assert_eq!(monitored.len(), 2);
+            assert!(!some_inaccessible);
+        }
     }
 
     // ─── ClusterTopologyMonitorImpl construction tests ──────────────────────────

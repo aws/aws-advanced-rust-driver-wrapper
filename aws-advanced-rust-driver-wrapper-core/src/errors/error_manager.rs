@@ -36,11 +36,13 @@ pub fn classify(
 /// Route a dialect to its corresponding error handler.
 fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
     match dialect {
-        DatabaseDialect::Pg(_) | DatabaseDialect::AuroraPg(_) | DatabaseDialect::RdsPg(_) => {
-            &PgErrorHandler
-        }
+        DatabaseDialect::Pg(_)
+        | DatabaseDialect::AuroraPg(_)
+        | DatabaseDialect::GlobalAuroraPg(_)
+        | DatabaseDialect::RdsPg(_) => &PgErrorHandler,
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
+        | DatabaseDialect::GlobalAuroraMysql(_)
         | DatabaseDialect::RdsMysql(_) => &MySqlErrorHandler,
         DatabaseDialect::Unknown => &PgErrorHandler, // TODO: proper handler for unknown dialect
     }
