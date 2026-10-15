@@ -1294,6 +1294,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "deadpool-aws-postgres"
+version = "0.1.0"
+dependencies = [
+ "aws-tokio-postgres",
+ "deadpool",
+ "dotenvy",
+ "env_logger",
+ "log",
+ "proptest",
+ "rstest",
+ "rustls 0.23.45",
+ "rustls-pemfile",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "webpki-roots 1.0.9",
+]
+
+[[package]]
 name = "deadpool-runtime"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
