@@ -21,6 +21,7 @@ use crate::{
     plugins::{
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
         connection_plugin_trait::ConnectionPlugin,
+        failover::loop_result::LoopResult,
     },
     utils,
 };
@@ -82,12 +83,6 @@ where
 
 async fn short_delay() {
     tokio::time::sleep(Duration::from_millis(100)).await
-}
-
-enum LoopResult<D: DriverDialect + 'static> {
-    Connection(D::Wrapper, HostSpec),
-    Continue,
-    Break,
 }
 
 async fn loop_body<D, P>(

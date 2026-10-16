@@ -32,7 +32,7 @@ use crate::{
         ExecuteFunc, OpenFunc,
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
         connection_plugin_trait::ConnectionPlugin,
-        failover::failover_mode::FailoverMode,
+        failover::{failover_mode::FailoverMode, loop_result::LoopResult},
         stale_dns::aurora_stale_dns_helper::AuroraStaleDnsHelper,
     },
     rds_utils, retry_util,
@@ -69,12 +69,6 @@ pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty
     "Enable to skip failover if the current thread is interrupted.",
     &["true", "false"],
 );
-
-enum LoopResult<D: DriverDialect + 'static> {
-    Connection(D::Wrapper, HostSpec),
-    Continue,
-    Break,
-}
 
 /// Failover plugin.
 ///
