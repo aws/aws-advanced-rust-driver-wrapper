@@ -14,7 +14,7 @@
 
 use crate::PluginError;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FailoverMode {
     StrictWriter,
     StrictReader,
@@ -26,7 +26,7 @@ pub fn name_to_value(name: &str) -> Option<FailoverMode> {
         "strict-writer" => Some(FailoverMode::StrictWriter),
         "strict-reader" => Some(FailoverMode::StrictReader),
         "reader-or-writer" => Some(FailoverMode::ReaderOrWriter),
-        _ => None
+        _ => None,
     }
 }
 

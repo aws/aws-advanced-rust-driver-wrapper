@@ -13,18 +13,29 @@
 // limitations under the License.
 
 use std::{collections::HashSet, sync::Mutex};
-use tokio::{sync::Mutex as AsyncMutex, time::{Duration, Instant}};
+use tokio::{
+    sync::Mutex as AsyncMutex,
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 
 use crate::{
-    AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostRole, HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType, WrapperProperty, db_method::{self, DBMethod}, error_handler::ErrorCategory, failover_error::FailoverError, host_list_provider::HostListProviderService, plugins::{
+    AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostRole,
+    HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
+    RdsUrlType, WrapperProperty,
+    db_method::{self, DBMethod},
+    error_handler::ErrorCategory,
+    failover_error::FailoverError,
+    host_list_provider::HostListProviderService,
+    plugins::{
         ExecuteFunc, OpenFunc,
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
         connection_plugin_trait::ConnectionPlugin,
         failover::failover_mode::FailoverMode,
         stale_dns::aurora_stale_dns_helper::AuroraStaleDnsHelper,
-    }, rds_utils, retry_util
+    },
+    rds_utils, retry_util,
 };
 
 pub const FAILOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
@@ -42,7 +53,7 @@ pub const FAILOVER_MODE: WrapperProperty = WrapperProperty::new(
 pub const FAILOVER_READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
     "failoverReaderHostSelectorStrategy",
     Some("random"),
-    "The strategy that should be used to select a new reader host while opening a new connection."
+    "The strategy that should be used to select a new reader host while opening a new connection.",
 );
 
 pub const ENABLE_CONNECT_FAILOVER: WrapperProperty = WrapperProperty::with_choices(
@@ -398,6 +409,10 @@ impl FailoverPlugin {
             && !plugin_service.all_hosts().is_empty()
     }
 
+    fn failover_mode(&self) -> FailoverMode {
+        *self.failover_mode.lock().unwrap().as_ref().unwrap()
+    }
+
     fn is_strict_writer_failover_mode(&self) -> bool {
         *self.failover_mode.lock().unwrap().as_ref().unwrap() == FailoverMode::StrictWriter
     }
@@ -446,12 +461,8 @@ impl FailoverPlugin {
             self.failover_writer(plugins, plugin_service, props, ctx)
                 .await
         } else {
-            self.failover_reader(
-                plugins,
-                plugin_service,
-                ctx,
-                props
-            ).await
+            self.failover_reader(plugins, plugin_service, props, ctx)
+                .await
         }
     }
 
@@ -582,8 +593,8 @@ impl FailoverPlugin {
         &self,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
-        ctx: &PipelineContext<'_, D, P>
         props: &Properties,
+        ctx: &PipelineContext<'_, D, P>,
     ) -> Result<(), PluginError>
     where
         D: DriverDialect + 'static,
@@ -598,7 +609,7 @@ impl FailoverPlugin {
         let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
             .get_u64(props)
             .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
-        let timeout_duration = Duration::from_millis(failover_timeout_ms_timeout);
+        let timeout_duration = Duration::from_millis(failover_timeout_ms_setting);
 
         // When we pass a timeout of 0, we inform the plugin service that it should update its topology without waiting
         // for it to get updated, since we do not need updated topology to establish a reader connection.
@@ -613,12 +624,21 @@ impl FailoverPlugin {
                 )),
             }));
         }
-        let result = self.get_reader_failover_connection(plugin_service, ctx, start, timeout_duration).await;
+        let result = self
+            .get_reader_failover_connection(
+                plugins,
+                plugin_service,
+                props,
+                ctx,
+                start,
+                timeout_duration,
+            )
+            .await;
         match result {
             Ok((conn, host_spec)) => {
                 plugin_service.set_current_connection(plugins, conn, host_spec, None);
             }
-            Err(PluginError::Timeout(err)) => {
+            Err(PluginError::Timeout(_err)) => {
                 return Err(PluginError::Failover(FailoverError::Failed {
                     cause: "Failover unable to connect to reader".into(),
                 }));
@@ -632,7 +652,9 @@ impl FailoverPlugin {
 
     async fn get_reader_failover_connection<D, P>(
         &self,
+        plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
         start: Instant,
         timeout_duration: Duration,
@@ -641,8 +663,24 @@ impl FailoverPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
+        let mut original_writer: Option<HostSpec> = None;
+        let mut is_original_writer_still_writer = false;
+        let mut need_delay = false;
         loop {
-            match loop_body().await? {
+            match self
+                .loop_body(
+                    plugins,
+                    plugin_service,
+                    props,
+                    ctx,
+                    &mut original_writer,
+                    &mut is_original_writer_still_writer,
+                    &mut need_delay,
+                    &start,
+                    &timeout_duration,
+                )
+                .await?
+            {
                 LoopResult::Connection(c, h) => return Ok((c, h)),
                 LoopResult::Continue => (),
                 LoopResult::Break => break,
@@ -657,13 +695,16 @@ impl FailoverPlugin {
     }
 
     async fn loop_body<D, P>(
-        plugin_service: PluginServiceHolder<D>,
+        &self,
+        plugins: &[ConnectionPluginEnum],
+        plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
         original_writer: &mut Option<HostSpec>,
         is_original_writer_still_writer: &mut bool,
         need_delay: &mut bool,
         start: &Instant,
-        timeout_duration: &Duration
+        timeout_duration: &Duration,
     ) -> Result<LoopResult<D>, PluginError>
     where
         D: DriverDialect + 'static,
@@ -675,8 +716,9 @@ impl FailoverPlugin {
         }
         *need_delay = true;
         // The roles in this list might not be accurate, depending on whether the new topology has become available yet.
-        let hosts = plugin_service.hosts(services);
-        let reader_candidates: HashSet<HostSpec> = hosts
+        let hosts = plugin_service.hosts(&ctx.core_services);
+        let mut reader_candidates: HashSet<HostSpec> = hosts
+            .clone()
             .into_iter()
             .filter(|host_spec| host_spec.role == HostRole::Reader)
             .collect();
@@ -687,7 +729,7 @@ impl FailoverPlugin {
                 .filter(|host_spec| host_spec.role == HostRole::Writer)
                 .next();
             if new_original_writer.is_some() {
-                if original_writer.is_none() || new_original_writer != original_writer {
+                if original_writer.is_none() || new_original_writer != *original_writer {
                     *original_writer = new_original_writer;
                     *is_original_writer_still_writer = false;
                 }
@@ -696,17 +738,24 @@ impl FailoverPlugin {
 
         let failover_reader_host_selector_strategy = FAILOVER_READER_HOST_SELECTOR_STRATEGY
             .get_string(props)
-            .ok_or_else(|| Err("Failed to parse failover_reader_host_selector_strategy.".into()))?;
+            .ok_or_else(|| {
+                PluginError::from("Failed to parse failover_reader_host_selector_strategy.")
+            })?;
 
         // First, try all original readers
-        let mut remaining_readers: Set<HostSpec> = reader_candidates.clone();
-        while !remaining_readers.is_empty() && start.elapsed() < timeout_duration {
-            let reader_candidate: Option<HostSpec> = None;
-            
+        let mut remaining_readers: HashSet<HostSpec> = reader_candidates.clone();
+        while !remaining_readers.is_empty() && start.elapsed() < *timeout_duration {
+            let mut reader_candidate: Option<HostSpec> = None;
+
             match plugin_service.get_host_spec_by_strategy_from_hosts(
-                &remaining_readers.into_iter().collect::<Vec<HostSpec>>()[..],
-                HostRole::Reader,
-                failover_reader_host_selector_strategy
+                plugins,
+                &remaining_readers
+                    .clone()
+                    .into_iter()
+                    .collect::<Vec<HostSpec>>()[..],
+                Some(&HostRole::Reader),
+                failover_reader_host_selector_strategy,
+                ctx,
             ) {
                 Ok(rc) => reader_candidate = Some(rc),
                 // No host found.
@@ -714,20 +763,26 @@ impl FailoverPlugin {
             }
 
             if reader_candidate.is_none() {
-                let builder = HostSpecBuilder::new();
                 // Try all readers assuming they all are available
-                let all_available_readers: Vec<HostSpec> = remaining_readers.into_iter()
-                  .map(|x| builder
-                      .copy_from(x)
-                      .availability(HostAvailability::Available)
-                      .build()
-                      .unwrap())
-                  .collect();
+                let all_available_readers: Vec<HostSpec> = remaining_readers
+                    .clone()
+                    .into_iter()
+                    .map(|x| {
+                        let builder = HostSpecBuilder::new();
+                        builder
+                            .copy_from(&x)
+                            .availability(HostAvailability::Available)
+                            .build()
+                            .unwrap()
+                    })
+                    .collect();
 
                 match plugin_service.get_host_spec_by_strategy_from_hosts(
+                    plugins,
                     &all_available_readers.into_iter().collect::<Vec<HostSpec>>()[..],
-                    HostRole::Reader,
-                    failover_reader_host_selector_strategy
+                    Some(&HostRole::Reader),
+                    failover_reader_host_selector_strategy,
+                    ctx,
                 ) {
                     Ok(rc) => reader_candidate = Some(rc),
                     // No host found.
@@ -742,79 +797,148 @@ impl FailoverPlugin {
                         LogUtils.logTopology(new ArrayList<>(remainingReaders), Messages.get("Failover.readerCandidateNull")));
                     */
                     break;
-                },
+                }
                 Some(reader_candidate) => {
-                    match self.connect_to_reader_candidate() {
-                        Ok(Some(loop_result)) => return loop_result,
+                    match self
+                        .connect_to_reader_candidate(
+                            plugins,
+                            plugin_service,
+                            ctx,
+                            &mut reader_candidates,
+                            &reader_candidate,
+                            &mut remaining_readers,
+                        )
+                        .await
+                    {
+                        Ok(Some(loop_result)) => return Ok(loop_result),
                         Ok(None) => (),
                         Err(_) => {
-                            remaining_readers.remove(reader_candidate);
+                            remaining_readers.remove(&reader_candidate);
                         }
-                    }
-
-                    // We were not able to connect to any of the original readers. We will try connecting to the original writer,
-                    // which may have been demoted to a reader.
-                    if original_writer.is_none() || start.elapsed() > timeout_duration) {
-                        // No writer was found in the original topology, or we have timed out.
-                        continue;
-                    }
-
-                    if self.failover_mode() == FailoverMode::StrictReader && is_original_writer_still_writer {
-                        // The original writer has been verified, so it is not valid when in STRICT_READER mode.
-                        continue;
-                    }
-
-                    // Try the original writer, which may have been demoted to a reader.
-                    let candidate_conn = plugin_service.connect(
-                        original_writer,
-                        props);
-                    let role = plugin_service.get_host_role(ctx.executor);
-                    if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
-                        let builder = HostSpecBuilder::new();
-                        let updated_host_spec = builder.copy_from(original_writer).role(role).build().unwrap();
-                        return LoopResult::Connection(candidate_conn, updated_host_spec);
-                    }
-
-                    if role == HostRole::Writer {
-                        is_original_writer_still_writer = true;
-                    } else {
-                        //LOGGER.fine(Messages.get("Failover.strictReaderUnknownHostRole", new Object[]{originalWriter.getUrl()}));
                     }
                 }
             }
         }
+
+        // We were not able to connect to any of the original readers. We will try connecting to the original writer,
+        // which may have been demoted to a reader.
+        if original_writer.is_none() || start.elapsed() > *timeout_duration {
+            // No writer was found in the original topology, or we have timed out.
+            return Ok(LoopResult::Continue);
+        }
+
+        if self.failover_mode() == FailoverMode::StrictReader && *is_original_writer_still_writer {
+            // The original writer has been verified, so it is not valid when in STRICT_READER mode.
+            return Ok(LoopResult::Continue);
+        }
+
+        match self
+            .connect_to_original_writer(
+                plugins,
+                plugin_service,
+                ctx,
+                original_writer,
+                is_original_writer_still_writer,
+            )
+            .await
+        {
+            Ok(Some(loop_result)) => return Ok(loop_result),
+            Ok(None) => (),
+            Err(_) => (),
+        }
+        Ok(LoopResult::Continue)
     }
 
-    async fn connect_to_reader_candidate(&self) -> Result<Option<LoopResult>, PluginError> {
-        let candidate_conn = plugin_service.connect(
-            plugins,
-            reader_candidate,
-            ctx,
-            Some(PluginType::Failover)
-        ).await;
-        // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
-        let role = plugin_service.get_host_role(ctx.executor);
-        if role == HostRole::Reader || self.failover_mode != FailoverMode::StrictReader {
+    async fn connect_to_original_writer<D, P>(
+        &self,
+        plugins: &[ConnectionPluginEnum],
+        plugin_service: &PluginServiceHolder<D>,
+        ctx: &PipelineContext<'_, D, P>,
+        original_writer: &mut Option<HostSpec>,
+        is_original_writer_still_writer: &mut bool,
+    ) -> Result<Option<LoopResult<D>>, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        // Try the original writer, which may have been demoted to a reader.
+        let mut candidate_conn = plugin_service
+            .connect(
+                plugins,
+                &original_writer.as_ref().unwrap(),
+                ctx,
+                Some(PluginType::Failover),
+            )
+            .await?;
+        let role = plugin_service
+            .get_host_role(&mut ctx.driver_dialect.query_executor(&mut candidate_conn))
+            .await?;
+        if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
             let builder = HostSpecBuilder::new();
-            let updated_host_spec = builder.copy_from(reader_candidate)
+            let updated_host_spec = builder
+                .copy_from(&original_writer.as_ref().unwrap())
                 .role(role)
                 .build()
                 .unwrap();
-            return Ok(Some(LoopResult::Connection((candidate_conn, host_spec))));
+            return Ok(Some(LoopResult::Connection(
+                candidate_conn,
+                updated_host_spec,
+            )));
+        }
+
+        if role == HostRole::Writer {
+            *is_original_writer_still_writer = true;
+        } else {
+            //LOGGER.fine(Messages.get("Failover.strictReaderUnknownHostRole", new Object[]{originalWriter.getUrl()}));
+        }
+        Ok(None)
+    }
+
+    async fn connect_to_reader_candidate<D, P>(
+        &self,
+        plugins: &[ConnectionPluginEnum],
+        plugin_service: &PluginServiceHolder<D>,
+        ctx: &PipelineContext<'_, D, P>,
+        reader_candidates: &mut HashSet<HostSpec>,
+        reader_candidate: &HostSpec,
+        remaining_readers: &mut HashSet<HostSpec>,
+    ) -> Result<Option<LoopResult<D>>, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        let mut candidate_conn = plugin_service
+            .connect(plugins, &reader_candidate, ctx, Some(PluginType::Failover))
+            .await?;
+        // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
+        let role = plugin_service
+            .get_host_role(&mut ctx.driver_dialect.query_executor(&mut candidate_conn))
+            .await?;
+        if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
+            let builder = HostSpecBuilder::new();
+            let updated_host_spec = builder
+                .copy_from(&reader_candidate)
+                .role(role)
+                .build()
+                .unwrap();
+            return Ok(Some(LoopResult::Connection(
+                candidate_conn,
+                updated_host_spec,
+            )));
         }
         // The role is WRITER or UNKNOWN, and we are in STRICT_READER mode, so the connection is not valid.
-        remaining_readers.remove(reader_candidate);
+        remaining_readers.remove(&reader_candidate);
         drop(candidate_conn);
         if role == HostRole::Writer {
             // The reader candidate is actually a writer, which is not valid when failoverMode is STRICT_READER.
             // We will remove it from the list of reader candidates to avoid retrying it in future iterations.
-            reader_candidates.remove(reader_candidate);
+            reader_candidates.remove(&reader_candidate);
         } else {
             /*
             LOGGER.fine(
                 Messages.get("Failover.strictReaderUnknownHostRole", new Object[]{readerCandidate.getUrl()}));
             */
         }
+        Ok(None)
     }
 }
-
