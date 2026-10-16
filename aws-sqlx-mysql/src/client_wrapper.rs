@@ -20,12 +20,12 @@
 //! MySqlConnection. Dropping a `Pooled` wrapper returns the connection to its
 //! pool by RAII through the guard.
 
-use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PluginError, PooledConn, TransactionState,
-};
+use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
+use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use futures_core::future::BoxFuture;
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
-use sqlx::{ConnectOptions, Connection};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
+use sqlx::{ConnectOptions, Connection, TransactionManager};
 
 /// sqlx MySQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxMySqlConnectionWrapper {
@@ -104,8 +104,17 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
         }
     }
 
-    fn rollback(&self) -> Result<(), PluginError> {
-        Ok(())
+    fn rollback(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if self.transaction_state() != TransactionState::Active {
+                return Ok(());
+            }
+            MySqlTransactionManager::rollback(self.inner_mut())
+                .await
+                .map_err(sqlx_plugin_error)?;
+            self.set_transaction_state(TransactionState::None);
+            Ok(())
+        })
     }
 }
 
