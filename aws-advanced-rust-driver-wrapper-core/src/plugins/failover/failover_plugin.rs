@@ -23,11 +23,10 @@ use async_trait::async_trait;
 use crate::{
     AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostRole,
     HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
-    RdsUrlType, WrapperProperty,
+    RdsUrlType, TransactionState, WrapperProperty,
     db_method::{self, DBMethod},
     error_handler::ErrorCategory,
     failover_error::FailoverError,
-    host_list_provider::HostListProviderService,
     plugins::{
         ExecuteFunc, OpenFunc,
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
@@ -70,17 +69,12 @@ pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty
     &["true", "false"],
 );
 
-/// Failover plugin.
-///
-/// Subscribes to all methods but performs no custom logic — delegates entirely
-/// to the next plugin in the chain via the trait's default implementations.
-/// Full enhanced failover is future work.
-
+/// Failover plugin: reacts to connection failures by switching to a healthy
+/// host and reports the outcome as a `FailoverError`.
 pub struct FailoverPlugin {
     subscribed_methods: HashSet<&'static str>,
     rds_url_type: Mutex<Option<RdsUrlType>>,
     failover_mode: Mutex<Option<FailoverMode>>,
-    host_list_provider_service: Option<&'static dyn HostListProviderService>,
     stale_dns_helper: AsyncMutex<AuroraStaleDnsHelper>,
     closed_explicitly: Mutex<bool>,
     is_in_transaction: Mutex<bool>,
@@ -116,7 +110,7 @@ impl ConnectionPlugin for FailoverPlugin {
         P: ConnectionStringParser + 'static,
     {
         let props = &ctx.props();
-        self.init_failover_mode(props)?;
+        self.init_failover_mode(ctx.plugin_service, props)?;
 
         if !ENABLE_CONNECT_FAILOVER.get_bool(props) {
             let conn = self
@@ -125,7 +119,6 @@ impl ConnectionPlugin for FailoverPlugin {
                 .await
                 .get_verified_connection(
                     is_initial_connection,
-                    self.host_list_provider_service.unwrap(),
                     host_spec.clone(),
                     props,
                     plugins,
@@ -133,8 +126,8 @@ impl ConnectionPlugin for FailoverPlugin {
                     open_func,
                 )
                 .await?;
-            if let Some(_) = conn {
-                return Ok(conn.unwrap());
+            if let Some(conn) = conn {
+                return Ok(conn);
             } else {
                 return Err(PluginError::from(""));
                 //throw new SQLException(Messages.get("Failover.unableToConnect"));
@@ -145,8 +138,7 @@ impl ConnectionPlugin for FailoverPlugin {
         let hosts = plugin_service.hosts(&ctx.core_services);
         let host_spec_with_availability = hosts
             .iter()
-            .filter(|x| x.host_and_port() == host_spec.host_and_port())
-            .next();
+            .find(|x| x.host_and_port() == host_spec.host_and_port());
 
         let mut conn: Option<D::Wrapper> = None;
         if host_spec_with_availability.is_none()
@@ -158,7 +150,6 @@ impl ConnectionPlugin for FailoverPlugin {
                 .await
                 .get_verified_connection(
                     is_initial_connection,
-                    self.host_list_provider_service.unwrap(),
                     host_spec.clone(),
                     props,
                     plugins,
@@ -187,7 +178,7 @@ impl ConnectionPlugin for FailoverPlugin {
                 },
             }
         } else {
-            plugin_service.refresh_host_list(plugins, &props).await?;
+            plugin_service.refresh_host_list(plugins, props).await?;
             match self.failover(plugins, plugin_service, props, ctx).await {
                 Ok(_) => {}
                 Err(err) => match err {
@@ -249,39 +240,42 @@ impl ConnectionPlugin for FailoverPlugin {
             return execute_func(wrapper).await;
         }
 
+        // Capture whether the connection is mid-transaction before the call
+        // consumes the wrapper. The pipeline takes the wrapper out of the plugin
+        // service for the duration of execute, so once the call fails the service
+        // can no longer report the transaction state; record it here so a
+        // mid-transaction failover is reported as TransactionStateUnknown.
+        let in_transaction = wrapper.transaction_state() == TransactionState::Active;
+
         match execute_func(wrapper).await {
             (w, Ok(out)) => (w, Ok(out)),
-            (w, Err(err)) => (
-                w,
-                Err(self
-                    .deal_with_original_error(plugins, plugin_service, props, ctx, err)
-                    .await),
-            ),
+            (w, Err(err)) => {
+                if in_transaction {
+                    *self.is_in_transaction.lock().unwrap() = true;
+                }
+                (
+                    w,
+                    Err(self
+                        .deal_with_original_error(plugins, plugin_service, props, ctx, err)
+                        .await),
+                )
+            }
         }
     }
+}
 
-    fn init_host_provider(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        host_list_provider_service: &'static dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        self.host_list_provider_service = Some(host_list_provider_service);
-        init_host_provider_func()
+impl Default for FailoverPlugin {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl FailoverPlugin {
     pub fn new() -> Self {
         Self {
-            subscribed_methods: HashSet::from([
-                db_method::OPEN,
-                db_method::NOTIFY_NODE_LIST_CHANGED,
-            ]),
+            subscribed_methods: HashSet::from([db_method::ALL]),
             rds_url_type: None.into(),
             failover_mode: None.into(),
-            host_list_provider_service: None,
             stale_dns_helper: AuroraStaleDnsHelper::new().into(),
             closed_explicitly: false.into(),
             is_in_transaction: false.into(),
@@ -301,7 +295,7 @@ impl FailoverPlugin {
         P: ConnectionStringParser + 'static,
     {
         if self.should_err_trigger_connection_switch(&err, plugin_service, props) {
-            self.invalidate_current_connection(plugin_service);
+            self.invalidate_current_connection(plugin_service).await;
             plugin_service.set_availability(
                 plugins,
                 &plugin_service.current_host().unwrap(),
@@ -317,16 +311,18 @@ impl FailoverPlugin {
         err
     }
 
-    fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
+    async fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
     where
         D: DriverDialect + 'static,
     {
+        // Read the transaction state off the connection being taken; the plugin
+        // service no longer reports it once the wrapper is removed.
         let conn = plugin_service.take_client_wrapper();
-        if let Some(conn) = conn {
-            if plugin_service.is_in_transaction() {
-                *self.is_in_transaction.lock().unwrap() = plugin_service.is_in_transaction();
-                let _ = conn.rollback();
-            }
+        if let Some(mut conn) = conn
+            && conn.transaction_state() == TransactionState::Active
+        {
+            *self.is_in_transaction.lock().unwrap() = true;
+            let _ = conn.rollback().await;
         }
     }
 
@@ -353,16 +349,21 @@ impl FailoverPlugin {
         self.failover(plugins, plugin_service, props, ctx).await
     }
 
-    /// Check whether the method provided can be executed directly without the failover functionality.
-    /// * `method_name` - The name of the method that is being called
-    /// Returns true if the method can be executed directly; false otherwise.
+    /// Whether `method_name` can be executed directly, bypassing failover.
+    ///
+    /// Returns true for close/isClosed/abort, which must work on an already-failed
+    /// connection; false otherwise.
     fn can_direct_execute(&self, method_name: &str) -> bool {
         method_name == db_method::CONNECTION_CLOSE
             || method_name == db_method::CONNECTION_ISCLOSED
             || method_name == db_method::CONNECTION_ABORT
     }
 
-    fn init_failover_mode(&self, props: &Properties) -> Result<(), PluginError> {
+    fn init_failover_mode<D: DriverDialect + 'static>(
+        &self,
+        plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
+    ) -> Result<(), PluginError> {
         if self.rds_url_type().is_none() {
             let mut failover_mode = self.failover_mode.lock().unwrap();
             *failover_mode = FAILOVER_MODE
@@ -371,13 +372,15 @@ impl FailoverPlugin {
                 .transpose()?;
 
             let mut rds_url_type = self.rds_url_type.lock().unwrap();
-            let initial_host_spec = self
-                .host_list_provider_service
-                .unwrap()
-                .initial_connection_host_spec();
-            *rds_url_type = Some(rds_utils::identify_rds_type(
-                &initial_host_spec.unwrap().host,
-            ));
+            let initial_host_spec =
+                plugin_service
+                    .initial_connection_host_spec()
+                    .ok_or_else(|| {
+                        PluginError::configuration(
+                            "failover: initial connection host spec is not set",
+                        )
+                    })?;
+            *rds_url_type = Some(rds_utils::identify_rds_type(&initial_host_spec.host));
 
             if failover_mode.is_none() {
                 *failover_mode = Some(if *rds_url_type == Some(RdsUrlType::RdsReaderCluster) {

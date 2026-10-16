@@ -20,7 +20,6 @@ use crate::{
     HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
     plugins::{
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
-        connection_plugin_trait::ConnectionPlugin,
         failover::loop_result::LoopResult,
     },
     utils,
@@ -47,10 +46,7 @@ where
         || {
             let updated_hosts = plugin_service.all_hosts();
 
-            let writer_candidate = updated_hosts
-                .iter()
-                .filter(|x| x.role == HostRole::Writer)
-                .next();
+            let writer_candidate = updated_hosts.iter().find(|x| x.role == HostRole::Writer);
 
             if let Some(writer_candidate) = writer_candidate {
                 let allowed_hosts = plugin_service.hosts(&ctx.core_services);
@@ -85,6 +81,12 @@ async fn short_delay() {
     tokio::time::sleep(Duration::from_millis(100)).await
 }
 
+// Each parameter is a distinct piece of the retry pipeline's state; bundling
+// them into a struct would only move the argument list elsewhere.
+#[allow(clippy::too_many_arguments)]
+// `HostSpec` has interior mutability (its availability is behind a lock), but it
+// is only read while used as a set key here, so the key hashes stay stable.
+#[allow(clippy::mutable_key_type)]
 async fn loop_body<D, P>(
     plugins: &[ConnectionPluginEnum],
     props: &Properties,
@@ -115,7 +117,7 @@ where
                     .availability_strategy(host_availability_strategy.clone())
                     .availability(HostAvailability::Available)
                     .build()
-                    .map_err(|err| PluginError::from(err))
+                    .map_err(PluginError::from)
             })
             .collect::<Result<HashSet<HostSpec>, PluginError>>()?;
         let mut remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts.clone();
@@ -126,22 +128,20 @@ where
         }
 
         while !remaining_allowed_hosts.is_empty() && start.elapsed() < *retry_duration {
-            let mut candidate_host = None;
-            match plugin_service.get_host_spec_by_strategy_from_hosts(
-                plugins,
-                &remaining_allowed_hosts
-                    .clone()
-                    .into_iter()
-                    .collect::<Vec<_>>()[..],
-                verify_role.as_ref(),
-                strategy,
-                ctx,
-            ) {
-                Ok(h) => candidate_host = Some(h),
-                // Strategy can't get a host according to requested conditions.
-                // Do nothing
-                Err(_) => (),
-            };
+            // A strategy that can't find a host for the requested conditions
+            // leaves `candidate_host` as None and the loop retries.
+            let candidate_host = plugin_service
+                .get_host_spec_by_strategy_from_hosts(
+                    plugins,
+                    &remaining_allowed_hosts
+                        .clone()
+                        .into_iter()
+                        .collect::<Vec<_>>()[..],
+                    verify_role.as_ref(),
+                    strategy,
+                    ctx,
+                )
+                .ok();
 
             if let Some(candidate_host) = candidate_host {
                 // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
@@ -168,7 +168,7 @@ where
                         }
                     }
                     Err(_) => {
-                        let final_candidate_host = candidate_host.clone();
+                        let _final_candidate_host = candidate_host.clone();
                         //LOGGER.finest(() -> Messages.get("RetryUtil.exceptionConnectingToWriter",
                         //    new Object[]{finalCandidateHost.getHost(), ex.getMessage()}));
                     }
@@ -212,12 +212,15 @@ where
         HostRole::Unknown
     } else {
         let mut query_executor = ctx.driver_dialect.query_executor(&mut conn);
-        let role = plugin_service.get_host_role(&mut query_executor).await?;
-        role
+
+        plugin_service.get_host_role(&mut query_executor).await?
     };
     Ok((conn, role))
 }
 
+// Each parameter is a distinct piece of the retry pipeline's state; bundling
+// them into a struct would only move the argument list elsewhere.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn get_allowed_connection<D, P>(
     plugins: &[ConnectionPluginEnum],
     plugin_service: &PluginServiceHolder<D>,
@@ -233,10 +236,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
-    let strategy = match strategy {
-        Some(s) => s,
-        None => "random",
-    };
+    let strategy = strategy.unwrap_or("random");
 
     let start = Instant::now();
     loop {
@@ -246,7 +246,7 @@ where
             plugin_service,
             skip,
             &allowed_hosts,
-            &strategy,
+            strategy,
             &verify_role,
             &start,
             &retry_duration,

@@ -71,6 +71,11 @@ impl ClientWrapper for MockWrapper {
             MockWrapper::Pooled(guard) => guard.inner_mut(),
         }
     }
+    fn rollback(
+        &mut self,
+    ) -> aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture<'_> {
+        unimplemented!("MockWrapper::rollback is not needed for the pooling tests")
+    }
 }
 
 /// A `QueryExecutor` whose methods the pooling tests do not exercise.

@@ -105,6 +105,7 @@ impl ConnectionPlugin for IamAuthPlugin {
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -119,6 +120,7 @@ impl ConnectionPlugin for IamAuthPlugin {
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where

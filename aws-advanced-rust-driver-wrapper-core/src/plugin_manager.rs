@@ -649,7 +649,7 @@ fn notify_subscribed_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::failover_plugin::FailoverPlugin;
+    use crate::plugins::failover::failover_plugin::FailoverPlugin;
     use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
     use crate::profile::builder::Builder;
     use crate::tests::mock::MockDialect;
