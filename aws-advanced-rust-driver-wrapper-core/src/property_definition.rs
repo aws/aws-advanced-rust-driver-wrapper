@@ -540,4 +540,242 @@ mod tests {
     fn username_is_not_stripped_so_the_driver_still_rejects_it() {
         assert!(!is_wrapper_only("username"));
     }
+
+    // The tests above only cover properties someone also wrote an assertion for.
+    // The scan below covers the rest. Rust has no reflection over `const` items,
+    // so reading the sources is the only way to enumerate every declaration.
+
+    /// Keys declared as [`WrapperProperty`] that are driver connection parameters
+    /// and must reach the underlying driver.
+    ///
+    /// Adding an entry forwards that key to the driver.
+    const FORWARDED_TO_DRIVER: &[&str] = &["host", "port", "user", "password", "database"];
+
+    /// Floor on how many declarations the scan must find.
+    ///
+    /// A filesystem walk that matches nothing would pass every assertion below,
+    /// so a scan pointed at the wrong directory, or one whose pattern no longer
+    /// matches, has to fail here instead. Raising it is optional.
+    const MIN_EXPECTED_DECLARATIONS: usize = 55;
+
+    /// This crate's `src`, plus every sibling crate's `src` when the parent
+    /// directory is the cargo workspace root.
+    ///
+    /// Without the workspace check, a standalone build out of a registry cache
+    /// would scan whatever other packages share its parent.
+    fn property_source_roots() -> Vec<std::path::PathBuf> {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut roots = vec![crate_dir.join("src")];
+
+        let Some(parent) = crate_dir.parent() else {
+            return roots;
+        };
+        let is_workspace_root = std::fs::read_to_string(parent.join("Cargo.toml"))
+            .is_ok_and(|toml| toml.contains("[workspace]"));
+        if !is_workspace_root {
+            return roots;
+        }
+
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return roots;
+        };
+        for entry in entries.flatten() {
+            let sibling = entry.path().join("src");
+            if sibling != roots[0] && sibling.is_dir() {
+                roots.push(sibling);
+            }
+        }
+        roots
+    }
+
+    fn rust_files_under(root: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // Build output can contain generated sources.
+                if path.file_name().is_some_and(|n| n == "target") {
+                    continue;
+                }
+                rust_files_under(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Blanks out every `#[cfg(test)]` item body so test fixtures are not counted
+    /// as declarations.
+    ///
+    /// Brace matching skips string literals, so a `{` inside one cannot unbalance
+    /// the depth. The span is overwritten with spaces instead of removed to keep
+    /// byte offsets aligned with the input.
+    fn strip_cfg_test_items(source: &str) -> String {
+        const ATTR: &str = "#[cfg(test)]";
+        let mut out: Vec<u8> = source.as_bytes().to_vec();
+        let mut search_from = 0;
+
+        while let Some(found) = source[search_from..].find(ATTR) {
+            let attr_at = search_from + found;
+            let Some(open_offset) = source[attr_at..].find('{') else {
+                break;
+            };
+            let open_at = attr_at + open_offset;
+
+            let bytes = source.as_bytes();
+            let mut depth = 0usize;
+            let mut in_string = false;
+            let mut i = open_at;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'\\' if in_string => i += 1,
+                    b'"' => in_string = !in_string,
+                    b'{' if !in_string => depth += 1,
+                    b'}' if !in_string => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+
+            let end = (i + 1).min(out.len());
+            for byte in &mut out[attr_at..end] {
+                if !byte.is_ascii_whitespace() {
+                    *byte = b' ';
+                }
+            }
+            search_from = end;
+        }
+
+        String::from_utf8(out).expect("only ASCII bytes are rewritten, so UTF-8 is preserved")
+    }
+
+    /// Extracts the key of every `WrapperProperty::new` / `::with_choices`
+    /// declaration outside a `#[cfg(test)]` item, as `(key, file)` pairs.
+    ///
+    /// This matches text, not an AST, so it has two limits. A constructor call
+    /// written inside a comment or a string is counted, which fails loudly. A
+    /// property whose name is not a literal at the declaration site, behind a
+    /// macro for instance, is invisible, which fails silently and leaves
+    /// `MIN_EXPECTED_DECLARATIONS` as the only backstop. Neither case exists
+    /// today.
+    fn collect_declared_properties() -> Vec<(String, String)> {
+        const CTORS: [&str; 2] = ["WrapperProperty::new", "WrapperProperty::with_choices"];
+
+        let mut files = Vec::new();
+        for root in property_source_roots() {
+            rust_files_under(&root, &mut files);
+        }
+
+        let mut declared = Vec::new();
+        for file in files {
+            let Ok(raw) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let source = strip_cfg_test_items(&raw);
+            let shown = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+
+            for ctor in CTORS {
+                let mut from = 0;
+                while let Some(found) = source[from..].find(ctor) {
+                    let after = from + found + ctor.len();
+                    from = after;
+
+                    // The key is the first string literal in the argument list.
+                    let Some(open) = source[after..].find('"') else {
+                        continue;
+                    };
+                    let key_start = after + open + 1;
+                    let Some(close) = source[key_start..].find('"') else {
+                        continue;
+                    };
+                    declared.push((
+                        source[key_start..key_start + close].to_string(),
+                        shown.clone(),
+                    ));
+                }
+            }
+        }
+        declared
+    }
+
+    /// Every `WrapperProperty` declared in the workspace is classified: stripped
+    /// before the driver's connection string is built, or listed in
+    /// [`FORWARDED_TO_DRIVER`].
+    ///
+    /// A property added in a plugin module and left out of
+    /// [`ALL_WRAPPER_PROPERTIES`] fails here, naming the file that declared it,
+    /// rather than reaching the driver at runtime.
+    #[test]
+    fn every_declared_property_is_classified() {
+        let declared = collect_declared_properties();
+
+        assert!(
+            declared.len() >= MIN_EXPECTED_DECLARATIONS,
+            "found only {} property declarations, expected at least {}. The scan is \
+             broken or pointed at the wrong directory, so the check below would \
+             pass without reading anything.",
+            declared.len(),
+            MIN_EXPECTED_DECLARATIONS
+        );
+
+        let mut unclassified: Vec<String> = declared
+            .into_iter()
+            .filter(|(key, _)| {
+                !is_wrapper_only(key) && !FORWARDED_TO_DRIVER.contains(&key.as_str())
+            })
+            .map(|(key, file)| format!("  {key}  (declared in {file})"))
+            .collect();
+        unclassified.sort();
+        unclassified.dedup();
+
+        assert!(
+            unclassified.is_empty(),
+            "{} wrapper property name(s) are classified neither as wrapper-only nor \
+             as forwarded to the driver:\n{}\n\n\
+             Each is appended to the underlying driver's connection string, where \
+             libpq rejects an unknown key outright and sqlx-postgres logs it at WARN \
+             with its value.\n\n\
+             Fix by either:\n\
+             \x20 - adding the constant's `.name` to ALL_WRAPPER_PROPERTIES, and to \
+             MASKED_PROPERTIES if its value is a secret, or\n\
+             \x20 - adding the key to FORWARDED_TO_DRIVER in this file, if the driver \
+             is meant to receive it.",
+            unclassified.len(),
+            unclassified.join("\n")
+        );
+    }
+
+    /// The scan reaches declarations in other modules and ignores `#[cfg(test)]`
+    /// fixtures.
+    ///
+    /// Covers the case where the scan still finds enough declarations to clear
+    /// [`MIN_EXPECTED_DECLARATIONS`] but has stopped seeing some of them.
+    #[test]
+    fn property_scan_sees_other_modules_and_skips_test_fixtures() {
+        let declared = collect_declared_properties();
+        let keys: Vec<&str> = declared.iter().map(|(key, _)| key.as_str()).collect();
+
+        assert!(
+            keys.contains(&"bgdId"),
+            "scan missed bgdId, declared in plugins/blue_green_plugin.rs"
+        );
+        assert!(
+            keys.contains(&"roundRobinHostWeightPairs"),
+            "scan missed roundRobinHostWeightPairs, declared in host_selector/round_robin.rs"
+        );
+        assert!(
+            !keys.contains(&"testProp"),
+            "scan picked up testProp, a #[cfg(test)] fixture in properties.rs"
+        );
+    }
 }
