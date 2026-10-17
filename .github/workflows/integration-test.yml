@@ -74,6 +74,8 @@ jobs:
           AWS_SESSION_TOKEN: ${{ steps.creds.outputs.aws-session-token }}
           PG_VERSION: "default"
           MYSQL_VERSION: "default"
+          TEST_FAILOVER_PLUGIN_READY: "true"
+          TEST_FAILOVER_READER_READY: "true"
 
       - name: 'Archive results'
         if: always()
