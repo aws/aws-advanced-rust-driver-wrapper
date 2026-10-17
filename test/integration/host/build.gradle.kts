@@ -87,16 +87,11 @@ tasks.withType<Test> {
 // TestEnvironmentProvider provisions (engine, deployment, instance count, enabled
 // features). The Rust container then runs its whole `cargo test` suite against
 // each provisioned cell, and each test self-gates at runtime from
-// TEST_ENV_INFO_JSON. This mirrors the AWS JDBC / Go host runners.
+// TEST_ENV_INFO_JSON.
 //
 // Which wrapper driver a cell exercises is part of that shape: `test-no-<driver>-driver`
 // becomes a SKIP_*_DRIVER_TESTS feature, and tests for the other drivers self-skip.
 // Tasks therefore name one driver, e.g. test-all-aurora-sqlx-postgres.
-//
-// (This host was forked from the .NET wrapper, which used per-engine/per-deployment
-// TestRunner methods to build a `dotnet test --filter` string. That model does not
-// apply to Rust's self-gating `cargo test`, so those methods were collapsed into a
-// single `runTests` and the tasks repointed here.)
 // ─────────────────────────────────────────────────────────────────────────────
 
 // ===== Basic connectivity: PostgreSQL =====
@@ -122,17 +117,21 @@ tasks.register<Test>("test-all-aurora-tokio-postgres") {
         //   - a single-instance cell (basic connectivity), and
         //   - a 5-instance cell so tests that need multiple readers actually run instead of
         //     self-skipping (e.g. the initial connection strategy plugin's reader routing and
-        //     roundRobin distribution).
+        //     roundRobin distribution, and the cluster failover preflight).
+        // Tests needing more than one instance gate on the provisioned count themselves, so
+        // they self-skip on the single-instance cell rather than failing there.
         systemProperty("test-no-instances-2", "true")
 
         // TEMPORARY: these features have no Rust wrapper support / tests yet, so they
         // are disabled to save provisioning time/cost. REMOVE each line below once the
         // corresponding capability lands in the wrapper (and its self-gating tests exist):
         //   test-no-secrets-manager -> remove when Secrets Manager auth is supported
-        //   test-no-failover        -> remove when the failover plugin is implemented
         //   test-no-*-telemetry     -> remove when telemetry (traces/metrics) is supported
+        // Failover is ENABLED here only: it costs no extra provisioning (FAILOVER_SUPPORTED
+        // is a request feature, not an instance count), it lets the cluster preflight run,
+        // and the failover suite itself self-skips until the plugin is ready (see
+        // TEST_FAILOVER_PLUGIN_READY).
         systemProperty("test-no-secrets-manager", "true")
-        systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
