@@ -463,9 +463,12 @@ async fn tokio_postgres_proxied_connectivity() {
 
     let host_pattern = proxied_host_pattern(&info).expect("build proxied host pattern");
     // Wrapper-owned keys in libpq form; an unregistered key fails the connection.
+    // `wrapperPlugins` is quoted-empty: a bare `wrapperPlugins= ` would, per libpq
+    // value rules, swallow the following `clusterInstanceHostPattern=...` token as
+    // its value. The quoted empty string pins the value to "" unambiguously.
     let conn_str = format!(
         "host={} port={} user={} password={} dbname={} sslmode=require \
-         wrapperPlugins= clusterInstanceHostPattern={}",
+         wrapperPlugins='' clusterInstanceHostPattern={}",
         target.host, target.port, target.user, target.password, target.dbname, host_pattern
     );
 
