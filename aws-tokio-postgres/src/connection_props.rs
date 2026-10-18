@@ -335,6 +335,37 @@ mod tests {
         props
     }
 
+    /// A bare `key=` followed by whitespace reads the value as the NEXT token,
+    /// per libpq value rules: whitespace after `=` is skipped and a bare value
+    /// runs to the following whitespace. So `wrapperPlugins= foo=bar` makes
+    /// `foo=bar` the value of `wrapperPlugins`. Callers that want an empty value
+    /// must quote it (`key=''`); this documents the hazard.
+    #[test]
+    fn bare_empty_value_before_whitespace_swallows_next_token() {
+        let props = TokioPgConnectionStringParser
+            .parse("host=h wrapperPlugins= clusterInstanceHostPattern=?.example.com")
+            .unwrap();
+        assert_eq!(
+            props.get("wrapperPlugins"),
+            Some("clusterInstanceHostPattern=?.example.com"),
+            "a bare empty value swallows the following token, matching libpq"
+        );
+    }
+
+    /// The quoted-empty form `key=''` is unambiguous: the value is empty and the
+    /// following token parses as its own parameter.
+    #[test]
+    fn quoted_empty_value_keeps_following_token_separate() {
+        let props = TokioPgConnectionStringParser
+            .parse("host=h wrapperPlugins='' clusterInstanceHostPattern=?.example.com")
+            .unwrap();
+        assert_eq!(props.get("wrapperPlugins"), Some(""));
+        assert_eq!(
+            props.get("clusterInstanceHostPattern"),
+            Some("?.example.com")
+        );
+    }
+
     #[test]
     fn build_url_strips_wrapper_only_props() {
         let mut props = base_props();
