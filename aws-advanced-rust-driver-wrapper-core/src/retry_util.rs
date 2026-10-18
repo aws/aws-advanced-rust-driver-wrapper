@@ -264,6 +264,10 @@ where
         }
     }
 
-    // throw new TimeoutException(Messages.get("RetryUtil.timeout"));
-    Err(PluginError::from("timeout"))
+    // Exhausted the retry budget without a usable connection. Return the typed
+    // Timeout variant so the failover plugin maps it to FailoverError::Failed;
+    // a generic error would surface as a non-failover error to callers.
+    Err(PluginError::timeout(
+        "timed out while establishing a connection",
+    ))
 }
