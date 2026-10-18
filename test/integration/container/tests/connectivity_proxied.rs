@@ -38,10 +38,11 @@
 //! sqlx PG driver, not the tokio one.
 //!
 //! ## Why the failing query is timeout-wrapped
-//! Cutting connectivity uses `bandwidth rate=0` toxics, which STALL data rather
-//! than reset the socket. A query issued while poisoned therefore hangs until a
-//! client-side timeout — we wrap it in `tokio::time::timeout` and treat a
-//! timeout OR a driver error as the expected "connectivity is down" signal.
+//! Cutting connectivity disables the proxy, which closes the open socket and
+//! refuses new connections. A query issued while poisoned normally surfaces a
+//! driver error, but a reconnect attempt could instead block; we wrap it in
+//! `tokio::time::timeout` and treat a timeout OR a driver error as the expected
+//! "connectivity is down" signal.
 //!
 //! ## Cleanup safety
 //! Connectivity is restored BEFORE the failure assertion, so a failed assertion
