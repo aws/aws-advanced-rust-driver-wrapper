@@ -482,9 +482,19 @@ async fn tokio_postgres_proxied_connectivity() {
     let row = client
         .query_one(liveness_sql(&info), &[])
         .await
-        .unwrap_or_else(|e| panic!("instance-id query through proxy: {e}"));
-    let id: String = row.get(0);
-    assert!(!id.is_empty(), "proxied tokio connection returned empty id");
+        .unwrap_or_else(|e| panic!("liveness query through proxy: {e}"));
+
+    // When the deployment has an instance-id query, column 0 is the (text)
+    // instance id; assert it is non-empty. Otherwise the query is the `SELECT 1`
+    // fallback, which returns an integer — reading it as text would fail to
+    // deserialize, so just confirm a row came back (connectivity is the point).
+    if instance_id_sql(info.request.engine, info.request.deployment).is_some() {
+        let id: String = row.get(0);
+        assert!(!id.is_empty(), "proxied tokio connection returned empty id");
+    } else {
+        let one: i32 = row.get(0);
+        assert_eq!(one, 1, "proxied tokio connection did not return SELECT 1");
+    }
 }
 
 /// Every proxied instance endpoint is independently reachable.
