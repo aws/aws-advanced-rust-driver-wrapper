@@ -47,12 +47,51 @@ fn decode_column(row: &Row, i: usize) -> SqlValue {
     SqlValue::Null
 }
 
+/// True if the error chain contains an I/O error whose kind indicates a
+/// transport-level connection failure (refused, reset, timed out, or the host
+/// being unreachable). A failed initial connect carries no `DbError` and is not
+/// `is_closed()`, so this is the only signal that the failure was a network one.
+fn is_connect_level_io_failure(err: &tokio_postgres::Error) -> bool {
+    use std::error::Error;
+
+    let mut source: Option<&(dyn Error + 'static)> = Some(err);
+    while let Some(e) = source {
+        if let Some(io_err) = e.downcast_ref::<std::io::Error>()
+            && is_transport_failure_kind(io_err.kind())
+        {
+            return true;
+        }
+        source = e.source();
+    }
+    false
+}
+
+/// Whether an [`std::io::ErrorKind`] denotes a transport-level connection
+/// failure that failover should react to.
+fn is_transport_failure_kind(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::TimedOut
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected
+    )
+}
+
 /// Convert a tokio_postgres::Error into a DriverError with extracted ErrorInfo.
 ///
 /// Prefers the server SQL state when the error came from the database. A dropped
 /// connection carries no `DbError`; detect it via `is_closed()` and derive the
 /// connection-failure state (`08006`) so classification treats it as a network
-/// error and failover can react.
+/// error and failover can react. A failed *initial* connect is neither a
+/// `DbError` nor `is_closed()`, so inspect the I/O error chain and map a
+/// transport-level failure to the unable-to-connect state (`08001`), which also
+/// classifies as a network error.
 pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
     let info = err
         .as_db_error()
@@ -63,6 +102,12 @@ pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
         .or_else(|| {
             err.is_closed().then(|| ErrorInfo {
                 sql_state: Some(sql_state::CONNECTION_FAILURE.to_string()),
+                error_code: None,
+            })
+        })
+        .or_else(|| {
+            is_connect_level_io_failure(&err).then(|| ErrorInfo {
+                sql_state: Some(sql_state::CONNECTION_UNABLE_TO_CONNECT.to_string()),
                 error_code: None,
             })
         })
@@ -222,10 +267,37 @@ mod tests {
 
     #[rstest]
     fn pg_driver_error_no_db_error_returns_default_info() {
-        // Create a non-database error (connection refused style)
+        // A tokio-postgres timeout error carries no DbError and no io::Error in
+        // its chain, so no SQL state is derived.
         let err = tokio_postgres::Error::__private_api_timeout();
         let driver_err = pg_driver_error(err);
         assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    // =========================================================================
+    // is_transport_failure_kind — connect-level network detection
+    // =========================================================================
+
+    #[rstest]
+    #[case::refused(std::io::ErrorKind::ConnectionRefused)]
+    #[case::reset(std::io::ErrorKind::ConnectionReset)]
+    #[case::aborted(std::io::ErrorKind::ConnectionAborted)]
+    #[case::timed_out(std::io::ErrorKind::TimedOut)]
+    #[case::host_unreachable(std::io::ErrorKind::HostUnreachable)]
+    #[case::network_unreachable(std::io::ErrorKind::NetworkUnreachable)]
+    #[case::broken_pipe(std::io::ErrorKind::BrokenPipe)]
+    #[case::not_connected(std::io::ErrorKind::NotConnected)]
+    fn transport_failure_kinds_are_network(#[case] kind: std::io::ErrorKind) {
+        assert!(is_transport_failure_kind(kind));
+    }
+
+    #[rstest]
+    #[case::not_found(std::io::ErrorKind::NotFound)]
+    #[case::permission_denied(std::io::ErrorKind::PermissionDenied)]
+    #[case::already_exists(std::io::ErrorKind::AlreadyExists)]
+    #[case::invalid_data(std::io::ErrorKind::InvalidData)]
+    fn non_transport_kinds_are_not_network(#[case] kind: std::io::ErrorKind) {
+        assert!(!is_transport_failure_kind(kind));
     }
 
     #[rstest]
