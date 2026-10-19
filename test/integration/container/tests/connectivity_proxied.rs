@@ -237,13 +237,20 @@ fn decode_liveness_column_0<'r, R>(row: &'r R) -> Result<String, sqlx::Error>
 where
     R: sqlx::Row,
     String: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
+    i32: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
     i64: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
     usize: sqlx::ColumnIndex<R>,
 {
-    match row.try_get::<String, _>(0) {
-        Ok(s) => Ok(s),
-        Err(_) => row.try_get::<i64, _>(0).map(|n| n.to_string()),
+    // Try text (the instance-id query), then i32 (Postgres `SELECT 1` is INT4),
+    // then i64 (MySQL / wider integer columns). sqlx matches the Rust type to
+    // the exact SQL type, so i32 and i64 are both needed across engines.
+    if let Ok(s) = row.try_get::<String, _>(0) {
+        return Ok(s);
     }
+    if let Ok(n) = row.try_get::<i32, _>(0) {
+        return Ok(n.to_string());
+    }
+    row.try_get::<i64, _>(0).map(|n| n.to_string())
 }
 
 /// Connect through a proxied target with plugins disabled and run `sql`,
