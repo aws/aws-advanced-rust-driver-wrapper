@@ -1,0 +1,113 @@
+name: "\U0001F41B Bug Report"
+description: Report a bug
+title: "(short issue description)"
+labels: [ bug, needs-triage ]
+assignees: [ ]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: What is the problem? A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: |
+        What did you expect to happen?
+    validations:
+      required: true
+  - type: dropdown
+    id: crate
+    attributes:
+      label: Which crate is affected?
+      options:
+        - aws-sqlx-postgres
+        - aws-sqlx-mysql
+        - aws-tokio-postgres
+        - aws-deadpool
+        - aws-advanced-rust-driver-wrapper-core
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: connection-config
+    attributes:
+      label: What plugins are used? What other connection properties were set?
+      description: |
+        The value of `wrapperPlugins` (for example `failover,iam`) plus any other properties you set.
+    validations:
+      required: true
+  - type: input
+    id: cargo-features
+    attributes:
+      label: Which Cargo features are enabled?
+      description: |
+        For example `iam`, `aws-secrets-manager`, `federated-auth`, `okta`, `aws-deadpool`. Write `default` if you enabled none.
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: Current Behavior
+      description: |
+        What actually happened?
+
+        Please include full errors, panic messages, backtraces, and relevant logs.
+
+        The wrapper logs through the [`log`](https://crates.io/crates/log) facade, so you need a logger installed to see
+        anything. With `env_logger`, call `env_logger::Builder::from_default_env().init()` at startup and run with
+        `RUST_LOG=debug`. Set `RUST_BACKTRACE=1` to get a backtrace on a panic.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: |
+        Provide a self-contained, concise snippet of code that can be used to reproduce the issue, along with the
+        relevant `Cargo.toml` dependency and feature declarations.
+        For more complex issues provide a repo with the smallest sample that reproduces the bug.
+
+        Avoid including business logic or unrelated code, it makes diagnosis more difficult.
+        The code sample should be an SSCCE. See http://sscce.org/ for details. In short, please provide a code sample that we can copy/paste, run and reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Possible Solution
+      description: |
+        Suggest a fix/reason for the bug
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Information/Context
+      description: |
+        Anything else that might be relevant for troubleshooting this bug. Providing context helps us come up with a solution that is most useful in the real world.
+    validations:
+      required: false
+
+  - type: input
+    id: driver-version
+    attributes:
+      label: The AWS Advanced Rust Wrapper version used
+    validations:
+      required: true
+  - type: input
+    id: rust-version
+    attributes:
+      label: Rust version used
+      description: Output of `rustc --version`
+    validations:
+      required: true
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating System and version
+    validations:
+      required: true
