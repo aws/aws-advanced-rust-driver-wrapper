@@ -20,8 +20,10 @@
 
 use super::routing_signal::TargetRole;
 
-/// Decides whether the engine may switch to the desired role at this moment.
-pub trait SwitchGate: Send + Sync {
+/// Internal contract every switch-gate variant implements. Not part of the public API:
+/// the enum [`SwitchGateSeam`] is the dispatch surface (mirrors the private `Strategy`
+/// trait behind `HostSelector`).
+pub(crate) trait SwitchGate {
     /// Whether a switch to `desired` is currently permitted.
     ///
     // TODO(Stage 5): wire the real transaction-aware check via
@@ -30,14 +32,31 @@ pub trait SwitchGate: Send + Sync {
     fn can_switch(&self, desired: TargetRole) -> bool;
 }
 
+/// Enum-dispatched switch gate.
+///
+/// Enum dispatch (rather than `Box<dyn SwitchGate>`) matches the house pattern used by
+/// `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait is
+/// only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchGateSeam {
+    TransactionAware(TransactionAwareGate),
+}
+
+impl SwitchGateSeam {
+    /// Whether a switch to `desired` is currently permitted.
+    pub fn can_switch(&self, desired: TargetRole) -> bool {
+        match self {
+            Self::TransactionAware(s) => s.can_switch(desired),
+        }
+    }
+}
+
 /// Blocks switching while a transaction is active.
 ///
 /// The two flags mirror the JDBC `TransactionAwareGate` variants used by the SQL-routed
 /// plugins (autocommit-off and in-transaction handling); they are stored now and read by
 /// the real `can_switch` check added in Stage 5.
-#[derive(Debug, Default)]
-// TODO(Stage 5): remove this allow once `can_switch` reads these fields.
-#[allow(dead_code)] // Fields are read by the Stage 5 transaction-aware switch check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransactionAwareGate {
     pin_on_autocommit_off: bool,
     pin_on_open_transaction: bool,

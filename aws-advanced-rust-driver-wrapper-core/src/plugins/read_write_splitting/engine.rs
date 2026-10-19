@@ -35,9 +35,11 @@ use crate::properties::Properties;
 use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
-    CompositeSignal, DefaultCachePolicy, ReadOnlyFlagSignal, RoleBasedUpdatePolicy, RoutingSignal,
-    SqlRoutingSignal, TopologyReaderResolver, TopologyRefresherImpl, TopologyRoleClassifier,
-    TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect,
+    CompositeSignal, ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
+    InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolverSeam, RoleBasedUpdatePolicy,
+    RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam, TopologyReaderResolver,
+    TopologyRefresherImpl, TopologyRefresherSeam, TopologyRoleClassifier, TopologyWriterResolver,
+    TransactionAwareGate, VerifyRoleOnConnect, WriterResolverSeam,
 };
 use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 
@@ -77,6 +79,26 @@ pub struct RwSplitEngine {
     state: Mutex<RwSplitContext>,
 }
 
+// `Debug`/`PartialEq`/`Eq` compare only `helpers` (the engine's configured identity) and
+// ignore the runtime `state`, which is behind a non-comparable `Mutex` and starts empty.
+// This mirrors how the enclosing plugin compares equal when freshly built, and lets the
+// plugin derive these traits (required by the `ConnectionPlugin` enum).
+impl std::fmt::Debug for RwSplitEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RwSplitEngine")
+            .field("helpers", &self.helpers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for RwSplitEngine {
+    fn eq(&self, other: &Self) -> bool {
+        self.helpers == other.helpers
+    }
+}
+
+impl Eq for RwSplitEngine {}
+
 impl RwSplitEngine {
     /// Build an engine from a seam bundle.
     pub fn new(helpers: RwSplitHelpers) -> Self {
@@ -111,24 +133,29 @@ impl RwSplitEngine {
         let verify_role = VERIFY_INITIAL_CONNECTION_ROLE.get_bool(props);
 
         // auto routing is SQL-first with a (currently no-op) setReadOnly fallback.
-        let routing_signal: Box<dyn RoutingSignal> = Box::new(CompositeSignal::new(vec![
-            Box::new(SqlRoutingSignal::new(false)),
-            Box::new(ReadOnlyFlagSignal),
+        let routing_signal = RoutingSignalSeam::Composite(CompositeSignal::new(vec![
+            RoutingSignalSeam::Sql(SqlRoutingSignal::new(false)),
+            RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
         ]));
 
         let helpers = RwSplitHelpers::builder()
-            .role_classifier(Box::new(TopologyRoleClassifier))
+            .role_classifier(RoleClassifierSeam::Topology(TopologyRoleClassifier))
             .routing_signal(routing_signal)
-            .switch_gate(Box::new(TransactionAwareGate::new(true, true)))
-            .topology_refresher(Box::new(TopologyRefresherImpl))
-            .writer_resolver(Box::new(TopologyWriterResolver))
-            .reader_resolver(Box::new(TopologyReaderResolver::new(reader_strategy.clone())))
-            .cache_policy(Box::new(DefaultCachePolicy::from_millis(0)))
-            .initial_connection_handler(Box::new(VerifyRoleOnConnect::new(
-                reader_strategy,
-                verify_role,
+            .switch_gate(SwitchGateSeam::TransactionAware(TransactionAwareGate::new(
+                true, true,
             )))
-            .connection_update_policy(Box::new(RoleBasedUpdatePolicy))
+            .topology_refresher(TopologyRefresherSeam::Topology(TopologyRefresherImpl))
+            .writer_resolver(WriterResolverSeam::Topology(TopologyWriterResolver))
+            .reader_resolver(ReaderResolverSeam::Topology(TopologyReaderResolver::new(
+                reader_strategy.clone(),
+            )))
+            .cache_policy(ConnectionCachePolicySeam::Default(
+                DefaultCachePolicy::from_millis(0),
+            ))
+            .initial_connection_handler(InitialConnectionHandlerSeam::VerifyRole(
+                VerifyRoleOnConnect::new(reader_strategy, verify_role),
+            ))
+            .connection_update_policy(ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy))
             .build();
 
         Self::new(helpers)

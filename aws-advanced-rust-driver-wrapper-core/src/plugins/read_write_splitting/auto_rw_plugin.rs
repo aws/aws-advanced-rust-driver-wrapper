@@ -38,10 +38,11 @@ pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "autoReadWriteSplitting";
 
 /// Automatic (SQL-routed, topology-aware) read/write splitting plugin.
 ///
-/// Equality and `Debug` are derived only over the subscription set: the engine holds no
-/// user-visible identity (its seams are stateless config and its routing state starts
-/// empty), and the `ConnectionPlugin` enum requires `PartialEq`/`Eq`/`Debug` on every
-/// variant. Two freshly-built plugins compare equal, which is all the enum needs.
+/// `Debug`/`PartialEq`/`Eq` are derived (the `ConnectionPlugin` enum requires them on
+/// every variant). Enum-dispatched seams make the engine comparable, so no hand-written
+/// impls are needed; equality compares the configured seam bundle (the engine's runtime
+/// routing state is ignored — see [`RwSplitEngine`]).
+#[derive(Debug, PartialEq, Eq)]
 pub struct AutoReadWriteSplittingPlugin {
     subscribed_methods: HashSet<&'static str>,
     engine: RwSplitEngine,
@@ -70,22 +71,6 @@ impl AutoReadWriteSplittingPlugin {
         &self.engine
     }
 }
-
-impl std::fmt::Debug for AutoReadWriteSplittingPlugin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AutoReadWriteSplittingPlugin")
-            .field("subscribed_methods", &self.subscribed_methods)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for AutoReadWriteSplittingPlugin {
-    fn eq(&self, other: &Self) -> bool {
-        self.subscribed_methods == other.subscribed_methods
-    }
-}
-
-impl Eq for AutoReadWriteSplittingPlugin {}
 
 #[async_trait]
 impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {

@@ -18,8 +18,10 @@
 //! topology using the configured `readerHostSelectorStrategy`. The future `simple`
 //! variant connects to a configured read endpoint instead.
 
-/// Selects the reader the engine should route reads to.
-pub trait ReaderResolver: Send + Sync {
+/// Internal contract every reader-resolver variant implements. Not part of the public
+/// API: the enum [`ReaderResolverSeam`] is the dispatch surface (mirrors the private
+/// `Strategy` trait behind `HostSelector`).
+pub(crate) trait ReaderResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
 
@@ -39,11 +41,37 @@ pub trait ReaderResolver: Send + Sync {
     }
 }
 
+/// Enum-dispatched reader resolver.
+///
+/// Enum dispatch (rather than `Box<dyn ReaderResolver>`) matches the house pattern used
+/// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
+/// is only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReaderResolverSeam {
+    Topology(TopologyReaderResolver),
+}
+
+impl ReaderResolverSeam {
+    /// A human-readable name for logs and tests.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Topology(s) => s.name(),
+        }
+    }
+
+    /// Whether a fresh reader is picked on every read (query-level load balancing).
+    pub fn is_per_query(&self) -> bool {
+        match self {
+            Self::Topology(s) => s.is_per_query(),
+        }
+    }
+}
+
 /// Topology-based reader resolver used by the `auto` variant.
 ///
 /// Holds the host-selection strategy name read from `readerHostSelectorStrategy`, which
 /// the Stage 4 `switch_to_reader` implementation will pass to the host selector.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopologyReaderResolver {
     reader_strategy: String,
 }

@@ -45,14 +45,18 @@ pub mod switch_gate;
 pub mod topology_refresher;
 pub mod writer_resolver;
 
-pub use cache_policy::{ConnectionCachePolicy, DefaultCachePolicy};
-pub use connection_update_policy::{ConnectionUpdatePolicy, RoleBasedUpdatePolicy};
-pub use initial_connection_handler::{InitialConnectionHandler, VerifyRoleOnConnect};
-pub use reader_resolver::{ReaderResolver, TopologyReaderResolver};
-pub use role_classifier::{RoleClassifier, TopologyRoleClassifier};
+// Public surface: the enum seams (the dispatch types) and the concrete variant structs.
+// The per-seam traits (e.g. `RoleClassifier`) are internal contracts used only within
+// their defining module, so they are intentionally not re-exported here — mirroring the
+// private `Strategy` trait behind `HostSelector`, which is likewise never re-exported.
+pub use cache_policy::{ConnectionCachePolicySeam, DefaultCachePolicy};
+pub use connection_update_policy::{ConnectionUpdatePolicySeam, RoleBasedUpdatePolicy, UpdateTarget};
+pub use initial_connection_handler::{InitialConnectionHandlerSeam, VerifyRoleOnConnect};
+pub use reader_resolver::{ReaderResolverSeam, TopologyReaderResolver};
+pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};
 pub use routing_signal::{
-    CompositeSignal, ReadOnlyFlagSignal, RoutingSignal, SqlRoutingSignal, TargetRole,
+    CompositeSignal, ReadOnlyFlagSignal, RoutingSignalSeam, SqlRoutingSignal, TargetRole,
 };
-pub use switch_gate::{SwitchGate, TransactionAwareGate};
-pub use topology_refresher::{TopologyRefresher, TopologyRefresherImpl};
-pub use writer_resolver::{TopologyWriterResolver, WriterResolver};
+pub use switch_gate::{SwitchGateSeam, TransactionAwareGate};
+pub use topology_refresher::{NoOpTopologyRefresher, TopologyRefresherImpl, TopologyRefresherSeam};
+pub use writer_resolver::{TopologyWriterResolver, WriterResolverSeam};

@@ -32,9 +32,11 @@ pub enum TargetRole {
     NoDecision,
 }
 
-/// Decides the [`TargetRole`] for a call. Signals are pure decisions: they do not
+/// Internal contract every routing-signal variant implements. Not part of the public
+/// API: the enum [`RoutingSignalSeam`] is the dispatch surface (mirrors the private
+/// `Strategy` trait behind `HostSelector`). Signals are pure decisions: they do not
 /// perform the switch, they only report the desired role.
-pub trait RoutingSignal: Send + Sync {
+pub(crate) trait RoutingSignal {
     /// The target role for the given method and SQL analysis.
     ///
     // TODO(Stage 3): widen this toward the JDBC `RoutingSignal.resolve` surface —
@@ -45,10 +47,35 @@ pub trait RoutingSignal: Send + Sync {
     fn resolve(&self) -> TargetRole;
 }
 
+/// Enum-dispatched routing signal.
+///
+/// Enum dispatch (rather than `Box<dyn RoutingSignal>`) matches the house pattern used
+/// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
+/// is only an internal contract the variants satisfy. The [`Composite`](Self::Composite)
+/// variant holds its inner signals in a `Vec`, whose heap indirection breaks the
+/// otherwise self-referential type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutingSignalSeam {
+    Sql(SqlRoutingSignal),
+    ReadOnlyFlag(ReadOnlyFlagSignal),
+    Composite(CompositeSignal),
+}
+
+impl RoutingSignalSeam {
+    /// The target role this signal resolves for the current call.
+    pub fn resolve(&self) -> TargetRole {
+        match self {
+            Self::Sql(s) => s.resolve(),
+            Self::ReadOnlyFlag(s) => s.resolve(),
+            Self::Composite(s) => s.resolve(),
+        }
+    }
+}
+
 /// SQL-driven routing: reads the parsed `SqlContext` (routing hint, statement types,
 /// `FOR UPDATE`) to decide the role. Requires the `sqlParser` plugin ordered ahead of
 /// the read/write splitting plugin.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqlRoutingSignal {
     /// When true, a transaction with no explicit read-only declaration is treated as
     /// read-write (routed to the writer). Opt-in; deferred until session state exists.
@@ -75,7 +102,7 @@ impl RoutingSignal for SqlRoutingSignal {
 
 /// `setReadOnly`-driven routing. A no-op stub today: no `setReadOnly` method is routed
 /// through the Rust pipeline yet, so it never produces a decision.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadOnlyFlagSignal;
 
 impl RoutingSignal for ReadOnlyFlagSignal {
@@ -89,12 +116,13 @@ impl RoutingSignal for ReadOnlyFlagSignal {
 
 /// Tries each inner signal in order, returning the first non-[`TargetRole::NoDecision`]
 /// result. Used by the `auto` variant to combine SQL routing with `setReadOnly`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompositeSignal {
-    signals: Vec<Box<dyn RoutingSignal>>,
+    signals: Vec<RoutingSignalSeam>,
 }
 
 impl CompositeSignal {
-    pub fn new(signals: Vec<Box<dyn RoutingSignal>>) -> Self {
+    pub fn new(signals: Vec<RoutingSignalSeam>) -> Self {
         Self { signals }
     }
 }

@@ -18,8 +18,10 @@
 //! topology. The future `simple` variant connects to a configured write endpoint, and
 //! the GDB variant adds Global Write Forwarding (where the current connection stays).
 
-/// Locates the writer the engine should route writes to.
-pub trait WriterResolver: Send + Sync {
+/// Internal contract every writer-resolver variant implements. Not part of the public
+/// API: the enum [`WriterResolverSeam`] is the dispatch surface (mirrors the private
+/// `Strategy` trait behind `HostSelector`).
+pub(crate) trait WriterResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
 
@@ -29,8 +31,27 @@ pub trait WriterResolver: Send + Sync {
     // Global Write Forwarding). The STAY variant only matters once GDB is implemented.
 }
 
+/// Enum-dispatched writer resolver.
+///
+/// Enum dispatch (rather than `Box<dyn WriterResolver>`) matches the house pattern used
+/// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
+/// is only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriterResolverSeam {
+    Topology(TopologyWriterResolver),
+}
+
+impl WriterResolverSeam {
+    /// A human-readable name for logs and tests.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Topology(s) => s.name(),
+        }
+    }
+}
+
 /// Topology-based writer resolver used by the `auto` variant.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TopologyWriterResolver;
 
 impl WriterResolver for TopologyWriterResolver {

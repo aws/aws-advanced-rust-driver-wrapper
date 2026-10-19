@@ -20,8 +20,12 @@
 //! `verifyInitialConnectionRole`. Stage 7 implements the `get_host_role` probe and the
 //! handling of a role mismatch.
 
+/// Internal contract every initial-connection-handler variant implements. Not part of
+/// the public API: the enum [`InitialConnectionHandlerSeam`] is the dispatch surface
+/// (mirrors the private `Strategy` trait behind `HostSelector`).
+///
 /// Handles the initial connection: optionally verifies its role against the database.
-pub trait InitialConnectionHandler: Send + Sync {
+pub(crate) trait InitialConnectionHandler {
     // TODO(Stage 7): add the JDBC `on_connect` member — the `open`-pipeline hook. An
     // async, fallible method taking the host, props, the `is_initial_connection` flag,
     // and the downstream `OpenFunc`; it opens the connection, verifies the role via
@@ -37,9 +41,35 @@ pub trait InitialConnectionHandler: Send + Sync {
     fn reader_strategy(&self) -> &str;
 }
 
+/// Enum-dispatched initial-connection handler.
+///
+/// Enum dispatch (rather than `Box<dyn InitialConnectionHandler>`) matches the house
+/// pattern used by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent
+/// methods; the trait is only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InitialConnectionHandlerSeam {
+    VerifyRole(VerifyRoleOnConnect),
+}
+
+impl InitialConnectionHandlerSeam {
+    /// Whether role verification is enabled.
+    pub fn verifies_role(&self) -> bool {
+        match self {
+            Self::VerifyRole(s) => s.verifies_role(),
+        }
+    }
+
+    /// The reader-selection strategy carried for initial-connection handling.
+    pub fn reader_strategy(&self) -> &str {
+        match self {
+            Self::VerifyRole(s) => s.reader_strategy(),
+        }
+    }
+}
+
 /// Verifies the initial connection's role by querying the database. Owns its own
 /// verification independent of the initial-connection plugin.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyRoleOnConnect {
     reader_strategy: String,
     verify_role: bool,

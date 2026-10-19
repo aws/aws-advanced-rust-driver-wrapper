@@ -20,8 +20,10 @@
 
 use crate::host_info::{HostRole, HostSpec};
 
-/// Classifies a host as writer or reader.
-pub trait RoleClassifier: Send + Sync {
+/// Internal contract every role classifier variant implements. Not part of the public
+/// API: the enum [`RoleClassifierSeam`] is the dispatch surface (mirrors the private
+/// `Strategy` trait behind `HostSelector`).
+pub(crate) trait RoleClassifier {
     /// Whether the host plays the writer role.
     fn is_writer(&self, host: &HostSpec) -> bool;
 
@@ -29,9 +31,37 @@ pub trait RoleClassifier: Send + Sync {
     fn is_reader(&self, host: &HostSpec) -> bool;
 }
 
+/// Enum-dispatched role classifier.
+///
+/// Enum dispatch (rather than `Box<dyn RoleClassifier>`) matches the house pattern
+/// used by `HostSelector` and `ConnectionPlugin`, keeps the type `Debug`/`PartialEq`/`Eq`,
+/// and avoids heap allocation and virtual calls. Dispatch is via inherent methods; the
+/// trait is only an internal contract the variants satisfy. New variants (e.g. an
+/// endpoint-based classifier for the Simple variant) are added here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleClassifierSeam {
+    Topology(TopologyRoleClassifier),
+}
+
+impl RoleClassifierSeam {
+    /// Whether the host plays the writer role.
+    pub fn is_writer(&self, host: &HostSpec) -> bool {
+        match self {
+            Self::Topology(s) => s.is_writer(host),
+        }
+    }
+
+    /// Whether the host plays a reader role.
+    pub fn is_reader(&self, host: &HostSpec) -> bool {
+        match self {
+            Self::Topology(s) => s.is_reader(host),
+        }
+    }
+}
+
 /// Topology-based classifier: trusts the role recorded on the `HostSpec`
 /// (populated from the cluster topology).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TopologyRoleClassifier;
 
 impl RoleClassifier for TopologyRoleClassifier {

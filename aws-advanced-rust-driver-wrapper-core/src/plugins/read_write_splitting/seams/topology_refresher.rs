@@ -18,8 +18,10 @@
 //! list provider). The future `simple` variant uses a no-op refresher, since it routes
 //! between fixed endpoints and never consults cluster topology.
 
-/// Refreshes the topology the engine selects hosts from.
-pub trait TopologyRefresher: Send + Sync {
+/// Internal contract every topology-refresher variant implements. Not part of the
+/// public API: the enum [`TopologyRefresherSeam`] is the dispatch surface (mirrors the
+/// private `Strategy` trait behind `HostSelector`).
+pub(crate) trait TopologyRefresher {
     // TODO(Stage 5): add the JDBC `refresh` member — an async, fallible method taking
     // the call-time context that refreshes the host list (and records the writer host)
     // via the host list provider, e.g. `PluginService::force_refresh_host_list`. It is
@@ -31,9 +33,30 @@ pub trait TopologyRefresher: Send + Sync {
     fn refreshes_topology(&self) -> bool;
 }
 
+/// Enum-dispatched topology refresher.
+///
+/// Enum dispatch (rather than `Box<dyn TopologyRefresher>`) matches the house pattern
+/// used by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the
+/// trait is only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopologyRefresherSeam {
+    Topology(TopologyRefresherImpl),
+    NoOp(NoOpTopologyRefresher),
+}
+
+impl TopologyRefresherSeam {
+    /// Whether this refresher actually consults a topology source.
+    pub fn refreshes_topology(&self) -> bool {
+        match self {
+            Self::Topology(s) => s.refreshes_topology(),
+            Self::NoOp(s) => s.refreshes_topology(),
+        }
+    }
+}
+
 /// Topology-backed refresher used by the `auto` variant. Reports that it is
 /// topology-aware; the actual `refresh` call is added in Stage 5 (see the trait TODO).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TopologyRefresherImpl;
 
 impl TopologyRefresher for TopologyRefresherImpl {
@@ -43,7 +66,7 @@ impl TopologyRefresher for TopologyRefresherImpl {
 }
 
 /// No-op refresher for endpoint-based (non-topology) variants.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NoOpTopologyRefresher;
 
 impl TopologyRefresher for NoOpTopologyRefresher {

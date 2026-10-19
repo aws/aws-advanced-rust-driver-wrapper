@@ -32,8 +32,12 @@ pub enum UpdateTarget {
     None,
 }
 
+/// Internal contract every connection-update-policy variant implements. Not part of the
+/// public API: the enum [`ConnectionUpdatePolicySeam`] is the dispatch surface (mirrors
+/// the private `Strategy` trait behind `HostSelector`).
+///
 /// Decides which cached slot a connection change updates.
-pub trait ConnectionUpdatePolicy: Send + Sync {
+pub(crate) trait ConnectionUpdatePolicy {
     /// The slot to update for a connection now attached to `host`.
     ///
     // NOTE: this intentionally diverges from the JDBC `ConnectionUpdatePolicy`, which
@@ -46,8 +50,27 @@ pub trait ConnectionUpdatePolicy: Send + Sync {
     fn update_target(&self, host: &HostSpec) -> UpdateTarget;
 }
 
+/// Enum-dispatched connection-update policy.
+///
+/// Enum dispatch (rather than `Box<dyn ConnectionUpdatePolicy>`) matches the house
+/// pattern used by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent
+/// methods; the trait is only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionUpdatePolicySeam {
+    RoleBased(RoleBasedUpdatePolicy),
+}
+
+impl ConnectionUpdatePolicySeam {
+    /// The cached slot, if any, a changed connection on `host` should update.
+    pub fn update_target(&self, host: &HostSpec) -> UpdateTarget {
+        match self {
+            Self::RoleBased(s) => s.update_target(host),
+        }
+    }
+}
+
 /// Updates the slot that matches the host's role (topology-based classification).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoleBasedUpdatePolicy;
 
 impl ConnectionUpdatePolicy for RoleBasedUpdatePolicy {

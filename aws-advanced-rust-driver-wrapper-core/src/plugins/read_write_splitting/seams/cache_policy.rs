@@ -20,15 +20,36 @@
 
 use std::time::Duration;
 
-/// Decides the keep-alive deadline for a cached reader connection.
-pub trait ConnectionCachePolicy: Send + Sync {
+/// Internal contract every cache-policy variant implements. Not part of the public API:
+/// the enum [`ConnectionCachePolicySeam`] is the dispatch surface (mirrors the private
+/// `Strategy` trait behind `HostSelector`).
+pub(crate) trait ConnectionCachePolicy {
     /// How long a cached reader connection should be kept before it is considered
     /// stale. `None` means keep it indefinitely (reuse the same connection).
     fn keep_alive(&self) -> Option<Duration>;
 }
 
+/// Enum-dispatched cache policy.
+///
+/// Enum dispatch (rather than `Box<dyn ConnectionCachePolicy>`) matches the house
+/// pattern used by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent
+/// methods; the trait is only an internal contract the variants satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionCachePolicySeam {
+    Default(DefaultCachePolicy),
+}
+
+impl ConnectionCachePolicySeam {
+    /// The keep-alive deadline for a cached reader connection.
+    pub fn keep_alive(&self) -> Option<Duration> {
+        match self {
+            Self::Default(s) => s.keep_alive(),
+        }
+    }
+}
+
 /// Default cache policy. A zero timeout (the default) keeps the cached reader forever.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DefaultCachePolicy {
     keep_alive: Option<Duration>,
 }
