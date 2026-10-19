@@ -29,7 +29,11 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
+use crate::driver_dialect::DriverDialect;
+use crate::host_info::HostSpec;
+use crate::pipeline_context::PipelineContext;
 use crate::properties::Properties;
 
 use super::context::RwSplitContext;
@@ -77,6 +81,13 @@ pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
 pub struct RwSplitEngine {
     helpers: RwSplitHelpers,
     state: Mutex<RwSplitContext>,
+    /// Test-only hook that forces the next `execute` to switch to this host.
+    ///
+    // TODO(Stage 3): remove this. Stage 2 has no routing logic, so tests use this to
+    // drive the switch mechanism directly; Stage 3 computes the target from the routing
+    // signal and this field goes away.
+    #[cfg(test)]
+    forced_switch_target: Mutex<Option<HostSpec>>,
 }
 
 // `Debug`/`PartialEq`/`Eq` compare only `helpers` (the engine's configured identity) and
@@ -105,7 +116,21 @@ impl RwSplitEngine {
         Self {
             helpers,
             state: Mutex::new(RwSplitContext::new()),
+            #[cfg(test)]
+            forced_switch_target: Mutex::new(None),
         }
+    }
+
+    /// Test-only: force the next `execute` to switch to `host`.
+    #[cfg(test)]
+    pub fn force_switch_to(&self, host: HostSpec) {
+        *self.forced_switch_target.lock().unwrap() = Some(host);
+    }
+
+    /// Test-only: take the pending forced switch target, if any.
+    #[cfg(test)]
+    pub(crate) fn take_forced_switch_target(&self) -> Option<HostSpec> {
+        self.forced_switch_target.lock().unwrap().take()
     }
 
     /// Build the engine for the `auto` (SQL-routed, topology-aware) variant.
@@ -172,6 +197,78 @@ impl RwSplitEngine {
         let mut state = self.state.lock().unwrap();
         f(&mut state)
     }
+
+    /// Switch the current connection to `target_host` using a connection the caller has
+    /// already opened, returning the new current wrapper and the old one.
+    ///
+    /// This is the core connection-swap *mechanism*. Ownership is subtle, so it is worth
+    /// stating precisely:
+    ///
+    /// - During `execute` the live wrapper has been taken *out* of `PluginService` and
+    ///   handed to the plugin as the owned `old_wrapper` argument. `PluginService`'s
+    ///   `client_wrapper` slot is therefore empty for the duration of the call.
+    /// - The pipeline (`with_client_wrapper_async`) stores back whatever wrapper the
+    ///   plugin *returns* from `execute`. So the way to make a connection current is to
+    ///   **return it** — not to call `set_current_connection`, which during `execute`
+    ///   would take the initial-connection path and then be overwritten by the returned
+    ///   wrapper anyway.
+    ///
+    /// Accordingly this helper takes the already-opened `new_wrapper`, records
+    /// `target_host` as the current host, flags the split as in progress, and returns
+    /// `(new_wrapper, old_wrapper)`. The caller must return `new_wrapper` from `execute`
+    /// (so it becomes current) and decide the fate of `old_wrapper`.
+    ///
+    /// It is intentionally synchronous and does **not** open the connection itself:
+    ///
+    // TODO(Stage 5): open the target here via `plugin_service.connect(plugins,
+    // target_host, ctx, skip=Some(self))` instead of taking a pre-opened wrapper. That
+    // needs the plugin chain and a self-reference threaded into `execute`, which the
+    // trait's `execute` does not yet provide on this branch. The dependency is satisfied
+    // either by rebasing onto a merged `failover_plugin` (which adds `plugins` to
+    // `execute`) or by making that trait change at Stage 5. Until then the mechanism is
+    // proven with a caller-supplied wrapper.
+    // TODO(Stage 6): cache `old_wrapper` in the sticky writer/reader slot (keyed by its
+    // role) for reuse on the next flip, instead of the caller dropping it. That cache
+    // holds `D::Wrapper`, which the non-generic engine/context cannot store directly;
+    // resolving where it lives is part of Stage 6.
+    pub fn switch_connection<D, P>(
+        &self,
+        old_wrapper: D::Wrapper,
+        new_wrapper: D::Wrapper,
+        target_host: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> SwitchOutcome<D>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::debug!(
+            "[RwSplit] switch_connection() -> {}:{} role={:?}",
+            target_host.host,
+            target_host.port,
+            target_host.role
+        );
+
+        // Record the new current host and mark the split in progress. The *connection*
+        // becomes current by being returned from `execute`; see the method docs.
+        ctx.plugin_service.set_current_host(target_host.clone());
+        self.with_state(|state| state.set_in_read_write_split(true));
+
+        SwitchOutcome {
+            new_wrapper,
+            old_wrapper: Some(old_wrapper),
+        }
+    }
+}
+
+/// Result of [`RwSplitEngine::switch_connection`].
+///
+/// `new_wrapper` is the connection the caller must return from `execute` as the new
+/// current connection. `old_wrapper` carries the previous connection back to the caller;
+/// until Stage 6 adds sticky caching, the caller drops it, which closes it.
+pub struct SwitchOutcome<D: DriverDialect> {
+    pub new_wrapper: D::Wrapper,
+    pub old_wrapper: Option<D::Wrapper>,
 }
 
 #[cfg(test)]
