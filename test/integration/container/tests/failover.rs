@@ -190,7 +190,11 @@ impl FoConn {
                 .await
                 .map(|_| ())
                 .map_err(FoError::Sqlx),
-            FoConn::SqlxMysql(c) => sqlx::query(sql)
+            // MySQL rejects BEGIN / START TRANSACTION over the prepared-statement
+            // protocol (error 1295). `raw_sql` uses the text protocol, which
+            // accepts transaction-control statements, and still funnels through
+            // the wrapper's Executor so failover interception is preserved.
+            FoConn::SqlxMysql(c) => sqlx::raw_sql(sql)
                 .execute(c)
                 .await
                 .map(|_| ())
