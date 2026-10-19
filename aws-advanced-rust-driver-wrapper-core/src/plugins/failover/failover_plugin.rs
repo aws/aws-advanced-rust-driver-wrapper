@@ -691,6 +691,12 @@ impl FailoverPlugin {
         Err(PluginError::Timeout("Failover reader timeout.".into()))
     }
 
+    // Each parameter is a distinct piece of the reader-failover loop's state;
+    // bundling them into a struct would only move the argument list elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    // `HostSpec` has interior mutability (its availability is behind a lock), but
+    // it is only read while used as a set key here, so the key hashes stay stable.
+    #[allow(clippy::mutable_key_type)]
     async fn loop_body<D, P>(
         &self,
         plugins: &[ConnectionPluginEnum],
@@ -723,13 +729,12 @@ impl FailoverPlugin {
         if original_writer.is_none() {
             let new_original_writer = hosts
                 .into_iter()
-                .filter(|host_spec| host_spec.role == HostRole::Writer)
-                .next();
-            if new_original_writer.is_some() {
-                if original_writer.is_none() || new_original_writer != *original_writer {
-                    *original_writer = new_original_writer;
-                    *is_original_writer_still_writer = false;
-                }
+                .find(|host_spec| host_spec.role == HostRole::Writer);
+            if new_original_writer.is_some()
+                && (original_writer.is_none() || new_original_writer != *original_writer)
+            {
+                *original_writer = new_original_writer;
+                *is_original_writer_still_writer = false;
             }
         }
 
@@ -744,7 +749,8 @@ impl FailoverPlugin {
         while !remaining_readers.is_empty() && start.elapsed() < *timeout_duration {
             let mut reader_candidate: Option<HostSpec> = None;
 
-            match plugin_service.get_host_spec_by_strategy_from_hosts(
+            // No host found leaves `reader_candidate` as None.
+            if let Ok(rc) = plugin_service.get_host_spec_by_strategy_from_hosts(
                 plugins,
                 &remaining_readers
                     .clone()
@@ -754,9 +760,7 @@ impl FailoverPlugin {
                 failover_reader_host_selector_strategy,
                 ctx,
             ) {
-                Ok(rc) => reader_candidate = Some(rc),
-                // No host found.
-                Err(_) => (),
+                reader_candidate = Some(rc);
             }
 
             if reader_candidate.is_none() {
@@ -774,16 +778,15 @@ impl FailoverPlugin {
                     })
                     .collect();
 
-                match plugin_service.get_host_spec_by_strategy_from_hosts(
+                // No host found leaves `reader_candidate` as None.
+                if let Ok(rc) = plugin_service.get_host_spec_by_strategy_from_hosts(
                     plugins,
                     &all_available_readers.into_iter().collect::<Vec<HostSpec>>()[..],
                     Some(&HostRole::Reader),
                     failover_reader_host_selector_strategy,
                     ctx,
                 ) {
-                    Ok(rc) => reader_candidate = Some(rc),
-                    // No host found.
-                    Err(_) => (),
+                    reader_candidate = Some(rc);
                 }
             }
 
@@ -862,7 +865,7 @@ impl FailoverPlugin {
         let mut candidate_conn = plugin_service
             .connect(
                 plugins,
-                &original_writer.as_ref().unwrap(),
+                original_writer.as_ref().unwrap(),
                 ctx,
                 Some(PluginType::Failover),
             )
@@ -873,7 +876,7 @@ impl FailoverPlugin {
         if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
             let builder = HostSpecBuilder::new();
             let updated_host_spec = builder
-                .copy_from(&original_writer.as_ref().unwrap())
+                .copy_from(original_writer.as_ref().unwrap())
                 .role(role)
                 .build()
                 .unwrap();
@@ -891,6 +894,9 @@ impl FailoverPlugin {
         Ok(None)
     }
 
+    // `HostSpec` has interior mutability (its availability is behind a lock), but
+    // it is only read while used as a set key here, so the key hashes stay stable.
+    #[allow(clippy::mutable_key_type)]
     async fn connect_to_reader_candidate<D, P>(
         &self,
         plugins: &[ConnectionPluginEnum],
@@ -905,7 +911,7 @@ impl FailoverPlugin {
         P: ConnectionStringParser + 'static,
     {
         let mut candidate_conn = plugin_service
-            .connect(plugins, &reader_candidate, ctx, Some(PluginType::Failover))
+            .connect(plugins, reader_candidate, ctx, Some(PluginType::Failover))
             .await?;
         // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
         let role = plugin_service
@@ -914,7 +920,7 @@ impl FailoverPlugin {
         if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
             let builder = HostSpecBuilder::new();
             let updated_host_spec = builder
-                .copy_from(&reader_candidate)
+                .copy_from(reader_candidate)
                 .role(role)
                 .build()
                 .unwrap();
@@ -924,12 +930,12 @@ impl FailoverPlugin {
             )));
         }
         // The role is WRITER or UNKNOWN, and we are in STRICT_READER mode, so the connection is not valid.
-        remaining_readers.remove(&reader_candidate);
+        remaining_readers.remove(reader_candidate);
         drop(candidate_conn);
         if role == HostRole::Writer {
             // The reader candidate is actually a writer, which is not valid when failoverMode is STRICT_READER.
             // We will remove it from the list of reader candidates to avoid retrying it in future iterations.
-            reader_candidates.remove(&reader_candidate);
+            reader_candidates.remove(reader_candidate);
         } else {
             /*
             LOGGER.fine(
