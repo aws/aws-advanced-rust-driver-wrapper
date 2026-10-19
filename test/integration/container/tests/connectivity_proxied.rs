@@ -229,6 +229,23 @@ fn sqlx_driver(info: &TestEnvironmentInfo) -> TestDriver {
     }
 }
 
+/// Decode column 0 of a liveness row as a string. The instance-id query returns
+/// text, but the `SELECT 1` fallback (deployments without an instance-id query)
+/// returns an integer, which would fail a `String` decode — so fall back to an
+/// integer and render it. Either way the caller gets a non-empty string.
+fn decode_liveness_column_0<'r, R>(row: &'r R) -> Result<String, sqlx::Error>
+where
+    R: sqlx::Row,
+    String: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
+    i64: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
+    usize: sqlx::ColumnIndex<R>,
+{
+    match row.try_get::<String, _>(0) {
+        Ok(s) => Ok(s),
+        Err(_) => row.try_get::<i64, _>(0).map(|n| n.to_string()),
+    }
+}
+
 /// Connect through a proxied target with plugins disabled and run `sql`,
 /// returning the first column as a string. Engine-dispatched over sqlx.
 async fn sqlx_probe(
@@ -236,23 +253,18 @@ async fn sqlx_probe(
     target: &Target,
     sql: &str,
 ) -> Result<String, sqlx::Error> {
-    use sqlx::Row;
     match info.request.engine {
         DatabaseEngine::Pg => {
             let app = App::new();
             let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target)).await?;
-            sqlx::query(sql)
-                .fetch_one(&mut conn)
-                .await?
-                .try_get::<String, _>(0)
+            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            decode_liveness_column_0(&row)
         }
         DatabaseEngine::Mysql => {
             let app = aws_sqlx_mysql::App::new();
             let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(target)).await?;
-            sqlx::query(sql)
-                .fetch_one(&mut conn)
-                .await?
-                .try_get::<String, _>(0)
+            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            decode_liveness_column_0(&row)
         }
     }
 }
