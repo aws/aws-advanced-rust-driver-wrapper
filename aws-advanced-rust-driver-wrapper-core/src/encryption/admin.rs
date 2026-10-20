@@ -32,7 +32,7 @@ use jiff::Timestamp;
 use crate::encryption::enforcement;
 use crate::encryption::errors::KeyManagementError;
 use crate::encryption::key_management::key_manager::{
-    KeyManager, KeyMetadata, KeyStorage, KmsCallError, KmsClient,
+    DEFAULT_KEY_SPEC, KeyManager, KeyMetadata, KeyStorage, KmsCallError, KmsClient,
 };
 use crate::encryption::schema_name::SchemaName;
 use crate::encryption::schema_validator::{MetadataError, SchemaQueryExecutor};
@@ -144,7 +144,7 @@ where
         master_key_arn: master_key_arn.to_string(),
         encrypted_data_key: generated.encrypted_data_key,
         hmac_key: generated.hmac_key,
-        key_spec: "AES_256".to_string(),
+        key_spec: DEFAULT_KEY_SPEC.to_string(),
         ..KeyMetadata::default()
     };
     let stored = keys.store_key_metadata(meta).await?;
@@ -197,7 +197,7 @@ where
         master_key_arn: master_key_arn.to_string(),
         encrypted_data_key: generated.encrypted_data_key,
         hmac_key: generated.hmac_key,
-        key_spec: "AES_256".to_string(),
+        key_spec: DEFAULT_KEY_SPEC.to_string(),
         ..KeyMetadata::default()
     };
     let stored = keys.store_key_metadata(meta).await?;

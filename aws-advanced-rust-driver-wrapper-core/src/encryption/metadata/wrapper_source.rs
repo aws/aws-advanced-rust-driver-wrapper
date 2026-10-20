@@ -402,18 +402,51 @@ impl<D: DriverDialect + 'static> WrapperSchemaExecutor<D> {
     pub fn new(wrapper: D::Wrapper, dialect: Arc<D>) -> Self {
         Self { wrapper, dialect }
     }
+}
 
-    /// Substitutes `$1`, `$2`, ... placeholders with single-quote-escaped,
-    /// quoted literals, highest index first so `$1` does not match inside `$10`.
-    fn interpolate(sql: &str, params: &[&str]) -> String {
-        let mut out = sql.to_string();
-        for (idx, value) in params.iter().enumerate().rev() {
-            let placeholder = format!("${}", idx + 1);
-            let literal = format!("'{}'", sql_escape(value));
-            out = out.replace(&placeholder, &literal);
+/// Substitutes `$1`, `$2`, ... placeholders with single-quote-escaped, quoted
+/// literals.
+///
+/// Scans the SQL once, left to right, parsing the full run of digits after each
+/// `$` so `$10` reads as index 10 rather than `$1` followed by `0`. Each
+/// substituted literal is written to the output and never re-examined, so a
+/// value that itself contains a `$N` sequence is left intact rather than treated
+/// as a further placeholder. An index with no matching parameter is emitted
+/// unchanged.
+fn interpolate(sql: &str, params: &[&str]) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
         }
-        out
+        // Read the run of digits following the `$`.
+        let mut index = 0usize;
+        let mut digits = String::new();
+        while let Some(&(_, d)) = chars.peek()
+            && let Some(value) = d.to_digit(10)
+        {
+            index = index * 10 + value as usize;
+            digits.push(d);
+            chars.next();
+        }
+        match params.get(index.wrapping_sub(1)) {
+            // `$N` with a bound parameter: emit its escaped literal, which is not
+            // re-scanned for further placeholders.
+            Some(value) if !digits.is_empty() => {
+                out.push('\'');
+                out.push_str(&sql_escape(value));
+                out.push('\'');
+            }
+            // A bare `$`, or an index with no parameter: leave it as written.
+            _ => {
+                out.push('$');
+                out.push_str(&digits);
+            }
+        }
     }
+    out
 }
 
 impl<D: DriverDialect + 'static> SchemaQueryExecutor for WrapperSchemaExecutor<D> {
@@ -422,7 +455,7 @@ impl<D: DriverDialect + 'static> SchemaQueryExecutor for WrapperSchemaExecutor<D
         sql: &str,
         params: &[&str],
     ) -> Result<Vec<Row>, MetadataError> {
-        let interpolated = Self::interpolate(sql, params);
+        let interpolated = interpolate(sql, params);
         let mut executor = self.dialect.query_executor(&mut self.wrapper);
         let rows = executor
             .query_rows(&interpolated)
@@ -663,5 +696,55 @@ where
             };
             Ok(spawn_refresh(manager, Arc::clone(&self.source), interval))
         })
+    }
+}
+
+#[cfg(all(test, feature = "kms"))]
+mod tests {
+    use super::{interpolate, sql_escape};
+    use rstest::rstest;
+
+    #[rstest]
+    #[case("SELECT 1 WHERE a = $1", &["x"], "SELECT 1 WHERE a = 'x'")]
+    #[case("a = $1 AND b = $2", &["x", "y"], "a = 'x' AND b = 'y'")]
+    // A single quote in a value is doubled, not left to break out of the literal.
+    #[case("a = $1", &["O'Brien"], "a = 'O''Brien'")]
+    // $10 is one index, not $1 followed by a literal 0.
+    #[case(
+        "a = $1 AND j = $10",
+        &["one", "", "", "", "", "", "", "", "", "ten"],
+        "a = 'one' AND j = 'ten'"
+    )]
+    fn interpolate_substitutes_each_placeholder(
+        #[case] sql: &str,
+        #[case] params: &[&str],
+        #[case] expected: &str,
+    ) {
+        assert_eq!(interpolate(sql, params), expected);
+    }
+
+    #[test]
+    fn interpolate_does_not_re_substitute_a_value_that_looks_like_a_placeholder() {
+        // The value bound to $2 contains the text "$1". A pass that re-scanned
+        // substituted text could replace that "$1" with the first value; a
+        // single left-to-right pass leaves it intact.
+        let out = interpolate("a = $1 AND b = $2", &["a", "b$1"]);
+        assert_eq!(out, "a = 'a' AND b = 'b$1'");
+    }
+
+    #[test]
+    fn interpolate_leaves_an_index_with_no_parameter_untouched() {
+        assert_eq!(interpolate("a = $2", &["only-one"]), "a = $2");
+    }
+
+    #[test]
+    fn interpolate_leaves_a_bare_dollar_sign_untouched() {
+        assert_eq!(interpolate("cost $ and $1", &["x"]), "cost $ and 'x'");
+    }
+
+    #[test]
+    fn sql_escape_doubles_single_quotes() {
+        assert_eq!(sql_escape("O'Brien"), "O''Brien");
+        assert_eq!(sql_escape("plain"), "plain");
     }
 }

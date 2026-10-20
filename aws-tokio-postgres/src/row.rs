@@ -158,6 +158,37 @@ impl EncryptionHandle {
         self.0.as_ref()
     }
 
+    /// Refuses a simple-protocol query when encrypted columns are configured.
+    ///
+    /// Simple-protocol rows carry only column names, not the table OID and
+    /// attribute number the read path resolves encrypted columns by, and their
+    /// values arrive as text rather than the stored binary ciphertext. With
+    /// nothing to describe a result's columns, an encrypted column cannot be
+    /// told from a plain one, so a result would hand back ciphertext as if it
+    /// were plaintext. When any column is configured for encryption, such a
+    /// query is refused rather than served undecrypted.
+    #[cfg(feature = "kms")]
+    pub(crate) fn guard_simple_query(
+        &self,
+    ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
+        use aws_advanced_rust_driver_wrapper_core::EncryptionError;
+        if let Some(enc) = self.services()
+            && enc.metadata().any_encrypted_columns()
+        {
+            return Err(EncryptionError::ResultNotDescribable.into());
+        }
+        Ok(())
+    }
+
+    /// Without the `kms` feature there is no encryption, so a simple-protocol
+    /// query is always allowed.
+    #[cfg(not(feature = "kms"))]
+    pub(crate) fn guard_simple_query(
+        &self,
+    ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
+        Ok(())
+    }
+
     /// Wrap a batch of rows returned by the driver.
     ///
     /// Resolves the result's encrypted columns and pre-fetches the data keys the
@@ -453,6 +484,35 @@ mod tests {
         let container = offline_container().with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
         assert!(Arc::ptr_eq(handle.services().unwrap(), &services));
+    }
+
+    // -- Simple-query guard --
+
+    #[cfg(feature = "kms")]
+    #[test]
+    fn guard_allows_simple_query_when_no_column_is_encrypted() {
+        use aws_advanced_rust_driver_wrapper_core::EncryptionServices;
+        // Services with no configured columns: nothing can read back as
+        // ciphertext, so a simple-protocol query is allowed.
+        let services = Arc::new(EncryptionServices::new_for_tests());
+        let container = offline_container().with_encryption(Arc::clone(&services));
+        let handle = EncryptionHandle::from_container(&container);
+        assert!(handle.guard_simple_query().is_ok());
+    }
+
+    #[cfg(feature = "kms")]
+    #[test]
+    fn guard_allows_simple_query_without_encryption_services() {
+        // No encryption services attached at all: always allowed.
+        let handle = EncryptionHandle::from_container(&offline_container());
+        assert!(handle.guard_simple_query().is_ok());
+    }
+
+    #[cfg(not(feature = "kms"))]
+    #[test]
+    fn guard_allows_simple_query_without_kms_feature() {
+        let handle = EncryptionHandle::from_container(&offline_container());
+        assert!(handle.guard_simple_query().is_ok());
     }
 
     // -- Live: row parity --

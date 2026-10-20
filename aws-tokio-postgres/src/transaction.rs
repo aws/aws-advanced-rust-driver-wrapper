@@ -436,6 +436,9 @@ where
     }
 
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
+        // The simple protocol cannot describe its result columns, so an encrypted
+        // column would read back as ciphertext. Refuse when encryption is active.
+        EncryptionHandle::from_container(self.container).guard_simple_query()?;
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),

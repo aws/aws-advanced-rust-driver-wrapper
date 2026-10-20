@@ -36,8 +36,9 @@ use crate::encryption::span_to_duration;
 /// The length, in bytes, of the HMAC-SHA256 key generated alongside each data
 /// key.
 const HMAC_KEY_LENGTH: usize = 32;
-/// The default key spec recorded in stored metadata.
-const DEFAULT_KEY_SPEC: &str = "AES_256";
+/// The default key spec recorded in stored metadata. The only data key spec this
+/// wrapper generates and stores; AES-128 is not offered.
+pub(crate) const DEFAULT_KEY_SPEC: &str = "AES_256";
 /// The prefix on every data key cache key.
 const DATA_KEY_CACHE_PREFIX: &str = "datakey_";
 
