@@ -41,9 +41,9 @@ use super::helpers::RwSplitHelpers;
 use super::seams::{
     CompositeSignal, ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
     InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolverSeam, RoleBasedUpdatePolicy,
-    RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam, TopologyReaderResolver,
-    TopologyRefresherImpl, TopologyRefresherSeam, TopologyRoleClassifier, TopologyWriterResolver,
-    TransactionAwareGate, VerifyRoleOnConnect, WriterResolverSeam,
+    RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam,
+    TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam, TopologyRoleClassifier,
+    TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect, WriterResolverSeam,
 };
 use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 
@@ -308,7 +308,10 @@ mod tests {
         props.set("readerHostSelectorStrategy", STRATEGY_ROUND_ROBIN);
         let engine = RwSplitEngine::auto_from_props(&props);
         assert_eq!(
-            engine.helpers().initial_connection_handler.reader_strategy(),
+            engine
+                .helpers()
+                .initial_connection_handler
+                .reader_strategy(),
             STRATEGY_ROUND_ROBIN
         );
     }

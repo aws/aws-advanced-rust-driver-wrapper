@@ -122,7 +122,9 @@ impl Builder {
             role_classifier: self
                 .role_classifier
                 .expect("role_classifier seam is required"),
-            routing_signal: self.routing_signal.expect("routing_signal seam is required"),
+            routing_signal: self
+                .routing_signal
+                .expect("routing_signal seam is required"),
             switch_gate: self.switch_gate.expect("switch_gate seam is required"),
             topology_refresher: self
                 .topology_refresher
@@ -149,10 +151,11 @@ mod tests {
     use super::*;
     use crate::plugins::read_write_splitting::seams::{
         ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
-        InitialConnectionHandlerSeam, ReaderResolverSeam, ReadOnlyFlagSignal, RoleBasedUpdatePolicy,
-        RoleClassifierSeam, RoutingSignalSeam, SwitchGateSeam, TopologyReaderResolver,
-        TopologyRefresherImpl, TopologyRefresherSeam, TopologyRoleClassifier,
-        TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect, WriterResolverSeam,
+        InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolverSeam,
+        RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SwitchGateSeam,
+        TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam,
+        TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect,
+        WriterResolverSeam,
     };
 
     fn full_builder() -> Builder {

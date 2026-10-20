@@ -50,7 +50,9 @@ pub mod writer_resolver;
 // their defining module, so they are intentionally not re-exported here — mirroring the
 // private `Strategy` trait behind `HostSelector`, which is likewise never re-exported.
 pub use cache_policy::{ConnectionCachePolicySeam, DefaultCachePolicy};
-pub use connection_update_policy::{ConnectionUpdatePolicySeam, RoleBasedUpdatePolicy, UpdateTarget};
+pub use connection_update_policy::{
+    ConnectionUpdatePolicySeam, RoleBasedUpdatePolicy, UpdateTarget,
+};
 pub use initial_connection_handler::{InitialConnectionHandlerSeam, VerifyRoleOnConnect};
 pub use reader_resolver::{ReaderResolverSeam, TopologyReaderResolver};
 pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};

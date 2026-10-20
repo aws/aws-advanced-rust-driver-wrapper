@@ -41,9 +41,6 @@ pub use crate::plugin_manager::{
 };
 pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
-pub use read_write_splitting::auto_rw_plugin::{
-    AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
-};
 pub use initial_connection_plugin::{
     ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
     OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
@@ -51,4 +48,7 @@ pub use initial_connection_plugin::{
 };
 #[cfg(feature = "kms")]
 pub use kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
+pub use read_write_splitting::auto_rw_plugin::{
+    AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
+};
 pub use sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};

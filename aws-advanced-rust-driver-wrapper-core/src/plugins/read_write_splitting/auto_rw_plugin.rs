@@ -50,10 +50,15 @@ pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "autoReadWriteSplitting";
 /// every variant). Enum-dispatched seams make the engine comparable, so no hand-written
 /// impls are needed; equality compares the configured seam bundle (the engine's runtime
 /// routing state is ignored — see [`RwSplitEngine`]).
+///
+/// The engine is boxed so this plugin stays small as a `ConnectionPlugin` enum variant:
+/// the nine-seam `RwSplitHelpers` bundle it carries is large, and keeping it inline
+/// would bloat every enum value (clippy's `large_enum_variant`). Boxing moves that
+/// weight to the heap; the enum variant becomes a pointer plus the method set.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AutoReadWriteSplittingPlugin {
     subscribed_methods: HashSet<&'static str>,
-    engine: RwSplitEngine,
+    engine: Box<RwSplitEngine>,
 }
 
 impl Default for AutoReadWriteSplittingPlugin {
@@ -70,7 +75,7 @@ impl AutoReadWriteSplittingPlugin {
     pub fn new() -> Self {
         Self {
             subscribed_methods: subscribed_method_names(),
-            engine: RwSplitEngine::auto(),
+            engine: Box::new(RwSplitEngine::auto()),
         }
     }
 
@@ -307,7 +312,11 @@ mod tests {
             env.holder.current_host().unwrap().host,
             "writer.example.com"
         );
-        assert!(!env.auto_plugin().engine().with_state(|s| s.is_in_read_write_split()));
+        assert!(
+            !env.auto_plugin()
+                .engine()
+                .with_state(|s| s.is_in_read_write_split())
+        );
 
         // Force the next execute to switch to a reader.
         env.auto_plugin()
@@ -339,7 +348,9 @@ mod tests {
             "current host must be the switch target"
         );
         assert!(
-            env.auto_plugin().engine().with_state(|s| s.is_in_read_write_split()),
+            env.auto_plugin()
+                .engine()
+                .with_state(|s| s.is_in_read_write_split()),
             "the split flag must be set after a switch"
         );
     }
@@ -369,6 +380,10 @@ mod tests {
             env.holder.current_host().unwrap().host,
             "writer.example.com"
         );
-        assert!(!env.auto_plugin().engine().with_state(|s| s.is_in_read_write_split()));
+        assert!(
+            !env.auto_plugin()
+                .engine()
+                .with_state(|s| s.is_in_read_write_split())
+        );
     }
 }

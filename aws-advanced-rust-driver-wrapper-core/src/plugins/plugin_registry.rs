@@ -30,11 +30,11 @@ use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
 use crate::plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
-#[cfg(feature = "aws-secrets-manager")]
-use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::read_write_splitting::auto_rw_plugin::{
     AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
 };
+#[cfg(feature = "aws-secrets-manager")]
+use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
 
 /// Constructs a plugin, given the target driver's network-bound method names.
