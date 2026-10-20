@@ -61,7 +61,8 @@ pub fn decode(input: &str) -> Result<Vec<u8>, DecodeError> {
     }
 
     let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
-    for quad in filtered.chunks(4) {
+    let last_quad = filtered.len() / 4;
+    for (quad_index, quad) in filtered.chunks(4).enumerate() {
         let mut acc: u32 = 0;
         let mut pad = 0;
         for &c in quad {
@@ -69,10 +70,19 @@ pub fn decode(input: &str) -> Result<Vec<u8>, DecodeError> {
             if c == PAD {
                 pad += 1;
             } else {
+                // A non-pad byte after a pad byte means the padding was not at
+                // the end of the quad, which is never valid.
+                if pad > 0 {
+                    return Err(DecodeError);
+                }
                 acc |= decode_char(c)? as u32;
             }
         }
-        // Padding may only appear at the end of the final quad.
+        // Padding completes the final quad only; a non-final quad with any pad
+        // byte is malformed.
+        if pad > 0 && quad_index + 1 != last_quad {
+            return Err(DecodeError);
+        }
         match pad {
             0 => {
                 out.push((acc >> 16) as u8);
@@ -156,6 +166,12 @@ mod tests {
     #[case("Zg")]
     #[case("@@@@")]
     #[case("Zm9v=g==")]
+    // A non-pad byte following a pad byte within the final quad.
+    #[case("=A==")]
+    #[case("A=B=")]
+    #[case("AB=C")]
+    // Padding in a non-final quad.
+    #[case("Zg==Zm9v")]
     fn rejects_invalid_input(#[case] input: &str) {
         assert_eq!(decode(input), Err(DecodeError));
     }
