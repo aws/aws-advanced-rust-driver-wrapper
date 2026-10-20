@@ -204,6 +204,7 @@ where
         )
         .await
     }
+
     async fn query<T>(
         &mut self,
         statement: &T,
@@ -254,6 +255,7 @@ where
         let handle = EncryptionHandle::from_container(&self.container);
         handle.wrap_rows(rows).await
     }
+
     async fn query_one<T>(
         &mut self,
         statement: &T,
@@ -308,6 +310,7 @@ where
             .pop()
             .expect("one row wraps to one row"))
     }
+
     async fn query_opt<T>(
         &mut self,
         statement: &T,
@@ -358,6 +361,7 @@ where
         let handle = EncryptionHandle::from_container(&self.container);
         handle.wrap_opt(row).await
     }
+
     async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
@@ -383,6 +387,7 @@ where
         .await?;
         Ok(prepared_statement(&ctx, statement, effective))
     }
+
     async fn prepare_typed(
         &mut self,
         query: &str,
@@ -408,6 +413,7 @@ where
         .await?;
         Ok(prepared_statement(&ctx, statement, effective))
     }
+
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
@@ -425,6 +431,7 @@ where
         )
         .await
     }
+
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
         // The simple protocol cannot describe its result columns, so an encrypted
         // column would read back as ciphertext. Refuse when encryption is active.
