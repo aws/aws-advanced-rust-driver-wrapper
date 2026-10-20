@@ -34,6 +34,7 @@ pub enum SqlxMySqlConnectionWrapper {
     Direct {
         conn: MySqlConnection,
         tx_state: TransactionState,
+        auto_commit: bool,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut MySqlConnection` and returns the connection on drop.
@@ -45,6 +46,7 @@ pub enum SqlxMySqlConnectionWrapper {
     Pooled {
         guard: Box<dyn PooledConn<MySqlConnection>>,
         tx_state: TransactionState,
+        auto_commit: bool,
     },
 }
 
@@ -69,6 +71,7 @@ impl SqlxMySqlConnectionWrapper {
             Ok(Self::Direct {
                 conn,
                 tx_state: TransactionState::None,
+                auto_commit: true,
             })
         })
     }
@@ -78,6 +81,7 @@ impl SqlxMySqlConnectionWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
+            auto_commit: true,
         }
     }
 }
@@ -104,6 +108,20 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
         }
     }
 
+    fn get_auto_commit(&self) -> bool {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+        }
+    }
+
+    fn set_auto_commit(&mut self, value: bool) {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
+                *auto_commit = value
+            }
+        }
+    }
+
     fn rollback(&mut self) -> RollbackFuture<'_> {
         Box::pin(async move {
             if self.transaction_state() != TransactionState::Active {
@@ -121,15 +139,26 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
 impl std::fmt::Debug for SqlxMySqlConnectionWrapper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Direct { conn, tx_state } => f
+            Self::Direct {
+                conn,
+                tx_state,
+                auto_commit,
+            } => f
                 .debug_struct("SqlxMySqlConnectionWrapper::Direct")
                 .field("conn", conn)
                 .field("tx_state", tx_state)
+                .field("auto_commit", auto_commit)
                 .finish(),
-            // The boxed guard is not Debug; show the variant and tx state only.
-            Self::Pooled { tx_state, .. } => f
+            // The boxed guard is not Debug; show the variant and the tracked
+            // state only.
+            Self::Pooled {
+                tx_state,
+                auto_commit,
+                ..
+            } => f
                 .debug_struct("SqlxMySqlConnectionWrapper::Pooled")
                 .field("tx_state", tx_state)
+                .field("auto_commit", auto_commit)
                 .finish_non_exhaustive(),
         }
     }

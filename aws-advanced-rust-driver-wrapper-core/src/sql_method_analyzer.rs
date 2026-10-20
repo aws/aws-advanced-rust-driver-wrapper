@@ -180,6 +180,24 @@ fn get_autocommit_value_from_sql(sql: Option<&str>) -> Option<bool> {
     }
 }
 
+/// The new autocommit value this call establishes, or `None` if it does not
+/// change autocommit.
+///
+/// Callers use this to keep a connection's tracked autocommit current, which
+/// [`does_open_transaction`] then needs: with autocommit off, a bare DML
+/// statement opens a transaction, and that cannot be inferred from the
+/// transaction state alone.
+pub fn autocommit_value_set_by(
+    method_name: &str,
+    sql: Option<&str>,
+    execute_methods: &[DBMethod],
+) -> Option<bool> {
+    if !is_statement_setting_autocommit(method_name, sql, execute_methods) {
+        return None;
+    }
+    get_autocommit_value_from_sql(sql)
+}
+
 /// Returns true if the method call opens a transaction via raw SQL.
 pub fn does_open_transaction(
     method_name: &str,
