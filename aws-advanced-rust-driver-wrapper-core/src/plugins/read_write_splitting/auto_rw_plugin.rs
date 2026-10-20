@@ -133,22 +133,23 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         open_func(host_spec).await
     }
 
-    /// Stage 2 scope: `execute` only exercises the connection-swap *mechanism*. In a
-    /// normal build it is a pure pass-through (no routing logic exists yet). Under test,
-    /// a forced-switch target on the engine drives a switch so the ownership handoff can
-    /// be verified end-to-end through `run_execute`.
+    /// Stages 2-3 scope. Stage 3 resolves the target role from the parsed SQL analysis
+    /// (`ctx.sql_context()`, produced by the `sqlParser` plugin) via the engine's routing
+    /// signal and **logs** it — no switch is driven by the decision yet. The connection-
+    /// swap *mechanism* (Stage 2) is still exercised only by the test-only forced-switch
+    /// hook. Stage 5 connects the two: the resolved role picks a host and drives the
+    /// switch, replacing the forced-target hook.
     ///
-    // TODO(Stage 3): resolve the target role from the engine's routing signal and log
-    //   the decision (no switch yet) — replacing the test-only forced-target hook. Read
-    //   the bundle with `self.engine.helpers_for(ctx)`, which also covers a connection
-    //   that did not pass through this plugin's `open`.
-    // TODO(Stage 5): gate the switch with the switch gate and refresh the topology first.
+    // TODO(Stage 4): turn the resolved role into a concrete target host via the
+    //   reader/writer resolvers.
+    // TODO(Stage 5): act on the resolved role — gated by the switch gate and preceded by
+    //   the topology refresh — and remove the forced-target hook.
     // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
-        _method: &DBMethod,
+        method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> ExecuteOutput<D>
@@ -157,6 +158,16 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
+        // Stage 3: compute the routing decision from the parsed SQL and log it. The
+        // decision does not drive a switch yet (Stage 5 wires that). The engine builds
+        // its bundle here if this connection did not pass through this plugin's `open`.
+        let target_role = self.engine.resolve_target_role(ctx);
+        log::debug!(
+            "[AutoRwSplit] execute() method=\"{}\" routing decision = {:?}",
+            method.name(),
+            target_role
+        );
+
         let mut current = Some(wrapper);
         if let Some(target) = self.pending_switch_target()
             && let Err(error) = self

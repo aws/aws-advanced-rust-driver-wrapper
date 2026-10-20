@@ -43,7 +43,7 @@ use super::helpers::RwSplitHelpers;
 use super::seams::{
     CompositeSignal, ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
     InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolverSeam, RoleBasedUpdatePolicy,
-    RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam,
+    RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam, TargetRole,
     TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam, TopologyRoleClassifier,
     TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect, WriterResolverSeam,
 };
@@ -54,9 +54,13 @@ use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 /// Lifecycle hooks (`open`, `notify_connection_changed`) plus the
 /// execute-family. `set_read_only` / `set_auto_commit` are intentionally absent: no such
 /// routable method is wired through the pipeline yet (see the module deferral notes).
-// TODO(Stage 3): the JDBC design composes the subscription set from the routing
-// signal's `extra_subscribed_methods`. Here it is hardcoded; reconcile the two (have
-// the signal contribute its methods) when `RoutingSignal` gains that member.
+//
+// The JDBC design composes this set from the routing signal's `extra_subscribed_methods`.
+// Here it is deliberately kept fixed: the Rust `SqlRoutingSignal` reads the shared
+// `SqlContext` on the already-subscribed execute-family methods, so it contributes no
+// extra methods, and `ReadOnlyFlagSignal` is a no-op until `setReadOnly` is routed. There
+// is nothing to compose yet. Revisit only if a future signal needs a method not already
+// in this set (e.g. once `setReadOnly` is wired, add that method here).
 pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
     HashSet::from([
         db_method::OPEN,
@@ -219,6 +223,22 @@ impl RwSplitEngine {
         f(&mut state)
     }
 
+    /// Resolve the role the current call should run against, from the parsed SQL
+    /// analysis (`ctx.sql_context()`, produced by the `sqlParser` plugin), by delegating
+    /// to the configured routing-signal seam.
+    ///
+    /// This is the pure decision; it performs no switch. Stage 5 consumes the result to
+    /// drive an actual connection switch.
+    pub fn resolve_target_role<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> TargetRole
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.helpers_for(ctx)
+            .routing_signal
+            .resolve(&ctx.sql_context())
+    }
+
     /// Switch the connection the pipeline is carrying to `target_host`.
     ///
     /// Opens the target through the plugin chain (skipping this plugin, so the open is
@@ -279,6 +299,42 @@ impl RwSplitEngine {
 mod tests {
     use super::*;
     use crate::host_selector::STRATEGY_ROUND_ROBIN;
+    use crate::parser::routing_hint::RoutingHint;
+    use crate::parser::sql_context::SqlContext;
+    use crate::parser::statement_type::StatementType;
+
+    /// The `auto` bundle's composite routing signal delegates to the SQL signal: a plain
+    /// read resolves to Reader, a write to Writer, an explicit hint wins, and an empty
+    /// analysis falls back to Writer.
+    #[test]
+    fn auto_bundle_resolves_role_via_sql_signal() {
+        let signal = RwSplitVariant::Auto
+            .build_helpers(&Properties::new())
+            .routing_signal;
+
+        let read = SqlContext {
+            statement_types: Some(vec![StatementType::Read]),
+            for_update: Some(false),
+            ..SqlContext::default()
+        };
+        assert_eq!(signal.resolve(&read), TargetRole::Reader);
+
+        let write = SqlContext {
+            statement_types: Some(vec![StatementType::Write]),
+            ..SqlContext::default()
+        };
+        assert_eq!(signal.resolve(&write), TargetRole::Writer);
+
+        let hinted = SqlContext {
+            routing_hint: Some(RoutingHint::Reader),
+            statement_types: Some(vec![StatementType::Write]),
+            ..SqlContext::default()
+        };
+        assert_eq!(signal.resolve(&hinted), TargetRole::Reader);
+
+        // No parse result → safe fallback to the writer.
+        assert_eq!(signal.resolve(&SqlContext::default()), TargetRole::Writer);
+    }
 
     #[test]
     fn subscribed_methods_cover_lifecycle_and_execute_family() {
