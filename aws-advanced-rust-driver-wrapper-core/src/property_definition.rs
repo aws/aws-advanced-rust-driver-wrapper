@@ -599,113 +599,210 @@ mod tests {
                 if path.file_name().is_some_and(|n| n == "target") {
                     continue;
                 }
+                // An out-of-line `#[cfg(test)]` module, as declared in lib.rs and
+                // in monitoring/blue_green/mod.rs. Its own file carries no
+                // attribute saying it is test-only, so its fixtures would read as
+                // production declarations.
+                if path.file_name().is_some_and(|n| n == "tests") {
+                    continue;
+                }
                 rust_files_under(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && path.file_name().is_some_and(|n| n != "tests.rs")
+            {
                 out.push(path);
             }
         }
     }
 
-    /// Blanks out every `#[cfg(test)]` item body so test fixtures are not counted
-    /// as declarations.
+    /// Returns `true` when `attrs` carries a `cfg` that mentions `test`, which
+    /// covers `#[cfg(test)]` and nested forms such as
+    /// `#[cfg(all(test, feature = "okta"))]`.
     ///
-    /// Brace matching skips string literals, so a `{` inside one cannot unbalance
-    /// the depth. The span is overwritten with spaces instead of removed to keep
-    /// byte offsets aligned with the input.
-    fn strip_cfg_test_items(source: &str) -> String {
-        const ATTR: &str = "#[cfg(test)]";
-        let mut out: Vec<u8> = source.as_bytes().to_vec();
-        let mut search_from = 0;
-
-        while let Some(found) = source[search_from..].find(ATTR) {
-            let attr_at = search_from + found;
-            let Some(open_offset) = source[attr_at..].find('{') else {
-                break;
-            };
-            let open_at = attr_at + open_offset;
-
-            let bytes = source.as_bytes();
-            let mut depth = 0usize;
-            let mut in_string = false;
-            let mut i = open_at;
-            while i < bytes.len() {
-                match bytes[i] {
-                    b'\\' if in_string => i += 1,
-                    b'"' => in_string = !in_string,
-                    b'{' if !in_string => depth += 1,
-                    b'}' if !in_string => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                i += 1;
+    /// Only a bare `test` ident counts, `#[cfg(feature = "test-utils")]`
+    /// won't get matched.
+    fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+        fn mentions_test(tree: &proc_macro2::TokenTree) -> bool {
+            match tree {
+                proc_macro2::TokenTree::Ident(ident) => ident == "test",
+                proc_macro2::TokenTree::Group(group) => group
+                    .stream()
+                    .into_iter()
+                    .any(|inner| mentions_test(&inner)),
+                _ => false,
             }
-
-            let end = (i + 1).min(out.len());
-            for byte in &mut out[attr_at..end] {
-                if !byte.is_ascii_whitespace() {
-                    *byte = b' ';
-                }
-            }
-            search_from = end;
         }
 
-        String::from_utf8(out).expect("only ASCII bytes are rewritten, so UTF-8 is preserved")
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr.meta.require_list().is_ok_and(|list| {
+                    list.tokens
+                        .clone()
+                        .into_iter()
+                        .any(|tree| mentions_test(&tree))
+                })
+        })
+    }
+
+    /// `syn` exposes no uniform attribute accessor over these enums, so the
+    /// variants that can carry `#[cfg(test)]` are matched out by hand.
+    fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+        match item {
+            syn::Item::Const(i) => &i.attrs,
+            syn::Item::Enum(i) => &i.attrs,
+            syn::Item::ExternCrate(i) => &i.attrs,
+            syn::Item::Fn(i) => &i.attrs,
+            syn::Item::ForeignMod(i) => &i.attrs,
+            syn::Item::Impl(i) => &i.attrs,
+            syn::Item::Macro(i) => &i.attrs,
+            syn::Item::Mod(i) => &i.attrs,
+            syn::Item::Static(i) => &i.attrs,
+            syn::Item::Struct(i) => &i.attrs,
+            syn::Item::Trait(i) => &i.attrs,
+            syn::Item::TraitAlias(i) => &i.attrs,
+            syn::Item::Type(i) => &i.attrs,
+            syn::Item::Union(i) => &i.attrs,
+            syn::Item::Use(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+
+    fn impl_item_attrs(item: &syn::ImplItem) -> &[syn::Attribute] {
+        match item {
+            syn::ImplItem::Const(i) => &i.attrs,
+            syn::ImplItem::Fn(i) => &i.attrs,
+            syn::ImplItem::Macro(i) => &i.attrs,
+            syn::ImplItem::Type(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+
+    fn trait_item_attrs(item: &syn::TraitItem) -> &[syn::Attribute] {
+        match item {
+            syn::TraitItem::Const(i) => &i.attrs,
+            syn::TraitItem::Fn(i) => &i.attrs,
+            syn::TraitItem::Macro(i) => &i.attrs,
+            syn::TraitItem::Type(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+
+    struct PropertyScan {
+        /// `(key, file)` for every declaration whose name is a string literal.
+        declared: Vec<(String, String)>,
+        /// Keys that are not string literals and cannot be read at the declaration site.
+        opaque: Vec<String>,
+    }
+
+    /// Records every `WrapperProperty` constructor call in one parsed file.
+    struct PropertyCollector {
+        file: String,
+        declared: Vec<(String, String)>,
+        opaque: Vec<String>,
+    }
+
+    impl PropertyCollector {
+        /// Matches `WrapperProperty::new` and `WrapperProperty::with_choices`
+        fn is_constructor(path: &syn::Path) -> bool {
+            let mut segments = path.segments.iter().rev();
+            let Some(method) = segments.next() else {
+                return false;
+            };
+            if method.ident != "new" && method.ident != "with_choices" {
+                return false;
+            }
+            segments
+                .next()
+                .is_some_and(|ty| ty.ident == "WrapperProperty")
+        }
+    }
+
+    impl<'ast> syn::visit::Visit<'ast> for PropertyCollector {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            if is_cfg_test(item_attrs(item)) {
+                return;
+            }
+            syn::visit::visit_item(self, item);
+        }
+
+        fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+            if is_cfg_test(impl_item_attrs(item)) {
+                return;
+            }
+            syn::visit::visit_impl_item(self, item);
+        }
+
+        fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+            if is_cfg_test(trait_item_attrs(item)) {
+                return;
+            }
+            syn::visit::visit_trait_item(self, item);
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(func) = &*call.func
+                && Self::is_constructor(&func.path)
+            {
+                match call.args.first() {
+                    Some(syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(key),
+                        ..
+                    })) => self.declared.push((key.value(), self.file.clone())),
+                    _ => self.opaque.push(self.file.clone()),
+                }
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
     }
 
     /// Extracts the key of every `WrapperProperty::new` / `::with_choices`
-    /// declaration outside a `#[cfg(test)]` item, as `(key, file)` pairs.
+    /// declaration outside a `#[cfg(test)]` item.
     ///
-    /// This matches text, not an AST, so it has two limits. A constructor call
-    /// written inside a comment or a string is counted, which fails loudly. A
-    /// property whose name is not a literal at the declaration site, behind a
-    /// macro for instance, is invisible, which fails silently and leaves
-    /// `MIN_EXPECTED_DECLARATIONS` as the only backstop. Neither case exists
-    /// today.
-    fn collect_declared_properties() -> Vec<(String, String)> {
-        const CTORS: [&str; 2] = ["WrapperProperty::new", "WrapperProperty::with_choices"];
+    /// The sources are parsed rather than matched as text, so a constructor
+    /// named in a comment, a doc comment or a string literal is not counted, a
+    /// quote inside a char literal or a raw string cannot throw off where an
+    /// item ends, and `#[cfg(test)]` is read as an attribute of the item it
+    /// annotates instead of as the text preceding the next brace.
+    ///
+    /// Two limits remain, both inherent to reading sources rather than to
+    /// parsing them. A property declared inside a macro body is invisible,
+    /// because macros are not expanded, which leaves
+    /// `MIN_EXPECTED_DECLARATIONS` as the only backstop. A property whose name
+    /// is not a literal is seen but unreadable, and lands in
+    /// [`PropertyScan::opaque`]. No declaration is in either shape today.
+    fn collect_declared_properties() -> PropertyScan {
+        use syn::visit::Visit;
 
         let mut files = Vec::new();
         for root in property_source_roots() {
             rust_files_under(&root, &mut files);
         }
 
-        let mut declared = Vec::new();
+        let mut scan = PropertyScan {
+            declared: Vec::new(),
+            opaque: Vec::new(),
+        };
         for file in files {
-            let Ok(raw) = std::fs::read_to_string(&file) else {
-                continue;
+            // A file that cannot be read or parsed is a file that was not
+            // scanned, so neither is passed over quietly.
+            let raw = std::fs::read_to_string(&file)
+                .unwrap_or_else(|err| panic!("cannot read {}: {err}", file.display()));
+            let parsed = syn::parse_file(&raw)
+                .unwrap_or_else(|err| panic!("cannot parse {}: {err}", file.display()));
+
+            let mut collector = PropertyCollector {
+                file: file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                declared: Vec::new(),
+                opaque: Vec::new(),
             };
-            let source = strip_cfg_test_items(&raw);
-            let shown = file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-
-            for ctor in CTORS {
-                let mut from = 0;
-                while let Some(found) = source[from..].find(ctor) {
-                    let after = from + found + ctor.len();
-                    from = after;
-
-                    // The key is the first string literal in the argument list.
-                    let Some(open) = source[after..].find('"') else {
-                        continue;
-                    };
-                    let key_start = after + open + 1;
-                    let Some(close) = source[key_start..].find('"') else {
-                        continue;
-                    };
-                    declared.push((
-                        source[key_start..key_start + close].to_string(),
-                        shown.clone(),
-                    ));
-                }
-            }
+            collector.visit_file(&parsed);
+            scan.declared.append(&mut collector.declared);
+            scan.opaque.append(&mut collector.opaque);
         }
-        declared
+        scan
     }
 
     /// Every `WrapperProperty` declared in the workspace is classified: stripped
@@ -717,18 +814,28 @@ mod tests {
     /// rather than reaching the driver at runtime.
     #[test]
     fn every_declared_property_is_classified() {
-        let declared = collect_declared_properties();
+        let scan = collect_declared_properties();
 
         assert!(
-            declared.len() >= MIN_EXPECTED_DECLARATIONS,
+            scan.opaque.is_empty(),
+            "{} declaration(s) name their property with something other than a \
+             string literal, so the key cannot be read and the property cannot be \
+             classified, in: {}",
+            scan.opaque.len(),
+            scan.opaque.join(", ")
+        );
+
+        assert!(
+            scan.declared.len() >= MIN_EXPECTED_DECLARATIONS,
             "found only {} property declarations, expected at least {}. The scan is \
              broken or pointed at the wrong directory, so the check below would \
              pass without reading anything.",
-            declared.len(),
+            scan.declared.len(),
             MIN_EXPECTED_DECLARATIONS
         );
 
-        let mut unclassified: Vec<String> = declared
+        let mut unclassified: Vec<String> = scan
+            .declared
             .into_iter()
             .filter(|(key, _)| {
                 !is_wrapper_only(key) && !FORWARDED_TO_DRIVER.contains(&key.as_str())
@@ -762,8 +869,8 @@ mod tests {
     /// [`MIN_EXPECTED_DECLARATIONS`] but has stopped seeing some of them.
     #[test]
     fn property_scan_sees_other_modules_and_skips_test_fixtures() {
-        let declared = collect_declared_properties();
-        let keys: Vec<&str> = declared.iter().map(|(key, _)| key.as_str()).collect();
+        let scan = collect_declared_properties();
+        let keys: Vec<&str> = scan.declared.iter().map(|(key, _)| key.as_str()).collect();
 
         assert!(
             keys.contains(&"bgdId"),
