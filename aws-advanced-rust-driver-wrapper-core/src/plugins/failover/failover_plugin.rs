@@ -683,7 +683,6 @@ impl FailoverPlugin {
             {
                 LoopResult::Connection(c, h) => return Ok((c, h)),
                 LoopResult::Continue => (),
-                LoopResult::Break => break,
             }
 
             // All hosts failed. Keep trying until we hit the timeout.

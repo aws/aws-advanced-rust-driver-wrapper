@@ -183,7 +183,7 @@ where
                         Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
                 */
                 short_delay().await;
-                return Ok(LoopResult::Break); // Exit loop over remainingAllowedHosts and fresh topology
+                break; // Exit loop over remainingAllowedHosts and fresh topology
             }
         }
         Ok(LoopResult::Continue)
@@ -256,7 +256,6 @@ where
         match res {
             LoopResult::Connection(c, h) => return Ok((c, h)),
             LoopResult::Continue => (),
-            LoopResult::Break => break,
         }
 
         if !(start.elapsed() < retry_duration) {

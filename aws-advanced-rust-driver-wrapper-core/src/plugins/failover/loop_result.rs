@@ -17,5 +17,4 @@ use crate::{DriverDialect, HostSpec};
 pub(crate) enum LoopResult<D: DriverDialect + 'static> {
     Connection(D::Wrapper, HostSpec),
     Continue,
-    Break,
 }
