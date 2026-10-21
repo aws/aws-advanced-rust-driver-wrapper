@@ -16,9 +16,12 @@
 //! bytes by probing tokio-postgres' `ToSql` encoding, without the caller ever
 //! handling the typed value.
 
-use aws_advanced_rust_driver_wrapper_core::{EncryptionError, ParamEncoder, TypeMarker};
+use aws_advanced_rust_driver_wrapper_core::{
+    EncodedParam, EncryptionError, ParamEncoder, TypeMarker,
+};
 use bytes::BytesMut;
 use tokio_postgres::types::{IsNull, ToSql, Type};
+use zeroize::{Zeroize, Zeroizing};
 
 /// The types whose binary wire encoding equals this wrapper's cross-wrapper
 /// serialization, each paired with its marker. The order is fixed for
@@ -38,18 +41,22 @@ const CANDIDATES: &[(Type, TypeMarker)] = &[
 /// `to_sql_checked` against each candidate type; the first acceptor wins.
 ///
 /// `Ok((marker, Some(bytes)))` is a non-null value, `Ok((marker, None))` is SQL
-/// NULL. If no candidate accepts the value, its type has no cross-wrapper
-/// serialization this wrapper writes, so the result is
+/// NULL. The bytes are plaintext, so they are returned in [`Zeroizing`] and the
+/// probe buffer is wiped before it drops. If no candidate accepts the value, its
+/// type has no cross-wrapper serialization this wrapper writes, so the result is
 /// [`EncryptionError::UnsupportedParameterType`].
-pub fn encode_param(
-    param: &(dyn ToSql + Sync),
-) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError> {
+pub fn encode_param(param: &(dyn ToSql + Sync)) -> Result<EncodedParam, EncryptionError> {
     for (ty, marker) in CANDIDATES {
         let mut buf = BytesMut::new();
-        match param.to_sql_checked(ty, &mut buf) {
-            Ok(IsNull::No) => return Ok((*marker, Some(buf.to_vec()))),
-            Ok(IsNull::Yes) => return Ok((*marker, None)),
-            Err(_) => continue,
+        let result = param.to_sql_checked(ty, &mut buf);
+        let out = match result {
+            Ok(IsNull::No) => Some(Ok((*marker, Some(Zeroizing::new(buf.to_vec()))))),
+            Ok(IsNull::Yes) => Some(Ok((*marker, None))),
+            Err(_) => None,
+        };
+        buf.zeroize();
+        if let Some(out) = out {
+            return out;
         }
     }
     Err(EncryptionError::UnsupportedParameterType)
@@ -85,7 +92,7 @@ impl<'p> TokioParamEncoder<'p> {
 }
 
 impl ParamEncoder for TokioParamEncoder<'_> {
-    fn encode(&self, ordinal: u32) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError> {
+    fn encode(&self, ordinal: u32) -> Result<EncodedParam, EncryptionError> {
         let index = (ordinal as usize)
             .checked_sub(1)
             .ok_or(EncryptionError::UnsupportedParameterType)?;
@@ -162,7 +169,7 @@ mod tests {
     ) {
         let (marker, bytes) = encode_param(value).unwrap();
         assert_eq!(marker, expected_marker);
-        assert_eq!(bytes.unwrap(), expected_bytes);
+        assert_eq!(bytes.unwrap().as_slice(), expected_bytes.as_slice());
     }
 
     // -- 11.4: SQL NULL (typed None) resolves to its marker with no bytes ------
@@ -254,7 +261,7 @@ mod tests {
     }
 
     impl Probe {
-        fn encode(&self) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError> {
+        fn encode(&self) -> Result<EncodedParam, EncryptionError> {
             match self {
                 Probe::I32(v) => encode_param(v),
                 Probe::I64(v) => encode_param(v),

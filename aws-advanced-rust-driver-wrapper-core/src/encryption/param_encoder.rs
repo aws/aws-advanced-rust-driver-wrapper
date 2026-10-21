@@ -21,8 +21,15 @@
 //! value, so the plugin stays free of any driver's value types. The driver crate
 //! owns the concrete encoder; this trait is the only surface the plugin sees.
 
+use zeroize::Zeroizing;
+
 use crate::encryption::errors::EncryptionError;
 use crate::encryption::type_marker::TypeMarker;
+
+/// A probed parameter: its [`TypeMarker`] and plaintext wire bytes, or `None`
+/// bytes for SQL NULL. The bytes are plaintext, held in [`Zeroizing`] so they are
+/// wiped once dropped.
+pub type EncodedParam = (TypeMarker, Option<Zeroizing<Vec<u8>>>);
 
 /// Resolves bound parameters to their marker and plaintext wire bytes by ordinal.
 ///
@@ -31,12 +38,13 @@ pub trait ParamEncoder {
     /// Resolve the 1-based `ordinal`'s marker and plaintext wire bytes.
     ///
     /// `Ok((marker, Some(bytes)))` is a non-null value, `Ok((marker, None))` is
-    /// SQL NULL. An ordinal of 0 or one past the end has no parameter and yields
-    /// [`EncryptionError::UnsupportedParameterType`]; a plugin guards with [`len`]
-    /// to skip ordinals past the end.
+    /// SQL NULL. The bytes are plaintext, so they are returned in [`Zeroizing`]
+    /// and wiped once the caller drops them. An ordinal of 0 or one past the end
+    /// has no parameter and yields [`EncryptionError::UnsupportedParameterType`];
+    /// a plugin guards with [`len`] to skip ordinals past the end.
     ///
     /// [`len`]: ParamEncoder::len
-    fn encode(&self, ordinal: u32) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError>;
+    fn encode(&self, ordinal: u32) -> Result<EncodedParam, EncryptionError>;
 
     /// The number of parameters available to probe.
     fn len(&self) -> usize;
@@ -54,7 +62,7 @@ pub trait ParamEncoder {
 pub struct NoParamEncoder;
 
 impl ParamEncoder for NoParamEncoder {
-    fn encode(&self, _ordinal: u32) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError> {
+    fn encode(&self, _ordinal: u32) -> Result<EncodedParam, EncryptionError> {
         Err(EncryptionError::UnsupportedParameterType)
     }
 

@@ -39,14 +39,16 @@ aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manage
 federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
 okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
 # Forwards to the core crate's `kms` feature for client-side column encryption.
-# Also pulls in `bytes` for the parameter encode probe.
-kms = ["aws-advanced-rust-driver-wrapper-core/kms", "dep:bytes"]
+# Also pulls in `bytes` for the parameter encode probe and `zeroize` to wipe the
+# probed plaintext wire bytes.
+kms = ["aws-advanced-rust-driver-wrapper-core/kms", "dep:bytes", "dep:zeroize"]
 
 [dependencies]
 async-trait = "0.1"
 aws-advanced-rust-driver-wrapper-core = { version = "1.0.0", path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
 aws-deadpool = { version = "1.0.0", path = "../aws-deadpool", optional = true }
 bytes = { version = "1", optional = true }
+zeroize = { version = "1", optional = true }
 jiff = "0.2"
 log = "0.4"
 tokio = { version = "1", features = ["full"] }

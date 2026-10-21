@@ -95,13 +95,14 @@ pub use driver_dialect::{
 };
 #[cfg(feature = "kms")]
 pub use encryption::{
-    AuditLogger, AuditOp, CacheStats, ColumnEncryptionConfig, DataKeyCache, EncryptionAlgorithm,
-    EncryptionConfig, EncryptionError, GeneratedKey, GeneratedKms, InMemoryMetadataSource,
-    KeyManagementError, KeyManager, KeyMetadata, KeyStorage, KeyStorageError, KmsCallError,
-    KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource, MetadataError, MetadataManager,
-    MetadataQueryExecutor, MetadataRow, NoParamEncoder, ParamEncoder, RefreshHandle, SchemaName,
-    SchemaValidator, SdkKmsClient, TypeMarker, UnsupportedAlgorithm, backoff, data_key_cache_key,
-    decrypt, encrypt, generate_key_id, is_retryable, looks_encrypted, peek_key_id, spawn_refresh,
+    AuditLogger, AuditOp, CacheStats, ColumnEncryptionConfig, DataKeyCache, EncodedParam,
+    EncryptionAlgorithm, EncryptionConfig, EncryptionError, GeneratedKey, GeneratedKms,
+    InMemoryMetadataSource, KeyManagementError, KeyManager, KeyMetadata, KeyStorage,
+    KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource,
+    MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, NoParamEncoder,
+    ParamEncoder, RefreshHandle, SchemaName, SchemaValidator, SdkKmsClient, TypeMarker,
+    UnsupportedAlgorithm, backoff, data_key_cache_key, decrypt, encrypt, generate_key_id,
+    is_retryable, looks_encrypted, peek_key_id, spawn_refresh,
 };
 #[cfg(feature = "kms")]
 pub use encryption_services::EncryptionServices;

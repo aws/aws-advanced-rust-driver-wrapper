@@ -43,7 +43,7 @@ pub use metadata::{
     ColumnEncryptionConfig, InMemoryMetadataSource, MetadataConnectionSource, MetadataManager,
     MetadataQueryExecutor, MetadataRow, RefreshHandle, spawn_refresh,
 };
-pub use param_encoder::{NoParamEncoder, ParamEncoder};
+pub use param_encoder::{EncodedParam, NoParamEncoder, ParamEncoder};
 pub use schema_name::SchemaName;
 pub use schema_validator::{MetadataError, Row, SchemaQueryExecutor, SchemaValidator};
 pub use type_marker::{
