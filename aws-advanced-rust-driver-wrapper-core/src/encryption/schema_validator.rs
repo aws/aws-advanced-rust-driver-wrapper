@@ -134,11 +134,12 @@ pub trait SchemaQueryExecutor {
 }
 
 /// The information_schema query listing a schema's tables by name.
-const TABLES_QUERY: &str =
-    "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2";
+const TABLES_QUERY: &str = "SELECT table_name FROM information_schema.tables \
+WHERE table_schema OPERATOR(pg_catalog.=) $1 AND table_name OPERATOR(pg_catalog.=) $2";
 
 /// The information_schema query listing a table's columns by name.
-const COLUMNS_QUERY: &str = "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2";
+const COLUMNS_QUERY: &str = "SELECT column_name FROM information_schema.columns \
+WHERE table_schema OPERATOR(pg_catalog.=) $1 AND table_name OPERATOR(pg_catalog.=) $2";
 
 /// Validates and optionally creates the encryption metadata schema.
 pub struct SchemaValidator {

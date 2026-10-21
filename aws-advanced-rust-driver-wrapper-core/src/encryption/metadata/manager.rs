@@ -158,8 +158,8 @@ impl MetadataRow {
 pub trait MetadataQueryExecutor {
     /// Loads the rows of the `encryption_metadata` LEFT JOIN `key_storage` query.
     ///
-    /// The join is a LEFT JOIN on `em.key_id = ks.id` so a metadata row whose key
-    /// row is absent still appears, with its key storage columns empty.
+    /// The join is a LEFT JOIN on `em.key_id` and `ks.id` so a metadata row whose
+    /// key row is absent still appears, with its key storage columns empty.
     fn load_metadata_rows(
         &mut self,
         sql: &str,
@@ -185,7 +185,7 @@ em.created_at, em.updated_at, \
 ks.key_id, ks.name, ks.master_key_arn, ks.encrypted_data_key, ks.hmac_key, ks.key_spec, \
 ks.created_at, ks.last_used_at \
 FROM {schema}.encryption_metadata em \
-LEFT JOIN {schema}.key_storage ks ON em.key_id = ks.id"
+LEFT JOIN {schema}.key_storage ks ON em.key_id OPERATOR(pg_catalog.=) ks.id"
     )
 }
 
