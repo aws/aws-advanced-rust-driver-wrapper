@@ -55,20 +55,42 @@ pub fn parse_annotations(sql: &str) -> HashMap<u32, String> {
     let items = scan(sql);
     let mut mapping = HashMap::new();
     for pair in items.windows(2) {
-        if let [
-            Item::Annotation {
-                end,
-                column: Some(column),
-                ..
-            },
-            Item::Placeholder {
-                start,
-                ordinal: Some(ordinal),
-            },
-        ] = *pair
-            && skip_whitespace(bytes, end) == start
-        {
-            mapping.insert(ordinal, column.to_owned());
+        match *pair {
+            [
+                Item::Annotation {
+                    end,
+                    column: Some(column),
+                    ..
+                },
+                Item::Placeholder {
+                    start,
+                    ordinal: Some(ordinal),
+                },
+            ] if skip_whitespace(bytes, end) == start => {
+                mapping.insert(ordinal, column.to_owned());
+            }
+            // An annotation bound to a placeholder whose body did not resolve to
+            // a `table.column` maps nothing, so the value is sent unencrypted and
+            // the server-side trigger is left to reject it. Warn so the dropped
+            // annotation is visible; the body is only a name, so it is safe to log.
+            [
+                Item::Annotation {
+                    start: ann_start,
+                    end,
+                    column: None,
+                },
+                Item::Placeholder {
+                    start,
+                    ordinal: Some(_),
+                },
+            ] if skip_whitespace(bytes, end) == start => {
+                let body = &sql[ann_start + 2 + ANNOTATION_PREFIX.len()..end - 2];
+                log::warn!(
+                    "ignoring kms_encryption annotation {body:?}: expected table.column or \
+                     schema.table.column; the value will be sent unencrypted"
+                );
+            }
+            _ => {}
         }
     }
     mapping
@@ -133,12 +155,23 @@ fn scan(sql: &str) -> Vec<Item<'_>> {
     items
 }
 
-/// Returns `"table.column"` when `body` is two non-empty runs of ASCII word
-/// characters joined by one dot.
+/// Returns `"table.column"` when `body` is `table.column` or
+/// `schema.table.column`, each part a non-empty run of ASCII word characters.
+///
+/// A schema qualifier is dropped: written tables are keyed by their last name
+/// part, so `schema.table.column` resolves against the same `table.column` the
+/// AST walk records.
 fn well_formed_column(body: &str) -> Option<&str> {
-    let (table, column) = body.split_once('.')?;
     let is_word = |part: &str| !part.is_empty() && part.bytes().all(is_word_byte);
-    (is_word(table) && is_word(column)).then_some(body)
+    let parts: Vec<&str> = body.split('.').collect();
+    match parts[..] {
+        [table, column] if is_word(table) && is_word(column) => Some(body),
+        [schema, table, column] if is_word(schema) && is_word(table) && is_word(column) => {
+            // Drop the schema, keeping the `table.column` suffix.
+            Some(&body[schema.len() + 1..])
+        }
+        _ => None,
+    }
 }
 
 /// Whether removing a comment between `prev` and `next` would join them into
@@ -181,8 +214,16 @@ mod tests {
         &[(2, "users.ssn")]
     )]
     #[case::no_annotations("INSERT INTO users (name, email) VALUES ($1, $2)", &[])]
-    #[case::schema_qualified_is_malformed(
+    #[case::schema_qualified_drops_schema(
         "INSERT INTO public.users (ssn) VALUES (/*@encrypt:public.users.ssn*/ $1)",
+        &[(1, "users.ssn")]
+    )]
+    #[case::four_part_name_is_malformed(
+        "INSERT INTO users (ssn) VALUES (/*@encrypt:db.public.users.ssn*/ $1)",
+        &[]
+    )]
+    #[case::bare_column_maps_nothing(
+        "INSERT INTO users (ssn) VALUES (/*@encrypt:ssn*/ $1)",
         &[]
     )]
     #[case::underscores_in_names(

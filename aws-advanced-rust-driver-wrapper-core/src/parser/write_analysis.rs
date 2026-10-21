@@ -14,7 +14,7 @@
 
 //! Which `$N` parameter is written to which column, read from the SQL AST.
 //!
-//! The walk records a `$N` ordinal → `"table.column"` mapping only where a bare
+//! The walk records a `$N` ordinal -> `"table.column"` mapping only where a bare
 //! placeholder is the whole value written to a column. Every shape it cannot
 //! prove is recorded as an [`AnalysisLimitation`] instead of guessed at, so a
 //! consumer can tell "writes nothing" apart from "could not tell".
