@@ -540,4 +540,349 @@ mod tests {
     fn username_is_not_stripped_so_the_driver_still_rejects_it() {
         assert!(!is_wrapper_only("username"));
     }
+
+    // The tests above only cover properties someone also wrote an assertion for.
+    // The scan below covers the rest. Rust has no reflection over `const` items,
+    // so reading the sources is the only way to enumerate every declaration.
+
+    /// Keys declared as [`WrapperProperty`] that are driver connection parameters
+    /// and must reach the underlying driver.
+    ///
+    /// Adding an entry forwards that key to the driver.
+    const FORWARDED_TO_DRIVER: &[&str] = &["host", "port", "user", "password", "database"];
+
+    /// Floor on how many declarations the scan must find.
+    ///
+    /// A filesystem walk that matches nothing would pass every assertion below,
+    /// so a scan pointed at the wrong directory, or one whose pattern no longer
+    /// matches, has to fail here instead. Raising it is optional.
+    const MIN_EXPECTED_DECLARATIONS: usize = 55;
+
+    /// This crate's `src`, plus every sibling crate's `src` when the parent
+    /// directory is the cargo workspace root.
+    ///
+    /// Without the workspace check, a standalone build out of a registry cache
+    /// would scan whatever other packages share its parent.
+    fn property_source_roots() -> Vec<std::path::PathBuf> {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut roots = vec![crate_dir.join("src")];
+
+        let Some(parent) = crate_dir.parent() else {
+            return roots;
+        };
+        let is_workspace_root = std::fs::read_to_string(parent.join("Cargo.toml"))
+            .is_ok_and(|toml| toml.contains("[workspace]"));
+        if !is_workspace_root {
+            return roots;
+        }
+
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return roots;
+        };
+        for entry in entries.flatten() {
+            let sibling = entry.path().join("src");
+            if sibling != roots[0] && sibling.is_dir() {
+                roots.push(sibling);
+            }
+        }
+        roots
+    }
+
+    fn rust_files_under(root: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // Build output can contain generated sources.
+                if path.file_name().is_some_and(|n| n == "target") {
+                    continue;
+                }
+                // An out-of-line `#[cfg(test)]` module, as declared in lib.rs and
+                // in monitoring/blue_green/mod.rs. Its own file carries no
+                // attribute saying it is test-only, so its fixtures would read as
+                // production declarations.
+                if path.file_name().is_some_and(|n| n == "tests") {
+                    continue;
+                }
+                rust_files_under(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && path.file_name().is_some_and(|n| n != "tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Returns `true` when `attrs` carries a `cfg` that mentions `test`, which
+    /// covers `#[cfg(test)]` and nested forms such as
+    /// `#[cfg(all(test, feature = "okta"))]`.
+    ///
+    /// Only a bare `test` ident counts, `#[cfg(feature = "test-utils")]`
+    /// won't get matched.
+    fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+        fn mentions_test(tree: &proc_macro2::TokenTree) -> bool {
+            match tree {
+                proc_macro2::TokenTree::Ident(ident) => ident == "test",
+                proc_macro2::TokenTree::Group(group) => group
+                    .stream()
+                    .into_iter()
+                    .any(|inner| mentions_test(&inner)),
+                _ => false,
+            }
+        }
+
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr.meta.require_list().is_ok_and(|list| {
+                    list.tokens
+                        .clone()
+                        .into_iter()
+                        .any(|tree| mentions_test(&tree))
+                })
+        })
+    }
+
+    /// `syn` exposes no uniform attribute accessor over these enums, so the
+    /// variants that can carry `#[cfg(test)]` are matched out by hand.
+    fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+        match item {
+            syn::Item::Const(i) => &i.attrs,
+            syn::Item::Enum(i) => &i.attrs,
+            syn::Item::ExternCrate(i) => &i.attrs,
+            syn::Item::Fn(i) => &i.attrs,
+            syn::Item::ForeignMod(i) => &i.attrs,
+            syn::Item::Impl(i) => &i.attrs,
+            syn::Item::Macro(i) => &i.attrs,
+            syn::Item::Mod(i) => &i.attrs,
+            syn::Item::Static(i) => &i.attrs,
+            syn::Item::Struct(i) => &i.attrs,
+            syn::Item::Trait(i) => &i.attrs,
+            syn::Item::TraitAlias(i) => &i.attrs,
+            syn::Item::Type(i) => &i.attrs,
+            syn::Item::Union(i) => &i.attrs,
+            syn::Item::Use(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+
+    fn impl_item_attrs(item: &syn::ImplItem) -> &[syn::Attribute] {
+        match item {
+            syn::ImplItem::Const(i) => &i.attrs,
+            syn::ImplItem::Fn(i) => &i.attrs,
+            syn::ImplItem::Macro(i) => &i.attrs,
+            syn::ImplItem::Type(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+
+    fn trait_item_attrs(item: &syn::TraitItem) -> &[syn::Attribute] {
+        match item {
+            syn::TraitItem::Const(i) => &i.attrs,
+            syn::TraitItem::Fn(i) => &i.attrs,
+            syn::TraitItem::Macro(i) => &i.attrs,
+            syn::TraitItem::Type(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+
+    struct PropertyScan {
+        /// `(key, file)` for every declaration whose name is a string literal.
+        declared: Vec<(String, String)>,
+        /// Keys that are not string literals and cannot be read at the declaration site.
+        opaque: Vec<String>,
+    }
+
+    /// Records every `WrapperProperty` constructor call in one parsed file.
+    struct PropertyCollector {
+        file: String,
+        declared: Vec<(String, String)>,
+        opaque: Vec<String>,
+    }
+
+    impl PropertyCollector {
+        /// Matches `WrapperProperty::new` and `WrapperProperty::with_choices`
+        fn is_constructor(path: &syn::Path) -> bool {
+            let mut segments = path.segments.iter().rev();
+            let Some(method) = segments.next() else {
+                return false;
+            };
+            if method.ident != "new" && method.ident != "with_choices" {
+                return false;
+            }
+            segments
+                .next()
+                .is_some_and(|ty| ty.ident == "WrapperProperty")
+        }
+    }
+
+    impl<'ast> syn::visit::Visit<'ast> for PropertyCollector {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            if is_cfg_test(item_attrs(item)) {
+                return;
+            }
+            syn::visit::visit_item(self, item);
+        }
+
+        fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+            if is_cfg_test(impl_item_attrs(item)) {
+                return;
+            }
+            syn::visit::visit_impl_item(self, item);
+        }
+
+        fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+            if is_cfg_test(trait_item_attrs(item)) {
+                return;
+            }
+            syn::visit::visit_trait_item(self, item);
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(func) = &*call.func
+                && Self::is_constructor(&func.path)
+            {
+                match call.args.first() {
+                    Some(syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(key),
+                        ..
+                    })) => self.declared.push((key.value(), self.file.clone())),
+                    _ => self.opaque.push(self.file.clone()),
+                }
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+
+    /// Extracts the key of every `WrapperProperty::new` / `::with_choices`
+    /// declaration outside a `#[cfg(test)]` item.
+    ///
+    /// The sources are parsed rather than matched as text, so a constructor
+    /// named in a comment, a doc comment or a string literal is not counted, a
+    /// quote inside a char literal or a raw string cannot throw off where an
+    /// item ends, and `#[cfg(test)]` is read as an attribute of the item it
+    /// annotates instead of as the text preceding the next brace.
+    ///
+    /// Two limits remain, both inherent to reading sources rather than to
+    /// parsing them. A property declared inside a macro body is invisible,
+    /// because macros are not expanded, which leaves
+    /// `MIN_EXPECTED_DECLARATIONS` as the only backstop. A property whose name
+    /// is not a literal is seen but unreadable, and lands in
+    /// [`PropertyScan::opaque`]. No declaration is in either shape today.
+    fn collect_declared_properties() -> PropertyScan {
+        use syn::visit::Visit;
+
+        let mut files = Vec::new();
+        for root in property_source_roots() {
+            rust_files_under(&root, &mut files);
+        }
+
+        let mut scan = PropertyScan {
+            declared: Vec::new(),
+            opaque: Vec::new(),
+        };
+        for file in files {
+            // A file that cannot be read or parsed is a file that was not
+            // scanned, so neither is passed over quietly.
+            let raw = std::fs::read_to_string(&file)
+                .unwrap_or_else(|err| panic!("cannot read {}: {err}", file.display()));
+            let parsed = syn::parse_file(&raw)
+                .unwrap_or_else(|err| panic!("cannot parse {}: {err}", file.display()));
+
+            let mut collector = PropertyCollector {
+                file: file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                declared: Vec::new(),
+                opaque: Vec::new(),
+            };
+            collector.visit_file(&parsed);
+            scan.declared.append(&mut collector.declared);
+            scan.opaque.append(&mut collector.opaque);
+        }
+        scan
+    }
+
+    /// Every `WrapperProperty` declared in the workspace is classified: stripped
+    /// before the driver's connection string is built, or listed in
+    /// [`FORWARDED_TO_DRIVER`].
+    ///
+    /// A property added in a plugin module and left out of
+    /// [`ALL_WRAPPER_PROPERTIES`] fails here, naming the file that declared it,
+    /// rather than reaching the driver at runtime.
+    #[test]
+    fn every_declared_property_is_classified() {
+        let scan = collect_declared_properties();
+
+        assert!(
+            scan.opaque.is_empty(),
+            "{} declaration(s) name their property with something other than a \
+             string literal, so the key cannot be read and the property cannot be \
+             classified, in: {}",
+            scan.opaque.len(),
+            scan.opaque.join(", ")
+        );
+
+        assert!(
+            scan.declared.len() >= MIN_EXPECTED_DECLARATIONS,
+            "found only {} property declarations, expected at least {}. The scan is \
+             broken or pointed at the wrong directory, so the check below would \
+             pass without reading anything.",
+            scan.declared.len(),
+            MIN_EXPECTED_DECLARATIONS
+        );
+
+        let mut unclassified: Vec<String> = scan
+            .declared
+            .into_iter()
+            .filter(|(key, _)| {
+                !is_wrapper_only(key) && !FORWARDED_TO_DRIVER.contains(&key.as_str())
+            })
+            .map(|(key, file)| format!("  {key}  (declared in {file})"))
+            .collect();
+        unclassified.sort();
+        unclassified.dedup();
+
+        assert!(
+            unclassified.is_empty(),
+            "{} wrapper property name(s) are classified neither as wrapper-only nor \
+             as forwarded to the driver:\n{}\n\n\
+             Each is appended to the underlying driver's connection string, where \
+             libpq rejects an unknown key outright and sqlx-postgres logs it at WARN \
+             with its value.\n\n\
+             Fix by either:\n\
+             \x20 - adding the constant's `.name` to ALL_WRAPPER_PROPERTIES, and to \
+             MASKED_PROPERTIES if its value is a secret, or\n\
+             \x20 - adding the key to FORWARDED_TO_DRIVER in this file, if the driver \
+             is meant to receive it.",
+            unclassified.len(),
+            unclassified.join("\n")
+        );
+    }
+
+    /// The scan reaches declarations in other modules and ignores `#[cfg(test)]`
+    /// fixtures.
+    ///
+    /// Covers the case where the scan still finds enough declarations to clear
+    /// [`MIN_EXPECTED_DECLARATIONS`] but has stopped seeing some of them.
+    #[test]
+    fn property_scan_sees_other_modules_and_skips_test_fixtures() {
+        let scan = collect_declared_properties();
+        let keys: Vec<&str> = scan.declared.iter().map(|(key, _)| key.as_str()).collect();
+
+        assert!(
+            keys.contains(&"bgdId"),
+            "scan missed bgdId, declared in plugins/blue_green_plugin.rs"
+        );
+        assert!(
+            keys.contains(&"roundRobinHostWeightPairs"),
+            "scan missed roundRobinHostWeightPairs, declared in host_selector/round_robin.rs"
+        );
+        assert!(
+            !keys.contains(&"testProp"),
+            "scan picked up testProp, a #[cfg(test)] fixture in properties.rs"
+        );
+    }
 }
