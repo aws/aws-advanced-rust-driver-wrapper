@@ -149,6 +149,25 @@ impl AwsRow {
     {
         self.inner.try_get(idx)
     }
+
+    /// Borrows the underlying driver row, so code written against
+    /// `tokio_postgres::Row` (row-mapping crates, a `TryFrom<&Row>` impl) keeps
+    /// working.
+    ///
+    /// With column encryption on, an encrypted column read through this returns
+    /// the stored ciphertext rather than the decrypted value; read encrypted
+    /// columns through [`AwsRow`]'s own accessors to decrypt.
+    pub fn as_row(&self) -> &tokio_postgres::Row {
+        &self.inner
+    }
+
+    /// Consumes the wrapper and returns the underlying driver row.
+    ///
+    /// The same encryption caveat as [`AwsRow::as_row`] applies: an encrypted
+    /// column read from the returned row yields ciphertext.
+    pub fn into_inner(self) -> tokio_postgres::Row {
+        self.inner
+    }
 }
 
 impl fmt::Debug for AwsRow {
@@ -187,6 +206,12 @@ mod tests {
     #[test]
     fn new_constructor_has_expected_signature() {
         let _new: fn(tokio_postgres::Row, Option<Arc<EncryptionServices>>) -> AwsRow = AwsRow::new;
+    }
+
+    #[test]
+    fn escape_hatch_accessors_have_expected_signatures() {
+        let _as_row: fn(&AwsRow) -> &tokio_postgres::Row = AwsRow::as_row;
+        let _into_inner: fn(AwsRow) -> tokio_postgres::Row = AwsRow::into_inner;
     }
 
     // -- Encryption handle --
@@ -260,6 +285,23 @@ mod tests {
         }
         let names: Vec<_> = wrapped.columns().iter().map(Column::name).collect();
         assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live database connection"]
+    async fn as_row_and_into_inner_expose_the_driver_row() {
+        let row = live_row(PARITY_SQL).await;
+        let wrapped = AwsRow::plain(row.clone());
+
+        // Borrowed access reads the same values as the driver row.
+        let borrowed = wrapped.as_row();
+        assert_eq!(borrowed.get::<_, i32>("a"), row.get::<_, i32>("a"));
+        assert_eq!(borrowed.get::<_, &str>("b"), row.get::<_, &str>("b"));
+
+        // Consuming access yields a usable driver row.
+        let inner = wrapped.into_inner();
+        assert_eq!(inner.get::<_, i32>("a"), 1);
+        assert_eq!(inner.get::<_, &str>("b"), "x");
     }
 
     #[rstest]

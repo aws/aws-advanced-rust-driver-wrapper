@@ -112,8 +112,12 @@ where
     effective_execute_sql(&analysis, query).to_owned()
 }
 
-/// What a prepared handle is paired with, taken from `ctx`: the SQL the server
-/// received and the mapping the analysis established for it.
+/// The SQL and mapping a handle would be paired with from `ctx`: the SQL the
+/// server received and the mapping the analysis established for it.
+///
+/// A test helper modelling the pairing that [`prepared_statement`] performs; the
+/// terminal now supplies the SQL directly, so production code does not call this.
+#[cfg(test)]
 pub(crate) fn prepared_parts<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     query: &str,
@@ -127,19 +131,23 @@ where
     (sql, analysis.param_mapping)
 }
 
-/// Pair a freshly prepared handle with what `ctx` says about it, so executing the
-/// statement needs no second analysis.
+/// Pair a freshly prepared handle with the exact SQL the terminal sent to the
+/// server and the mapping `ctx` established for it.
+///
+/// The SQL is supplied by the caller rather than recomputed from `ctx`, so the
+/// handle's `sql()` always matches what was prepared even if the analysis in
+/// `ctx` changes afterwards.
 pub(crate) fn prepared_statement<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     statement: Statement,
-    query: &str,
+    effective_sql: String,
 ) -> AwsStatement
 where
     D: DriverDialect,
     P: ConnectionStringParser,
 {
-    let (sql, param_mapping) = prepared_parts(ctx, query);
-    AwsStatement::new(statement, sql, param_mapping)
+    let param_mapping = ctx.sql_context().param_mapping;
+    AwsStatement::new(statement, effective_sql, param_mapping)
 }
 
 /// The tokio-executable form of a [`ToAwsStatement`]: a prepared handle or raw SQL.

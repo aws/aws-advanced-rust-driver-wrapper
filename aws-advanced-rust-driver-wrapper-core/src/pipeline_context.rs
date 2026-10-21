@@ -157,6 +157,17 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         self.parameter_substitution.lock().clone()
     }
 
+    /// Runs `f` against the parameter replacements for this operation without
+    /// cloning the plan. Prefer this over [`parameter_substitution`] on hot
+    /// paths (every terminal call, and again on retries); the lock is held for
+    /// the duration of `f`.
+    pub fn with_parameter_substitution<R>(
+        &self,
+        f: impl FnOnce(Option<&ParameterSubstitution>) -> R,
+    ) -> R {
+        f(self.parameter_substitution.lock().as_ref())
+    }
+
     /// The per-connection encryption services for this operation, if any.
     #[cfg(feature = "kms")]
     pub fn encryption(&self) -> Option<&std::sync::Arc<EncryptionServices>> {
@@ -280,6 +291,22 @@ mod tests {
         };
         ctx.set_parameter_substitution(second.clone());
         assert_eq!(ctx.parameter_substitution(), Some(second));
+    }
+
+    #[test]
+    fn with_parameter_substitution_borrows_the_plan() {
+        let fixture = Fixture::new();
+        let ctx = fixture.ctx();
+        // No plan set yet: the closure sees None.
+        assert!(ctx.with_parameter_substitution(|plan| plan.is_none()));
+
+        ctx.set_parameter_substitution(ParameterSubstitution {
+            by_ordinal: HashMap::from([(1, vec![9]), (2, vec![8])]),
+        });
+        // The closure sees the stored plan by reference, without a clone.
+        let bytes = ctx
+            .with_parameter_substitution(|plan| plan.unwrap().by_ordinal.get(&1).unwrap().clone());
+        assert_eq!(bytes, vec![9]);
     }
 
     #[test]
