@@ -54,7 +54,7 @@ impl SdkKmsClient {
 
 impl KmsClient for SdkKmsClient {
     async fn generate_data_key(&self, master_key_arn: &str) -> Result<GeneratedKms, KmsCallError> {
-        let response = self
+        let mut response = self
             .client
             .generate_data_key()
             .key_id(master_key_arn)
@@ -63,13 +63,17 @@ impl KmsClient for SdkKmsClient {
             .await
             .map_err(classify_error)?;
 
+        // Take ownership of the plaintext so the SDK's own copy is moved into the
+        // zeroizing buffer rather than cloned and left behind unwiped.
         let plaintext = response
-            .plaintext()
-            .map(|b| Zeroizing::new(b.as_ref().to_vec()))
+            .plaintext
+            .take()
+            .map(|b| Zeroizing::new(b.into_inner()))
             .ok_or_else(|| KmsCallError::new(KmsFailure::Other, "kms returned no plaintext"))?;
         let ciphertext_blob = response
-            .ciphertext_blob()
-            .map(|b| b.as_ref().to_vec())
+            .ciphertext_blob
+            .take()
+            .map(Blob::into_inner)
             .ok_or_else(|| KmsCallError::new(KmsFailure::Other, "kms returned no ciphertext"))?;
 
         Ok(GeneratedKms {
@@ -91,10 +95,12 @@ impl KmsClient for SdkKmsClient {
             request = request.key_id(arn);
         }
 
-        let response = request.send().await.map_err(classify_error)?;
+        let mut response = request.send().await.map_err(classify_error)?;
+        // Move the plaintext out of the response so no unwiped copy is left behind.
         response
-            .plaintext()
-            .map(|b| Zeroizing::new(b.as_ref().to_vec()))
+            .plaintext
+            .take()
+            .map(|b| Zeroizing::new(b.into_inner()))
             .ok_or_else(|| KmsCallError::new(KmsFailure::Other, "kms returned no plaintext"))
     }
 }

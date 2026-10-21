@@ -423,11 +423,13 @@ pub fn data_key_cache_key(encrypted_data_key: &str) -> String {
 /// Waits for `delay`. In production this is a real timer; tokio's paused-time
 /// test clock advances it with no wall-clock wait.
 async fn sleep_span(delay: Span) {
-    let millis = delay.get_milliseconds().max(0) as u64
-        + delay.get_seconds().max(0) as u64 * 1000
-        + delay.get_minutes().max(0) as u64 * 60_000
-        + delay.get_hours().max(0) as u64 * 3_600_000;
-    tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+    // The backoff span carries only time-based units, so it converts straight to
+    // a `std::time::Duration`. A negative or unconvertible span waits not at all.
+    let duration = jiff::SignedDuration::try_from(delay)
+        .ok()
+        .and_then(|signed| std::time::Duration::try_from(signed).ok())
+        .unwrap_or(std::time::Duration::ZERO);
+    tokio::time::sleep(duration).await;
 }
 
 #[cfg(all(test, feature = "kms"))]
