@@ -59,6 +59,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -73,6 +74,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     /// tracks transaction state via sql_method_analyzer.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
         method_name: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
@@ -92,7 +94,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         let execute_methods = ctx.driver_dialect.execute_sql_methods();
         let open_txn_methods = ctx.driver_dialect.open_transaction_methods();
         let close_txn_methods = ctx.driver_dialect.close_transaction_methods();
-        let current_autocommit = wrapper.transaction_state() == TransactionState::None;
+        let current_autocommit = wrapper.get_auto_commit();
 
         let does_switch_ac = sql_method_analyzer::does_switch_autocommit_false_true(
             method_name.name(),
@@ -107,6 +109,16 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
 
         // Track transaction state after execution (only if the call succeeded)
         if result.is_ok() {
+            // Record an autocommit change before deciding on transaction state,
+            // so the next statement sees the value this one established.
+            if let Some(new_ac) = sql_method_analyzer::autocommit_value_set_by(
+                method_name.name(),
+                ctx.sql,
+                &execute_methods,
+            ) {
+                wrapper.set_auto_commit(new_ac);
+            }
+
             if sql_method_analyzer::does_open_transaction(
                 method_name.name(),
                 ctx.sql,
@@ -139,6 +151,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where

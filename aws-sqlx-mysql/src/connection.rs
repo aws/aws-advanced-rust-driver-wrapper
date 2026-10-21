@@ -23,6 +23,7 @@ use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_url;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
+use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
 };
@@ -45,15 +46,30 @@ use transaction::AwsMySqlTransaction;
 /// API boundary. This function recovers the original `sqlx::Error` from the boxed
 /// source inside `DriverError` via downcast — this is safe because we know the sqlx
 /// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
-/// For non-driver errors (failover, config), falls back to `Error::Protocol`.
+/// A failover outcome is boxed into `Error::AnyDriverError` so callers can
+/// recover the typed `FailoverError` with [`as_failover_error`] instead of
+/// matching on the formatted message. Other non-driver errors fall back to
+/// `Error::Protocol`.
 pub fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
     match e {
         PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
             Ok(sqlx_err) => *sqlx_err,
             Err(other) => Error::Protocol(other.to_string()),
         },
+        PluginError::Failover(fe) => Error::AnyDriverError(Box::new(fe)),
         other => Error::Protocol(other.to_string()),
     }
+}
+
+/// Recovers the typed [`FailoverError`] from a `sqlx::Error` produced by this
+/// wrapper, if the error was a failover outcome.
+///
+/// The failover plugin reports outcomes as a structured `FailoverError`; at the
+/// sqlx boundary it is carried as the `#[source]` of `Error::AnyDriverError`.
+/// Without this, a consumer's only option is matching message text defined in
+/// another crate, because `Error::Protocol` carries a `String` and no source.
+pub fn as_failover_error(e: &sqlx::Error) -> Option<&FailoverError> {
+    std::error::Error::source(e).and_then(|s| s.downcast_ref::<FailoverError>())
 }
 
 /// A MySql connection wrapper (AwsWrapperConnection-style).
@@ -362,19 +378,32 @@ mod tests {
     }
 
     #[rstest]
-    fn plugin_error_to_sqlx_failover_becomes_protocol() {
+    fn plugin_error_to_sqlx_failover_is_recoverable() {
         let plugin_err = PluginError::Failover(FailoverError::TransactionStateUnknown {
             cause: "connection reset".into(),
-            new_host: "new-host.rds.amazonaws.com".into(),
         });
 
+        // A failover outcome is boxed into AnyDriverError so the typed
+        // FailoverError can be recovered at the sqlx boundary.
         let recovered = plugin_error_to_sqlx(plugin_err);
-        match recovered {
-            sqlx::Error::Protocol(msg) => {
-                assert!(msg.contains("transaction outcome is unknown"));
-            }
-            other => panic!("expected Protocol, got: {:?}", other),
-        }
+        let failover = as_failover_error(&recovered).expect("expected a recoverable FailoverError");
+        assert!(matches!(
+            failover,
+            FailoverError::TransactionStateUnknown { .. }
+        ));
+    }
+
+    /// The three variants must stay distinguishable without reading messages,
+    /// which is the whole point of carrying the typed error across.
+    #[rstest]
+    #[case(FailoverError::Success { cause: "x".into() })]
+    #[case(FailoverError::TransactionStateUnknown { cause: "x".into() })]
+    #[case(FailoverError::Failed { cause: "x".into() })]
+    fn plugin_error_to_sqlx_preserves_every_failover_variant(#[case] fe: FailoverError) {
+        let expected = std::mem::discriminant(&fe);
+        let recovered = plugin_error_to_sqlx(PluginError::Failover(fe));
+        let got = as_failover_error(&recovered).expect("expected a recoverable FailoverError");
+        assert_eq!(std::mem::discriminant(got), expected);
     }
 
     // =========================================================================

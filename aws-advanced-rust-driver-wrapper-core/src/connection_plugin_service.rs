@@ -39,8 +39,7 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::PluginChain;
-use crate::plugins::connection_plugin::ConnectionPlugin;
+use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use std::future::Future;
 use std::sync::Arc;
@@ -144,6 +143,18 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, set_current_host, host)
     }
 
+    pub async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError> {
+        delegate_trait_async!(self, refresh_host_list, plugins, props)
+    }
+
+    pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
+        delegate_trait!(self, take_client_wrapper)
+    }
+
     /// The host the open pipeline actually routed the connection to, if a plugin
     /// substituted the requested host.
     pub fn routed_host_spec(&self) -> Option<HostSpec> {
@@ -159,10 +170,10 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Establish a new connection to the given host through the plugin chain.
     pub async fn connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         P: ConnectionStringParser + 'static,
@@ -173,10 +184,10 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Establish a new connection bypassing custom connection providers.
     pub async fn force_connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         P: ConnectionStringParser + 'static,
@@ -191,7 +202,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D> {
         delegate_trait!(
             self,
@@ -414,6 +425,28 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, PluginError> {
         delegate_trait_async!(self, identify_connection, executor)
+    }
+
+    /// The host spec the initial connection was (or will be) made to.
+    pub fn initial_connection_host_spec(&self) -> Option<HostSpec> {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => HostListProviderService::initial_connection_host_spec(p),
+            Self::Partial(p) => HostListProviderService::initial_connection_host_spec(p),
+        }
+    }
+
+    /// Record the host spec the initial connection resolved to.
+    pub fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => {
+                HostListProviderService::set_initial_connection_host_spec(p, host_spec)
+            }
+            Self::Partial(p) => {
+                HostListProviderService::set_initial_connection_host_spec(p, host_spec)
+            }
+        }
     }
 
     // ─── Full-only inherent methods (monitors panic) ───

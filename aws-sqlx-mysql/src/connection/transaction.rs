@@ -35,7 +35,6 @@ fn tx_unknown_error() -> PluginError {
     PluginError::Failover(
         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
             cause: "transaction state is unknown due to failover/disconnect".into(),
-            new_host: String::new(),
         },
     )
 }
@@ -270,9 +269,8 @@ mod tests {
     fn tx_unknown_error_is_transaction_state_unknown() {
         let err = tx_unknown_error();
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, new_host }) => {
+            PluginError::Failover(FailoverError::TransactionStateUnknown { cause }) => {
                 assert!(!cause.to_string().is_empty());
-                assert_eq!(new_host, "");
             }
             other => panic!("expected TransactionStateUnknown, got: {:?}", other),
         }

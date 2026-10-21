@@ -118,7 +118,7 @@ where
                 creds_handler.as_deref(),
             );
 
-            let wrapper = run_force_open::<D, P>(&plugins, &host_spec, &ctx, None).await?;
+            let wrapper = run_force_open::<D, P>(&plugins, &host_spec, &ctx, None, true).await?;
 
             let conn: Box<dyn MonitoringConnection> =
                 Box::new(MonitoringConnectionAdapter::new(wrapper, dialect));

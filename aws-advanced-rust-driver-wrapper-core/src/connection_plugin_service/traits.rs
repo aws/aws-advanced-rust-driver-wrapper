@@ -30,7 +30,7 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::PluginChain;
+use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
 use std::sync::Arc;
 
@@ -61,10 +61,10 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     #[allow(async_fn_in_trait)]
     async fn connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -74,10 +74,10 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     #[allow(async_fn_in_trait)]
     async fn force_connect<P>(
         &self,
-        plugins: &PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -90,7 +90,7 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D>
     where
         D: DriverDialect + 'static;
@@ -214,4 +214,31 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         &self,
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, PluginError>;
+
+    #[allow(async_fn_in_trait)]
+    async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError>;
+
+    #[allow(async_fn_in_trait)]
+    async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<bool, PluginError>;
+
+    #[allow(async_fn_in_trait)]
+    async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError>;
+
+    fn take_client_wrapper(&self) -> Option<D::Wrapper>
+    where
+        D: DriverDialect + 'static;
 }

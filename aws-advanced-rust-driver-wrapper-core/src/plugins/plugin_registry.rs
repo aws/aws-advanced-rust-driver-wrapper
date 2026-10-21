@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use crate::PluginError;
 use crate::plugins::connection_plugin::ConnectionPlugin;
-use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::failover::failover_plugin::FailoverPlugin;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
 use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]

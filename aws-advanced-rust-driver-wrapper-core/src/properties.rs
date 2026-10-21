@@ -162,6 +162,13 @@ impl WrapperProperty {
             .and_then(|v| v.parse().ok())
     }
 
+    pub fn get_u64(&self, props: &Properties) -> Option<u64> {
+        props
+            .get(self.name)
+            .or(self.default_value)
+            .and_then(|v| v.parse().ok())
+    }
+
     /// Millisecond value that must be positive. Falls back to `default_ms` when the
     /// property is absent, unparseable, negative, or zero.
     pub fn get_positive_ms(&self, props: &Properties, default_ms: u64) -> u64 {

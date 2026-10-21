@@ -38,6 +38,7 @@ use crate::node_list_diff;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
+use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
 use crate::states::{
     session_state_service::{SessionStateFn, SessionStateService},
@@ -295,6 +296,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         if self.dispose_requested() {
             log::debug!("PluginService::with_client_wrapper_async() — disposing wrapper");
             drop(wrapper);
+        } else if self.has_client_wrapper() {
+            // A plugin swapped in a new connection during the call (e.g. failover
+            // installed the connection to the new writer). Keep that one and drop
+            // the stale wrapper taken at entry, which is the old failed connection.
+            log::debug!(
+                "PluginService::with_client_wrapper_async() — a new connection was installed; dropping the stale wrapper"
+            );
+            drop(wrapper);
         } else {
             self.set_client_wrapper(wrapper);
         }
@@ -340,7 +349,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D> {
         let (had_connection, old_host) = {
             let state = self.state.lock().unwrap();
@@ -672,10 +681,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 
     async fn connect<P>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -686,15 +695,16 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip).await
+        let is_initial_connection = self.state.lock().unwrap().client_wrapper.is_none();
+        plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await
     }
 
     async fn force_connect<P>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -705,7 +715,43 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
+        let is_initial_connection = self.state.lock().unwrap().client_wrapper.is_none();
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection)
+            .await
+    }
+
+    async fn refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<(), PluginError> {
+        self.refresh_host_list(plugins, props).await
+    }
+
+    async fn force_refresh_host_list(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list(plugins, props).await
+    }
+
+    async fn force_refresh_host_list_with_timeout(
+        &self,
+        plugins: &[ConnectionPlugin],
+        props: &Properties,
+        verify_writer: bool,
+        timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        self.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
+            .await
+    }
+
+    fn take_client_wrapper(&self) -> Option<D::Wrapper>
+    where
+        D: DriverDialect + 'static,
+    {
+        self.take_client_wrapper()
     }
 
     fn set_current_connection(
@@ -713,7 +759,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         plugins: &[ConnectionPlugin],
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D> {
         self.set_current_connection_impl(plugins, new_wrapper, new_host, skip)
     }

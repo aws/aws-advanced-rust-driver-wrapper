@@ -37,7 +37,6 @@ fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
         TransactionState::Unknown => Some(PluginError::Failover(
             aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
                 cause: "transaction state unknown due to failover/disconnect".into(),
-                new_host: String::new(),
             },
         )),
         TransactionState::None => Some(PluginError::configuration("transaction is not active")),
@@ -87,7 +86,6 @@ where
                     return (w, Err(PluginError::Failover(
                         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
                             cause: "transaction state unknown due to failover/disconnect".into(),
-                            new_host: String::new(),
                         },
                     )));
                 }
@@ -117,7 +115,6 @@ where
                     return (w, Err(PluginError::Failover(
                         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
                             cause: "transaction state unknown due to failover/disconnect".into(),
-                            new_host: String::new(),
                         },
                     )));
                 }
@@ -414,13 +411,12 @@ mod tests {
     fn unknown_state_returns_transaction_state_unknown() {
         let err = transaction_state_error(TransactionState::Unknown).unwrap();
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, new_host }) => {
+            PluginError::Failover(FailoverError::TransactionStateUnknown { cause }) => {
                 assert!(
                     cause.to_string().contains("unknown"),
                     "expected cause to mention 'unknown', got: {}",
                     cause
                 );
-                assert_eq!(new_host, "", "new_host should be empty");
             }
             other => panic!("expected TransactionStateUnknown, got: {:?}", other),
         }

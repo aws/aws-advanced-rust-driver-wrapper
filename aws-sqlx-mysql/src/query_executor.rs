@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
+use aws_advanced_rust_driver_wrapper_core::errors::sql_state;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
 use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
 use jiff::Timestamp;
@@ -46,14 +47,44 @@ fn decode_column(row: &MySqlRow, i: usize) -> SqlValue {
     SqlValue::Null
 }
 
+/// Derive a SQL state for a transport-level failure that carries none.
+///
+/// A dropped connection surfaces as `Io`, `Tls`, or `Protocol` rather than a
+/// database error, so it has no server SQL state. Map those to the MySQL
+/// communication-link-failure state (`08S01`) so error classification treats
+/// them as network errors and failover can react. Returns `None` for errors
+/// that are not transport failures.
+fn transport_sql_state(err: &sqlx::Error) -> Option<&'static str> {
+    match err {
+        sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::Protocol(_) => {
+            Some(sql_state::COMMUNICATION_ERROR)
+        }
+        _ => None,
+    }
+}
+
 /// Convert a sqlx::Error into a DriverError with extracted ErrorInfo.
+///
+/// Prefers the server SQL state when the error came from the database. When it
+/// did not (a transport-level drop), falls back to a derived communication-link
+/// state so the failure is still classifiable as a network error.
 pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
     let info = err
         .as_database_error()
-        .and_then(|db_err| db_err.code())
-        .map(|code| ErrorInfo {
-            sql_state: Some(code.into_owned()),
-            error_code: None,
+        .map(|db_err| ErrorInfo {
+            sql_state: db_err.code().map(|c| c.into_owned()),
+            // The numeric MySQL error code lives on the concrete driver error,
+            // not the generic `DatabaseError`. It is required to classify
+            // read-only violations (HY000 + 1290/1836), so downcast to recover it.
+            error_code: db_err
+                .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                .map(|e| e.number() as u32),
+        })
+        .or_else(|| {
+            transport_sql_state(&err).map(|state| ErrorInfo {
+                sql_state: Some(state.to_string()),
+                error_code: None,
+            })
         })
         .unwrap_or_default();
     DriverError::new(err, info)
@@ -309,5 +340,30 @@ mod tests {
         let err = sqlx::Error::RowNotFound;
         let plugin_err = sqlx_plugin_error(err);
         assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
+    }
+
+    // =========================================================================
+    // Transport failures derive the communication-link state (08S01)
+    // =========================================================================
+
+    #[rstest]
+    #[case::io(sqlx::Error::Io(std::io::Error::other("socket closed")))]
+    #[case::tls(sqlx::Error::Tls("peer closed connection without close_notify".into()))]
+    #[case::protocol(sqlx::Error::Protocol("unexpected end of stream".into()))]
+    fn transport_errors_map_to_communication_error(#[case] err: sqlx::Error) {
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(
+            driver_err.info.sql_state.as_deref(),
+            Some(sql_state::COMMUNICATION_ERROR)
+        );
+    }
+
+    #[rstest]
+    #[case::row_not_found(sqlx::Error::RowNotFound)]
+    #[case::pool_timed_out(sqlx::Error::PoolTimedOut)]
+    #[case::configuration(sqlx::Error::Configuration("bad".into()))]
+    fn non_transport_errors_derive_no_state(#[case] err: sqlx::Error) {
+        let driver_err = sqlx_driver_error(err);
+        assert_eq!(driver_err.info.sql_state, None);
     }
 }

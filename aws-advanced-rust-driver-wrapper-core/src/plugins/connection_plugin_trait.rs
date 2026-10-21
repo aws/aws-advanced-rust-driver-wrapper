@@ -62,6 +62,7 @@ pub trait ConnectionPlugin: Send + Sync {
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -77,6 +78,7 @@ pub trait ConnectionPlugin: Send + Sync {
     /// Default: delegate to the next plugin via `execute_func`.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
         _method: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,
@@ -95,6 +97,7 @@ pub trait ConnectionPlugin: Send + Sync {
         _plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -137,7 +140,7 @@ pub trait ConnectionPlugin: Send + Sync {
         &mut self,
         _initial_url: &str,
         _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService,
+        _host_list_provider_service: &'static dyn HostListProviderService,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
     ) -> Result<(), PluginError> {
         init_host_provider_func()

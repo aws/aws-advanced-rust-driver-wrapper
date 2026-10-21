@@ -19,8 +19,7 @@ pub mod connection_plugin;
 pub mod connection_plugin_chain_builder;
 pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
-pub mod failover_plugin;
-
+pub mod failover;
 pub mod federated_auth;
 pub mod iam;
 pub mod initial_connection_plugin;
@@ -28,6 +27,7 @@ pub mod plugin_registry;
 pub mod plugin_weight_map;
 pub mod secrets_manager;
 pub mod sql_parser_plugin;
+pub mod stale_dns;
 pub mod token_info;
 
 pub use crate::connection_plugin_service::PluginService;

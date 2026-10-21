@@ -54,8 +54,10 @@ impl ClientWrapper for MockWrapper {
     fn transaction_state(&self) -> TransactionState {
         TransactionState::None
     }
+    fn rollback(&mut self) -> crate::client_wrapper::RollbackFuture<'_> {
+        unimplemented!("MockWrapper::rollback")
+    }
 }
-
 #[derive(Debug, Clone)]
 pub struct MockDialect;
 

@@ -20,6 +20,8 @@
 //! reaching the underlying Client. Dropping a `Pooled` wrapper returns the
 //! connection to its pool by RAII through the guard.
 
+use crate::query_executor::pg_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
@@ -32,12 +34,14 @@ pub enum TokioPgClientWrapper {
         client: tokio_postgres::Client,
         _connection_handle: JoinHandle<()>,
         tx_state: TransactionState,
+        auto_commit: bool,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut tokio_postgres::Client` and returns the connection on drop.
     Pooled {
         guard: Box<dyn PooledConn<tokio_postgres::Client>>,
         tx_state: TransactionState,
+        auto_commit: bool,
     },
 }
 
@@ -58,6 +62,7 @@ impl TokioPgClientWrapper {
             client,
             _connection_handle: connection_handle,
             tx_state: TransactionState::None,
+            auto_commit: true,
         })
     }
 
@@ -66,6 +71,7 @@ impl TokioPgClientWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
+            auto_commit: true,
         }
     }
 }
@@ -90,6 +96,34 @@ impl ClientWrapper for TokioPgClientWrapper {
         match self {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
         }
+    }
+
+    fn get_auto_commit(&self) -> bool {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+        }
+    }
+
+    fn set_auto_commit(&mut self, value: bool) {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
+                *auto_commit = value
+            }
+        }
+    }
+
+    fn rollback(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if self.transaction_state() != TransactionState::Active {
+                return Ok(());
+            }
+            self.inner_mut()
+                .batch_execute("ROLLBACK")
+                .await
+                .map_err(pg_plugin_error)?;
+            self.set_transaction_state(TransactionState::None);
+            Ok(())
+        })
     }
 }
 

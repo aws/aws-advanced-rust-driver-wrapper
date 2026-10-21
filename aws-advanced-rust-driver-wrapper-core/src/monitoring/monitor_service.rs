@@ -546,13 +546,29 @@ impl MonitorService {
     }
 }
 
+/// Whether `Drop` may join the cleanup thread: only when the current thread is
+/// not the cleanup thread itself. Joining the current thread is a self-join
+/// (`EDEADLK`). Extracted as a pure function so the decision is unit-testable
+/// without having to drive a drop onto the real cleanup thread.
+fn may_join_cleanup_thread(current: std::thread::ThreadId, cleanup: std::thread::ThreadId) -> bool {
+    current != cleanup
+}
+
 impl Drop for MonitorService {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.stop_and_remove_all();
         if let Some(handle) = self.cleanup_handle.lock().take() {
             handle.thread().unpark();
-            let _ = handle.join();
+            // A monitor in the cache transitively holds an Arc to the services
+            // container that owns this MonitorService. If the cleanup thread
+            // disposes the last such monitor, it releases the final Arc and this
+            // Drop runs ON the cleanup thread — joining the handle would then be a
+            // self-join (EDEADLK). Skip the join in that case; `stop` is already
+            // set, so the thread unwinds on its own once Drop returns.
+            if may_join_cleanup_thread(std::thread::current().id(), handle.thread().id()) {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -912,5 +928,39 @@ mod tests {
         assert_eq!(monitor1.state(), MonitorState::Running);
         // handle2's monitor was never created so it was never stopped
         assert!(!handle2.is_stopped());
+    }
+
+    /// The join guard: `Drop` must NOT join when it is running on the cleanup
+    /// thread itself (that is a self-join → `EDEADLK`, which surfaced in CI as
+    /// "failed to join thread: Resource deadlock avoided"), and MUST join when
+    /// dropped from any other thread so the cleanup thread is reaped.
+    #[test]
+    fn join_guard_skips_self_and_allows_others() {
+        let a = std::thread::current().id();
+        let b = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+
+        // Same thread (the cleanup thread dropping itself): do not join.
+        assert!(!may_join_cleanup_thread(a, a));
+        // Different thread (the normal case): join to reap the cleanup thread.
+        assert!(may_join_cleanup_thread(a, b));
+    }
+
+    /// A normal drop (from a thread other than the cleanup thread) must complete
+    /// without panicking and reap the cleanup thread.
+    #[test]
+    fn normal_drop_completes_without_panic() {
+        let service = make_service();
+        let cleanup_id = service
+            .cleanup_handle
+            .lock()
+            .as_ref()
+            .expect("cleanup handle present")
+            .thread()
+            .id();
+        // The dropping (test) thread is not the cleanup thread, so the join runs.
+        assert_ne!(std::thread::current().id(), cleanup_id);
+        drop(service); // must not hang or panic
     }
 }

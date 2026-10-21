@@ -38,7 +38,7 @@ use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
-use crate::plugins::failover_plugin::FailoverPlugin;
+use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
@@ -132,7 +132,7 @@ macro_rules! delegate_async {
 
 // ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ConnectionPlugin {
     #[cfg(feature = "aws-secrets-manager")]
     AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
@@ -167,6 +167,22 @@ pub(crate) fn chain_has_iam_auth(plugins: &[ConnectionPlugin]) -> bool {
     }
 }
 
+// Used when determining which plugin to skip. We don't need the full plugin.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PluginType {
+    #[cfg(feature = "aws-secrets-manager")]
+    SecretsManager,
+    Default,
+    Failover,
+    InitialConnection,
+    #[cfg(feature = "iam")]
+    IamAuth,
+    #[cfg(any(feature = "federated-auth", feature = "okta"))]
+    SamlAuth,
+    BlueGreen,
+    SqlParser,
+}
+
 impl ConnectionPlugin {
     /// Canonical plugin codes. These are the single source of truth for the
     /// string codes, shared by the registry, weight map, and `plugin_code()`.
@@ -187,6 +203,22 @@ impl ConnectionPlugin {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     pub(crate) fn subscribed_methods(&self) -> &HashSet<&'static str> {
         delegate!(self, subscribed_methods)
+    }
+
+    pub(crate) fn plugin_type(&self) -> PluginType {
+        match self {
+            #[cfg(feature = "aws-secrets-manager")]
+            ConnectionPlugin::AwsSecretsManagerPlugin(_) => PluginType::SecretsManager,
+            ConnectionPlugin::DefaultConnectionPlugin(_) => PluginType::Default,
+            ConnectionPlugin::FailoverPlugin(_) => PluginType::Failover,
+            ConnectionPlugin::InitialConnectionPlugin(_) => PluginType::InitialConnection,
+            #[cfg(feature = "iam")]
+            ConnectionPlugin::IamAuthPlugin(_) => PluginType::IamAuth,
+            #[cfg(any(feature = "federated-auth", feature = "okta"))]
+            ConnectionPlugin::SamlAuthPlugin(_) => PluginType::SamlAuth,
+            ConnectionPlugin::BlueGreenPlugin(_) => PluginType::BlueGreen,
+            ConnectionPlugin::SqlParserPlugin(_) => PluginType::SqlParser,
+        }
     }
 
     /// The canonical plugin code for this plugin, used to look up its sort
@@ -217,13 +249,22 @@ impl ConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, open, plugins, host_spec, ctx, open_func)
+        delegate_async!(
+            self,
+            open,
+            plugins,
+            host_spec,
+            ctx,
+            is_initial_connection,
+            open_func
+        )
     }
 
     /// Execute pipeline: run an operation on the existing connection.
@@ -232,6 +273,7 @@ impl ConnectionPlugin {
     /// Default: delegate to the next plugin via `execute_func`.
     pub(crate) async fn execute<'a, D, P>(
         &'a self,
+        plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
@@ -242,7 +284,7 @@ impl ConnectionPlugin {
         D::Wrapper: 'a,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, execute, wrapper, method, ctx, execute_func)
+        delegate_async!(self, execute, plugins, wrapper, method, ctx, execute_func)
     }
 
     pub(crate) async fn force_open<D, P>(
@@ -250,13 +292,22 @@ impl ConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
+        is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        delegate_async!(self, force_open, plugins, host_spec, ctx, force_open_func)
+        delegate_async!(
+            self,
+            force_open,
+            plugins,
+            host_spec,
+            ctx,
+            is_initial_connection,
+            force_open_func
+        )
     }
 
     pub(crate) fn accepts_strategy<D, P>(
@@ -298,7 +349,7 @@ impl ConnectionPlugin {
         &mut self,
         initial_url: &str,
         props: &Properties,
-        host_list_provider_service: &dyn HostListProviderService,
+        host_list_provider_service: &'static dyn HostListProviderService,
         init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
     ) -> Result<(), PluginError> {
         delegate!(

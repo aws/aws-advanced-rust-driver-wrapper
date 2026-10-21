@@ -20,10 +20,12 @@
 //! PgConnection. Dropping a `Pooled` wrapper returns the connection to its
 //! pool by RAII through the guard.
 
+use crate::query_executor::sqlx_plugin_error;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
 use futures_core::future::BoxFuture;
-use sqlx::Connection;
-use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnection, PgTransactionManager};
+use sqlx::{Connection, TransactionManager};
 
 /// sqlx PostgreSQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxPgConnectionWrapper {
@@ -32,6 +34,7 @@ pub enum SqlxPgConnectionWrapper {
     Direct {
         conn: PgConnection,
         tx_state: TransactionState,
+        auto_commit: bool,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut PgConnection` and returns the connection on drop.
@@ -43,6 +46,7 @@ pub enum SqlxPgConnectionWrapper {
     Pooled {
         guard: Box<dyn PooledConn<PgConnection>>,
         tx_state: TransactionState,
+        auto_commit: bool,
     },
 }
 
@@ -56,6 +60,7 @@ impl SqlxPgConnectionWrapper {
             Ok(Self::Direct {
                 conn,
                 tx_state: TransactionState::None,
+                auto_commit: true,
             })
         })
     }
@@ -65,6 +70,7 @@ impl SqlxPgConnectionWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
+            auto_commit: true,
         }
     }
 }
@@ -90,20 +96,58 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
         }
     }
+
+    fn get_auto_commit(&self) -> bool {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+        }
+    }
+
+    fn set_auto_commit(&mut self, value: bool) {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
+                *auto_commit = value
+            }
+        }
+    }
+
+    fn rollback(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if self.transaction_state() != TransactionState::Active {
+                return Ok(());
+            }
+            PgTransactionManager::rollback(self.inner_mut())
+                .await
+                .map_err(sqlx_plugin_error)?;
+            self.set_transaction_state(TransactionState::None);
+            Ok(())
+        })
+    }
 }
 
 impl std::fmt::Debug for SqlxPgConnectionWrapper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Direct { conn, tx_state } => f
+            Self::Direct {
+                conn,
+                tx_state,
+                auto_commit,
+            } => f
                 .debug_struct("SqlxPgConnectionWrapper::Direct")
                 .field("conn", conn)
                 .field("tx_state", tx_state)
+                .field("auto_commit", auto_commit)
                 .finish(),
-            // The boxed guard is not Debug; show the variant and tx state only.
-            Self::Pooled { tx_state, .. } => f
+            // The boxed guard is not Debug; show the variant and the tracked
+            // state only.
+            Self::Pooled {
+                tx_state,
+                auto_commit,
+                ..
+            } => f
                 .debug_struct("SqlxPgConnectionWrapper::Pooled")
                 .field("tx_state", tx_state)
+                .field("auto_commit", auto_commit)
                 .finish_non_exhaustive(),
         }
     }

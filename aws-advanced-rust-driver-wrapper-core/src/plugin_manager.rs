@@ -40,7 +40,7 @@ use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc};
+use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginType};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::properties::Properties;
@@ -120,10 +120,11 @@ pub fn build_plugin_chain<D>(
 /// - `PluginService::connect()` / `force_connect()` when plugins need reconnection
 /// - Monitors that own their own plugin chain and services
 pub async fn run_open<D, P>(
-    plugins: &PluginChain,
+    plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -135,7 +136,7 @@ where
         host_spec.port,
         host_spec.role
     );
-    let result = run_open_chain::<D, P>(plugins, host_spec, ctx, skip).await;
+    let result = run_open_chain::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await;
     match &result {
         Ok(_) => log::debug!("[pipeline] run_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_open() - failed: {}", e),
@@ -154,10 +155,11 @@ where
 /// the reconnection, so it isn't re-entered). The terminal
 /// `DefaultConnectionPlugin` is never skipped.
 pub async fn run_force_open<D, P>(
-    plugins: &PluginChain,
+    plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -169,7 +171,8 @@ where
         host_spec.port,
         host_spec.role
     );
-    let result = run_force_open_chain::<D, P>(plugins, host_spec, ctx, skip).await;
+    let result =
+        run_force_open_chain::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await;
     match &result {
         Ok(_) => log::debug!("[pipeline] run_force_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_force_open() - failed: {}", e),
@@ -314,11 +317,11 @@ pub fn notify_node_list_changed(
 pub fn notify_connection_changed(
     plugins: &[ConnectionPlugin],
     changes: EnumSet<NodeChangeOptions>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
 ) -> EnumSet<OldConnectionSuggestedAction> {
     let mut result: EnumSet<OldConnectionSuggestedAction> = EnumSet::empty();
     for plugin in plugins {
-        if Some(plugin) == skip {
+        if Some(plugin.plugin_type()) == skip {
             continue;
         }
         if is_subscribed(
@@ -430,7 +433,9 @@ where
             call_execute_at::<D, P>(plugins, subscribed, next_pos, w, method, ctx, terminal)
         });
 
-        plugin.execute(wrapper, method, ctx, next_func).await
+        plugin
+            .execute(plugins, wrapper, method, ctx, next_func)
+            .await
     })
 }
 
@@ -438,7 +443,8 @@ fn run_open_chain<'a, D, P>(
     plugins: &'a [ConnectionPlugin],
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -451,7 +457,8 @@ where
         .enumerate()
         .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::OPEN))
         .filter(|(_, p)| {
-            Some(*p) != skip || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+            Some(p.plugin_type()) != skip
+                || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
         })
         .map(|(i, _)| i)
         .collect();
@@ -460,7 +467,15 @@ where
         if subscribed.is_empty() {
             return Err("no plugins subscribed to open".into());
         }
-        call_open_at::<D, P>(plugins, &subscribed, 0, host_spec, ctx).await
+        call_open_at::<D, P>(
+            plugins,
+            &subscribed,
+            0,
+            host_spec,
+            ctx,
+            is_initial_connection,
+        )
+        .await
     })
 }
 
@@ -470,6 +485,7 @@ fn call_open_at<'a, D, P>(
     pos: usize,
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -497,11 +513,21 @@ where
         > {
             let h_clone = h.clone();
             Box::pin(async move {
-                call_open_at::<D, P>(plugins, subscribed, pos + 1, &h_clone, ctx).await
+                call_open_at::<D, P>(
+                    plugins,
+                    subscribed,
+                    pos + 1,
+                    &h_clone,
+                    ctx,
+                    is_initial_connection,
+                )
+                .await
             })
         };
 
-        plugin.open(plugins, host_spec, ctx, &next_func).await
+        plugin
+            .open(plugins, host_spec, ctx, is_initial_connection, &next_func)
+            .await
     })
 }
 
@@ -509,7 +535,8 @@ fn run_force_open_chain<'a, D, P>(
     plugins: &'a [ConnectionPlugin],
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
-    skip: Option<&ConnectionPlugin>,
+    skip: Option<PluginType>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -522,7 +549,8 @@ where
         .enumerate()
         .filter(|(_, p)| is_subscribed(p.subscribed_methods(), db_method::FORCE_OPEN))
         .filter(|(_, p)| {
-            Some(*p) != skip || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
+            Some(p.plugin_type()) != skip
+                || matches!(p, ConnectionPlugin::DefaultConnectionPlugin(_))
         })
         .map(|(i, _)| i)
         .collect();
@@ -531,7 +559,15 @@ where
         if subscribed.is_empty() {
             return Err("no plugins subscribed to force_open".into());
         }
-        call_force_open_at::<D, P>(plugins, &subscribed, 0, host_spec, ctx).await
+        call_force_open_at::<D, P>(
+            plugins,
+            &subscribed,
+            0,
+            host_spec,
+            ctx,
+            is_initial_connection,
+        )
+        .await
     })
 }
 
@@ -541,6 +577,7 @@ fn call_force_open_at<'a, D, P>(
     pos: usize,
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
+    is_initial_connection: bool,
 ) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
@@ -568,11 +605,21 @@ where
         > {
             let h_clone = h.clone();
             Box::pin(async move {
-                call_force_open_at::<D, P>(plugins, subscribed, pos + 1, &h_clone, ctx).await
+                call_force_open_at::<D, P>(
+                    plugins,
+                    subscribed,
+                    pos + 1,
+                    &h_clone,
+                    ctx,
+                    is_initial_connection,
+                )
+                .await
             })
         };
 
-        plugin.force_open(plugins, host_spec, ctx, &next_func).await
+        plugin
+            .force_open(plugins, host_spec, ctx, is_initial_connection, &next_func)
+            .await
     })
 }
 
@@ -584,10 +631,10 @@ fn notify_subscribed_plugins(
     plugins: &[ConnectionPlugin],
     method_name: &str,
     plugin_pipeline: impl Fn(&ConnectionPlugin),
-    skip_notification_for_this_plugin: Option<ConnectionPlugin>,
+    skip_notification_for_this_plugin: Option<PluginType>,
 ) {
     for plugin in plugins {
-        if Some(plugin) == skip_notification_for_this_plugin.as_ref() {
+        if Some(plugin.plugin_type()) == skip_notification_for_this_plugin {
             continue;
         }
         let plugin_subscribed_methods: &HashSet<&'static str> = plugin.subscribed_methods();
@@ -602,7 +649,7 @@ fn notify_subscribed_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::failover_plugin::FailoverPlugin;
+    use crate::plugins::failover::failover_plugin::FailoverPlugin;
     use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
     use crate::profile::builder::Builder;
     use crate::tests::mock::MockDialect;

@@ -33,25 +33,21 @@ pub enum FailoverError {
     /// Failover succeeded. The connection is valid but now points to a different host.
     /// Session state (schema, isolation level, etc.) may need reconfiguration.
     /// The original operation was NOT completed — retry it.
-    #[error(
-        "failover succeeded (new host: {new_host}), reconfigure session state. Original error: {cause}"
-    )]
+    #[error("failover succeeded, reconfigure session state. Original error: {cause}")]
     Success {
         #[source]
         cause: Box<dyn std::error::Error + Send + Sync>,
-        new_host: String,
     },
 
     /// Failover succeeded during an active transaction. The transaction's
     /// commit/rollback outcome is unknown. The connection is valid.
     /// The user should retry the entire transaction from the beginning.
     #[error(
-        "failover succeeded (new host: {new_host}), but transaction outcome is unknown. Retry the transaction. Original error: {cause}"
+        "failover succeeded, but transaction outcome is unknown. Retry the transaction. Original error: {cause}"
     )]
     TransactionStateUnknown {
         #[source]
         cause: Box<dyn std::error::Error + Send + Sync>,
-        new_host: String,
     },
 
     /// Failover failed. The connection is dead and cannot be reused.
@@ -82,15 +78,6 @@ impl FailoverError {
     pub fn is_connection_dead(&self) -> bool {
         matches!(self, Self::Failed { .. })
     }
-
-    /// Returns the new host if failover succeeded, or None if it failed.
-    pub fn new_host(&self) -> Option<&str> {
-        match self {
-            Self::Success { new_host, .. } => Some(new_host),
-            Self::TransactionStateUnknown { new_host, .. } => Some(new_host),
-            Self::Failed { .. } => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -100,36 +87,31 @@ mod tests {
 
     #[rstest]
     #[case::success(
-        FailoverError::Success { cause: "connection reset".into(), new_host: "reader-1.cluster.rds.amazonaws.com".into() },
+        FailoverError::Success { cause: "connection reset".into() },
         true,  // is_connection_valid
         true,  // is_operation_retriable
         false, // is_connection_dead
-        Some("reader-1.cluster.rds.amazonaws.com"),
     )]
     #[case::transaction_unknown(
-        FailoverError::TransactionStateUnknown { cause: "connection reset".into(), new_host: "writer-2.cluster.rds.amazonaws.com".into() },
+        FailoverError::TransactionStateUnknown { cause: "connection reset".into() },
         true,  // is_connection_valid
         false, // is_operation_retriable
         false, // is_connection_dead
-        Some("writer-2.cluster.rds.amazonaws.com"),
     )]
     #[case::failed(
         FailoverError::Failed { cause: "all hosts unreachable".into() },
         false, // is_connection_valid
         false, // is_operation_retriable
         true,  // is_connection_dead
-        None,
     )]
     fn test_failover_error_properties(
         #[case] err: FailoverError,
         #[case] expected_valid: bool,
         #[case] expected_retriable: bool,
         #[case] expected_dead: bool,
-        #[case] expected_new_host: Option<&str>,
     ) {
         assert_eq!(err.is_connection_valid(), expected_valid);
         assert_eq!(err.is_operation_retriable(), expected_retriable);
         assert_eq!(err.is_connection_dead(), expected_dead);
-        assert_eq!(err.new_host(), expected_new_host);
     }
 }

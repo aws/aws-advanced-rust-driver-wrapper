@@ -22,6 +22,9 @@ pub const GET_HOST_SPEC_BY_STRATEGY: &str = "get_host_spec_by_strategy";
 pub const INIT_HOST_PROVIDER: &str = "init_host_provider";
 pub const NOTIFY_CONNECTION_CHANGED: &str = "notify_connection_changed";
 pub const NOTIFY_NODE_LIST_CHANGED: &str = "notify_node_list_changed";
+pub const CONNECTION_CLOSE: &str = "close";
+pub const CONNECTION_ISCLOSED: &str = "is_closed";
+pub const CONNECTION_ABORT: &str = "abort";
 pub const ALL: &str = "*";
 
 // Transaction lifecycle. Used by every wrapper.

@@ -41,6 +41,7 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::node_list_diff;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
+use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
@@ -110,17 +111,17 @@ impl PartialPluginService {
     /// topology verification without going through the user's connection state.
     pub async fn force_connect<D: DriverDialect + 'static, P: ConnectionStringParser + 'static>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError> {
         log::debug!(
             "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
             host_spec.host,
             host_spec.port
         );
-        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip).await
+        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip, true).await
     }
 
     /// Refresh the host list from the current provider.
@@ -277,10 +278,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
 
     async fn connect<P>(
         &self,
-        _plugins: &plugin_manager::PluginChain,
+        _plugins: &[ConnectionPlugin],
         _host_spec: &HostSpec,
         _ctx: &PipelineContext<'_, D, P>,
-        _skip: Option<&ConnectionPlugin>,
+        _skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -294,10 +295,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
 
     async fn force_connect<P>(
         &self,
-        plugins: &plugin_manager::PluginChain,
+        plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        skip: Option<&ConnectionPlugin>,
+        skip: Option<PluginType>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
@@ -311,12 +312,47 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _plugins: &[ConnectionPlugin],
         _new_wrapper: D::Wrapper,
         _new_host: HostSpec,
-        _skip: Option<&ConnectionPlugin>,
+        _skip: Option<PluginType>,
     ) -> crate::connection_plugin_service::full::ConnectionSwitchResult<D>
     where
         D: DriverDialect + 'static,
     {
         panic!("PartialPluginService: set_current_connection() is not supported for monitors");
+    }
+
+    async fn refresh_host_list(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _props: &Properties,
+    ) -> Result<(), PluginError> {
+        panic!("PartialPluginService: refresh_host_list() is not supported for monitors");
+    }
+
+    async fn force_refresh_host_list(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _props: &Properties,
+    ) -> Result<bool, PluginError> {
+        panic!("PartialPluginService: force_refresh_host_list() is not supported for monitors");
+    }
+
+    async fn force_refresh_host_list_with_timeout(
+        &self,
+        _plugins: &[ConnectionPlugin],
+        _props: &Properties,
+        _verify_writer: bool,
+        _timeout_ms: u64,
+    ) -> Result<bool, PluginError> {
+        panic!(
+            "PartialPluginService: force_refresh_host_list_with_timeout() is not supported for monitors"
+        );
+    }
+
+    fn take_client_wrapper(&self) -> Option<D::Wrapper>
+    where
+        D: DriverDialect + 'static,
+    {
+        panic!("PartialPluginService: take_client_wrapper() is not supported for monitors");
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {
