@@ -84,16 +84,69 @@ pub fn analyze_write_parsed(
     match mode {
         WriteMappingMode::AstOnly => {}
         WriteMappingMode::AstWithAnnotationOverride if annotated => {
-            analysis.param_mapping.extend(parse_annotations(sql));
+            let resolved = resolve_annotations(parse_annotations(sql), &analysis);
+            analysis.param_mapping.extend(resolved);
         }
         WriteMappingMode::AstWithAnnotationOverride => {}
         WriteMappingMode::AnnotationsOnly if annotated => {
-            analysis.param_mapping = parse_annotations(sql);
+            analysis.param_mapping = resolve_annotations(parse_annotations(sql), &analysis);
         }
         WriteMappingMode::AnnotationsOnly => analysis.param_mapping.clear(),
     }
     analysis.clean_sql = clean;
     analysis
+}
+
+/// Resolves each annotation target against the statement's write targets so an
+/// alias or bare column names the real `table.column`.
+///
+/// - `table.column` is kept as written.
+/// - `alias.column` resolves the alias to its table when the walk recorded one;
+///   an unknown qualifier is left as written for the metadata lookup to miss.
+/// - a bare `column` binds to the sole written table when there is exactly one;
+///   when several tables were written it is ambiguous and dropped (fail closed)
+///   rather than guessing.
+fn resolve_annotations(
+    annotations: std::collections::HashMap<u32, String>,
+    analysis: &WriteAnalysis,
+) -> std::collections::HashMap<u32, String> {
+    annotations
+        .into_iter()
+        .filter_map(|(ordinal, target)| {
+            resolve_target(&target, analysis).map(|resolved| (ordinal, resolved))
+        })
+        .collect()
+}
+
+/// Resolves one annotation target string to a `table.column`, or `None` when it
+/// cannot be bound to a single table.
+fn resolve_target(target: &str, analysis: &WriteAnalysis) -> Option<String> {
+    match target.rsplit_once('.') {
+        // Qualified: keep a real table name; map an alias to its table; leave an
+        // unknown qualifier as written so the metadata lookup simply misses.
+        Some((qualifier, column)) => {
+            let table = analysis
+                .aliases
+                .get(qualifier)
+                .map(String::as_str)
+                .unwrap_or(qualifier);
+            Some(format!("{table}.{column}"))
+        }
+        // Bare column: bind to the one written table, or fail closed when the
+        // statement wrote several (ambiguous) or none.
+        None => match analysis.tables.as_slice() {
+            [table] => Some(format!("{table}.{target}")),
+            tables => {
+                log::warn!(
+                    "ignoring bare kms_encryption annotation {target:?}: it cannot be bound to a \
+                     single table ({} written); qualify it as table.column. The value will be \
+                     sent unencrypted.",
+                    tables.len()
+                );
+                None
+            }
+        },
+    }
 }
 
 /// Split a multi-statement string on top-level `;` and analyze each statement
@@ -180,16 +233,68 @@ mod tests {
     }
 
     #[test]
-    fn malformed_annotation_is_stripped_but_maps_nothing() {
+    fn bare_annotation_resolves_to_the_single_written_table() {
+        // A bare column binds to the one table the statement writes.
         let analysis = pg(
             "INSERT INTO users (ssn) VALUES (/*@encrypt:ssn*/ $1)",
             AnnotationsOnly,
         );
-        assert!(analysis.param_mapping.is_empty());
+        assert_eq!(analysis.param_mapping, mapping(&[(1, "users.ssn")]));
         assert_eq!(
             analysis.clean_sql.as_deref(),
             Some("INSERT INTO users (ssn) VALUES ($1)")
         );
+    }
+
+    #[test]
+    fn alias_annotation_resolves_to_the_target_table() {
+        // `u` is an alias for `users`; the annotation resolves to users.ssn.
+        let analysis = pg(
+            "UPDATE users u SET city = $1, ssn = /*@encrypt:u.ssn*/ $2",
+            AnnotationsOnly,
+        );
+        assert_eq!(analysis.param_mapping, mapping(&[(2, "users.ssn")]));
+    }
+
+    #[test]
+    fn schema_qualified_annotation_drops_the_schema() {
+        let analysis = pg(
+            "INSERT INTO app.users (ssn) VALUES (/*@encrypt:app.users.ssn*/ $1)",
+            AnnotationsOnly,
+        );
+        assert_eq!(analysis.param_mapping, mapping(&[(1, "users.ssn")]));
+    }
+
+    #[test]
+    fn plain_table_column_annotation_is_kept() {
+        let analysis = pg(
+            "INSERT INTO users (ssn) VALUES (/*@encrypt:users.ssn*/ $1)",
+            AnnotationsOnly,
+        );
+        assert_eq!(analysis.param_mapping, mapping(&[(1, "users.ssn")]));
+    }
+
+    #[test]
+    fn unknown_qualifier_is_left_as_written() {
+        // Neither a real table nor a known alias: left verbatim so the metadata
+        // lookup misses rather than being bound to the wrong table.
+        let analysis = pg(
+            "INSERT INTO users (ssn) VALUES (/*@encrypt:other.ssn*/ $1)",
+            AnnotationsOnly,
+        );
+        assert_eq!(analysis.param_mapping, mapping(&[(1, "other.ssn")]));
+    }
+
+    #[test]
+    fn bare_annotation_is_dropped_when_several_tables_are_written() {
+        // Two tables written in one multi-statement string: a bare column is
+        // ambiguous, so it is dropped (fail closed) rather than guessed.
+        let analysis = pg(
+            "INSERT INTO users (ssn) VALUES (/*@encrypt:ssn*/ $1); \
+             INSERT INTO orders (note) VALUES ($2)",
+            AnnotationsOnly,
+        );
+        assert!(analysis.param_mapping.is_empty());
     }
 
     #[rstest]

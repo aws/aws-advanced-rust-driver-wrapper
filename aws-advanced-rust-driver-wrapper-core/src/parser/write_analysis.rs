@@ -56,6 +56,10 @@ pub struct WriteAnalysis {
     /// The SQL to send with annotations removed, or `None` to send the
     /// original text. The AST-only entry points leave it `None`.
     pub clean_sql: Option<String>,
+    /// Alias to table name for each write target that had an alias, so an
+    /// annotation written against an alias (`/*@encrypt:u.ssn*/` on
+    /// `UPDATE users u`) can be resolved to the real table.
+    pub aliases: HashMap<String, String>,
 }
 
 /// Parse `sql` and analyze its writes.
@@ -171,6 +175,7 @@ struct Walker {
     writes: Vec<(u32, String)>,
     tables: Vec<String>,
     limitations: Vec<AnalysisLimitation>,
+    aliases: HashMap<String, String>,
 }
 
 impl Walker {
@@ -208,6 +213,7 @@ impl Walker {
             tables: self.tables,
             limitations,
             clean_sql: None,
+            aliases: self.aliases,
         }
     }
 
@@ -224,6 +230,22 @@ impl Walker {
     fn written_table(&mut self, table: &str) {
         if !self.tables.iter().any(|t| t == table) {
             self.tables.push(table.to_string());
+        }
+    }
+
+    /// Records a write target's alias so an annotation written against the
+    /// alias can be resolved to the real table. A later write target that
+    /// reuses an alias for a different table drops the mapping, so an ambiguous
+    /// alias resolves to nothing rather than the wrong table.
+    fn written_alias(&mut self, table: &str, alias: Option<&str>) {
+        let Some(alias) = alias else { return };
+        match self.aliases.get(alias) {
+            Some(existing) if existing != table => {
+                self.aliases.remove(alias);
+            }
+            _ => {
+                self.aliases.insert(alias.to_string(), table.to_string());
+            }
         }
     }
 
@@ -323,6 +345,7 @@ impl Walker {
         };
         self.written_table(&table);
         let alias = insert.table_alias.as_ref().map(|a| ident_key(&a.alias));
+        self.written_alias(&table, alias.as_deref());
         let scope = Scope::with_target(&table, alias.clone());
 
         let columns: Option<Vec<String>> = insert.columns.iter().map(object_last).collect();
@@ -424,6 +447,7 @@ impl Walker {
         };
         self.written_table(&table);
         let alias = alias.as_ref().map(|a| ident_key(&a.name));
+        self.written_alias(&table, alias.as_deref());
 
         let mut scope = Scope::with_target(&table, alias.clone());
         for join in &update.table.joins {
@@ -495,6 +519,7 @@ impl Walker {
         };
         self.written_table(&table);
         let alias = alias.as_ref().map(|a| ident_key(&a.name));
+        self.written_alias(&table, alias.as_deref());
 
         let mut scope = Scope::with_target(&table, alias.clone());
         scope.push_factor(&merge.source);
