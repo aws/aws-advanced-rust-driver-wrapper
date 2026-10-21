@@ -52,7 +52,7 @@ enum Item<'a> {
 /// When several annotations mark the same ordinal, the last one wins.
 pub fn parse_annotations(sql: &str) -> HashMap<u32, String> {
     let bytes = sql.as_bytes();
-    let items = scan(sql);
+    let items: Vec<Item<'_>> = scan(sql);
     let mut mapping = HashMap::new();
     for pair in items.windows(2) {
         match *pair {
@@ -69,9 +69,9 @@ pub fn parse_annotations(sql: &str) -> HashMap<u32, String> {
             ] if skip_whitespace(bytes, end) == start => {
                 mapping.insert(ordinal, column.to_owned());
             }
-            // An annotation bound to a placeholder whose body did not resolve to
-            // a `table.column` maps nothing, so the value is sent unencrypted and
-            // the server-side trigger is left to reject it. Warn so the dropped
+            // An annotation bound to a placeholder whose body is not a well-formed
+            // column reference maps nothing, so the value is sent unencrypted and
+            // the server-side trigger is left to reject it. Warn so the malformed
             // annotation is visible; the body is only a name, so it is safe to log.
             [
                 Item::Annotation {
@@ -86,8 +86,8 @@ pub fn parse_annotations(sql: &str) -> HashMap<u32, String> {
             ] if skip_whitespace(bytes, end) == start => {
                 let body = &sql[ann_start + 2 + ANNOTATION_PREFIX.len()..end - 2];
                 log::warn!(
-                    "ignoring kms_encryption annotation {body:?}: expected table.column or \
-                     schema.table.column; the value will be sent unencrypted"
+                    "ignoring kms_encryption annotation {body:?}: expected column, \
+                     table.column, or schema.table.column; the value will be sent unencrypted"
                 );
             }
             _ => {}
@@ -155,17 +155,21 @@ fn scan(sql: &str) -> Vec<Item<'_>> {
     items
 }
 
-/// Returns `"table.column"` when `body` is `table.column` or
-/// `schema.table.column`, each part a non-empty run of ASCII word characters.
+/// Returns the annotation target when `body` is a well-formed column reference:
+/// a bare `column`, a `table.column`, or a `schema.table.column`, each part a
+/// non-empty run of ASCII word characters.
 ///
-/// A schema qualifier is dropped: written tables are keyed by their last name
-/// part, so `schema.table.column` resolves against the same `table.column` the
-/// AST walk records.
+/// A schema qualifier is dropped, since written tables are keyed by their last
+/// name part. A bare column or an alias qualifier is returned as written; it is
+/// resolved against the statement's write targets later (see
+/// `write_mapping::resolve_target`), which is where an unresolvable or ambiguous
+/// reference is dropped. This pass only validates the lexical shape.
 fn well_formed_column(body: &str) -> Option<&str> {
     let is_word = |part: &str| !part.is_empty() && part.bytes().all(is_word_byte);
     let parts: Vec<&str> = body.split('.').collect();
     match parts[..] {
-        [table, column] if is_word(table) && is_word(column) => Some(body),
+        [column] if is_word(column) => Some(body),
+        [qualifier, column] if is_word(qualifier) && is_word(column) => Some(body),
         [schema, table, column] if is_word(schema) && is_word(table) && is_word(column) => {
             // Drop the schema, keeping the `table.column` suffix.
             Some(&body[schema.len() + 1..])
@@ -222,9 +226,9 @@ mod tests {
         "INSERT INTO users (ssn) VALUES (/*@encrypt:db.public.users.ssn*/ $1)",
         &[]
     )]
-    #[case::bare_column_maps_nothing(
+    #[case::bare_column_is_emitted_for_later_resolution(
         "INSERT INTO users (ssn) VALUES (/*@encrypt:ssn*/ $1)",
-        &[]
+        &[(1, "ssn")]
     )]
     #[case::underscores_in_names(
         "INSERT INTO users (credit_card_number) VALUES (/*@encrypt:users.credit_card_number*/ $1)",
@@ -260,7 +264,7 @@ mod tests {
     )]
     #[case::annotation_after_placeholder("INSERT INTO t (a) VALUES ($1 /*@encrypt:t.a*/)", &[])]
     #[case::space_after_comment_opener("INSERT INTO t (a) VALUES (/* @encrypt:t.a*/ $1)", &[])]
-    #[case::missing_table_is_malformed("INSERT INTO t (ssn) VALUES (/*@encrypt:ssn*/ $1)", &[])]
+    #[case::bare_column_qualifier_resolved_later("INSERT INTO t (ssn) VALUES (/*@encrypt:ssn*/ $1)", &[(1, "ssn")])]
     #[case::placeholder_text_in_string_literal(
         "INSERT INTO users (note, ssn) VALUES ('a$2b', /*@encrypt:users.ssn*/ $1)",
         &[(1, "users.ssn")]
