@@ -93,26 +93,36 @@ fn is_transport_failure_kind(kind: std::io::ErrorKind) -> bool {
 /// transport-level failure to the unable-to-connect state (`08001`), which also
 /// classifies as a network error.
 pub fn pg_driver_error(err: tokio_postgres::Error) -> DriverError {
-    let info = err
-        .as_db_error()
-        .map(|db_err| ErrorInfo {
-            sql_state: Some(db_err.code().code().to_string()),
-            error_code: None,
-        })
-        .or_else(|| {
-            err.is_closed().then(|| ErrorInfo {
-                sql_state: Some(sql_state::CONNECTION_FAILURE.to_string()),
-                error_code: None,
-            })
-        })
-        .or_else(|| {
-            is_connect_level_io_failure(&err).then(|| ErrorInfo {
-                sql_state: Some(sql_state::CONNECTION_UNABLE_TO_CONNECT.to_string()),
-                error_code: None,
-            })
-        })
-        .unwrap_or_default();
+    let info = derive_error_info(
+        err.as_db_error().map(|e| e.code().code()),
+        err.is_closed(),
+        is_connect_level_io_failure(&err),
+    );
     DriverError::new(err, info)
+}
+
+/// The SQL-state decision for a `tokio_postgres::Error`, as a pure function of
+/// the three signals it can carry.
+///
+/// Extracted so the mapping is testable.
+fn derive_error_info(
+    db_sql_state: Option<&str>,
+    is_closed: bool,
+    is_connect_level_io_failure: bool,
+) -> ErrorInfo {
+    let sql_state = if let Some(state) = db_sql_state {
+        Some(state.to_string())
+    } else if is_closed {
+        Some(sql_state::CONNECTION_FAILURE.to_string())
+    } else if is_connect_level_io_failure {
+        Some(sql_state::CONNECTION_UNABLE_TO_CONNECT.to_string())
+    } else {
+        None
+    };
+    ErrorInfo {
+        sql_state,
+        error_code: None,
+    }
 }
 
 /// Convert a tokio_postgres::Error directly into a PluginError with extracted ErrorInfo.
@@ -272,6 +282,38 @@ mod tests {
         let err = tokio_postgres::Error::__private_api_timeout();
         let driver_err = pg_driver_error(err);
         assert_eq!(driver_err.info, ErrorInfo::default());
+    }
+
+    // =========================================================================
+    // derive_error_info — the SQL-state decision, independent of the error type
+    // =========================================================================
+
+    #[rstest]
+    #[case::db_error_wins_over_closed(Some("40001"), true, false, Some("40001"))]
+    #[case::db_error_wins_over_io(Some("40001"), false, true, Some("40001"))]
+    #[case::closed_derives_connection_failure(None, true, false, Some("08006"))]
+    #[case::closed_wins_over_io(None, true, true, Some("08006"))]
+    #[case::io_derives_unable_to_connect(None, false, true, Some("08001"))]
+    #[case::no_signal_derives_nothing(None, false, false, None)]
+    fn derive_error_info_maps_signals_to_sql_state(
+        #[case] db_sql_state: Option<&str>,
+        #[case] is_closed: bool,
+        #[case] io_failure: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let info = derive_error_info(db_sql_state, is_closed, io_failure);
+        assert_eq!(info.sql_state.as_deref(), expected);
+        // Postgres carries no vendor code; only the SQL state is populated.
+        assert_eq!(info.error_code, None);
+    }
+
+    #[rstest]
+    fn derived_states_match_the_shared_constants() {
+        // Guards against the constants and this mapping drifting apart: the
+        // literals in the case table above would still pass if a constant
+        // changed underneath them.
+        assert_eq!(sql_state::CONNECTION_FAILURE, "08006");
+        assert_eq!(sql_state::CONNECTION_UNABLE_TO_CONNECT, "08001");
     }
 
     // =========================================================================

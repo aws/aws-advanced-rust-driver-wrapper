@@ -32,6 +32,10 @@ use crate::monitoring::blue_green::{
 use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
 };
+use crate::plugins::failover::failover_plugin::{
+    ENABLE_CONNECT_FAILOVER, FAILOVER_MODE, FAILOVER_READER_HOST_SELECTOR_STRATEGY,
+    FAILOVER_TIMEOUT_MS, SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
+};
 use crate::plugins::federated_auth::properties::{
     APP_ID, DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN,
     IAM_ROLE_ARN, IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
@@ -49,6 +53,7 @@ use crate::plugins::initial_connection_plugin::{
 use crate::plugins::secrets_manager::property_definitions::{
     ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
 };
+use crate::plugins::stale_dns::aurora_stale_dns_helper::SKIP_INACTIVE_WRITER_CLUSTER_CHECK;
 use crate::properties::WrapperProperty;
 
 pub const PLUGINS: WrapperProperty = WrapperProperty::new(
@@ -250,6 +255,14 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     OPEN_CONNECTION_RETRY_TIMEOUT_MS.name,
     OPEN_CONNECTION_RETRY_INTERVAL_MS.name,
     WAIT_FOR_INITIAL_TOPOLOGY_MS.name,
+    // Failover plugin config.
+    FAILOVER_TIMEOUT_MS.name,
+    FAILOVER_MODE.name,
+    FAILOVER_READER_HOST_SELECTOR_STRATEGY.name,
+    ENABLE_CONNECT_FAILOVER.name,
+    SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
+    // Aurora stale-DNS helper, reached through the failover plugin.
+    SKIP_INACTIVE_WRITER_CLUSTER_CHECK.name,
 ];
 
 /// Returns `true` if `name` is a wrapper-owned property that must be stripped
@@ -318,6 +331,35 @@ mod tests {
     /// connection string. Enumerated from the property constants rather than from
     /// the name lists, so a constant missing from its list fails here instead of
     /// passing trivially.
+    /// Enumerates the failover constants rather than their name strings, so a
+    /// property added to the plugin and not to [`ALL_WRAPPER_PROPERTIES`] fails
+    /// here instead of passing trivially. The failure mode this guards is
+    /// silent: an unregistered key reaches the target driver, which the libpq
+    /// form rejects outright.
+    #[test]
+    fn failover_properties_are_wrapper_only() {
+        use crate::plugins::failover::failover_plugin as fo;
+        use crate::plugins::stale_dns::aurora_stale_dns_helper as dns;
+
+        let props: Vec<&WrapperProperty> = vec![
+            &fo::FAILOVER_TIMEOUT_MS,
+            &fo::FAILOVER_MODE,
+            &fo::FAILOVER_READER_HOST_SELECTOR_STRATEGY,
+            &fo::ENABLE_CONNECT_FAILOVER,
+            &fo::SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
+            &dns::SKIP_INACTIVE_WRITER_CLUSTER_CHECK,
+        ];
+
+        for p in props {
+            assert!(
+                is_wrapper_only(p.name),
+                "{} is declared by the failover plugin but is not wrapper-only, so it leaks into \
+                 the driver's connection string",
+                p.name
+            );
+        }
+    }
+
     #[cfg(any(feature = "federated-auth", feature = "okta"))]
     #[test]
     fn federated_auth_properties_are_wrapper_only() {

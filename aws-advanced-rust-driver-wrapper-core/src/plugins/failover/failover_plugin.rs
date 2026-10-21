@@ -129,8 +129,10 @@ impl ConnectionPlugin for FailoverPlugin {
             if let Some(conn) = conn {
                 return Ok(conn);
             } else {
-                return Err(PluginError::from(""));
-                //throw new SQLException(Messages.get("Failover.unableToConnect"));
+                return Err(PluginError::configuration(
+                    "failover: unable to connect. The cluster writer endpoint resolved to a \
+                     reader, which indicates stale DNS after a failover. Retry the connection.",
+                ));
             }
         }
 
@@ -569,6 +571,7 @@ impl FailoverPlugin {
     {
         if self.is_in_transaction() || plugin_service.is_in_transaction() {
             plugin_service.set_in_transaction(false);
+            *self.is_in_transaction.lock().unwrap() = false;
             // "Transaction resolution unknown. Please re-configure session state if required and try
             // restarting transaction."
             //final String errorMessage = Messages.get("Failover.transactionResolutionUnknownError");
@@ -684,7 +687,7 @@ impl FailoverPlugin {
             }
 
             // All hosts failed. Keep trying until we hit the timeout.
-            if !(start.elapsed() < timeout_duration) {
+            if start.elapsed() >= timeout_duration {
                 break;
             }
         }
