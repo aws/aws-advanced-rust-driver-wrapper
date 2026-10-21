@@ -14,3 +14,5 @@
 
 pub mod failover_mode;
 pub mod failover_plugin;
+
+pub(crate) mod loop_result;

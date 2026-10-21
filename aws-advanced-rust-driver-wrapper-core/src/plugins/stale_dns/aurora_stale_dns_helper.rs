@@ -148,15 +148,12 @@ impl AuroraStaleDnsHelper {
 
                 let allowed_hosts = plugin_service.hosts(&core_services);
                 if !utils::contains_host_and_port(allowed_hosts, &writer_host.host_and_port()) {
-                    return Err(PluginError::from(String::new()));
-                    /*
-                    throw new SQLException(
-                        Messages.get("AuroraStaleDnsHelper.currentWriterNotAllowed",
-                            new Object[] {
-                                writerHost.getHostAndPort(),
-                                LogUtils.logTopology(allowedHosts, "")})
-                    );
-                    */
+                    return Err(PluginError::configuration(format!(
+                        "stale DNS: the current writer {} is not in the allowed host list, so the \
+                         connection cannot be redirected to it. Check the allowed and blocked \
+                         host configuration.",
+                        writer_host.host_and_port()
+                    )));
                 }
 
                 let writer_conn = plugin_service

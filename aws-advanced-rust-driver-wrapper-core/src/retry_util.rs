@@ -18,7 +18,10 @@ use tokio::time::{Duration, Instant};
 use crate::{
     ConnectionStringParser, DriverDialect, HostAvailability, HostAvailabilityStrategy, HostRole,
     HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
-    plugins::connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
+    plugins::{
+        connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
+        failover::loop_result::LoopResult,
+    },
     utils,
 };
 
@@ -76,12 +79,6 @@ where
 
 async fn short_delay() {
     tokio::time::sleep(Duration::from_millis(100)).await
-}
-
-enum LoopResult<D: DriverDialect + 'static> {
-    Connection(D::Wrapper, HostSpec),
-    Continue,
-    Break,
 }
 
 // Each parameter is a distinct piece of the retry pipeline's state; bundling
@@ -186,7 +183,7 @@ where
                         Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
                 */
                 short_delay().await;
-                return Ok(LoopResult::Break); // Exit loop over remainingAllowedHosts and fresh topology
+                break; // Exit loop over remainingAllowedHosts and fresh topology
             }
         }
         Ok(LoopResult::Continue)
@@ -259,7 +256,6 @@ where
         match res {
             LoopResult::Connection(c, h) => return Ok((c, h)),
             LoopResult::Continue => (),
-            LoopResult::Break => break,
         }
 
         if !(start.elapsed() < retry_duration) {
@@ -267,6 +263,10 @@ where
         }
     }
 
-    // throw new TimeoutException(Messages.get("RetryUtil.timeout"));
-    Err(PluginError::from("timeout"))
+    // Exhausted the retry budget without a usable connection. Return the typed
+    // Timeout variant so the failover plugin maps it to FailoverError::Failed;
+    // a generic error would surface as a non-failover error to callers.
+    Err(PluginError::timeout(
+        "timed out while establishing a connection",
+    ))
 }
