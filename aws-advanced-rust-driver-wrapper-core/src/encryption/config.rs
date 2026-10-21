@@ -26,6 +26,7 @@ use jiff::Span;
 
 use crate::PluginError;
 use crate::encryption::schema_name::SchemaName;
+use crate::encryption::span_to_duration;
 use crate::parser::write_mapping::WriteMappingMode;
 use crate::properties::{Properties, WrapperProperty};
 
@@ -38,7 +39,7 @@ const AWS_DEFAULT_REGION_ENV: &str = "AWS_DEFAULT_REGION";
 // unit every duration property carries.
 const DEFAULT_METADATA_CACHE_EXPIRATION_MS: &str = "3600000"; // 60 minutes
 const DEFAULT_METADATA_CACHE_REFRESH_INTERVAL_MS: &str = "300000"; // 5 minutes
-const DEFAULT_DATA_KEY_CACHE_EXPIRATION_MS: &str = "3600000"; // 3600 seconds
+const DEFAULT_DATA_KEY_CACHE_EXPIRATION_MS: &str = "300000"; // 5 minutes
 const DEFAULT_KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS: &str = "100";
 
 /// The AWS region hosting the KMS key. Required; falls back to the environment.
@@ -261,7 +262,8 @@ impl EncryptionConfig {
     /// Whether the metadata cache should refresh in the background: it is enabled
     /// and the refresh interval is greater than zero.
     pub fn background_refresh_enabled(&self) -> bool {
-        self.metadata_cache_enabled && span_ms(self.metadata_cache_refresh_interval) > 0
+        self.metadata_cache_enabled
+            && !span_to_duration(self.metadata_cache_refresh_interval).is_zero()
     }
 }
 
@@ -350,14 +352,6 @@ fn invalid(prop: &WrapperProperty, reason: &str) -> PluginError {
     PluginError::configuration(format!("{} {reason}", prop.name))
 }
 
-/// The whole-millisecond total of a span built from the units used here.
-fn span_ms(span: Span) -> i64 {
-    span.get_milliseconds()
-        + span.get_seconds() * 1_000
-        + span.get_minutes() * 60_000
-        + i64::from(span.get_hours()) * 3_600_000
-}
-
 #[cfg(all(test, feature = "kms"))]
 mod tests {
     use super::*;
@@ -397,13 +391,25 @@ mod tests {
         assert_eq!(config.encryption_metadata_schema.as_str(), "encrypt");
         assert!(!config.auto_create_schema);
         assert!(config.metadata_cache_enabled);
-        assert_eq!(span_ms(config.metadata_cache_expiration), 3_600_000);
-        assert_eq!(span_ms(config.metadata_cache_refresh_interval), 300_000);
+        assert_eq!(
+            span_to_duration(config.metadata_cache_expiration).as_millis(),
+            3_600_000
+        );
+        assert_eq!(
+            span_to_duration(config.metadata_cache_refresh_interval).as_millis(),
+            300_000
+        );
         assert!(config.data_key_cache_enabled);
         assert_eq!(config.data_key_cache_max_size, 1000);
-        assert_eq!(span_ms(config.data_key_cache_expiration), 3_600_000);
+        assert_eq!(
+            span_to_duration(config.data_key_cache_expiration).as_millis(),
+            300_000
+        );
         assert_eq!(config.key_management_max_retries, 3);
-        assert_eq!(span_ms(config.key_management_retry_backoff_base), 100);
+        assert_eq!(
+            span_to_duration(config.key_management_retry_backoff_base).as_millis(),
+            100
+        );
         assert!(!config.audit_logging_enabled);
         assert_eq!(
             config.write_mapping,
@@ -533,7 +539,10 @@ mod tests {
             (METADATA_CACHE_REFRESH_INTERVAL.name, "0"),
         ]);
         let config = EncryptionConfig::from_properties(&props, no_env).unwrap();
-        assert_eq!(span_ms(config.metadata_cache_refresh_interval), 0);
+        assert_eq!(
+            span_to_duration(config.metadata_cache_refresh_interval).as_millis(),
+            0
+        );
         assert!(!config.background_refresh_enabled());
     }
 

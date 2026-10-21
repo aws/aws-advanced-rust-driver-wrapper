@@ -31,6 +31,7 @@ use crate::encryption::errors::KeyManagementError;
 use crate::encryption::key_management::base64;
 use crate::encryption::key_management::data_key_cache::DataKeyCache;
 use crate::encryption::key_management::retry::{self, KmsFailure};
+use crate::encryption::span_to_duration;
 
 /// The length, in bytes, of the HMAC-SHA256 key generated alongside each data
 /// key.
@@ -426,13 +427,7 @@ pub fn data_key_cache_key(encrypted_data_key: &str) -> String {
 /// Waits for `delay`. In production this is a real timer; tokio's paused-time
 /// test clock advances it with no wall-clock wait.
 async fn sleep_span(delay: Span) {
-    // The backoff span carries only time-based units, so it converts straight to
-    // a `std::time::Duration`. A negative or unconvertible span waits not at all.
-    let duration = jiff::SignedDuration::try_from(delay)
-        .ok()
-        .and_then(|signed| std::time::Duration::try_from(signed).ok())
-        .unwrap_or(std::time::Duration::ZERO);
-    tokio::time::sleep(duration).await;
+    tokio::time::sleep(span_to_duration(delay)).await;
 }
 
 #[cfg(all(test, feature = "kms"))]

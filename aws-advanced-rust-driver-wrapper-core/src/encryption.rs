@@ -110,3 +110,44 @@ mod mask_tests {
         assert_eq!(mask_key_id(key_id), expected);
     }
 }
+
+/// Converts a time-based [`jiff::Span`] to a [`std::time::Duration`], flooring
+/// negatives and unconvertible values at zero. Every duration setting is held as
+/// a `Span` of time-based units, which converts straight to a `SignedDuration`.
+pub(crate) fn span_to_duration(span: jiff::Span) -> std::time::Duration {
+    jiff::SignedDuration::try_from(span)
+        .ok()
+        .and_then(|signed| std::time::Duration::try_from(signed).ok())
+        .unwrap_or(std::time::Duration::ZERO)
+}
+
+#[cfg(all(test, feature = "kms"))]
+mod span_to_duration_tests {
+    use super::span_to_duration;
+    use jiff::Span;
+    use rstest::rstest;
+    use std::time::Duration;
+
+    #[rstest]
+    #[case(Span::new().milliseconds(100), 100)]
+    #[case(Span::new().seconds(5), 5_000)]
+    #[case(Span::new().minutes(2), 120_000)]
+    #[case(Span::new().hours(1), 3_600_000)]
+    #[case(Span::new().minutes(5), 300_000)]
+    fn converts_time_based_units(#[case] span: Span, #[case] expected_ms: u128) {
+        assert_eq!(span_to_duration(span).as_millis(), expected_ms);
+    }
+
+    #[test]
+    fn negative_span_floors_to_zero() {
+        assert_eq!(
+            span_to_duration(Span::new().milliseconds(-1)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn zero_span_is_zero() {
+        assert_eq!(span_to_duration(Span::new()), Duration::ZERO);
+    }
+}

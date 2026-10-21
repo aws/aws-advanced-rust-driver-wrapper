@@ -26,15 +26,7 @@ use jiff::Span;
 
 use crate::encryption::metadata::connection_source::MetadataConnectionSource;
 use crate::encryption::metadata::manager::MetadataManager;
-
-/// Converts a jiff span to a std duration, flooring negatives at zero.
-fn span_to_duration(span: Span) -> std::time::Duration {
-    let millis = span.get_milliseconds().max(0) as u64
-        + span.get_seconds().max(0) as u64 * 1000
-        + span.get_minutes().max(0) as u64 * 60_000
-        + span.get_hours().max(0) as u64 * 3_600_000;
-    std::time::Duration::from_millis(millis)
-}
+use crate::encryption::span_to_duration;
 
 /// A handle to a running background refresh task.
 ///
