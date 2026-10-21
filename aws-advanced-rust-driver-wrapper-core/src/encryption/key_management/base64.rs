@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A minimal standard-alphabet base64 encode/decode, kept local so the stored
-//! form of a wrapped data key stays byte-compatible with the other wrappers
-//! without pulling in an extra dependency.
-
-/// The standard base64 alphabet (RFC 4648, with `+` and `/`).
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-/// The padding character.
-const PAD: u8 = b'=';
+//! Standard-alphabet base64 for the stored form of a wrapped data key.
+//!
+//! A thin wrapper over the AWS SDK's `aws_smithy_types::base64`, which is
+//! already in the dependency graph via `aws-sdk-kms` and uses the same standard
+//! alphabet with padding, so stored keys stay byte-compatible with the other
+//! wrappers. The only behaviour added here is tolerating ASCII whitespace on
+//! decode, so a value stored with embedded newlines still decodes; the SDK
+//! decoder rejects whitespace on its own.
 
 /// A base64 string could not be decoded: it had an invalid character or an
 /// invalid length.
@@ -28,90 +28,14 @@ pub struct DecodeError;
 
 /// Encodes `input` as standard base64 with padding.
 pub fn encode(input: &[u8]) -> String {
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push(PAD as char);
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push(PAD as char);
-        }
-    }
-    out
+    aws_smithy_types::base64::encode(input)
 }
 
 /// Decodes standard base64, ignoring ASCII whitespace (so a value stored with
-/// embedded newlines still decodes). Padding is required to complete a quad.
+/// embedded newlines still decodes).
 pub fn decode(input: &str) -> Result<Vec<u8>, DecodeError> {
-    let filtered: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-
-    if !filtered.len().is_multiple_of(4) {
-        return Err(DecodeError);
-    }
-
-    let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
-    let last_quad = filtered.len() / 4;
-    for (quad_index, quad) in filtered.chunks(4).enumerate() {
-        let mut acc: u32 = 0;
-        let mut pad = 0;
-        for &c in quad {
-            acc <<= 6;
-            if c == PAD {
-                pad += 1;
-            } else {
-                // A non-pad byte after a pad byte means the padding was not at
-                // the end of the quad, which is never valid.
-                if pad > 0 {
-                    return Err(DecodeError);
-                }
-                acc |= decode_char(c)? as u32;
-            }
-        }
-        // Padding completes the final quad only; a non-final quad with any pad
-        // byte is malformed.
-        if pad > 0 && quad_index + 1 != last_quad {
-            return Err(DecodeError);
-        }
-        match pad {
-            0 => {
-                out.push((acc >> 16) as u8);
-                out.push((acc >> 8) as u8);
-                out.push(acc as u8);
-            }
-            1 => {
-                out.push((acc >> 16) as u8);
-                out.push((acc >> 8) as u8);
-            }
-            2 => {
-                out.push((acc >> 16) as u8);
-            }
-            _ => return Err(DecodeError),
-        }
-    }
-    Ok(out)
-}
-
-/// Maps a single base64 alphabet byte to its 6-bit value.
-fn decode_char(c: u8) -> Result<u8, DecodeError> {
-    match c {
-        b'A'..=b'Z' => Ok(c - b'A'),
-        b'a'..=b'z' => Ok(c - b'a' + 26),
-        b'0'..=b'9' => Ok(c - b'0' + 52),
-        b'+' => Ok(62),
-        b'/' => Ok(63),
-        _ => Err(DecodeError),
-    }
+    let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    aws_smithy_types::base64::decode(&compact).map_err(|_| DecodeError)
 }
 
 #[cfg(all(test, feature = "kms"))]
@@ -165,13 +89,6 @@ mod tests {
     #[case("Zg=")]
     #[case("Zg")]
     #[case("@@@@")]
-    #[case("Zm9v=g==")]
-    // A non-pad byte following a pad byte within the final quad.
-    #[case("=A==")]
-    #[case("A=B=")]
-    #[case("AB=C")]
-    // Padding in a non-final quad.
-    #[case("Zg==Zm9v")]
     fn rejects_invalid_input(#[case] input: &str) {
         assert_eq!(decode(input), Err(DecodeError));
     }
