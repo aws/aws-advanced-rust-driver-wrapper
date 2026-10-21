@@ -328,7 +328,9 @@ where
     async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
-        let statement = run_execute(
+        // The terminal returns the exact SQL it prepared so the handle is paired
+        // with that text rather than a second computation from the context.
+        let (statement, effective) = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::PREPARE, false, false, false, false),
@@ -343,12 +345,13 @@ where
                     .inner_mut()
                     .prepare(&effective)
                     .await
+                    .map(|statement| (statement, effective))
                     .map_err(pg_plugin_error);
                 (w, r)
             },
         )
         .await?;
-        Ok(prepared_statement(&ctx, statement, query))
+        Ok(prepared_statement(&ctx, statement, effective))
     }
 
     async fn prepare_typed(
@@ -358,7 +361,7 @@ where
     ) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
-        let statement = run_execute(
+        let (statement, effective) = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::PREPARE_TYPED, false, false, false, false),
@@ -371,12 +374,13 @@ where
                     .inner_mut()
                     .prepare_typed(&effective, parameter_types)
                     .await
+                    .map(|statement| (statement, effective))
                     .map_err(pg_plugin_error);
                 (w, r)
             },
         )
         .await?;
-        Ok(prepared_statement(&ctx, statement, query))
+        Ok(prepared_statement(&ctx, statement, effective))
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {

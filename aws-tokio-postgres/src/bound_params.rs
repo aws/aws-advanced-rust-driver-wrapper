@@ -64,18 +64,20 @@ where
     D: DriverDialect,
     P: ConnectionStringParser,
 {
-    let mut by_ordinal = ctx
-        .parameter_substitution()
-        .map(|plan| plan.by_ordinal)
-        .unwrap_or_default();
-    let slots = (1u32..)
-        .zip(params)
-        .map(|(ordinal, p)| match by_ordinal.remove(&ordinal) {
-            Some(bytes) => BoundParam::OwnedBytea(bytes),
-            None => BoundParam::Borrowed(*p),
-        })
-        .collect();
-    BoundParams { slots }
+    // Borrow the plan rather than cloning it; only the bytes actually bound to a
+    // position are copied (they must be owned to outlive the lock).
+    ctx.with_parameter_substitution(|plan| {
+        let slots = (1u32..)
+            .zip(params)
+            .map(
+                |(ordinal, p)| match plan.and_then(|plan| plan.by_ordinal.get(&ordinal)) {
+                    Some(bytes) => BoundParam::OwnedBytea(bytes.clone()),
+                    None => BoundParam::Borrowed(*p),
+                },
+            )
+            .collect();
+        BoundParams { slots }
+    })
 }
 
 #[cfg(test)]
