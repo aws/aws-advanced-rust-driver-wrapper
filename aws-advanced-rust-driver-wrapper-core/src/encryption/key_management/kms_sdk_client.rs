@@ -156,59 +156,6 @@ impl KmsClient for SdkKmsClient {
             .is_some_and(|m| m.enabled() && m.key_usage() == Some(&KeyUsageType::EncryptDecrypt));
         Ok(usable)
     }
-
-    async fn create_key(
-        &self,
-        description: &str,
-        policy: Option<&str>,
-    ) -> Result<String, KmsCallError> {
-        let mut request = self
-            .client
-            .create_key()
-            .description(description)
-            .key_usage(KeyUsageType::EncryptDecrypt)
-            .key_spec(KeySpec::SymmetricDefault);
-        if let Some(policy) = policy {
-            request = request.policy(policy);
-        }
-
-        let response = request.send().await.map_err(classify_error)?;
-        response
-            .key_metadata()
-            .and_then(|m| m.arn())
-            .map(str::to_string)
-            .ok_or_else(|| KmsCallError::new(KmsFailure::Other, "kms returned no key arn"))
-    }
-
-    async fn create_alias(
-        &self,
-        alias_name: &str,
-        target_key_arn: &str,
-    ) -> Result<(), KmsCallError> {
-        self.client
-            .create_alias()
-            .alias_name(alias_name)
-            .target_key_id(target_key_arn)
-            .send()
-            .await
-            .map_err(classify_error)?;
-        Ok(())
-    }
-
-    async fn describe_key_usable(&self, master_key_arn: &str) -> Result<bool, KmsCallError> {
-        let response = self
-            .client
-            .describe_key()
-            .key_id(master_key_arn)
-            .send()
-            .await
-            .map_err(classify_error)?;
-
-        let usable = response
-            .key_metadata()
-            .is_some_and(|m| m.enabled() && m.key_usage() == Some(&KeyUsageType::EncryptDecrypt));
-        Ok(usable)
-    }
 }
 
 /// Classifies an SDK error into a [`KmsFailure`] and a redacted message. The
