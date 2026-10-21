@@ -71,10 +71,14 @@ fn transport_sql_state(err: &sqlx::Error) -> Option<&'static str> {
 pub fn sqlx_driver_error(err: sqlx::Error) -> DriverError {
     let info = err
         .as_database_error()
-        .and_then(|db_err| db_err.code())
-        .map(|code| ErrorInfo {
-            sql_state: Some(code.into_owned()),
-            error_code: None,
+        .map(|db_err| ErrorInfo {
+            sql_state: db_err.code().map(|c| c.into_owned()),
+            // The numeric MySQL error code lives on the concrete driver error,
+            // not the generic `DatabaseError`. It is required to classify
+            // read-only violations (HY000 + 1290/1836), so downcast to recover it.
+            error_code: db_err
+                .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                .map(|e| e.number() as u32),
         })
         .or_else(|| {
             transport_sql_state(&err).map(|state| ErrorInfo {
