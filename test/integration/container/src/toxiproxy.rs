@@ -189,11 +189,6 @@ impl ProxyEntry {
     /// Cut connectivity by disabling the proxy. This closes every open connection
     /// through it immediately and refuses new ones, so a query already in flight on
     /// an established connection fails rather than succeeding.
-    ///
-    /// A `bandwidth rate=0` toxic only throttles *new* bytes; it does not tear down
-    /// an open socket, so a small query whose bytes are already buffered can still
-    /// complete. Disabling the proxy severs the socket outright, matching the
-    /// reference wrappers' primary disable path.
     async fn disable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
