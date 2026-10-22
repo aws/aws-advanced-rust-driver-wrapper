@@ -61,7 +61,9 @@ pub type DataKeyFuture<'a> =
 pub trait DataKeySource: Send + Sync {
     /// The current data key and HMAC key for `config`'s configured key id.
     ///
-    /// The write path uses this: new writes always use the column's current key.
+    /// New writes, and reads of unrotated values, use the column's current key.
+    /// The key row is taken from `config.key_metadata`, loaded with the metadata
+    /// index, so this needs no key-storage read.
     fn data_key_for<'a>(&'a self, config: &'a ColumnEncryptionConfig) -> DataKeyFuture<'a>;
 
     /// The data key and HMAC key for a specific `key_storage.id`.
@@ -96,14 +98,19 @@ where
     K: KmsClient + Send + Sync,
     S: KeyStorage + Send + Sync,
 {
+    /// Decrypts the column's current key from the key row the metadata index
+    /// already joined, so no key-storage read (and no connection) is needed. A
+    /// warm data-key cache costs no KMS call either.
     fn data_key_for<'a>(&'a self, config: &'a ColumnEncryptionConfig) -> DataKeyFuture<'a> {
-        let key_id = config.key_id;
         Box::pin(async move {
             let mut keys = self.keys.lock().await;
-            keys.data_key_by_id(key_id).await
+            keys.data_key_for_metadata(&config.key_metadata).await
         })
     }
 
+    /// Reads the key row by id, for a stored value that names a key other than
+    /// its column's current one (written before a rotation). The read path calls
+    /// this once per distinct such id per result.
     fn data_key_by_id(&self, key_id: i32) -> DataKeyFuture<'_> {
         Box::pin(async move {
             let mut keys = self.keys.lock().await;

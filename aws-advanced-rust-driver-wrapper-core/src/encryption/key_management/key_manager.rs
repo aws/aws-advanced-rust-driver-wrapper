@@ -394,6 +394,22 @@ where
             .map_err(|e| KeyManagementError::Storage(e.message))
     }
 
+    /// Decrypts the data key of an already-loaded key row and returns it with
+    /// the row's HMAC key, without reading key storage.
+    ///
+    /// The data-key cache is checked before KMS, so a warm cache costs neither a
+    /// database read nor a KMS call. A row with no encrypted data key (a metadata
+    /// row whose key join found nothing) is refused.
+    pub async fn data_key_for_metadata(
+        &mut self,
+        meta: &KeyMetadata,
+    ) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>), KeyManagementError> {
+        let data_key = self
+            .decrypt_data_key(&meta.encrypted_data_key, Some(&meta.master_key_arn))
+            .await?;
+        Ok((data_key, meta.hmac_key.clone()))
+    }
+
     /// Reads a stored key by id and returns its decrypted data key and HMAC key.
     ///
     /// A missing row is a [`KeyManagementError::NotFound`].
@@ -408,11 +424,7 @@ where
             .map_err(|e| KeyManagementError::Storage(e.message))?
             .ok_or(KeyManagementError::NotFound(id))?;
 
-        let hmac_key = meta.hmac_key.clone();
-        let data_key = self
-            .decrypt_data_key(&meta.encrypted_data_key, Some(&meta.master_key_arn))
-            .await?;
-        Ok((data_key, hmac_key))
+        self.data_key_for_metadata(&meta).await
     }
 
     /// Stamps a key as used. Best-effort: a failure is logged and swallowed, so
