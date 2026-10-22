@@ -42,10 +42,11 @@ use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
     CompositeSignal, ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
-    InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolverSeam, RoleBasedUpdatePolicy,
-    RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam, TargetRole,
-    TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam, TopologyRoleClassifier,
-    TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect, WriterResolverSeam,
+    InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolution, ReaderResolverSeam,
+    RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam,
+    TargetRole, TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam,
+    TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect,
+    WriterResolverSeam,
 };
 use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 
@@ -237,6 +238,37 @@ impl RwSplitEngine {
         self.helpers_for(ctx)
             .routing_signal
             .resolve(&ctx.sql_context())
+    }
+
+    /// Resolve the concrete target host for a routing decision, by delegating to the
+    /// writer/reader resolver seams.
+    ///
+    /// - `Writer` → the topology writer (or `None` if there is none yet).
+    /// - `Reader` → a reader selected by the configured strategy, falling back to the
+    ///   writer when no reader is available (single-host cluster / no readers).
+    /// - `Keep` / `NoDecision` → `None`: stay on the current connection.
+    ///
+    /// Pure resolution — no connection is opened (Stage 5 does that).
+    pub fn resolve_target_host<D, P>(
+        &self,
+        role: TargetRole,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Option<HostSpec>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        let helpers = self.helpers_for(ctx);
+        match role {
+            TargetRole::Writer => helpers.writer_resolver.resolve_writer_host(ctx),
+            TargetRole::Reader => match helpers.reader_resolver.resolve_reader_host(ctx) {
+                ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => {
+                    Some(host)
+                }
+                ReaderResolution::None => None,
+            },
+            TargetRole::Keep | TargetRole::NoDecision => None,
+        }
     }
 
     /// Switch the connection the pipeline is carrying to `target_host`.

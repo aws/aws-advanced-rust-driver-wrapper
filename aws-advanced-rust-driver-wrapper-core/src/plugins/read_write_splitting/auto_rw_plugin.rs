@@ -133,16 +133,14 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         open_func(host_spec).await
     }
 
-    /// Stages 2-3 scope. Stage 3 resolves the target role from the parsed SQL analysis
-    /// (`ctx.sql_context()`, produced by the `sqlParser` plugin) via the engine's routing
-    /// signal and **logs** it — no switch is driven by the decision yet. The connection-
-    /// swap *mechanism* (Stage 2) is still exercised only by the test-only forced-switch
-    /// hook. Stage 5 connects the two: the resolved role picks a host and drives the
-    /// switch, replacing the forced-target hook.
+    /// Stages 2-4 scope. Stage 3 resolves the target role from the parsed SQL analysis
+    /// (`ctx.sql_context()`, produced by the `sqlParser` plugin); Stage 4 resolves that
+    /// role to a concrete target host via the reader/writer resolvers. Both are **logged**
+    /// — no switch is driven by the decision yet. The connection-swap *mechanism*
+    /// (Stage 2) is still exercised only by the test-only forced-switch hook. Stage 5
+    /// connects the two: the resolved host drives the switch, replacing the forced hook.
     ///
-    // TODO(Stage 4): turn the resolved role into a concrete target host via the
-    //   reader/writer resolvers.
-    // TODO(Stage 5): act on the resolved role — gated by the switch gate and preceded by
+    // TODO(Stage 5): act on the resolved host — gated by the switch gate and preceded by
     //   the topology refresh — and remove the forced-target hook.
     // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle.
     async fn execute<'a, D, P>(
@@ -158,14 +156,19 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        // Stage 3: compute the routing decision from the parsed SQL and log it. The
-        // decision does not drive a switch yet (Stage 5 wires that). The engine builds
-        // its bundle here if this connection did not pass through this plugin's `open`.
+        // Stage 3: compute the routing decision from the parsed SQL.
+        // Stage 4: resolve it to a concrete target host. Both are logged; neither drives
+        // a switch yet (Stage 5 wires that). The engine builds its bundle here if this
+        // connection did not pass through this plugin's `open`.
         let target_role = self.engine.resolve_target_role(ctx);
+        let target_host = self.engine.resolve_target_host(target_role, ctx);
         log::debug!(
-            "[AutoRwSplit] execute() method=\"{}\" routing decision = {:?}",
+            "[AutoRwSplit] execute() method=\"{}\" routing decision = {:?}, target host = {:?}",
             method.name(),
-            target_role
+            target_role,
+            target_host
+                .as_ref()
+                .map(|h| format!("{}:{}", h.host, h.port))
         );
 
         let mut current = Some(wrapper);
@@ -257,6 +260,12 @@ mod tests {
                 ConnectionPlugin::DefaultConnectionPlugin(DefaultConnectionPlugin::new()),
             ];
             Self(env)
+        }
+
+        /// Install a topology (host list) on the service.
+        fn with_topology(self, hosts: Vec<HostSpec>) -> Self {
+            self.holder.set_hosts(hosts);
+            self
         }
 
         /// The Auto plugin instance living in the chain.
@@ -411,6 +420,83 @@ mod tests {
             !env.auto_plugin()
                 .engine()
                 .with_state(|s| s.is_in_read_write_split())
+        );
+    }
+
+    // ─── Stage 4: reader/writer host resolution ──────────────────────────────
+
+    use crate::plugins::read_write_splitting::seams::TargetRole;
+
+    fn multi_host_topology() -> Vec<HostSpec> {
+        vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Reader),
+            host("reader-2.example.com", HostRole::Reader),
+        ]
+    }
+
+    #[test]
+    fn resolve_writer_role_returns_the_topology_writer() {
+        let env = Env::new().with_topology(multi_host_topology());
+        let ctx = env.ctx();
+        let host = env
+            .auto_plugin()
+            .engine()
+            .resolve_target_host(TargetRole::Writer, &ctx)
+            .expect("a writer exists in the topology");
+        assert_eq!(host.host, "writer.example.com");
+        assert_eq!(host.role, HostRole::Writer);
+    }
+
+    #[test]
+    fn resolve_reader_role_returns_a_reader() {
+        let env = Env::new().with_topology(multi_host_topology());
+        let ctx = env.ctx();
+        let host = env
+            .auto_plugin()
+            .engine()
+            .resolve_target_host(TargetRole::Reader, &ctx)
+            .expect("a reader exists in the topology");
+        assert_eq!(host.role, HostRole::Reader);
+        assert!(host.host.starts_with("reader-"));
+    }
+
+    #[test]
+    fn resolve_reader_role_falls_back_to_writer_when_no_readers() {
+        // Single-host (writer-only) cluster: a read must fall back to the writer.
+        let env = Env::new().with_topology(vec![host("writer.example.com", HostRole::Writer)]);
+        let ctx = env.ctx();
+        let host = env
+            .auto_plugin()
+            .engine()
+            .resolve_target_host(TargetRole::Reader, &ctx)
+            .expect("falls back to the writer");
+        assert_eq!(host.host, "writer.example.com");
+        assert_eq!(host.role, HostRole::Writer);
+    }
+
+    #[test]
+    fn resolve_keep_and_no_decision_select_no_host() {
+        let env = Env::new().with_topology(multi_host_topology());
+        let ctx = env.ctx();
+        let engine = env.auto_plugin().engine();
+        assert!(engine.resolve_target_host(TargetRole::Keep, &ctx).is_none());
+        assert!(
+            engine
+                .resolve_target_host(TargetRole::NoDecision, &ctx)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn resolve_writer_role_with_empty_topology_returns_none() {
+        let env = Env::new(); // no topology set
+        let ctx = env.ctx();
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .resolve_target_host(TargetRole::Writer, &ctx)
+                .is_none()
         );
     }
 }

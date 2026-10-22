@@ -54,7 +54,7 @@ pub use connection_update_policy::{
     ConnectionUpdatePolicySeam, RoleBasedUpdatePolicy, UpdateTarget,
 };
 pub use initial_connection_handler::{InitialConnectionHandlerSeam, VerifyRoleOnConnect};
-pub use reader_resolver::{ReaderResolverSeam, TopologyReaderResolver};
+pub use reader_resolver::{ReaderResolution, ReaderResolverSeam, TopologyReaderResolver};
 pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};
 pub use routing_signal::{
     CompositeSignal, ReadOnlyFlagSignal, RoutingSignalSeam, SqlRoutingSignal, TargetRole,

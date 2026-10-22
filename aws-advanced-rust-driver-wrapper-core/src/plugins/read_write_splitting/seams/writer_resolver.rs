@@ -12,11 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Writer resolver seam — locates (and later opens) the writer connection.
+//! Writer resolver seam — locates the writer host (and, from Stage 5, opens it).
 //!
 //! The `auto` variant uses [`TopologyWriterResolver`], which takes the writer from the
-//! topology. The future `simple` variant connects to a configured write endpoint, and
-//! the GDB variant adds Global Write Forwarding (where the current connection stays).
+//! topology. The future `simple` variant resolves a configured write endpoint, and the
+//! GDB variant adds Global Write Forwarding (where the current connection stays).
+
+use crate::connection_props::ConnectionStringParser;
+use crate::driver_dialect::DriverDialect;
+use crate::host_info::HostSpec;
+use crate::pipeline_context::PipelineContext;
 
 /// Internal contract every writer-resolver variant implements. Not part of the public
 /// API: the enum [`WriterResolverSeam`] is the dispatch surface (mirrors the private
@@ -24,11 +29,6 @@
 pub(crate) trait WriterResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
-
-    // TODO(Stage 4): add the JDBC `resolve_writer` member — an async, fallible method
-    // taking the call-time context that returns a `WriterResolution` (either a newly
-    // opened writer connection + host, or STAY to remain on the current connection for
-    // Global Write Forwarding). The STAY variant only matters once GDB is implemented.
 }
 
 /// Enum-dispatched writer resolver.
@@ -46,6 +46,25 @@ impl WriterResolverSeam {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Topology(s) => s.name(),
+        }
+    }
+
+    /// Resolve the writer host to route writes to, or `None` when the topology has no
+    /// writer yet.
+    ///
+    /// Stage 4 returns the host only; Stage 5 opens a connection to it through the
+    /// plugin chain. The generic lives on the enum (not the trait) so the trait stays a
+    /// simple non-generic contract.
+    //
+    // TODO(Stage 5): return a `WriterResolution` (open the writer, or STAY for Global
+    // Write Forwarding) instead of just the host.
+    pub fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        match self {
+            Self::Topology(_) => ctx.plugin_service.writer(),
         }
     }
 }
