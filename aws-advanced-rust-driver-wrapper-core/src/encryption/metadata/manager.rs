@@ -197,9 +197,11 @@ struct MetadataIndex {
     by_name: HashMap<String, ColumnEncryptionConfig>,
     /// `(table_oid, column_id)` → configuration.
     by_oid: HashMap<(u32, i16), ColumnEncryptionConfig>,
-    /// Table OIDs known to carry no encrypted column, so a repeated miss does not
-    /// re-query the catalog. Cleared on every refresh.
-    negative_oids: HashSet<u32>,
+    /// `(table_oid, column_name)` pairs known to carry no encrypted column, so a
+    /// repeated miss does not re-query the catalog. Keying by name as well as OID
+    /// means a miss on one column (an unencrypted `id`, say) does not mark the
+    /// whole table negative. Cleared on every refresh.
+    negative_oids: HashSet<(u32, String)>,
 }
 
 /// Holds which columns are encrypted and how, indexed by name and by catalog OID.
@@ -331,71 +333,81 @@ impl MetadataManager {
             .is_empty()
     }
 
-    /// Resolves an OID lookup that missed by re-resolving a configured table once.
+    /// Resolves an OID lookup that missed by re-resolving configured columns once.
     ///
     /// When [`MetadataManager::get_column_config_by_oid`] misses for a result
     /// column, the column's name may belong to a configured `table.column` whose
     /// table has not yet been resolved to this `table_oid` (for example the first
-    /// time a table is seen). This re-resolves that configured table's
-    /// `(table_oid, column_id)` once, inserts it into the OID index, and retries
-    /// the lookup.
+    /// time a table is seen, or after a table is dropped and recreated with a new
+    /// OID). Several configured tables may carry a column of this name, so this
+    /// tries *every* configured column whose name matches: for each, it resolves
+    /// `(table_oid, column_id)` through the catalog and, on the first whose OID
+    /// equals `table_oid`, inserts that entry into the OID index and returns its
+    /// configuration.
     ///
-    /// A `table_oid` already recorded as having no encrypted column short-circuits
-    /// to `None` without querying. When the re-resolution finds no encrypted
-    /// column for the `table_oid`, the `table_oid` is cached as negative so a
-    /// repeated miss does not query again. The negative cache is cleared on
-    /// refresh.
+    /// The negative cache is keyed by `(table_oid, column_name)`, not by
+    /// `table_oid` alone: a miss on one column marks only that `(oid, name)` pair
+    /// negative, never the whole table, so a later miss on a different column of
+    /// the same `table_oid` still gets resolved. A `(table_oid, column_name)`
+    /// already recorded as negative short-circuits to `None` without querying;
+    /// when no matching configured column resolves to `table_oid`, the pair is
+    /// cached as negative so a repeated identical miss does not query again. The
+    /// negative cache is cleared on refresh.
     pub async fn resolve_on_miss(
         &self,
         executor: &mut impl MetadataQueryExecutor,
         table_oid: u32,
         column_name: &str,
     ) -> Result<Option<ColumnEncryptionConfig>, MetadataError> {
-        // A table_oid already known to have no encrypted column needs no query.
+        // A (table_oid, column_name) already known to carry no encrypted column
+        // needs no query.
         {
             let index = self.index.read().expect("metadata index lock poisoned");
-            if index.negative_oids.contains(&table_oid) {
+            if index
+                .negative_oids
+                .contains(&(table_oid, column_name.to_string()))
+            {
                 return Ok(None);
             }
         }
 
-        // Find a configured column with this name; re-resolve its table.
-        let candidate = {
+        // Collect every configured column with this name; a name may be shared by
+        // several tables, so all must be tried against the catalog.
+        let candidates: Vec<ColumnEncryptionConfig> = {
             let index = self.index.read().expect("metadata index lock poisoned");
             index
                 .by_name
                 .values()
-                .find(|config| config.column_name == column_name)
+                .filter(|config| config.column_name == column_name)
                 .cloned()
+                .collect()
         };
 
-        let Some(config) = candidate else {
-            self.cache_negative(table_oid);
-            return Ok(None);
-        };
-
-        match executor
-            .resolve_oid(&config.table_name, &config.column_name)
-            .await?
-        {
-            Some(resolved @ (resolved_oid, _)) if resolved_oid == table_oid => {
-                let mut index = self.index.write().expect("metadata index lock poisoned");
-                index.by_oid.insert(resolved, config.clone());
-                Ok(Some(config))
-            }
-            _ => {
-                self.cache_negative(table_oid);
-                Ok(None)
+        for config in candidates {
+            if let Some(resolved @ (resolved_oid, _)) = executor
+                .resolve_oid(&config.table_name, &config.column_name)
+                .await?
+                && resolved_oid == table_oid
+            {
+                self.index
+                    .write()
+                    .expect("metadata index lock poisoned")
+                    .by_oid
+                    .insert(resolved, config.clone());
+                return Ok(Some(config));
             }
         }
+
+        self.cache_negative(table_oid, column_name);
+        Ok(None)
     }
 
-    /// Records `table_oid` as carrying no encrypted column.
-    fn cache_negative(&self, table_oid: u32) {
+    /// Records `(table_oid, column_name)` as carrying no encrypted column.
+    fn cache_negative(&self, table_oid: u32, column_name: &str) {
         self.index
             .write()
             .expect("metadata index lock poisoned")
             .negative_oids
-            .insert(table_oid);
+            .insert((table_oid, column_name.to_string()));
     }
 }
