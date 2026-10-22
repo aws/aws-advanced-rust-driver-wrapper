@@ -89,6 +89,13 @@ mod tests {
     #[case("Zg=")]
     #[case("Zg")]
     #[case("@@@@")]
+    #[case("Zm9v=g==")]
+    // A non-pad byte following a pad byte within the final quad.
+    #[case("=A==")]
+    #[case("A=B=")]
+    #[case("AB=C")]
+    // Padding in a non-final quad.
+    #[case("Zg==Zm9v")]
     fn rejects_invalid_input(#[case] input: &str) {
         assert_eq!(decode(input), Err(DecodeError));
     }
