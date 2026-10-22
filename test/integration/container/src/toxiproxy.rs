@@ -140,9 +140,26 @@ impl ToxiproxyClient {
         resp.error_for_status()?;
         Ok(())
     }
+
+    /// `POST /proxies/{name}` — toggle a proxy's `enabled` flag. Disabling a proxy
+    /// immediately closes every open connection through it and refuses new ones;
+    /// re-enabling restores it. This severs an already-established connection,
+    /// which bandwidth toxics (which only throttle *new* data) do not reliably do.
+    pub async fn set_enabled(&self, proxy_name: &str, enabled: bool) -> Result<(), BoxError> {
+        let url = format!("{}/proxies/{}", self.base_url, proxy_name);
+        self.http
+            .post(&url)
+            .json(&serde_json::json!({ "enabled": enabled }))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
 }
 
-/// Build a `bandwidth` toxic with `rate: 0` for the given stream (mirrors Go).
+/// Build a `bandwidth` toxic with `rate: 0` for the given stream. Retained for
+/// wire-format coverage; connectivity is now cut by disabling the proxy.
+#[cfg(test)]
 fn bandwidth_zero(name: &str, stream: &str) -> Toxic {
     let mut attributes = HashMap::new();
     attributes.insert("rate".to_string(), serde_json::json!(0));
@@ -169,30 +186,28 @@ struct ProxyEntry {
 }
 
 impl ProxyEntry {
-    /// Cut connectivity by adding `DOWN-STREAM` + `UP-STREAM` `bandwidth rate=0`
-    /// toxics. Data stalls in both directions.
+    /// Cut connectivity by disabling the proxy. This closes every open connection
+    /// through it immediately and refuses new ones, so a query already in flight on
+    /// an established connection fails rather than succeeding.
     async fn disable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
             .find_proxy_by_upstream(&self.upstream_host, self.upstream_port)
             .await?;
-        self.client
-            .add_toxic(&proxy.name, &bandwidth_zero(DOWN_STREAM, "downstream"))
-            .await?;
-        self.client
-            .add_toxic(&proxy.name, &bandwidth_zero(UP_STREAM, "upstream"))
-            .await?;
+        self.client.set_enabled(&proxy.name, false).await?;
         Ok(())
     }
 
-    /// Restore connectivity by removing the toxics. Idempotent: missing toxics
-    /// are ignored, so this is safe in cleanup even if `disable` never ran or
-    /// only partially ran.
+    /// Restore connectivity by re-enabling the proxy. Idempotent: re-enabling an
+    /// already-enabled proxy is a no-op, so this is safe in cleanup even if
+    /// `disable` never ran. Also clears any lingering bandwidth toxics from older
+    /// runs so a mixed state can never leave the proxy poisoned.
     async fn enable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
             .find_proxy_by_upstream(&self.upstream_host, self.upstream_port)
             .await?;
+        self.client.set_enabled(&proxy.name, true).await?;
         self.client.remove_toxic(&proxy.name, DOWN_STREAM).await?;
         self.client.remove_toxic(&proxy.name, UP_STREAM).await?;
         Ok(())
