@@ -29,6 +29,8 @@ use aws_advanced_rust_driver_wrapper_core::connection_props::encode_userinfo;
 use rustls::crypto::ring;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_postgres::tls::MakeTlsConnect;
 
 pub mod aurora_util;
 pub mod toxiproxy;
@@ -351,12 +353,10 @@ impl Target {
         })
     }
 
-    /// Build a `Target` pointing at the proxied cluster (writer) endpoint. Used
-    /// by tests that connect through the proxy and let the wrapper resolve
-    /// topology to the proxied instances. Note that the endpoint adds a DNS
-    /// indirection, so the host the wrapper reports changes once it attaches to
-    /// a concrete instance — connect to an instance endpoint instead when a test
-    /// asserts on the current host.
+    /// Build a `Target` for the proxied cluster (writer) endpoint, letting the
+    /// wrapper resolve topology to the proxied instances. Its DNS indirection
+    /// changes the reported host once the wrapper attaches to a concrete
+    /// instance, so use an instance endpoint when a test asserts on that host.
     pub fn from_proxy_cluster(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
         let proxy = info
             .proxy_database_info
@@ -410,15 +410,30 @@ pub fn rustls_config() -> Result<ClientConfig, BoxError> {
     )
 }
 
-/// TLS connector for connections that go through a Toxiproxy endpoint: trusts
-/// the RDS CA but does **not** verify the hostname.
+/// TLS connector for connections that go through a Toxiproxy endpoint: trusts the
+/// RDS CA bundle and verifies the hostname.
 ///
-/// A proxied host is `<real-host>.proxied`, which never matches the RDS
-/// certificate, so hostname verification would reject it. Hostname checking is
-/// disabled here and nowhere else — use [`rustls_config`] for every
-/// non-proxied connection. native-tls is used because rustls cannot skip
-/// hostname verification without a custom certificate verifier.
-pub fn proxied_tls_connector() -> Result<postgres_native_tls::MakeTlsConnector, BoxError> {
+/// native-tls is used rather than rustls because the handshake needs the hostname
+/// substitution [`ProxiedTlsConnector`] performs; use [`rustls_config`] for every
+/// non-proxied connection.
+pub fn proxied_tls_connector() -> Result<ProxiedTlsConnector, BoxError> {
+    let pem = std::fs::read(RDS_CA_BUNDLE)?;
+    let mut builder = native_tls::TlsConnector::builder();
+    let mut reader = BufReader::new(pem.as_slice());
+    for cert in rustls_pemfile::certs(&mut reader) {
+        builder.add_root_certificate(native_tls::Certificate::from_der(&cert?)?);
+    }
+    Ok(ProxiedTlsConnector(builder.build()?))
+}
+
+/// Like [`proxied_tls_connector`], but without hostname verification.
+///
+/// Only for the RDS-Proxy-shaped alias from [`rds_proxy_shaped_target`]: that
+/// hostname names an RDS Proxy which does not exist in the test environment, so
+/// no certificate can carry it and there is nothing to match the name against.
+/// The RDS CA bundle is still trusted, so chain, signature and expiry are all
+/// still verified — only the name match is waived, and only here.
+pub fn unverified_hostname_tls_connector() -> Result<ProxiedTlsConnector, BoxError> {
     let pem = std::fs::read(RDS_CA_BUNDLE)?;
     let mut builder = native_tls::TlsConnector::builder();
     let mut reader = BufReader::new(pem.as_slice());
@@ -426,7 +441,39 @@ pub fn proxied_tls_connector() -> Result<postgres_native_tls::MakeTlsConnector, 
         builder.add_root_certificate(native_tls::Certificate::from_der(&cert?)?);
     }
     builder.danger_accept_invalid_hostnames(true);
-    Ok(postgres_native_tls::MakeTlsConnector::new(builder.build()?))
+    Ok(ProxiedTlsConnector(builder.build()?))
+}
+
+/// Verifies the RDS certificate against the host behind a `.proxied` alias.
+///
+/// The alias resolves to Toxiproxy, which forwards TCP to the real RDS endpoint and
+/// terminates no TLS, so the certificate on the wire is the one issued for the
+/// un-suffixed host. Verifying against that name keeps hostname checking in force
+/// instead of waiving it for a name no certificate can carry.
+#[derive(Clone)]
+pub struct ProxiedTlsConnector(native_tls::TlsConnector);
+
+impl<S> MakeTlsConnect<S> for ProxiedTlsConnector
+where
+    S: AsyncRead + AsyncWrite + Unpin + 'static + Send,
+{
+    type Stream = postgres_native_tls::TlsStream<S>;
+    type TlsConnect = postgres_native_tls::TlsConnector;
+    type Error = native_tls::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        Ok(postgres_native_tls::TlsConnector::new(
+            self.0.clone(),
+            certificate_hostname(domain),
+        ))
+    }
+}
+
+/// The hostname the server's certificate is issued for, given the host that was
+/// dialed. Only the proxy alias suffix is removed; every other name is verified
+/// as-is, so a host that was never proxied cannot have its check weakened.
+fn certificate_hostname(dialed: &str) -> &str {
+    dialed.strip_suffix(".proxied").unwrap_or(dialed)
 }
 
 // ===== Connection-string builders =====
@@ -739,7 +786,7 @@ pub fn sqlx_mysql_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
 /// Secrets Manager secret and injects them as the connection user/password. The
 /// tests create the secret in-test (see [`SecretFixture`]) and connect with
 /// **no** user/password in the URL, so only the fetched credentials can
-/// authenticate. Mirrors the JDBC `AwsSecretsManager2IntegrationTest`.
+/// authenticate.
 ///
 /// The Rust wrapper exposes a single Secrets Manager plugin (stale-while-
 /// revalidate behavior) registered under `awsSecretsManager`.
@@ -863,14 +910,12 @@ impl AwsSecretsManagerProps {
     }
 }
 
-/// Mirrors the JDBC Secrets Manager suite's class-level
-/// `@EnableOnTestFeature({SECRETS_MANAGER, IAM})` plus its `@DisableOnTestFeature`.
+/// Whether the Secrets Manager tests apply to this environment.
 ///
-/// IAM is required alongside SECRETS_MANAGER for the same reason the JDBC suite
-/// requires it: IAM is only enabled for real RDS/Aurora environments (never
-/// Docker), which guarantees valid AWS credentials are available for the
-/// `CreateSecret`/`GetSecretValue`/`DeleteSecret` calls the tests make. Logs and
-/// returns false when the environment does not apply.
+/// IAM is required alongside SECRETS_MANAGER because IAM is only enabled for
+/// real RDS/Aurora environments, never Docker, which is what guarantees valid
+/// AWS credentials for the `CreateSecret`/`GetSecretValue`/`DeleteSecret` calls
+/// these tests make. Logs and returns false when it does not apply.
 pub fn secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
     let guards = [
         require_feature(info, TestEnvironmentFeatures::SecretsManager),
@@ -1216,13 +1261,12 @@ fn encode_query_value(value: &str) -> String {
     value.replace('?', "%3F").replace(':', "%3A")
 }
 
-/// Build a plugin-enabled connection URL for a failover test: the `failover`
-/// plugin plus a proxied `clusterInstanceHostPattern`, with any `extra`
-/// wrapper properties (e.g. `failoverMode`, `failoverTimeoutMs`) appended as
+/// Connection URL for a failover test: the `failover` plugin, a proxied
+/// `clusterInstanceHostPattern`, and any `extra` wrapper properties appended as
 /// query parameters.
 ///
-/// Both Postgres drivers take the `postgres://` URL form (the wrapper parses
-/// `wrapperPlugins` only from URL query parameters, matching `bg_conn_str`).
+/// Both Postgres drivers take the `postgres://` form, since the wrapper parses
+/// `wrapperPlugins` only from URL query parameters.
 pub fn failover_conn_str(
     driver: TestDriver,
     target: &Target,
@@ -1307,49 +1351,15 @@ pub fn rds_proxy_shaped_target(info: &TestEnvironmentInfo) -> Result<Target, Box
     })
 }
 
-/// Install a process-global host hook that strips the `.proxied` suffix before
-/// RDS classification, so proxied hostnames are still recognized as RDS/Aurora
-/// endpoints.
+/// Strip the `.proxied` suffix before RDS classification, so proxied hostnames
+/// are still recognized as RDS/Aurora endpoints.
 ///
-/// This sets process-global state (a single slot), so it is intended for a
-/// dedicated failover test binary rather than mixed with tests that assert on
-/// un-stripped hosts.
+/// Writes a single process-global slot, so it suits a dedicated test binary
+/// rather than one mixed with tests asserting on un-stripped hosts.
 pub fn install_proxied_host_hook() {
     aws_advanced_rust_driver_wrapper_core::rds_utils::set_prepare_host_func(|host| {
         host.strip_suffix(".proxied").map(str::to_string)
     });
-}
-
-/// Gate for tests that assert real failover behavior. The failover plugin is a
-/// registered no-op stub, so these tests cannot pass yet. Set
-/// `TEST_FAILOVER_PLUGIN_READY=true` (or `1`) to run them; otherwise they skip.
-/// Remove this guard once the plugin is implemented.
-pub fn failover_plugin_ready() -> GuardOutcome {
-    match std::env::var("TEST_FAILOVER_PLUGIN_READY").as_deref() {
-        Ok("true") | Ok("1") => GuardOutcome::Proceed,
-        _ => GuardOutcome::Skip(
-            "failover plugin not implemented yet; set TEST_FAILOVER_PLUGIN_READY=true to run"
-                .to_string(),
-        ),
-    }
-}
-
-/// Gate for tests that exercise the reader side of failover, i.e. any mode
-/// other than `strict-writer`.
-///
-/// Reader failover is a separate milestone from writer failover: the plugin
-/// routes every non-`strict-writer` mode to a `failover_reader` that returns
-/// `Ok(())` without selecting a host or reconnecting, so no `FailoverError` is
-/// ever produced on that path. These tests encode the intended behaviour and
-/// must not run until it exists. Set `TEST_FAILOVER_READER_READY=true` (or `1`).
-pub fn failover_reader_ready() -> GuardOutcome {
-    match std::env::var("TEST_FAILOVER_READER_READY").as_deref() {
-        Ok("true") | Ok("1") => GuardOutcome::Proceed,
-        _ => GuardOutcome::Skip(
-            "reader failover not implemented yet; set TEST_FAILOVER_READER_READY=true to run"
-                .to_string(),
-        ),
-    }
 }
 
 /// Which failover outcome the wrapper reported.
@@ -1397,14 +1407,11 @@ pub fn classify_plugin_error(
 
 /// Classify a `sqlx::Error` from either sqlx path.
 ///
-/// Prefers a typed match: the sqlx boundary carries a failover outcome as the
-/// `#[source]` of its error, so the `FailoverError` can be downcast back out.
-/// That is the same recovery the driver crates expose to users.
-///
-/// Falls back to matching the rendered message, because only the Postgres
-/// boundary preserves the typed error today — the MySQL one still flattens a
-/// failover `PluginError` into `Error::Protocol(<display>)`. Delete the fallback
-/// once both boundaries preserve the type.
+/// Prefers downcasting the `FailoverError` out of the error's `#[source]`, the
+/// same recovery the driver crates expose to users. Falls back to matching the
+/// rendered message because only the Postgres boundary preserves the type today
+/// — MySQL still flattens to `Error::Protocol(<display>)`. Drop the fallback
+/// once both preserve it.
 pub fn classify_sqlx_error(err: &sqlx::Error) -> FailoverKind {
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 
@@ -1956,13 +1963,11 @@ mod tests {
     }
     // ===== Failover outcome classification =====
     //
-    // `classify_sqlx_error` recognizes an outcome by matching substrings of the
-    // `#[error(...)]` renderings of `FailoverError`, which lives in the core
-    // crate. Nothing makes the compiler enforce that coupling, and a reword
-    // there would not break the build — it would make every classification fall
-    // through to `NotFailover`. Two failover tests assert exactly that outcome,
-    // so they would keep passing while verifying nothing. These tests pin the
-    // contract by rendering the real error types.
+    // `classify_sqlx_error` matches substrings of `FailoverError`'s `#[error]`
+    // renderings, a coupling the compiler cannot enforce. A reword there would
+    // compile fine and silently send every classification to `NotFailover` —
+    // which two failover tests assert, so they would pass while verifying
+    // nothing. These tests pin the contract against the real error types.
 
     use aws_advanced_rust_driver_wrapper_core::PluginError;
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
@@ -2074,6 +2079,27 @@ mod tests {
                 "connection closed by peer".to_string()
             )),
             FailoverKind::NotFailover
+        );
+    }
+
+    // ===== TLS =====
+
+    #[test]
+    fn certificate_hostname_strips_only_the_proxy_alias() {
+        // Dialing through the alias verifies against the name RDS certifies.
+        assert_eq!(
+            certificate_hostname("instance-1.xyz.us-east-2.rds.amazonaws.com.proxied"),
+            "instance-1.xyz.us-east-2.rds.amazonaws.com"
+        );
+        // A direct host keeps its full name, so its check is never weakened.
+        assert_eq!(
+            certificate_hostname("instance-1.xyz.us-east-2.rds.amazonaws.com"),
+            "instance-1.xyz.us-east-2.rds.amazonaws.com"
+        );
+        // The suffix is only honored at the end, not anywhere in the name.
+        assert_eq!(
+            certificate_hostname("proxied.xyz.us-east-2.rds.amazonaws.com"),
+            "proxied.xyz.us-east-2.rds.amazonaws.com"
         );
     }
 

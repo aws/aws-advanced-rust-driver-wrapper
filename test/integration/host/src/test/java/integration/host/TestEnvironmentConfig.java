@@ -1063,13 +1063,6 @@ public class TestEnvironmentConfig implements AutoCloseable {
         .withEnv("TEST_ENV_INFO_JSON", getEnvironmentInfoAsString(env))
         .withEnv("TEST_ENV_DESCRIPTION", env.info.getRequest().getDisplayName());
 
-    // Opt-in switch for the not-yet-ready failover tests. Forwarded only when set,
-    // so the container's failover tests skip by default.
-    final String failoverPluginReady = System.getenv("TEST_FAILOVER_PLUGIN_READY");
-    if (failoverPluginReady != null) {
-      env.testContainer.withEnv("TEST_FAILOVER_PLUGIN_READY", failoverPluginReady);
-    }
-
     if (env.info
         .getRequest()
         .getFeatures()

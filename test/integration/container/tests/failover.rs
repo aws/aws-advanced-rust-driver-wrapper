@@ -14,49 +14,22 @@
 
 //! Failover plugin integration tests.
 //!
-//! The failover plugin is not implemented yet, so every test here is gated behind
-//! [`failover_plugin_ready`] (env `TEST_FAILOVER_PLUGIN_READY=true`) in addition
-//! to `FAILOVER_SUPPORTED` + `NETWORK_OUTAGES_ENABLED`. Until the plugin lands
-//! they self-skip; set the env var to run them.
+//! Gated on `FAILOVER_SUPPORTED` + `NETWORK_OUTAGES_ENABLED`, an Aurora or RDS
+//! multi-az-cluster deployment, and 2+ instances — the single-instance Aurora
+//! cell carries the feature flag but has nothing to fail over to.
 //!
-//! ## Drivers
-//! All three wrapper drivers run here; each host cell enables exactly one, and
-//! [`failover_driver`] picks it up, so the same test bodies run under whichever
-//! was provisioned.
+//! Each host cell enables exactly one driver, which [`failover_driver`] picks
+//! up, so one set of test bodies covers all three. They report failover
+//! differently, so [`classify`] normalizes both error types to [`FailoverKind`].
 //!
-//! Connections go through a Toxiproxy endpoint whose `.proxied` hostname does not
-//! match the RDS certificate, so hostname verification has to be off on every
-//! path: sqlx's `sslmode=require` encrypts without verifying, and the tokio path
-//! uses [`proxied_tls_connector`] (native-tls with hostname checking disabled)
-//! in place of its usual verifying rustls config.
+//! Failure injection is `crash_instance`: a real RDS failover on Aurora, a
+//! Toxiproxy cut on multi-az-cluster. "Writer re-elected" cases always use a
+//! bounded outage so the same writer returns. Disabling a proxy closes
+//! established connections, so the driver errors promptly and these tests
+//! assert on the failover outcome, never on a timeout.
 //!
-//! The drivers report failover differently — tokio-postgres returns the typed
-//! `PluginError`, while the sqlx crates must return `sqlx::Error` — so
-//! [`classify`] dispatches to [`classify_plugin_error`] or
-//! [`classify_sqlx_error`] and the test bodies assert on the same
-//! [`FailoverKind`] either way.
-//!
-//! ## Two gates
-//! [`failover_plugin_ready`] covers the suite. The four tests that drive a mode
-//! other than `strict-writer` sit behind [`failover_reader_ready`] as well,
-//! because reader failover is a later milestone than writer failover and its
-//! code path currently reconnects to nothing.
-//!
-//! ## Failure injection
-//! - Aurora: `crash_instance` triggers a real RDS failover.
-//! - RDS multi-az-cluster: `crash_instance` cuts connectivity via Toxiproxy.
-//! - "writer re-elected" cases always use a bounded Toxiproxy outage so the same
-//!   writer returns, regardless of deployment.
-//!
-//! Toxiproxy outages disable the proxy, which closes established connections, so
-//! the driver reports a failed read promptly and failover has something to react
-//! to. These tests therefore assert on the failover outcome, never on a timeout.
-//! Connections are opened to a named instance endpoint rather than the cluster
-//! endpoint, so the host the wrapper reports is a concrete node throughout.
-//!
-//! ## Cleanup
 //! Connectivity is restored before any failure assertion, so a failed assertion
-//! never leaves a proxy poisoned for a later test.
+//! cannot leave a proxy poisoned for a later test.
 
 mod common;
 
@@ -66,9 +39,9 @@ use aws_rust_integration_tests::aurora_util::{self, AuroraTestUtility};
 use aws_rust_integration_tests::{
     DatabaseEngineDeployment, FailoverKind, Target, TestDriver, TestEnvironmentFeatures,
     TestEnvironmentInfo, allowed_drivers, classify_plugin_error, classify_sqlx_error,
-    failover_conn_str, failover_plugin_ready, failover_reader_ready, install_proxied_host_hook,
-    instance_id_sql, proxied_host_pattern, proxied_tls_connector, rds_proxy_shaped_target,
-    require_deployment_any, require_feature, toxiproxy::ProxyRegistry,
+    failover_conn_str, install_proxied_host_hook, instance_id_sql, proxied_host_pattern,
+    proxied_tls_connector, rds_proxy_shaped_target, require_deployment_any, require_feature,
+    toxiproxy::ProxyRegistry, unverified_hostname_tls_connector,
 };
 use aws_sqlx_mysql::{App as MysqlApp, AwsMySqlConnection, SqlxMySqlDriverDialect};
 use aws_sqlx_postgres::{App as PgApp, AwsPgConnection, SqlxPgDriverDialect};
@@ -76,35 +49,30 @@ use aws_tokio_postgres::{
     App as TokioApp, AwsClient, AwsGenericClient, PluginError, TokioDriverDialect,
 };
 
-/// TLS type used on the proxied tokio path (hostname verification disabled).
-type ProxiedTls = postgres_native_tls::MakeTlsConnector;
+/// TLS type used on the proxied tokio path.
+type ProxiedTls = aws_rust_integration_tests::ProxiedTlsConnector;
 
-/// Outer guard for a failover query, for the default `failoverTimeoutMs`.
+/// Outer guard for a failover query.
 ///
-/// It must EXCEED the `failoverTimeoutMs` in effect (300s is the plugin
-/// default), or the guard fires first and the test reports a timeout instead of
-/// the plugin's own outcome — masking the thing under test. Tests that want a
-/// fast failure shorten `failoverTimeoutMs` rather than this.
+/// Must EXCEED the `failoverTimeoutMs` in effect (300s default), or the guard
+/// fires first and the test reports a timeout instead of the plugin's outcome.
 const FAILOVER_QUERY_TIMEOUT: Duration = Duration::from_secs(310);
-/// A raised `failoverTimeoutMs` for the cases that need Aurora extra time to
-/// produce a reachable reader, with [`SLOW_FAILOVER_QUERY_TIMEOUT`] as the
-/// matching guard. The two are defined together so they cannot drift apart.
+/// Raised `failoverTimeoutMs` for cases needing Aurora extra time to produce a
+/// reachable reader. Paired with [`SLOW_FAILOVER_QUERY_TIMEOUT`] so the two
+/// cannot drift apart.
 const SLOW_FAILOVER_TIMEOUT_MS: &str = "600000";
 /// Outer guard for the tests that set [`SLOW_FAILOVER_TIMEOUT_MS`].
 const SLOW_FAILOVER_QUERY_TIMEOUT: Duration = Duration::from_secs(610);
 /// Bounded outage window for "writer re-elected" cases.
 const TEMP_OUTAGE: Duration = Duration::from_secs(5);
-/// How long to wait for every instance to be healthy before a test begins.
-/// Each test crashes an instance, so without this budget a later test can start
-/// against a cluster that is still recovering.
+/// Wait budget for all instances to be healthy before a test begins; each test
+/// crashes one, so a later test could otherwise start mid-recovery.
 const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(180);
 
 // ===== Driver-agnostic connection wrapper =====
 
-/// Error from a failover-test operation. The drivers surface failover
-/// differently — tokio-postgres returns the wrapper's typed `PluginError`, while
-/// the sqlx boundary flattens it into `sqlx::Error::Protocol` — so both are kept
-/// and classified by their respective classifier.
+/// Error from a failover-test operation. tokio-postgres returns the typed
+/// `PluginError`; the sqlx boundary flattens it into `sqlx::Error::Protocol`.
 enum FoError {
     Sqlx(sqlx::Error),
     Plugin(PluginError),
@@ -119,8 +87,7 @@ impl std::fmt::Display for FoError {
     }
 }
 
-/// Renders via `Display` so `.expect()` panics carry the readable driver message
-/// rather than the derived struct dump.
+/// Renders via `Display` so `.expect()` panics carry the driver message.
 impl std::fmt::Debug for FoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self}")
@@ -135,8 +102,8 @@ fn classify(err: &FoError) -> FailoverKind {
     }
 }
 
-/// Shared wrapper services, one per driver. Kept alive alongside the connection
-/// (the connection clones Arc service handles rather than borrowing the `App`).
+/// Shared wrapper services, one per driver. Kept alive alongside the connection,
+/// which clones Arc service handles rather than borrowing the `App`.
 enum FoApp {
     SqlxPg(PgApp<SqlxPgDriverDialect>),
     SqlxMysql(MysqlApp<SqlxMySqlDriverDialect>),
@@ -152,13 +119,25 @@ enum FoConn {
 
 impl FoApp {
     fn new(driver: TestDriver) -> Self {
+        Self::with_tls(driver, || {
+            proxied_tls_connector().expect("build proxied TLS connector")
+        })
+    }
+
+    /// [`FoApp::new`], but without TLS hostname verification. Only for the
+    /// RDS-Proxy-shaped alias, whose name no certificate can carry — see
+    /// [`unverified_hostname_tls_connector`].
+    fn new_without_hostname_verification(driver: TestDriver) -> Self {
+        Self::with_tls(driver, || {
+            unverified_hostname_tls_connector().expect("build unverified-hostname TLS connector")
+        })
+    }
+
+    fn with_tls(driver: TestDriver, tls: impl FnOnce() -> ProxiedTls) -> Self {
         match driver {
             TestDriver::SqlxPostgres => FoApp::SqlxPg(PgApp::new()),
             TestDriver::SqlxMysql => FoApp::SqlxMysql(MysqlApp::new()),
-            TestDriver::TokioPostgres => FoApp::TokioPg(
-                TokioApp::new(),
-                proxied_tls_connector().expect("build proxied TLS connector"),
-            ),
+            TestDriver::TokioPostgres => FoApp::TokioPg(TokioApp::new(), tls()),
         }
     }
 
@@ -181,8 +160,8 @@ impl FoApp {
 }
 
 impl FoConn {
-    /// Execute a statement, discarding any rows. Used for both liveness probes
-    /// and transaction-control statements.
+    /// Execute a statement, discarding rows. Used for liveness probes and
+    /// transaction control.
     async fn execute(&mut self, sql: &str) -> Result<(), FoError> {
         match self {
             FoConn::SqlxPg(c) => sqlx::query(sql)
@@ -190,7 +169,10 @@ impl FoConn {
                 .await
                 .map(|_| ())
                 .map_err(FoError::Sqlx),
-            FoConn::SqlxMysql(c) => sqlx::query(sql)
+            // MySQL rejects BEGIN over the prepared-statement protocol (error
+            // 1295). `raw_sql` uses the text protocol and still routes through
+            // the wrapper's Executor, so failover interception is preserved.
+            FoConn::SqlxMysql(c) => sqlx::raw_sql(sql)
                 .execute(c)
                 .await
                 .map(|_| ())
@@ -275,14 +257,12 @@ struct FailoverCtx {
     registry: ProxyRegistry,
     util: AuroraTestUtility,
     host_pattern: String,
-    /// Whether the deployment cuts connectivity via Toxiproxy rather than a real
-    /// RDS failover (RDS multi-az-cluster).
+    /// Deployment cuts connectivity via Toxiproxy instead of a real RDS failover.
     is_maz_cluster: bool,
 }
 
-/// The driver this cell exercises. Each host cell enables exactly one driver
-/// (the rest carry `SKIP_*_DRIVER_TESTS`), so the same test bodies run under
-/// whichever driver was provisioned. `None` means no driver is enabled here.
+/// The driver this cell exercises; the others carry `SKIP_*_DRIVER_TESTS`.
+/// `None` means no driver is enabled here.
 fn failover_driver(info: &TestEnvironmentInfo) -> Option<TestDriver> {
     allowed_drivers(info).first().copied()
 }
@@ -301,9 +281,8 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<FailoverCtx> {
     if require_feature(info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
         return None;
     }
-    // Failover needs a cluster with a writer and at least one reader. The
-    // single-instance multi-az-instance deployment has neither a reader nor a
-    // cluster failover API, so it is excluded.
+    // Failover needs a writer and at least one reader. The single-instance
+    // multi-az-instance deployment has neither, nor a cluster failover API.
     if require_deployment_any(
         info,
         &[
@@ -315,12 +294,8 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<FailoverCtx> {
     {
         return None;
     }
-    if failover_plugin_ready().skip_logged() {
-        return None;
-    }
-    // The deployment gate above is not enough: the Aurora tasks also provision a
-    // single-instance cell, which carries FAILOVER_SUPPORTED but has no second
-    // instance to fail over to.
+    // The deployment gate is not enough: the Aurora tasks also provision a
+    // single-instance cell carrying FAILOVER_SUPPORTED.
     let instance_count = info.database_info.instances.len();
     if instance_count < 2 {
         eprintln!("[skip] failover needs at least 2 instances, got {instance_count}");
@@ -339,9 +314,8 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<FailoverCtx> {
         .await
         .expect("build AuroraTestUtility");
 
-    // Start from a healthy cluster. Each test crashes an instance, so without this
-    // a later test can begin against a half-recovered cluster and fail for reasons
-    // unrelated to what it is asserting.
+    // Start from a healthy cluster, so a later test does not begin against one
+    // still recovering from an earlier crash and fail for an unrelated reason.
     let instance_ids: Vec<String> = info
         .database_info
         .instances
@@ -355,6 +329,15 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<FailoverCtx> {
     {
         panic!("cluster was not healthy before the test started: {e}");
     }
+
+    // Tests share one Toxiproxy daemon, so clear any blocks an earlier test left
+    // behind. Strict: a test that ran against a half-blocked network would fail
+    // in a way that looks like a wrapper bug.
+    registry
+        .enable_all_connectivity_strict()
+        .await
+        .expect("connectivity should be restorable before the test starts");
+
     Some(FailoverCtx {
         driver,
         registry,
@@ -367,20 +350,26 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<FailoverCtx> {
     })
 }
 
-/// [`setup`] plus the reader-failover gate, for the tests that drive a mode
-/// other than `strict-writer`. Reader failover lands separately from writer
-/// failover, so those tests stay off until it exists.
-async fn reader_setup(info: &TestEnvironmentInfo) -> Option<FailoverCtx> {
-    if failover_reader_ready().skip_logged() {
-        return None;
-    }
-    setup(info).await
-}
-
 /// Open a connection through the given target with the failover plugin enabled.
 async fn open(ctx: &FailoverCtx, target: &Target, extra: &[(&str, &str)]) -> (FoApp, FoConn) {
     let (app, result) = try_open(ctx, target, extra).await;
     let conn = result.unwrap_or_else(|e| panic!("connect through proxy: {e}"));
+    (app, conn)
+}
+
+/// Like [`open`], but without TLS hostname verification. Only for the
+/// RDS-Proxy-shaped alias, whose name no certificate can carry.
+async fn open_without_hostname_verification(
+    ctx: &FailoverCtx,
+    target: &Target,
+    extra: &[(&str, &str)],
+) -> (FoApp, FoConn) {
+    let conn_str = failover_conn_str(ctx.driver, target, &ctx.host_pattern, extra);
+    let app = FoApp::new_without_hostname_verification(ctx.driver);
+    let conn = app
+        .connect(&conn_str)
+        .await
+        .unwrap_or_else(|e| panic!("connect through the proxy-shaped alias: {e}"));
     (app, conn)
 }
 
@@ -423,20 +412,16 @@ fn instance_index(info: &TestEnvironmentInfo, instance_id: &str) -> usize {
 
 /// The proxied instance endpoint for `instance_id`.
 ///
-/// Failover tests connect to a named instance rather than the cluster endpoint.
-/// The cluster endpoint adds a DNS indirection:
-/// the wrapper starts out attached to the endpoint hostname and moves to a
-/// concrete instance host during failover, so the host changes even when the
-/// same node is re-elected — which makes any "did the host change?" assertion
-/// meaningless.
+/// Tests use a named instance, not the cluster endpoint: that endpoint's DNS
+/// indirection changes the attached host even when the same node is re-elected,
+/// which makes "did the host change?" assertions meaningless.
 fn instance_target(info: &TestEnvironmentInfo, instance_id: &str) -> Target {
     Target::from_proxy_instance(info, instance_index(info, instance_id))
         .expect("proxied instance target")
 }
 
-/// Resolve the current writer and open a connection to its proxied instance
-/// endpoint. Returns the writer id alongside the connection, since every caller
-/// needs it to assert where failover landed.
+/// Open a connection to the current writer's proxied instance endpoint. Returns
+/// the writer id too, which every caller needs to assert where failover landed.
 async fn open_on_writer(
     ctx: &FailoverCtx,
     info: &TestEnvironmentInfo,
@@ -456,7 +441,6 @@ async fn writer_failover_on_query() {
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let (original_writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
     let sql = liveness_sql(&info);
@@ -472,8 +456,7 @@ async fn writer_failover_on_query() {
     ctx.registry.enable_all_connectivity().await;
     assert_outcome(outcome, FailoverKind::Success);
 
-    // Connected to the NEW writer: the instance the connection landed on must be
-    // the cluster's writer per the RDS API, and must not be the crashed one.
+    // Landed on the NEW writer per the RDS API, not the crashed one.
     let landed = conn
         .fetch_instance_id(sql)
         .await
@@ -500,7 +483,6 @@ async fn fail_from_reader_to_writer() {
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     // Connect directly to a reader instance through its proxied endpoint.
     let reader = ctx
@@ -522,9 +504,7 @@ async fn fail_from_reader_to_writer() {
     ctx.registry.enable_all_connectivity().await;
     assert_outcome(outcome, FailoverKind::Success);
 
-    // Landed on a healthy instance that is not the partitioned one, and the
-    // connection is functional there. Default mode is strict-writer, so this is
-    // the writer.
+    // Default mode is strict-writer, so this must land on the writer.
     let landed = conn
         .fetch_instance_id(sql)
         .await
@@ -544,19 +524,15 @@ async fn fail_from_reader_to_writer() {
 
 // ===== Writer failover inside a transaction =====
 //
-// Three cases: an autocommit transaction, an explicit START TRANSACTION, and a
-// commit-then-fail sequence. The sqlx drivers have no autocommit API, so all
-// three reduce to the same mechanism (open a transaction, crash, next statement
-// is TransactionStateUnknown). They stay as separate named tests so a
-// regression in any one of the three is named in the output; the shared logic
-// lives in `in_transaction_failover`.
+// Autocommit, explicit START TRANSACTION, and commit-then-fail. The sqlx drivers
+// have no autocommit API, so all three reduce to the same mechanism; they stay
+// separate so a regression in any one is named in the output.
 
 async fn in_transaction_failover(begin_sql: &str, table: &str, commit_first: bool) {
     let info = common::env_info();
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
     let sql = liveness_sql(&info);
@@ -593,15 +569,13 @@ async fn in_transaction_failover(begin_sql: &str, table: &str, commit_first: boo
     ctx.registry.enable_all_connectivity().await;
     assert_outcome(outcome, FailoverKind::TransactionStateUnknown);
 
-    // The post-failover connection must not still be inside a transaction: the
-    // wrapper switched connections, so the old transaction cannot carry over.
+    // The wrapper switched connections, so the transaction cannot carry over.
     assert!(
         !conn.is_in_transaction(),
         "connection is still marked in-transaction after failover"
     );
 
-    // The in-transaction insert must have rolled back: only the pre-transaction
-    // row (if any) should survive.
+    // Only the pre-transaction row, if any, should survive the rollback.
     let expected = if commit_first { 1 } else { 0 };
     let count = conn
         .fetch_i64(&format!("SELECT COUNT(*) FROM {table}"))
@@ -635,7 +609,6 @@ async fn writer_failover_writer_reelected() {
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
     let sql = liveness_sql(&info);
@@ -652,8 +625,7 @@ async fn writer_failover_writer_reelected() {
     ctx.registry.enable_all_connectivity().await;
     assert_outcome(outcome, FailoverKind::Success);
 
-    // The same writer was re-elected: the connection is back on the instance
-    // that blipped, not on a different one.
+    // Back on the instance that blipped, not a different one.
     let landed = conn
         .fetch_instance_id(sql)
         .await
@@ -667,9 +639,8 @@ async fn writer_failover_writer_reelected() {
         "re-elected instance '{landed}' is not the cluster writer"
     );
 
-    // No host change: the wrapper is attached to the same host it started on.
     // `FailoverError` carries no host, so the connection's own current host is
-    // the only thing that can be asserted here.
+    // the only thing assertable here.
     let host_after = conn.current_host();
     assert_eq!(
         host_before, host_after,
@@ -682,10 +653,9 @@ async fn writer_failover_writer_reelected() {
 #[tokio::test]
 async fn reader_failover_reader_or_writer() {
     let info = common::env_info();
-    let Some(ctx) = reader_setup(&info).await else {
+    let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let (writer, _app, mut conn) = open_on_writer(
         &ctx,
@@ -712,10 +682,9 @@ async fn reader_failover_reader_or_writer() {
 #[tokio::test]
 async fn reader_failover_strict_reader() {
     let info = common::env_info();
-    let Some(ctx) = reader_setup(&info).await else {
+    let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let (writer, _app, mut conn) = open_on_writer(
         &ctx,
@@ -750,10 +719,9 @@ async fn reader_failover_strict_reader() {
 #[tokio::test]
 async fn reader_failover_writer_reelected() {
     let info = common::env_info();
-    let Some(ctx) = reader_setup(&info).await else {
+    let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let (writer, _app, mut conn) =
         open_on_writer(&ctx, &info, &[("failoverMode", "reader-or-writer")]).await;
@@ -778,7 +746,6 @@ async fn failover_failed_when_all_hosts_down() {
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     // Short failover timeout so the failure surfaces quickly.
     let (_writer, _app, mut conn) =
@@ -793,9 +760,8 @@ async fn failover_failed_when_all_hosts_down() {
     ctx.registry.enable_all_connectivity().await;
     assert_outcome(outcome, FailoverKind::Failed);
 
-    // The connection is dead: it stays unusable even once connectivity is back,
-    // because a failed failover leaves nothing to fall back to. The caller must
-    // obtain a new connection.
+    // A failed failover leaves nothing to fall back to, so the connection stays
+    // dead even once connectivity returns; the caller must open a new one.
     let after_restore = tokio::time::timeout(FAILOVER_QUERY_TIMEOUT, conn.execute(sql)).await;
     assert!(
         !matches!(after_restore, Ok(Ok(()))),
@@ -806,18 +772,16 @@ async fn failover_failed_when_all_hosts_down() {
 // ===== Connect failover =====
 
 /// Connect failover is off by default: connecting to an unreachable host must
-/// simply fail, with no failover attempted.
+/// fail outright, with no failover attempted.
 ///
-/// The opt-in half (`enableConnectFailover=true`) has no counterpart test: on a
-/// first connection to an instance endpoint there is no live connection to
-/// query topology from, so failover has no other host to try.
+/// The opt-in half has no counterpart test — on a first connection there is no
+/// live connection to read topology from, so failover has no host to try.
 #[tokio::test]
 async fn connect_failover_disabled_by_default_fails_normally() {
     let info = common::env_info();
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let down = ctx.util.writer_instance_id().await.expect("writer id");
     let target = instance_target(&info, &down);
@@ -851,23 +815,19 @@ async fn connect_failover_disabled_by_default_fails_normally() {
 
 // ===== Read-only error in strict-writer mode =====
 
-/// A write rejected as read-only must trigger failover when the mode is
-/// `strict-writer`, landing the connection on the actual writer.
+/// A write rejected as read-only must trigger failover in `strict-writer` mode,
+/// landing the connection on the actual writer.
 ///
-/// No fault injection: connecting to a reader and attempting a write produces
-/// the read-only error deterministically. The wrapper's error manager already
-/// classifies it — SQLSTATE 25006 on Postgres, error codes 1290/1836 on MySQL —
-/// as `ErrorCategory::ReadOnly`, which is what `strict-writer` keys on.
-///
-/// This covers the same plugin branch as a writer being demoted during
-/// failover, without depending on a connection surviving that demotion.
+/// No fault injection needed: writing to a reader produces the error
+/// deterministically (SQLSTATE 25006 on Postgres, 1290/1836 on MySQL, both
+/// classified `ErrorCategory::ReadOnly`). Covers the same plugin branch as a
+/// writer demoted mid-failover, without needing a connection to survive that.
 #[tokio::test]
 async fn read_only_error_in_strict_writer_mode_fails_over_to_writer() {
     let info = common::env_info();
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     // Connect straight to a reader, but declare strict-writer.
     let reader = ctx
@@ -883,8 +843,7 @@ async fn read_only_error_in_strict_writer_mode_fails_over_to_writer() {
         .await
         .expect("baseline query on the reader");
 
-    // A write on a reader is rejected as read-only, which in strict-writer mode
-    // must trigger failover rather than surfacing the raw error.
+    // The read-only rejection must trigger failover, not surface the raw error.
     let table = "fo_read_only_probe";
     let write_sql = format!("CREATE TABLE {table} (id INT PRIMARY KEY)");
     let outcome = tokio::time::timeout(FAILOVER_QUERY_TIMEOUT, conn.execute(&write_sql)).await;
@@ -915,28 +874,25 @@ async fn read_only_error_in_strict_writer_mode_fails_over_to_writer() {
 
 // ===== Failover disabled for RDS Proxy endpoints =====
 
-/// Failover must not engage when the connection URL is an RDS Proxy endpoint:
-/// RDS Proxy does its own failover, so the wrapper has to stay out of the way
-/// and let the driver error propagate unchanged.
+/// Failover must not engage for an RDS Proxy endpoint: RDS Proxy does its own,
+/// so the wrapper stays out of the way and lets the driver error through.
 ///
-/// The endpoint here is RDS-Proxy-*shaped* rather than a real RDS Proxy: the
-/// wrapper's decision is a hostname regex (`is_rds_proxy_dns`), and the Java
-/// host registers a matching Docker alias on the first instance's Toxiproxy. So
-/// this validates the "failover is disabled for this URL type" branch, not RDS
-/// Proxy's own connection semantics.
+/// The endpoint is RDS-Proxy-*shaped*, not a real one — the wrapper decides on a
+/// hostname regex (`is_rds_proxy_dns`), and the Java host registers a matching
+/// alias on the first instance's Toxiproxy. So this covers the URL-type branch,
+/// not RDS Proxy's own semantics.
 #[tokio::test]
 async fn failover_disabled_for_rds_proxy_endpoint() {
     let info = common::env_info();
     let Some(ctx) = setup(&info).await else {
         return;
     };
-    ctx.registry.enable_all_connectivity().await;
 
     let Ok(target) = rds_proxy_shaped_target(&info) else {
         eprintln!("[skip] no RDS-Proxy-shaped alias available for this environment");
         return;
     };
-    let (_app, mut conn) = open(&ctx, &target, &[]).await;
+    let (_app, mut conn) = open_without_hostname_verification(&ctx, &target, &[]).await;
     let sql = liveness_sql(&info);
 
     conn.execute(sql)
@@ -973,14 +929,12 @@ async fn failover_disabled_for_rds_proxy_endpoint() {
 /// Cutting a reader in `strict-reader` mode must move the connection to a
 /// *different reader*, not to the writer.
 ///
-/// Needs at least two readers to be meaningful — with only one reader there is
-/// nowhere else to land, so the test self-skips. The `test-all-aurora-*` cells
-/// provision five instances for this case; the 3-instance multi-az-cluster cells
-/// also qualify.
+/// Self-skips below two readers, since there would be nowhere else to land. The
+/// 5-instance Aurora cells and 3-instance multi-az-cluster cells both qualify.
 #[tokio::test]
 async fn reader_failover_lands_on_a_different_reader() {
     let info = common::env_info();
-    let Some(ctx) = reader_setup(&info).await else {
+    let Some(ctx) = setup(&info).await else {
         return;
     };
 
@@ -999,8 +953,6 @@ async fn reader_failover_lands_on_a_different_reader() {
         );
         return;
     }
-
-    ctx.registry.enable_all_connectivity().await;
 
     // Connect to one reader, in a mode that must stay on readers.
     let reader = readers[0].clone();

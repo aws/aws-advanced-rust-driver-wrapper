@@ -149,14 +149,12 @@ tasks.register<Test>("test-all-aurora-sqlx-postgres") {
         systemProperty("test-no-tokio-postgres-driver", "true")
         systemProperty("test-no-sqlx-mysql-driver", "true")
 
-        // Basic-connectivity scope, same single-instance PG/Aurora cell as
-        // test-all-aurora-tokio-postgres.
+        // Provision two PG/Aurora cells (single-instance + 5-instance) so failover and the
+        // reader-to-reader test (which needs 2+ readers) actually run on sqlx-postgres.
         systemProperty("test-no-instances-2", "true")
-        systemProperty("test-no-instances-5", "true")
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -251,14 +249,12 @@ tasks.register<Test>("test-all-aurora-sqlx-mysql") {
         systemProperty("test-no-tokio-postgres-driver", "true")
         systemProperty("test-no-sqlx-postgres-driver", "true")
 
-        // Basic-connectivity scope (mirrors test-all-aurora-tokio-postgres): single-instance
-        // Aurora MySQL cell with Toxiproxy network outages ENABLED (proxied test runs).
+        // Provision two Aurora MySQL cells (single-instance + 5-instance) so failover and the
+        // reader-to-reader test (which needs 2+ readers) actually run on sqlx-mysql.
         systemProperty("test-no-instances-2", "true")
-        systemProperty("test-no-instances-5", "true")
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }

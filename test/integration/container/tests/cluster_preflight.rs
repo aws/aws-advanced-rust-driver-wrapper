@@ -15,19 +15,14 @@
 //! Multi-instance cluster preflight.
 //!
 //! Validates that a failover-capable environment was provisioned correctly,
-//! independent of the failover plugin itself. It therefore gates only on
-//! `FAILOVER_SUPPORTED` + `NETWORK_OUTAGES_ENABLED` and does NOT use the
-//! `failover_plugin_ready` guard — so it runs (and reports) even while the plugin
-//! is still a stub.
+//! independent of the failover plugin, so a provisioning problem is reported
+//! here rather than as a confusing failure in the failover suite.
 //!
-//! What it checks:
-//! - the environment carries the requested number of instances,
-//! - every instance is individually reachable and reports its id,
-//! - the RDS API identifies exactly one writer,
-//! - whether `instances[0]` is that writer (LOGGED, not asserted — the Rust host
-//!   has no writer-first reordering, so this records whether one is needed),
-//! - one Toxiproxy proxy per instance plus the cluster and reader endpoint
-//!   proxies are all reachable.
+//! Checks the instance count, that every instance is individually reachable and
+//! reports its id, that the RDS API identifies exactly one writer, and that the
+//! per-instance, cluster, and reader Toxiproxy endpoints all answer. Whether
+//! `instances[0]` is the writer is logged, not asserted — there is no
+//! writer-first reordering, so this only records whether one is needed.
 
 mod common;
 

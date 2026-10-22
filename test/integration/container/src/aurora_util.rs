@@ -100,12 +100,11 @@ where
     }
 }
 
-/// Wait (up to the reference 5-minute budget) until the RDS API reports
-/// `instance_id` in the expected role.
+/// Poll until the RDS API reports `instance_id` in the expected role.
 ///
-/// Every post-failover role assertion goes through this rather than a single
-/// `is_instance_writer` call: the API lags the actual election, so a one-shot
-/// check can race it and fail a test for a role that is about to be correct.
+/// Every post-failover role assertion goes through this rather than a one-shot
+/// `is_instance_writer`: the API can lag the election by minutes, so a single
+/// check races it and fails a test for a role that is about to be correct.
 async fn verify_role(util: &AuroraTestUtility, instance_id: &str, want_writer: bool) -> bool {
     retry_until(WRITER_CHANGE_TIMEOUT, WRITER_CHANGE_POLL, || async {
         matches!(
@@ -270,11 +269,10 @@ impl AuroraTestUtility {
     /// Trigger a cluster failover to a reader and wait until the RDS API reports
     /// a new writer. Returns the new writer id.
     ///
-    /// The whole request is re-issued up to [`FAILOVER_ATTEMPTS`] times. Aurora
-    /// occasionally accepts `FailoverDBCluster` and then does not act on it, or
-    /// reverts, which the API reports as success — a writer that never moves. A
-    /// request that was silently dropped is indistinguishable from one that was
-    /// never sent, so it is retried rather than failing after a single long wait.
+    /// Re-issued up to [`FAILOVER_ATTEMPTS`] times: Aurora occasionally accepts
+    /// `FailoverDBCluster`, reports success, and then never moves the writer.
+    /// That is indistinguishable from a request never sent, so retrying beats
+    /// failing after one long wait.
     pub async fn failover_and_wait_until_writer_changed(&self) -> Result<String, BoxError> {
         let initial_writer = self.writer_instance_id().await?;
 
@@ -317,13 +315,12 @@ impl AuroraTestUtility {
         }
     }
 
-    /// Take an instance down, choosing the mechanism by deployment:
-    /// - Aurora: a real cluster failover via the RDS API (waits for the writer
-    ///   to change, so the next query on the stale connection triggers wrapper
-    ///   failover).
-    /// - RDS multi-az-cluster: a bounded Toxiproxy outage of the instance and
-    ///   the cluster/reader endpoints, started in the background (old multi-az
-    ///   writers take far too long to come back via the API).
+    /// Take an instance down, choosing the mechanism by deployment.
+    ///
+    /// Aurora gets a real RDS failover, waited out so the next query on the
+    /// stale connection triggers wrapper failover. Multi-az-cluster gets a
+    /// background Toxiproxy outage of the instance and cluster/reader endpoints,
+    /// because its old writers take far too long to return via the API.
     pub async fn crash_instance(
         &self,
         registry: &ProxyRegistry,

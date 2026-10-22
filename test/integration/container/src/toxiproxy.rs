@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BoxError, TestEnvironmentInfo};
 
-/// Toxic names we manage. Matching the sibling wrappers so behavior is identical.
+/// Names of the toxics this registry creates and removes.
 const DOWN_STREAM: &str = "DOWN-STREAM";
 const UP_STREAM: &str = "UP-STREAM";
 
@@ -133,8 +133,9 @@ impl ToxiproxyClient {
         Ok(())
     }
 
-    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. Missing toxic is
-    /// treated as success (idempotent enable), matching the sibling wrappers.
+    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. An absent toxic
+    /// is already the desired end state, so 404 counts as success and repeated
+    /// enables stay idempotent.
     pub async fn remove_toxic(&self, proxy_name: &str, toxic_name: &str) -> Result<(), BoxError> {
         let url = format!(
             "{}/proxies/{}/toxics/{}",
@@ -405,22 +406,39 @@ impl ProxyRegistry {
 
     /// Restore connectivity to every registered proxy (all instances + cluster +
     /// reader endpoints). Best-effort: logs and continues on per-proxy errors so
-    /// one failure doesn't leave others poisoned. Useful as a blanket cleanup.
+    /// one failure doesn't leave others poisoned. Useful as a blanket cleanup
+    /// mid-test, where the assertion that follows carries the real signal.
     pub async fn enable_all_connectivity(&self) {
+        if let Err(e) = self.enable_all_connectivity_strict().await {
+            log::warn!("[toxiproxy] {e}");
+        }
+    }
+
+    /// Like [`Self::enable_all_connectivity`], but reports failure instead of
+    /// logging it. Still attempts every proxy, and names each one that could not
+    /// be restored, so a wedged daemon is distinguishable from a wrapper bug.
+    /// Use where a test must not proceed against a half-blocked network.
+    pub async fn enable_all_connectivity_strict(&self) -> Result<(), BoxError> {
+        let mut failures = Vec::new();
         for (id, entry) in &self.by_instance {
             if let Err(e) = entry.enable().await {
-                log::warn!("[toxiproxy] failed to enable connectivity to instance '{id}': {e}");
+                failures.push(format!("instance '{id}': {e}"));
             }
         }
         if let Some(entry) = &self.cluster
             && let Err(e) = entry.enable().await
         {
-            log::warn!("[toxiproxy] failed to enable cluster endpoint connectivity: {e}");
+            failures.push(format!("cluster endpoint: {e}"));
         }
         if let Some(entry) = &self.cluster_read_only
             && let Err(e) = entry.enable().await
         {
-            log::warn!("[toxiproxy] failed to enable cluster read-only connectivity: {e}");
+            failures.push(format!("cluster read-only endpoint: {e}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("could not restore connectivity: {}", failures.join("; ")).into())
         }
     }
 

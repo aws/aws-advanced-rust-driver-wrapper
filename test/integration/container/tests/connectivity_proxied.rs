@@ -14,38 +14,20 @@
 
 //! Proxied / network-outage connectivity tests (Toxiproxy).
 //!
-//! Connect to a database through a Toxiproxy endpoint, verify a query works, cut
-//! connectivity to that instance, verify the next query fails, then restore
-//! connectivity. Covers both engines (PG via `aws-sqlx-postgres`, MySQL via
-//! `aws-sqlx-mysql`); each test self-gates to the engine the environment
-//! provisioned.
+//! Connect through a Toxiproxy endpoint, verify a query works, cut connectivity
+//! to that instance, verify the next query fails, then restore. Covers both
+//! engines; each test self-gates to the engine the environment provisioned.
 //!
-//! ## Guards / gating
-//! - Requires `TEST_ENV_INFO_JSON` (host-driven) — hard-fails otherwise (see
-//!   `common::env_info`).
-//! - Requires the `NETWORK_OUTAGES_ENABLED` feature (the host only provisions
-//!   Toxiproxy when it is set) — soft-skip otherwise.
-//! - Each test self-gates on engine (PG test skips a MySQL env and vice-versa).
+//! Requires `TEST_ENV_INFO_JSON` (hard-fail, see `common::env_info`) and the
+//! `NETWORK_OUTAGES_ENABLED` feature, which is what makes the host provision
+//! Toxiproxy at all (soft-skip).
 //!
-//! ## Driver choice: sqlx only
-//! The proxied endpoint's hostname (`...proxied`) differs from the RDS
-//! certificate's hostname, so a TLS config that verifies the server name would
-//! reject it. sqlx's `sslmode=require` encrypts WITHOUT verifying the hostname,
-//! which works through the proxy. The tokio-postgres path uses a verifying
-//! rustls config, so it is not usable here — hence the PG proxied test uses the
-//! sqlx PG driver, not the tokio one.
+//! The failing query is timeout-wrapped because a poisoned proxy normally
+//! surfaces a driver error, but a reconnect attempt can block instead, so
+//! [`assert_outage`] accepts either as "not reachable".
 //!
-//! ## Why the failing query is timeout-wrapped
-//! Cutting connectivity disables the proxy, which closes the open socket and
-//! refuses new connections. A query issued while poisoned normally surfaces a
-//! driver error, but a reconnect attempt could instead block; we wrap it in
-//! `tokio::time::timeout` and treat a timeout OR a driver error as the expected
-//! "connectivity is down" signal.
-//!
-//! ## Cleanup safety
-//! Connectivity is restored BEFORE the failure assertion, so a failed assertion
-//! (panic) never leaves the proxy poisoned for later tests. `enable_connectivity`
-//! is idempotent, so the restore is safe even if the disable partially ran.
+//! Connectivity is restored BEFORE the failure assertion, so a panicking
+//! assertion cannot leave a proxy poisoned. `enable_connectivity` is idempotent.
 
 mod common;
 
@@ -229,6 +211,29 @@ fn sqlx_driver(info: &TestEnvironmentInfo) -> TestDriver {
     }
 }
 
+/// Decode column 0 of a liveness row as a string. The instance-id query returns
+/// text, but the `SELECT 1` fallback returns an integer, so try both and render
+/// whichever decodes — the caller always gets a non-empty string.
+fn decode_liveness_column_0<'r, R>(row: &'r R) -> Result<String, sqlx::Error>
+where
+    R: sqlx::Row,
+    String: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
+    i32: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
+    i64: sqlx::decode::Decode<'r, R::Database> + sqlx::types::Type<R::Database>,
+    usize: sqlx::ColumnIndex<R>,
+{
+    // Try text (the instance-id query), then i32 (Postgres `SELECT 1` is INT4),
+    // then i64 (MySQL / wider integer columns). sqlx matches the Rust type to
+    // the exact SQL type, so i32 and i64 are both needed across engines.
+    if let Ok(s) = row.try_get::<String, _>(0) {
+        return Ok(s);
+    }
+    if let Ok(n) = row.try_get::<i32, _>(0) {
+        return Ok(n.to_string());
+    }
+    row.try_get::<i64, _>(0).map(|n| n.to_string())
+}
+
 /// Connect through a proxied target with plugins disabled and run `sql`,
 /// returning the first column as a string. Engine-dispatched over sqlx.
 async fn sqlx_probe(
@@ -236,23 +241,18 @@ async fn sqlx_probe(
     target: &Target,
     sql: &str,
 ) -> Result<String, sqlx::Error> {
-    use sqlx::Row;
     match info.request.engine {
         DatabaseEngine::Pg => {
             let app = App::new();
             let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target)).await?;
-            sqlx::query(sql)
-                .fetch_one(&mut conn)
-                .await?
-                .try_get::<String, _>(0)
+            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            decode_liveness_column_0(&row)
         }
         DatabaseEngine::Mysql => {
             let app = aws_sqlx_mysql::App::new();
             let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(target)).await?;
-            sqlx::query(sql)
-                .fetch_one(&mut conn)
-                .await?
-                .try_get::<String, _>(0)
+            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            decode_liveness_column_0(&row)
         }
     }
 }
@@ -391,11 +391,9 @@ async fn proxied_cluster_endpoint_outage() {
 /// Topology discovered through the proxied cluster endpoint resolves to the
 /// Toxiproxy endpoints, not the real instances.
 ///
-/// This needs no failover plugin: `service_utility` builds the RDS host list
-/// provider from the dialect, so topology discovery runs with plugins disabled.
-/// It validates the two mechanisms the failover suite depends on —
-/// `clusterInstanceHostPattern` rewriting and the `.proxied` host hook that
-/// keeps RDS classification working.
+/// Needs no failover plugin — the host list provider is built from the dialect
+/// — and covers the two mechanisms the failover suite depends on:
+/// `clusterInstanceHostPattern` rewriting and the `.proxied` host hook.
 #[tokio::test]
 async fn proxied_topology_resolves_to_proxy_endpoints() {
     let info = common::env_info();
@@ -445,10 +443,9 @@ async fn proxied_topology_resolves_to_proxy_endpoints() {
 
 /// tokio-postgres works through a proxied endpoint.
 ///
-/// Uses the libpq `key=value` form, which is the driver's native shape and —
-/// unlike the sqlx URL path — REJECTS an unrecognized key. That makes this the
-/// only proxied test that would fail if a wrapper property were missing from
-/// `ALL_WRAPPER_PROPERTIES` instead of silently dropping it.
+/// The libpq `key=value` form REJECTS unrecognized keys, unlike the sqlx URL
+/// path, so this is the only proxied test that fails if a wrapper property is
+/// missing from `ALL_WRAPPER_PROPERTIES` rather than silently dropping it.
 #[tokio::test]
 async fn tokio_postgres_proxied_connectivity() {
     let info = common::env_info();
@@ -463,9 +460,12 @@ async fn tokio_postgres_proxied_connectivity() {
 
     let host_pattern = proxied_host_pattern(&info).expect("build proxied host pattern");
     // Wrapper-owned keys in libpq form; an unregistered key fails the connection.
+    // `wrapperPlugins` is quoted-empty: a bare `wrapperPlugins= ` would, per libpq
+    // value rules, swallow the following `clusterInstanceHostPattern=...` token as
+    // its value. The quoted empty string pins the value to "" unambiguously.
     let conn_str = format!(
         "host={} port={} user={} password={} dbname={} sslmode=require \
-         wrapperPlugins= clusterInstanceHostPattern={}",
+         wrapperPlugins='' clusterInstanceHostPattern={}",
         target.host, target.port, target.user, target.password, target.dbname, host_pattern
     );
 
@@ -479,9 +479,19 @@ async fn tokio_postgres_proxied_connectivity() {
     let row = client
         .query_one(liveness_sql(&info), &[])
         .await
-        .unwrap_or_else(|e| panic!("instance-id query through proxy: {e}"));
-    let id: String = row.get(0);
-    assert!(!id.is_empty(), "proxied tokio connection returned empty id");
+        .unwrap_or_else(|e| panic!("liveness query through proxy: {e}"));
+
+    // When the deployment has an instance-id query, column 0 is the (text)
+    // instance id; assert it is non-empty. Otherwise the query is the `SELECT 1`
+    // fallback, which returns an integer — reading it as text would fail to
+    // deserialize, so just confirm a row came back (connectivity is the point).
+    if instance_id_sql(info.request.engine, info.request.deployment).is_some() {
+        let id: String = row.get(0);
+        assert!(!id.is_empty(), "proxied tokio connection returned empty id");
+    } else {
+        let one: i32 = row.get(0);
+        assert_eq!(one, 1, "proxied tokio connection did not return SELECT 1");
+    }
 }
 
 /// Every proxied instance endpoint is independently reachable.
