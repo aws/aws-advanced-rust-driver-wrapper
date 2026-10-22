@@ -64,7 +64,7 @@ pub use pooled::TokioPooledConn;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
-pub use row::{Row, RowError};
+pub use row::{Row, RowError, AwsRowIndex};
 pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 

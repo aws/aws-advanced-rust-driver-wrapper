@@ -29,8 +29,68 @@ use aws_advanced_rust_driver_wrapper_core::{
     ConnectionStringParser, DriverDialect, FullServiceContainer,
 };
 use tokio_postgres::Column;
-use tokio_postgres::row::RowIndex;
 use tokio_postgres::types::FromSql;
+
+mod sealed {
+    /// Seals [`AwsRowIndex`](super::AwsRowIndex) so it cannot be implemented
+    /// outside this crate. A row is only ever addressed by numeric position or by
+    /// column name, and a resolver must agree with the driver's own resolution
+    /// (the resolved ordinal drives both the decrypt check and driver delegation),
+    /// so the implementations are fixed here.
+    pub trait Sealed {}
+
+    impl Sealed for usize {}
+    impl Sealed for str {}
+    impl Sealed for String {}
+    impl<T: ?Sized + Sealed> Sealed for &T {}
+}
+
+/// Resolves a column index for an [`Row`], by numeric position or by name.
+///
+/// Mirrors the resolution `tokio_postgres::Row` performs for its own accessors
+/// (exact name match first, then an ASCII case-insensitive fallback), so an
+/// `Row` lookup selects the same column the underlying driver would. Defined
+/// here rather than reusing `tokio_postgres::row::RowIndex`, whose only method is
+/// `#[doc(hidden)]` and outside the crate's stable API.
+///
+/// Sealed: it cannot be implemented outside this crate, so the only indices are
+/// a position or a name, each resolving the way the driver does.
+pub trait AwsRowIndex: sealed::Sealed {
+    /// The ordinal of the matching column, or `None` if there is no match.
+    fn index_of(&self, columns: &[Column]) -> Option<usize>;
+}
+
+impl AwsRowIndex for usize {
+    fn index_of(&self, columns: &[Column]) -> Option<usize> {
+        (*self < columns.len()).then_some(*self)
+    }
+}
+
+impl AwsRowIndex for str {
+    fn index_of(&self, columns: &[Column]) -> Option<usize> {
+        if let Some(idx) = columns.iter().position(|c| c.name() == self) {
+            return Some(idx);
+        }
+        columns
+            .iter()
+            .position(|c| c.name().eq_ignore_ascii_case(self))
+    }
+}
+
+impl AwsRowIndex for String {
+    fn index_of(&self, columns: &[Column]) -> Option<usize> {
+        self.as_str().index_of(columns)
+    }
+}
+
+impl<T> AwsRowIndex for &T
+where
+    T: ?Sized + AwsRowIndex,
+{
+    fn index_of(&self, columns: &[Column]) -> Option<usize> {
+        (*self).index_of(columns)
+    }
+}
 
 #[cfg(feature = "kms")]
 use crate::decrypt_read::ResolvedRead;
@@ -290,7 +350,7 @@ impl Row {
     #[track_caller]
     pub fn get<'a, I, T>(&'a self, idx: I) -> T
     where
-        I: RowIndex + fmt::Display,
+        I: AwsRowIndex + fmt::Display,
         T: FromSql<'a>,
     {
         match self.try_get(&idx) {
@@ -306,22 +366,26 @@ impl Row {
     /// integrity verification surfaces through [`RowError::Encryption`].
     pub fn try_get<'a, I, T>(&'a self, idx: I) -> Result<T, RowError>
     where
-        I: RowIndex + fmt::Display,
+        I: AwsRowIndex + fmt::Display,
         T: FromSql<'a>,
     {
+        let ordinal = idx.index_of(self.inner.columns());
         #[cfg(feature = "kms")]
         {
-            // `RowIndex::__idx` is `#[doc(hidden)]` in tokio-postgres and not
-            // part of its stable API, so a minor release could change it. The
-            // dependency is pinned to a compatible minor version in Cargo.toml.
             if let Some(read) = &self.read
-                && let Some(ordinal) = idx.__idx(self.inner.columns())
+                && let Some(ordinal) = ordinal
                 && read.is_encrypted(ordinal)
             {
-                return self.try_get_encrypted(ordinal, &idx, read);
+                return self.try_get_encrypted::<T>(ordinal, read);
             }
         }
-        self.inner.try_get(idx).map_err(RowError::Driver)
+        // Delegate to the driver by resolved ordinal; an unresolved index falls
+        // through to the driver with a sentinel out-of-bounds position so it
+        // raises its own "no such column" error.
+        let driver_index = ordinal.unwrap_or(self.inner.columns().len());
+        self.inner
+            .try_get(driver_index)
+            .map_err(RowError::Driver)
     }
 
     /// Borrows the underlying driver row, so code written against
@@ -345,14 +409,12 @@ impl Row {
 
     /// Reads and decrypts an encrypted column at `ordinal`.
     #[cfg(feature = "kms")]
-    fn try_get_encrypted<'a, I, T>(
+    fn try_get_encrypted<'a, T>(
         &'a self,
         ordinal: usize,
-        idx: &I,
         read: &ResolvedRead,
     ) -> Result<T, RowError>
     where
-        I: RowIndex + fmt::Display,
         T: FromSql<'a>,
     {
         use aws_advanced_rust_driver_wrapper_core::{UnverifiedAction, unverified_action};
@@ -368,7 +430,7 @@ impl Row {
         // `T` errors exactly as the driver would.
         let raw: Option<Vec<u8>> = self.inner.try_get(ordinal).map_err(RowError::Driver)?;
         let Some(raw) = raw else {
-            return self.inner.try_get(idx).map_err(RowError::Driver);
+            return self.inner.try_get(ordinal).map_err(RowError::Driver);
         };
 
         match read.decrypt(ordinal, &raw) {
@@ -383,7 +445,7 @@ impl Row {
             Err(e) => match unverified_action(&e, read.return_unverified_data()) {
                 // Return the stored bytes as the caller's type without decrypting.
                 UnverifiedAction::DecodeStoredBytes => {
-                    self.inner.try_get(idx).map_err(RowError::Driver)
+                    self.inner.try_get(ordinal).map_err(RowError::Driver)
                 }
                 UnverifiedAction::SurfaceError => Err(RowError::Encryption(e)),
             },
@@ -393,7 +455,7 @@ impl Row {
 
 /// Decodes retained plaintext under the wire type its marker names.
 ///
-/// A marker this wrapper does not write (markers 7–13 and 99) has no wire type
+/// A marker this wrapper does not write (markers 7â€“13 and 99) has no wire type
 /// and is refused with [`RowError::Encryption`] carrying
 /// `UnsupportedTypeMarker`, rather than decoded wrongly. A `FromSql` decode
 /// failure of genuine plaintext (an ordinary type mismatch, like reading a
@@ -597,6 +659,9 @@ mod tests {
     #[rstest]
     #[case::text_by_index(Col::At(1), Some("x"))]
     #[case::text_by_name(Col::Named("b"), Some("x"))]
+    // Uppercase name hits the ASCII case-insensitive fallback; must match the
+    // column the driver's own resolution selects.
+    #[case::text_by_name_case_insensitive(Col::Named("B"), Some("x"))]
     #[case::null_by_index(Col::At(2), None)]
     #[case::null_by_name(Col::Named("c"), None)]
     #[tokio::test]
