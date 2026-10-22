@@ -138,7 +138,7 @@ fn resolve_target(target: &str, analysis: &WriteAnalysis) -> Option<String> {
             [table] => Some(format!("{table}.{target}")),
             tables => {
                 log::warn!(
-                    "ignoring bare kms_encryption annotation {target:?}: it cannot be bound to a \
+                    "ignoring bare kmsEncryption annotation {target:?}: it cannot be bound to a \
                      single table ({} written); qualify it as table.column. The value will be \
                      sent unencrypted.",
                     tables.len()
