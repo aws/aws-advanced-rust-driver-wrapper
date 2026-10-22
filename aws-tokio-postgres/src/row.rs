@@ -201,22 +201,32 @@ impl EncryptionHandle {
         self.0.as_ref()
     }
 
-    /// Refuses a simple-protocol query when encrypted columns are configured.
+    /// Refuses a simple-protocol query that names a table with encrypted columns.
     ///
     /// Simple-protocol rows carry only column names, not the table OID and
     /// attribute number the read path resolves encrypted columns by, and their
-    /// values arrive as text rather than the stored binary ciphertext. With
-    /// nothing to describe a result's columns, an encrypted column cannot be
-    /// told from a plain one, so a result would hand back ciphertext as if it
-    /// were plaintext. When any column is configured for encryption, such a
-    /// query is refused rather than served undecrypted.
+    /// values arrive as text rather than the stored binary ciphertext. A result
+    /// from an encrypted table would hand back ciphertext as if it were
+    /// plaintext, so a query whose SQL names such a table is refused rather than
+    /// served undecrypted. Queries that name no encrypted table (`SELECT 1`,
+    /// `SHOW`, `SET`, reads of unencrypted tables) are allowed.
+    ///
+    /// The check is by name: a view or function that reads an encrypted table
+    /// under another name is not detected. SQL that cannot be tokenized is
+    /// refused when any column is encrypted.
     #[cfg(feature = "kms")]
     pub(crate) fn guard_simple_query(
         &self,
+        sql: &str,
     ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
         use aws_advanced_rust_driver_wrapper_core::EncryptionError;
-        if let Some(enc) = self.services()
-            && enc.metadata().any_encrypted_columns()
+
+        let Some(enc) = self.services() else {
+            return Ok(());
+        };
+        let metadata = enc.metadata();
+        if metadata.any_encrypted_columns()
+            && names_encrypted_table(sql, |table| metadata.table_has_encrypted_columns(table))
         {
             return Err(EncryptionError::ResultNotDescribable.into());
         }
@@ -228,6 +238,7 @@ impl EncryptionHandle {
     #[cfg(not(feature = "kms"))]
     pub(crate) fn guard_simple_query(
         &self,
+        _sql: &str,
     ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
         Ok(())
     }
@@ -408,6 +419,21 @@ impl Row {
     }
 }
 
+/// Whether `sql` names a table for which `is_encrypted` holds.
+///
+/// Every identifier word of the SQL is checked, folded the way table names are
+/// stored, so a schema-qualified or quoted reference matches too. A word that
+/// only happens to equal an encrypted table's name (a column or alias) also
+/// matches, which errs toward refusing. SQL that cannot be tokenized counts as
+/// naming one.
+#[cfg(feature = "kms")]
+fn names_encrypted_table(sql: &str, is_encrypted: impl Fn(&str) -> bool) -> bool {
+    match aws_advanced_rust_driver_wrapper_core::parser::identifier_words(sql) {
+        Some(words) => words.iter().any(|word| is_encrypted(word)),
+        None => true,
+    }
+}
+
 /// Decodes retained plaintext under the wire type its marker names.
 ///
 /// A marker this wrapper does not write (markers 7â€“13 and 99) has no wire type
@@ -516,7 +542,7 @@ mod tests {
         let services = Arc::new(EncryptionServices::new_for_tests());
         let container = offline_container().with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
-        assert!(handle.guard_simple_query().is_ok());
+        assert!(handle.guard_simple_query("SELECT ssn FROM users").is_ok());
     }
 
     #[cfg(feature = "kms")]
@@ -524,14 +550,48 @@ mod tests {
     fn guard_allows_simple_query_without_encryption_services() {
         // No encryption services attached at all: always allowed.
         let handle = EncryptionHandle::from_container(&offline_container());
-        assert!(handle.guard_simple_query().is_ok());
+        assert!(handle.guard_simple_query("SELECT ssn FROM users").is_ok());
     }
 
     #[cfg(not(feature = "kms"))]
     #[test]
     fn guard_allows_simple_query_without_kms_feature() {
         let handle = EncryptionHandle::from_container(&offline_container());
-        assert!(handle.guard_simple_query().is_ok());
+        assert!(handle.guard_simple_query("SELECT ssn FROM users").is_ok());
+    }
+
+    /// `users` is the only table with encrypted columns.
+    #[cfg(feature = "kms")]
+    fn users_encrypted(table: &str) -> bool {
+        table == "users"
+    }
+
+    #[cfg(feature = "kms")]
+    #[rstest::rstest]
+    #[case::select_literal("SELECT 1")]
+    #[case::show("SHOW server_version")]
+    #[case::set("SET statement_timeout = 0")]
+    #[case::transaction_control("BEGIN; COMMIT")]
+    #[case::unencrypted_table("SELECT name FROM orders")]
+    #[case::prefix_is_not_a_match("SELECT * FROM users_archive")]
+    #[case::quoted_case_differs("SELECT * FROM \"Users\"")]
+    fn names_no_encrypted_table(#[case] sql: &str) {
+        assert!(!names_encrypted_table(sql, users_encrypted));
+    }
+
+    #[cfg(feature = "kms")]
+    #[rstest::rstest]
+    #[case::plain_read("SELECT ssn FROM users")]
+    #[case::unquoted_folds_case("SELECT ssn FROM Users")]
+    #[case::quoted_lowercase("SELECT ssn FROM \"users\"")]
+    #[case::schema_qualified("SELECT ssn FROM public.users")]
+    #[case::join("SELECT o.id FROM orders o JOIN users u ON u.id = o.user_id")]
+    #[case::subquery("SELECT * FROM orders WHERE user_id IN (SELECT id FROM users)")]
+    #[case::second_statement("SELECT 1; SELECT ssn FROM users")]
+    #[case::write("INSERT INTO users (name) VALUES ('a')")]
+    #[case::untokenizable("SELECT 'unterminated")]
+    fn names_an_encrypted_table(#[case] sql: &str) {
+        assert!(names_encrypted_table(sql, users_encrypted));
     }
 }
 
