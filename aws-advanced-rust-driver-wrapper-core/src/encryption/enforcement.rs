@@ -22,10 +22,14 @@
 //!
 //! The HMAC key sits unencrypted in `key_storage`, so the server can verify an
 //! integrity tag without ever holding a data key, and so without being able to
-//! decrypt anything. Verification selects the HMAC key by the id embedded in the
-//! payload, falling back to the column's current key, so a value written before
-//! a key rotation keeps passing — including when an ordinary update to a
-//! different column carries the whole row through a `BEFORE UPDATE` trigger.
+//! decrypt anything. A new or changed value must carry the column's current
+//! key's HMAC tag. An `UPDATE` that leaves the encrypted value unchanged is not
+//! re-checked, so rows written before a key rotation can still have their other
+//! columns updated.
+//!
+//! After a rotation, a process whose metadata still names the previous key has
+//! its encrypted writes rejected until its next metadata refresh. Keeping the
+//! trigger strict means a retired key cannot sign new values.
 //!
 //! These functions emit SQL; running it is the admin utility's job.
 
@@ -47,70 +51,73 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// The version stamped on the installed enforcement function. Check it with
+/// `SELECT obj_description('{schema}.enforce_encrypted_column'::regproc, 'pg_proc')`.
+pub const ENFORCE_FUNCTION_VERSION: &str =
+    "aws-advanced-rust-driver-wrapper kms_encryption trigger v1";
+
 /// The SQL that creates the shared enforcement function in `schema`.
 ///
-/// The function refuses any value that lacks a valid HMAC tag for its column: a
-/// plaintext, a tampered value, or a value written under a key whose HMAC key is
-/// not in `key_storage`. HMAC coverage starts at the key id, so neither the key
-/// id nor the type marker can be altered without failing verification. The
-/// column's current HMAC key is cached per transaction; the per-id lookup is a
-/// single indexed read per written value.
+/// The function refuses a new or changed value unless it carries a valid HMAC
+/// tag under the column's current key: a plaintext, a tampered value, or a value
+/// signed with a previous key is rejected. HMAC coverage starts at the key id, so
+/// neither the key id nor the type marker can be altered without failing
+/// verification. An `UPDATE` that leaves the column unchanged skips the check.
 ///
-/// Requires the `pgcrypto` extension for `hmac`; the returned SQL creates it if
-/// absent.
+/// The function pins its `search_path` to `pg_catalog`, so a session cannot put
+/// its own functions or operators ahead of the built-in ones to get a value past
+/// the check, and calls `hmac` from the `public` schema, where the returned SQL
+/// installs `pgcrypto` if absent. If `pgcrypto` already lives in another schema,
+/// the `public.hmac` reference must be changed to match.
 pub fn create_enforcement_function_sql(schema: &SchemaName) -> String {
     let schema = schema.quoted();
     format!(
-        "CREATE EXTENSION IF NOT EXISTS pgcrypto;
+        "CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 
-CREATE OR REPLACE FUNCTION {schema}.{ENFORCE_FUNCTION_NAME}() RETURNS trigger AS $enforce$
+CREATE OR REPLACE FUNCTION {schema}.{ENFORCE_FUNCTION_NAME}() RETURNS trigger
+SET search_path = pg_catalog, pg_temp
+AS $enforce$
 DECLARE
-  col_name       text := TG_ARGV[0];
-  col_value      bytea;
-  hmac_key       bytea;
-  named_key      bytea;
-  payload_key_id bigint;
-  cache_key      text := 'hmac_key.' || TG_TABLE_NAME || '.' || col_name;
+  col_name  text := TG_ARGV[0];
+  col_value bytea;
+  hmac_key  bytea;
+  unchanged boolean;
 BEGIN
+  -- An UPDATE that leaves the encrypted value as it was is not re-checked, so a
+  -- row written before a key rotation can still have its other columns updated.
+  IF TG_OP = 'UPDATE' THEN
+    EXECUTE format('SELECT ($1).%I IS NOT DISTINCT FROM ($2).%I', col_name, col_name)
+      INTO unchanged USING NEW, OLD;
+    IF unchanged THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
   EXECUTE format('SELECT ($1).%I', col_name) INTO col_value USING NEW;
   IF col_value IS NULL THEN
     RETURN NEW;
   END IF;
 
-  BEGIN
-    hmac_key := decode(current_setting(cache_key), 'hex');
-  EXCEPTION WHEN OTHERS THEN
-    SELECT ks.hmac_key INTO hmac_key
-      FROM {schema}.encryption_metadata em
-      JOIN {schema}.key_storage ks ON em.key_id = ks.id
-     WHERE em.table_name = TG_TABLE_NAME AND em.column_name = col_name;
+  -- Read the column's current HMAC key from key_storage.
+  SELECT ks.hmac_key INTO hmac_key
+    FROM {schema}.encryption_metadata em
+    JOIN {schema}.key_storage ks ON em.key_id = ks.id
+   WHERE em.table_name = TG_TABLE_NAME AND em.column_name = col_name;
 
-    IF hmac_key IS NULL THEN
-      RAISE EXCEPTION 'No HMAC key is configured for %.%', TG_TABLE_NAME, col_name;
-    END IF;
-
-    PERFORM set_config(cache_key, encode(hmac_key, 'hex'), true);
-  END;
-
-  IF length(col_value) >= 65 THEN
-    payload_key_id := (get_byte(col_value, 32)::bigint << 24) | (get_byte(col_value, 33) << 16)
-                    | (get_byte(col_value, 34) << 8) | get_byte(col_value, 35);
-    SELECT ks.hmac_key INTO named_key FROM {schema}.key_storage ks WHERE ks.id = payload_key_id;
-    IF named_key IS NOT NULL
-       AND substring(col_value from 1 for 32) = hmac(substring(col_value from 33), named_key, 'sha256') THEN
-      RETURN NEW;
-    END IF;
+  IF hmac_key IS NULL THEN
+    RAISE EXCEPTION 'No HMAC key is configured for %.%', TG_TABLE_NAME, col_name;
   END IF;
 
-  IF length(col_value) >= 65
-     AND substring(col_value from 1 for 32) = hmac(substring(col_value from 33), hmac_key, 'sha256') THEN
-    RETURN NEW;
+  IF length(col_value) < 65
+     OR substring(col_value from 1 for 32) <> public.hmac(substring(col_value from 33), hmac_key, 'sha256'::text) THEN
+    RAISE EXCEPTION 'Column %.% does not carry a valid HMAC tag (plaintext or tampered value)', TG_TABLE_NAME, col_name;
   END IF;
 
-  RAISE EXCEPTION 'Column %.% does not carry a valid HMAC tag (plaintext or tampered value)',
-    TG_TABLE_NAME, col_name;
+  RETURN NEW;
 END;
-$enforce$ LANGUAGE plpgsql;"
+$enforce$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION {schema}.{ENFORCE_FUNCTION_NAME}() IS '{ENFORCE_FUNCTION_VERSION}';"
     )
 }
 
@@ -162,12 +169,43 @@ mod tests {
         let sql = create_enforcement_function_sql(&schema());
         // HMAC coverage starts at byte 33 (1-based), i.e. just past the 32-byte
         // tag, so the key id and marker are inside the verified region.
-        assert!(
-            sql.contains("substring(col_value from 1 for 32) = hmac(substring(col_value from 33)")
-        );
-        // The payload's key id is read and looked up before the current-key check.
-        assert!(sql.contains("payload_key_id"));
-        assert!(sql.contains("WHERE ks.id = payload_key_id"));
+        assert!(sql.contains(
+            "substring(col_value from 1 for 32) <> public.hmac(substring(col_value from 33), hmac_key"
+        ));
+    }
+
+    #[test]
+    fn enforcement_function_checks_only_the_current_key() {
+        let sql = create_enforcement_function_sql(&schema());
+        // The only HMAC key consulted is the column's current one; a value signed
+        // with a previous key is rejected.
+        assert!(sql.contains("JOIN \"encrypt\".key_storage ks ON em.key_id = ks.id"));
+        assert!(!sql.contains("payload_key_id"));
+        assert_eq!(sql.matches("public.hmac(").count(), 1);
+    }
+
+    #[test]
+    fn enforcement_function_skips_unchanged_updates() {
+        let sql = create_enforcement_function_sql(&schema());
+        assert!(sql.contains("IF TG_OP = 'UPDATE' THEN"));
+        assert!(sql.contains("IS NOT DISTINCT FROM ($2).%I"));
+        assert!(sql.contains("USING NEW, OLD"));
+    }
+
+    #[test]
+    fn enforcement_function_pins_search_path_and_qualifies_hmac() {
+        let sql = create_enforcement_function_sql(&schema());
+        assert!(sql.contains("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public"));
+        assert!(sql.contains("SET search_path = pg_catalog, pg_temp"));
+        assert!(!sql.contains(" hmac("));
+    }
+
+    #[test]
+    fn enforcement_function_stamps_its_version() {
+        let sql = create_enforcement_function_sql(&schema());
+        assert!(sql.contains(&format!(
+            "COMMENT ON FUNCTION \"encrypt\".enforce_encrypted_column() IS '{ENFORCE_FUNCTION_VERSION}'"
+        )));
     }
 
     #[test]

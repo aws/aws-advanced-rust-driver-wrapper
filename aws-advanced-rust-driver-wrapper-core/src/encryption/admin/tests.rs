@@ -493,10 +493,12 @@ async fn install_column_trigger_runs_drop_and_create_separately() {
 fn split_keeps_dollar_quoted_body_intact() {
     let sql = create_enforcement_function_sql_for_test();
     let statements = super::split_top_level_statements(&sql);
-    // Exactly two top-level statements: the extension and the function.
-    assert_eq!(statements.len(), 2);
+    // Exactly three top-level statements: the extension, the function, and the
+    // version comment.
+    assert_eq!(statements.len(), 3);
     assert!(statements[0].contains("CREATE EXTENSION"));
     assert!(statements[1].contains("CREATE OR REPLACE FUNCTION"));
+    assert!(statements[2].starts_with("COMMENT ON FUNCTION"));
     // The function body's internal semicolons stayed in the one function
     // statement.
     assert!(statements[1].contains("RAISE EXCEPTION"));

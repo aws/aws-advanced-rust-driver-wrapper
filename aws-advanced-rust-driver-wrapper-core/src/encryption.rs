@@ -42,7 +42,8 @@ pub use audit_logger::{AuditLogger, AuditOp};
 pub use config::EncryptionConfig;
 pub use encryption_service::{decrypt, encrypt, looks_encrypted, peek_key_id};
 pub use enforcement::{
-    ENFORCE_FUNCTION_NAME, create_column_trigger_sql, create_enforcement_function_sql, trigger_name,
+    ENFORCE_FUNCTION_NAME, ENFORCE_FUNCTION_VERSION, create_column_trigger_sql,
+    create_enforcement_function_sql, trigger_name,
 };
 pub use errors::{EncryptionError, KeyManagementError};
 pub use key_management::{
