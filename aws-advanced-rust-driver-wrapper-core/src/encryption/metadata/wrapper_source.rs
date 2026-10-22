@@ -628,7 +628,6 @@ fn storage_error_from(err: MetadataError) -> KeyStorageError {
 /// its generic parameters do not leak into the non-generic services handle.
 pub struct WrapperMetadataBootstrap<D: DriverDialect, P> {
     source: Arc<WrapperMetadataSource<D, P>>,
-    auto_create_schema: bool,
     refresh_interval: jiff::Span,
     background_refresh_enabled: bool,
 }
@@ -638,17 +637,14 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
-    /// Builds the bootstrap over a metadata source, carrying the resolved
-    /// schema-creation flag and refresh cadence.
+    /// Builds the bootstrap over a metadata source, carrying the refresh cadence.
     pub fn new(
         source: Arc<WrapperMetadataSource<D, P>>,
-        auto_create_schema: bool,
         refresh_interval: jiff::Span,
         background_refresh_enabled: bool,
     ) -> Self {
         Self {
             source,
-            auto_create_schema,
             refresh_interval,
             background_refresh_enabled,
         }
@@ -670,10 +666,9 @@ where
             use crate::encryption::schema_validator::SchemaValidator;
             use crate::encryption::spawn_refresh;
 
-            // Validate (and optionally create) the schema over a dedicated
-            // connection, then load the metadata index into the shared manager.
-            let validator =
-                SchemaValidator::new(self.source.schema().clone(), self.auto_create_schema);
+            // Validate the schema over a dedicated connection, then load the
+            // metadata index into the shared manager.
+            let validator = SchemaValidator::new(self.source.schema().clone());
             {
                 let wrapper = self.source.open_connection().await?;
                 let mut schema_executor =

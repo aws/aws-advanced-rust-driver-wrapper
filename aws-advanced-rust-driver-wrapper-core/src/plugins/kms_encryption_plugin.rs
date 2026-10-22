@@ -130,7 +130,6 @@ impl PartialEq for KmsEncryptionPlugin {
         self.subscribed_methods == other.subscribed_methods
             && self.config.kms_region == other.config.kms_region
             && self.config.encryption_metadata_schema == other.config.encryption_metadata_schema
-            && self.config.auto_create_schema == other.config.auto_create_schema
             && self.config.metadata_cache_enabled == other.config.metadata_cache_enabled
             && self.config.data_key_cache_enabled == other.config.data_key_cache_enabled
             && self.config.audit_logging_enabled == other.config.audit_logging_enabled
@@ -397,6 +396,7 @@ mod tests {
     use crate::encryption::MetadataManager;
     use crate::encryption::audit_logger::AuditLogger;
     use crate::encryption::metadata::{MetadataQueryExecutor, MetadataRow};
+    use crate::encryption::param_encoder::EncodedParam;
     use crate::encryption::schema_name::SchemaName;
     use crate::encryption::schema_validator::MetadataError;
     use crate::encryption::type_marker::{AES_256_GCM, EncryptionAlgorithm, TypeMarker};
@@ -542,10 +542,12 @@ mod tests {
     }
 
     impl ParamEncoder for MockEncoder {
-        fn encode(&self, ordinal: u32) -> Result<(TypeMarker, Option<Vec<u8>>), EncryptionError> {
+        fn encode(&self, ordinal: u32) -> Result<EncodedParam, EncryptionError> {
             self.encode_calls.lock().unwrap().push(ordinal);
             match self.by_ordinal.get(&ordinal) {
-                Some(Probe::Value(marker, bytes)) => Ok((*marker, Some(bytes.clone()))),
+                Some(Probe::Value(marker, bytes)) => {
+                    Ok((*marker, Some(zeroize::Zeroizing::new(bytes.clone()))))
+                }
                 Some(Probe::Null(marker)) => Ok((*marker, None)),
                 Some(Probe::Unsupported) | None => Err(EncryptionError::UnsupportedParameterType),
             }

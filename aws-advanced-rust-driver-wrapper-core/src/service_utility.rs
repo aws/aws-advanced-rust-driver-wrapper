@@ -369,7 +369,6 @@ where
     let background_refresh = config.background_refresh_enabled();
     let bootstrap = WrapperMetadataBootstrap::new(
         Arc::clone(&source),
-        config.auto_create_schema,
         config.metadata_cache_refresh_interval,
         background_refresh,
     );

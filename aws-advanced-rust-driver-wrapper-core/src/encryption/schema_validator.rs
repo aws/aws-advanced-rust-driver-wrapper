@@ -115,11 +115,14 @@ impl Row {
     }
 }
 
-/// A narrow executor the schema validator runs its queries through.
+/// A narrow executor the schema validator and admin utility run their queries
+/// through.
 ///
-/// Deliberately smaller than the driver's query executor: it needs only a
-/// parameterized scalar query, which keeps the in-memory test mock trivial and
-/// keeps the validator independent of a live connection.
+/// Deliberately smaller than the driver's query executor: a parameterized scalar
+/// query for validation, and a statement execute the admin utility uses to
+/// install the enforcement function and column triggers under an admin role.
+/// This keeps the in-memory test mock trivial and keeps the callers independent
+/// of a live connection.
 #[allow(async_fn_in_trait)]
 pub trait SchemaQueryExecutor {
     /// Runs a parameterized query and returns its rows.
@@ -128,6 +131,9 @@ pub trait SchemaQueryExecutor {
         sql: &str,
         params: &[&str],
     ) -> Result<Vec<Row>, MetadataError>;
+
+    /// Runs a statement for its effect.
+    async fn execute(&mut self, sql: &str) -> Result<(), MetadataError>;
 }
 
 /// The information_schema query listing a schema's tables by name.
@@ -278,6 +284,10 @@ mod tests {
                 return Ok(rows);
             }
             unimplemented!("MockExecutor received an unexpected query: {sql}")
+        }
+
+        async fn execute(&mut self, _sql: &str) -> Result<(), MetadataError> {
+            unimplemented!("MockExecutor::execute is not needed for the validator tests")
         }
     }
 
