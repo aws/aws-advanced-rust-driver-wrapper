@@ -21,8 +21,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rstest::rstest;
-
 use jiff::{Span, Timestamp};
 
 use super::*;
@@ -30,9 +28,7 @@ use crate::encryption::schema_name::SchemaName;
 use crate::encryption::schema_validator::MetadataError;
 use crate::encryption::type_marker::{AES_128_GCM, AES_256_GCM, EncryptionAlgorithm};
 
-/// A mock executor: scripted metadata rows plus a `table.column` → OID map. It
-/// counts `resolve_oid` calls so the negative-cache tests can assert the catalog
-/// is not re-queried.
+/// A mock executor: scripted metadata rows plus a `table.column` → OID map.
 #[derive(Default)]
 struct MockExecutor {
     rows: Vec<MetadataRow>,
@@ -54,10 +50,6 @@ impl MockExecutor {
         self.oids
             .insert((table.to_string(), column.to_string()), (oid, column_id));
         self
-    }
-
-    fn resolve_calls(&self) -> Arc<AtomicU32> {
-        self.resolve_calls.clone()
     }
 }
 
@@ -217,197 +209,6 @@ async fn refresh_picks_up_a_newly_added_column() {
     assert!(manager.get_column_config_by_oid(16384, 3).is_some());
 }
 
-#[tokio::test]
-async fn reresolution_on_oid_miss_updates_the_index_and_retries() {
-    // Load with a name but no OID yet (name absent from the catalog at load).
-    let mut executor = MockExecutor::new().with_row(row("users", "ssn", AES_256_GCM));
-    let manager = manager();
-    manager.load_all_metadata(&mut executor).await.unwrap();
-    assert!(manager.get_column_config_by_oid(16384, 2).is_none());
-
-    // Now the catalog knows the table; a result column named "ssn" belongs to it.
-    let mut resolved = MockExecutor::new().with_oid("users", "ssn", 16384, 2);
-    let hit = manager
-        .resolve_on_miss(&mut resolved, 16384, "ssn")
-        .await
-        .unwrap();
-    assert_eq!(hit.unwrap().column_identifier(), "users.ssn");
-
-    // The OID index now carries it, so a plain lookup hits.
-    assert!(manager.get_column_config_by_oid(16384, 2).is_some());
-}
-
-#[tokio::test]
-async fn negative_result_is_cached_and_not_requeried() {
-    let mut executor = MockExecutor::new().with_row(row("users", "ssn", AES_256_GCM));
-    let manager = manager();
-    manager.load_all_metadata(&mut executor).await.unwrap();
-
-    // A miss whose column name matches no configured column: the manager caches
-    // the negative without even reaching resolve_oid.
-    let mut probe = MockExecutor::new();
-    let calls = probe.resolve_calls();
-    let first = manager
-        .resolve_on_miss(&mut probe, 50000, "unknown")
-        .await
-        .unwrap();
-    assert!(first.is_none());
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "a name matching no configured column never reaches the executor"
-    );
-
-    // A second lookup for the same (table_oid, column_name) short-circuits on the
-    // cached negative: no further calls.
-    let second = manager
-        .resolve_on_miss(&mut probe, 50000, "unknown")
-        .await
-        .unwrap();
-    assert!(second.is_none());
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "a cached-negative (table_oid, column_name) must not re-query the executor"
-    );
-}
-
-#[tokio::test]
-async fn negative_result_from_mismatched_oid_is_cached() {
-    // "ssn" is configured, but the catalog resolves it to a different OID than the
-    // one being probed, so the probed table_oid holds no encrypted column.
-    let mut executor = MockExecutor::new().with_row(row("users", "ssn", AES_256_GCM));
-    let manager = manager();
-    manager.load_all_metadata(&mut executor).await.unwrap();
-
-    let mut probe = MockExecutor::new().with_oid("users", "ssn", 16384, 2);
-    let calls = probe.resolve_calls();
-    let miss = manager
-        .resolve_on_miss(&mut probe, 70000, "ssn")
-        .await
-        .unwrap();
-    assert!(miss.is_none());
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "the first miss queries once"
-    );
-
-    // Second probe for the same table_oid short-circuits without querying.
-    let second = manager
-        .resolve_on_miss(&mut probe, 70000, "ssn")
-        .await
-        .unwrap();
-    assert!(second.is_none());
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "the cached negative short-circuits the second miss"
-    );
-}
-
-#[tokio::test]
-async fn negative_cache_is_cleared_on_refresh() {
-    let mut executor = MockExecutor::new().with_row(row("users", "ssn", AES_256_GCM));
-    let manager = manager();
-    manager.load_all_metadata(&mut executor).await.unwrap();
-
-    // Prime a negative for a table_oid.
-    let mut probe = MockExecutor::new().with_oid("users", "ssn", 16384, 2);
-    let calls = probe.resolve_calls();
-    manager
-        .resolve_on_miss(&mut probe, 70000, "ssn")
-        .await
-        .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // Refresh clears the negative cache.
-    let mut refreshed = MockExecutor::new().with_row(row("users", "ssn", AES_256_GCM));
-    manager.refresh(&mut refreshed).await.unwrap();
-
-    // The same table_oid is re-queried after refresh (cache no longer holds it).
-    let mut probe2 = MockExecutor::new().with_oid("users", "ssn", 16384, 2);
-    let calls2 = probe2.resolve_calls();
-    manager
-        .resolve_on_miss(&mut probe2, 70000, "ssn")
-        .await
-        .unwrap();
-    assert_eq!(
-        calls2.load(Ordering::SeqCst),
-        1,
-        "after refresh the table_oid is queried again"
-    );
-}
-
-#[rstest]
-#[case("users", 16384, 2)]
-#[case("employees", 24576, 4)]
-#[tokio::test]
-async fn same_named_column_resolves_to_the_correct_table_by_oid(
-    #[case] expected_table: &str,
-    #[case] probe_oid: u32,
-    #[case] expected_column_id: i16,
-) {
-    // Two tables each configure a column named "ssn". A miss must try every
-    // candidate and match the one whose catalog OID equals the probed table_oid,
-    // not merely the first "ssn" found in the (unordered) name index.
-    let mut executor = MockExecutor::new()
-        .with_row(row("users", "ssn", AES_256_GCM))
-        .with_row(row("employees", "ssn", AES_256_GCM));
-    let manager = manager();
-    manager.load_all_metadata(&mut executor).await.unwrap();
-
-    // Neither table is in the OID index yet.
-    assert!(manager.get_column_config_by_oid(16384, 2).is_none());
-    assert!(manager.get_column_config_by_oid(24576, 4).is_none());
-
-    // The catalog resolves each table's "ssn" to its own distinct OID.
-    let mut probe = MockExecutor::new()
-        .with_oid("users", "ssn", 16384, 2)
-        .with_oid("employees", "ssn", 24576, 4);
-
-    let hit = manager
-        .resolve_on_miss(&mut probe, probe_oid, "ssn")
-        .await
-        .unwrap()
-        .expect("the same-named column on the probed table resolves");
-    assert_eq!(hit.table_name, expected_table);
-
-    // The resolved entry is cached under the probed OID and column id.
-    let cached = manager
-        .get_column_config_by_oid(probe_oid, expected_column_id)
-        .expect("the resolved entry is inserted into the OID index");
-    assert_eq!(cached.table_name, expected_table);
-}
-
-#[tokio::test]
-async fn miss_on_unencrypted_column_does_not_poison_the_encrypted_column() {
-    // "employees.ssn" is encrypted; "employees.id" is not. A miss on the
-    // unencrypted "id" must mark only (oid, "id") negative, not the whole
-    // table_oid, so a later miss on "ssn" for the same table_oid still resolves.
-    let mut executor = MockExecutor::new().with_row(row("employees", "ssn", AES_256_GCM));
-    let manager = manager();
-    manager.load_all_metadata(&mut executor).await.unwrap();
-
-    let mut probe = MockExecutor::new().with_oid("employees", "ssn", 24576, 4);
-
-    // Miss on the unencrypted "id": no configured column by that name, so it is
-    // cached negative under (24576, "id") alone.
-    let unencrypted = manager
-        .resolve_on_miss(&mut probe, 24576, "id")
-        .await
-        .unwrap();
-    assert!(unencrypted.is_none());
-
-    // The encrypted "ssn" on the same table_oid must still resolve.
-    let encrypted = manager
-        .resolve_on_miss(&mut probe, 24576, "ssn")
-        .await
-        .unwrap()
-        .expect("the encrypted column resolves despite the earlier unencrypted miss");
-    assert_eq!(encrypted.column_identifier(), "employees.ssn");
-    assert!(manager.get_column_config_by_oid(24576, 4).is_some());
-}
 #[tokio::test]
 async fn both_indexes_are_replaced_together() {
     let manager = manager();
