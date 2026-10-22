@@ -57,7 +57,7 @@ const ENCRYPTION_METADATA_COLUMNS: &[&str] = &[
 
 /// A failure validating or creating the encryption metadata schema. Messages
 /// carry only schema, table, and column names, never a value or key.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum MetadataError {
     /// A metadata query failed. The payload is operator context, never a value.
     #[error("metadata query failed: {0}")]

@@ -23,7 +23,7 @@
 use thiserror::Error;
 
 /// A failure in the encryption or decryption path.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum EncryptionError {
     /// Encryption of a value failed. The payload is fixed operator context, never
     /// the value being encrypted.
@@ -93,7 +93,7 @@ pub enum EncryptionError {
 /// or a missing key.
 ///
 /// Messages carry only fixed text and the key id, never key material.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum KeyManagementError {
     /// A KMS request failed. The payload is the KMS error context, never key
     /// material.

@@ -12,27 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The read context shared by every row of one encrypted result.
+//! Result-time decryption of an encrypted result.
 //!
-//! Resolving which columns are encrypted and which data keys the result needs is
-//! done once, at result time, in an async context. The result is an immutable
-//! [`ResolvedRead`] shared behind an `Arc` so each row's synchronous value
-//! accessors can decrypt without awaiting: the key a value names is already in
-//! the pre-fetched cache.
+//! The whole result is in hand when it is wrapped, so every encrypted cell is
+//! decrypted then, in an async context, with the data keys the result needs
+//! fetched once. Each row keeps only its own decrypted values; the key cache is
+//! dropped (and its `Zeroizing` buffers wiped) before the rows are returned, so
+//! no row holds key material however long the application keeps it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use aws_advanced_rust_driver_wrapper_core::{
     ColumnEncryptionConfig, EncryptionError, EncryptionServices, ResultKeyCache, TypeMarker,
-    build_result_keys, decrypt, peek_value_key_id,
+    UnverifiedAction, build_result_keys, decrypt, peek_value_key_id, unverified_action,
 };
 use tokio_postgres::Row;
 use zeroize::Zeroizing;
 
-/// Which columns of a result are encrypted, and the data keys the whole result
-/// needs, resolved once and shared across every row.
-pub(crate) struct ResolvedRead {
+/// The result of decrypting one encrypted cell, retained by its row.
+pub(crate) enum DecryptedValue {
+    /// The stored value is SQL NULL; reads delegate to the driver so the caller's
+    /// type sees a typed NULL.
+    Null,
+    /// The decrypted plaintext and the type marker it was written with.
+    Plaintext(TypeMarker, Zeroizing<Vec<u8>>),
+    /// Integrity verification failed and unverified data is allowed; reads decode
+    /// the stored bytes as-is.
+    Unverified,
+    /// Decryption failed; the error surfaces when the column is read.
+    Failed(EncryptionError),
+}
+
+/// One row's decrypted cells, indexed by 0-based column ordinal. `None` marks a
+/// column that is not encrypted.
+pub(crate) type DecryptedRow = Vec<Option<DecryptedValue>>;
+
+/// The encrypted columns of one result and the data keys needed to decrypt
+/// them. Lives only for the duration of [`decrypt_result`].
+struct ResultDecryptor {
     /// 0-based column ordinal to its encryption configuration.
     encrypted: HashMap<usize, ColumnEncryptionConfig>,
     /// Data keys the result needs, keyed by `key_storage.id`.
@@ -41,26 +59,15 @@ pub(crate) struct ResolvedRead {
     return_unverified_data: bool,
 }
 
-impl ResolvedRead {
-    /// Whether the column at `ordinal` (0-based) is encrypted.
-    pub(crate) fn is_encrypted(&self, ordinal: usize) -> bool {
-        self.encrypted.contains_key(&ordinal)
-    }
-
-    /// Whether an integrity failure returns the stored bytes undecrypted.
-    pub(crate) fn return_unverified_data(&self) -> bool {
-        self.return_unverified_data
-    }
-
+impl ResultDecryptor {
     /// Decrypts the stored value at `ordinal`, choosing the key by the payload's
-    /// embedded id from the pre-fetched cache.
+    /// embedded id.
     ///
     /// The current key for every encrypted column, and every key id a value in
-    /// this result named, were fetched into the cache at result time, so the
-    /// lookup here never awaits. A value naming an id absent from the cache (a
-    /// legacy or tampered value) falls back to the column's current key, which
-    /// then fails the integrity check — the correct outcome.
-    pub(crate) fn decrypt(
+    /// this result named, are in the cache. A value naming an id absent from the
+    /// cache (a legacy or tampered value) falls back to the column's current key,
+    /// which then fails the integrity check, the correct outcome.
+    fn decrypt(
         &self,
         ordinal: usize,
         raw: &[u8],
@@ -80,19 +87,45 @@ impl ResolvedRead {
 
         decrypt(raw, data_key, hmac_key, config.algorithm)
     }
+
+    /// Decrypts the cell at `ordinal` of `row` into the value the row retains.
+    fn decrypt_cell(&self, row: &Row, ordinal: usize) -> DecryptedValue {
+        let raw: Option<Vec<u8>> = match row.try_get(ordinal) {
+            Ok(raw) => raw,
+            // The stored value is not bytea, so it cannot be this plugin's
+            // ciphertext; treat it as a failed integrity check.
+            Err(_) => return self.failure(EncryptionError::HmacVerificationFailed),
+        };
+        let Some(raw) = raw else {
+            return DecryptedValue::Null;
+        };
+        match self.decrypt(ordinal, &raw) {
+            Ok((marker, plaintext)) => DecryptedValue::Plaintext(marker, plaintext),
+            Err(e) => self.failure(e),
+        }
+    }
+
+    /// Maps a decryption error to the value retained for it.
+    fn failure(&self, err: EncryptionError) -> DecryptedValue {
+        match unverified_action(&err, self.return_unverified_data) {
+            UnverifiedAction::DecodeStoredBytes => DecryptedValue::Unverified,
+            UnverifiedAction::SurfaceError => DecryptedValue::Failed(err),
+        }
+    }
 }
 
-/// Builds the shared read context for a result, or `None` when nothing in it is
-/// encrypted.
+/// Decrypts every encrypted cell of a result, or returns `None` when nothing in
+/// it is encrypted.
 ///
 /// Returns `None` fast when no column at all is configured for encryption, so an
 /// unencrypted result pays only one metadata check. Otherwise it resolves each
-/// result column against the OID index, collects the key ids the values name, and
-/// pre-fetches every needed data key once.
-pub(crate) async fn resolve_result(
+/// result column against the OID index, collects the key ids the values name,
+/// fetches every needed data key once, and decrypts each encrypted cell. The key
+/// cache is dropped when this returns.
+pub(crate) async fn decrypt_result(
     enc: &EncryptionServices,
     rows: &[Row],
-) -> Result<Option<Arc<ResolvedRead>>, EncryptionError> {
+) -> Result<Option<Vec<DecryptedRow>>, EncryptionError> {
     if !enc.metadata().any_encrypted_columns() {
         return Ok(None);
     }
@@ -136,11 +169,28 @@ pub(crate) async fn resolve_result(
         .collect();
     let keys = build_result_keys(enc, &encrypted_columns, &peeked).await?;
 
-    Ok(Some(Arc::new(ResolvedRead {
+    let decryptor = ResultDecryptor {
         encrypted,
         keys,
         return_unverified_data: enc.return_unverified_data(),
-    })))
+    };
+
+    let column_count = first.len();
+    let decrypted = rows
+        .iter()
+        .map(|row| {
+            (0..column_count)
+                .map(|ordinal| {
+                    decryptor
+                        .encrypted
+                        .contains_key(&ordinal)
+                        .then(|| decryptor.decrypt_cell(row, ordinal))
+                })
+                .collect()
+        })
+        .collect();
+
+    Ok(Some(decrypted))
 }
 
 #[cfg(test)]
@@ -173,13 +223,13 @@ mod tests {
         }
     }
 
-    /// Builds a `ResolvedRead` for one encrypted column at ordinal 0 with a
-    /// scripted key cache, bypassing the async result-time resolution.
-    fn resolved(
+    /// Builds a decryptor for one encrypted column at ordinal 0 with a scripted
+    /// key cache, bypassing the async result-time resolution.
+    fn decryptor(
         config: ColumnEncryptionConfig,
         keys: Vec<(i32, [u8; 32], [u8; 32])>,
         return_unverified_data: bool,
-    ) -> ResolvedRead {
+    ) -> ResultDecryptor {
         let mut encrypted = HashMap::new();
         encrypted.insert(0usize, config);
         let mut cache: ResultKeyCache = HashMap::new();
@@ -189,7 +239,7 @@ mod tests {
                 (Zeroizing::new(dk.to_vec()), Zeroizing::new(hk.to_vec())),
             );
         }
-        ResolvedRead {
+        ResultDecryptor {
             encrypted,
             keys: Arc::new(cache),
             return_unverified_data,
@@ -209,17 +259,10 @@ mod tests {
     }
 
     #[test]
-    fn is_encrypted_reports_only_resolved_ordinals() {
-        let read = resolved(config_for(1), vec![(1, DK1, HK1)], false);
-        assert!(read.is_encrypted(0));
-        assert!(!read.is_encrypted(1));
-    }
-
-    #[test]
     fn decrypt_round_trips_the_current_key() {
-        let read = resolved(config_for(1), vec![(1, DK1, HK1)], false);
+        let d = decryptor(config_for(1), vec![(1, DK1, HK1)], false);
         let raw = payload(1, &DK1, &HK1);
-        let (marker, plaintext) = read.decrypt(0, &raw).unwrap();
+        let (marker, plaintext) = d.decrypt(0, &raw).unwrap();
         assert_eq!(marker, TypeMarker::String);
         assert_eq!(&plaintext[..], b"secret");
     }
@@ -228,9 +271,9 @@ mod tests {
     fn decrypt_reads_a_pre_rotation_value_from_the_cache() {
         // Column's current key is 2, but the value names key 1 and the cache
         // holds both; the pre-rotation value decrypts.
-        let read = resolved(config_for(2), vec![(1, DK1, HK1), (2, DK2, HK2)], false);
+        let d = decryptor(config_for(2), vec![(1, DK1, HK1), (2, DK2, HK2)], false);
         let raw = payload(1, &DK1, &HK1);
-        let (_, plaintext) = read.decrypt(0, &raw).unwrap();
+        let (_, plaintext) = d.decrypt(0, &raw).unwrap();
         assert_eq!(&plaintext[..], b"secret");
     }
 
@@ -238,16 +281,33 @@ mod tests {
     fn decrypt_falls_back_to_current_key_for_absent_id() {
         // The value names key 1 but only the current key 2 is cached; the lookup
         // falls back to key 2, which cannot verify it, so it fails integrity.
-        let read = resolved(config_for(2), vec![(2, DK2, HK2)], false);
+        let d = decryptor(config_for(2), vec![(2, DK2, HK2)], false);
         let raw = payload(1, &DK1, &HK1);
-        let err = read.decrypt(0, &raw).unwrap_err();
+        let err = d.decrypt(0, &raw).unwrap_err();
         assert!(matches!(err, EncryptionError::HmacVerificationFailed));
     }
 
     #[test]
     fn decrypt_short_value_fails_integrity() {
-        let read = resolved(config_for(1), vec![(1, DK1, HK1)], false);
-        let err = read.decrypt(0, &[0u8; 8]).unwrap_err();
+        let d = decryptor(config_for(1), vec![(1, DK1, HK1)], false);
+        let err = d.decrypt(0, &[0u8; 8]).unwrap_err();
         assert!(matches!(err, EncryptionError::HmacVerificationFailed));
+    }
+
+    #[test]
+    fn integrity_failure_is_retained_as_an_error_by_default() {
+        let d = decryptor(config_for(1), vec![(1, DK1, HK1)], false);
+        let value = d.failure(EncryptionError::HmacVerificationFailed);
+        assert!(matches!(
+            value,
+            DecryptedValue::Failed(EncryptionError::HmacVerificationFailed)
+        ));
+    }
+
+    #[test]
+    fn integrity_failure_is_retained_as_unverified_when_allowed() {
+        let d = decryptor(config_for(1), vec![(1, DK1, HK1)], true);
+        let value = d.failure(EncryptionError::HmacVerificationFailed);
+        assert!(matches!(value, DecryptedValue::Unverified));
     }
 }

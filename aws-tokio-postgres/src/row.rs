@@ -15,15 +15,14 @@
 //! A result row returned by the wrapper's query methods.
 //!
 //! When the connection has encryption services and the result has encrypted
-//! columns, each row carries a shared, pre-resolved read context: which columns
-//! are encrypted and the data keys the whole result needs, resolved once at
-//! result time. The value accessors ([`Row::get`] / [`Row::try_get`]) stay
-//! synchronous, matching `tokio_postgres::Row`, because every key the result
-//! needs is already in that context; a per-value key lookup never awaits.
+//! columns, every encrypted cell is decrypted when the result is wrapped, using
+//! data keys fetched once for the whole result. Each row keeps only its own
+//! decrypted values, never key material. The value accessors ([`Row::get`] /
+//! [`Row::try_get`]) stay synchronous, matching `tokio_postgres::Row`.
 
 use std::fmt;
 #[cfg(feature = "kms")]
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use aws_advanced_rust_driver_wrapper_core::{
     ConnectionStringParser, DriverDialect, FullServiceContainer,
@@ -90,21 +89,9 @@ where
 }
 
 #[cfg(feature = "kms")]
-use crate::decrypt_read::ResolvedRead;
+use crate::decrypt_read::{DecryptedRow, DecryptedValue};
 #[cfg(feature = "kms")]
 use aws_advanced_rust_driver_wrapper_core::TypeMarker;
-#[cfg(feature = "kms")]
-use zeroize::Zeroizing;
-
-/// A decrypted column value retained for the row's lifetime.
-///
-/// `FromSql<'a>` borrows the bytes it decodes for the row's lifetime, but a
-/// decrypted value is produced during a `&self` access, so its buffer must be
-/// held somewhere that lives as long as the row. Each encrypted column has one
-/// slot, written at most once on first access and read as a stable `&'a` borrow
-/// thereafter.
-#[cfg(feature = "kms")]
-type DecryptedCell = (TypeMarker, Zeroizing<Vec<u8>>);
 
 /// An error from reading a value out of an [`Row`].
 ///
@@ -160,18 +147,17 @@ impl From<tokio_postgres::Error> for RowError {
 
 /// A row of a query result.
 ///
-/// Mirrors the accessors of [`tokio_postgres::Row`]. When the result has
-/// encrypted columns, the row carries a shared read context so those columns are
-/// decrypted transparently through the same accessors.
+/// Mirrors the accessors of [`tokio_postgres::Row`]. Encrypted columns are
+/// decrypted when the result is wrapped and read back transparently through the
+/// same accessors.
 pub struct Row {
     inner: tokio_postgres::Row,
+    /// One slot per column, present only for a row with encrypted columns. An
+    /// encrypted column's slot holds its decrypted value (in a `Zeroizing`
+    /// buffer, so it is wiped when the row drops) for a borrowing `FromSql` type
+    /// to read. The row holds no key material.
     #[cfg(feature = "kms")]
-    read: Option<Arc<ResolvedRead>>,
-    /// One retention slot per column, present only for a row with encrypted
-    /// columns. Holds each decrypted value for the row's lifetime so a borrowing
-    /// `FromSql` type can read it.
-    #[cfg(feature = "kms")]
-    decrypted: Vec<OnceLock<DecryptedCell>>,
+    decrypted: Option<DecryptedRow>,
 }
 
 /// The connection's encryption services, read once per query and shared by
@@ -248,34 +234,29 @@ impl EncryptionHandle {
 
     /// Wrap a batch of rows returned by the driver.
     ///
-    /// Resolves the result's encrypted columns and pre-fetches the data keys the
-    /// whole batch needs once, then shares that context across every row so the
-    /// synchronous accessors never await. When the handle is absent or no column
-    /// is encrypted, every row is a transparent pass-through.
+    /// Decrypts every encrypted cell of the batch up front, fetching the data
+    /// keys it needs once, so the synchronous accessors never await and no row
+    /// retains key material. When the handle is absent or no column is
+    /// encrypted, every row is a transparent pass-through.
     #[cfg(feature = "kms")]
     pub(crate) async fn wrap_rows(
         &self,
         rows: Vec<tokio_postgres::Row>,
     ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
-        let read = match self.services() {
-            Some(enc) => crate::decrypt_read::resolve_result(enc, &rows).await?,
+        let decrypted = match self.services() {
+            Some(enc) => crate::decrypt_read::decrypt_result(enc, &rows).await?,
             None => None,
+        };
+        let Some(decrypted) = decrypted else {
+            // Nothing in the result is encrypted; a transparent pass-through.
+            return Ok(rows.into_iter().map(Row::plain).collect());
         };
         Ok(rows
             .into_iter()
-            .map(|row| match &read {
-                // A row with encrypted columns carries the shared read context
-                // and one retention slot per column.
-                Some(read) => {
-                    let decrypted = (0..row.len()).map(|_| OnceLock::new()).collect();
-                    Row {
-                        inner: row,
-                        read: Some(Arc::clone(read)),
-                        decrypted,
-                    }
-                }
-                // Nothing in the result is encrypted; a transparent pass-through.
-                None => Row::plain(row),
+            .zip(decrypted)
+            .map(|(row, cells)| Row {
+                inner: row,
+                decrypted: Some(cells),
             })
             .collect())
     }
@@ -312,9 +293,7 @@ impl Row {
         Self {
             inner: row,
             #[cfg(feature = "kms")]
-            read: None,
-            #[cfg(feature = "kms")]
-            decrypted: Vec::new(),
+            decrypted: None,
         }
     }
 
@@ -369,11 +348,11 @@ impl Row {
         let ordinal = idx.index_of(self.inner.columns());
         #[cfg(feature = "kms")]
         {
-            if let Some(read) = &self.read
+            if let Some(cells) = &self.decrypted
                 && let Some(ordinal) = ordinal
-                && read.is_encrypted(ordinal)
+                && let Some(Some(cell)) = cells.get(ordinal)
             {
-                return self.try_get_encrypted::<T>(ordinal, read);
+                return self.read_decrypted::<T>(ordinal, cell);
             }
         }
         // Delegate to the driver by resolved ordinal; an unresolved index falls
@@ -404,48 +383,27 @@ impl Row {
         self.inner
     }
 
-    /// Reads and decrypts an encrypted column at `ordinal`.
+    /// Reads an encrypted column at `ordinal` from its retained decrypted value.
     #[cfg(feature = "kms")]
-    fn try_get_encrypted<'a, T>(
+    fn read_decrypted<'a, T>(
         &'a self,
         ordinal: usize,
-        read: &ResolvedRead,
+        cell: &'a DecryptedValue,
     ) -> Result<T, RowError>
     where
         T: FromSql<'a>,
     {
-        use aws_advanced_rust_driver_wrapper_core::{UnverifiedAction, unverified_action};
-
-        // A cached decrypted value is retained for the row's lifetime, so decode
-        // directly from its stable buffer.
-        if let Some((marker, plaintext)) = self.decrypted.get(ordinal).and_then(OnceLock::get) {
-            return decode_plaintext::<T>(*marker, plaintext);
-        }
-
-        // Read the stored bytea. A SQL NULL is returned as the caller's typed
-        // NULL by delegating, so `Option<T>` yields `None` and a non-`Option`
-        // `T` errors exactly as the driver would.
-        let raw: Option<Vec<u8>> = self.inner.try_get(ordinal).map_err(RowError::Driver)?;
-        let Some(raw) = raw else {
-            return self.inner.try_get(ordinal).map_err(RowError::Driver);
-        };
-
-        match read.decrypt(ordinal, &raw) {
-            Ok(cell) => {
-                // Retain the decrypted value for the row's lifetime, then decode
-                // from the retained buffer so a borrowing `FromSql` type is valid.
-                let slot = &self.decrypted[ordinal];
-                let _ = slot.set(cell);
-                let (marker, plaintext) = slot.get().expect("slot was just set");
+        match cell {
+            DecryptedValue::Plaintext(marker, plaintext) => {
                 decode_plaintext::<T>(*marker, plaintext)
             }
-            Err(e) => match unverified_action(&e, read.return_unverified_data()) {
-                // Return the stored bytes as the caller's type without decrypting.
-                UnverifiedAction::DecodeStoredBytes => {
-                    self.inner.try_get(ordinal).map_err(RowError::Driver)
-                }
-                UnverifiedAction::SurfaceError => Err(RowError::Encryption(e)),
-            },
+            // A SQL NULL, or stored bytes returned undecrypted after a failed
+            // integrity check when unverified data is allowed, is read through
+            // the driver so the caller's type decodes it exactly as it would.
+            DecryptedValue::Null | DecryptedValue::Unverified => {
+                self.inner.try_get(ordinal).map_err(RowError::Driver)
+            }
+            DecryptedValue::Failed(e) => Err(RowError::Encryption(e.clone())),
         }
     }
 }
@@ -477,7 +435,7 @@ impl fmt::Debug for Row {
         let mut s = f.debug_struct("Row");
         s.field("inner", &self.inner);
         #[cfg(feature = "kms")]
-        s.field("has_encryption", &self.read.is_some());
+        s.field("has_encryption", &self.decrypted.is_some());
         s.finish()
     }
 }
