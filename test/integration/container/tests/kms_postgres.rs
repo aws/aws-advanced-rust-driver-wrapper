@@ -1039,13 +1039,18 @@ async fn kms_legacy_plaintext() {
     let _ = plain_join.await;
 }
 
-/// The enforcement trigger verifies the HMAC by the key id each stored value
-/// names, so after a column is rotated from k1 to k2 the trigger still accepts
-/// an unrelated change to a row that holds a pre-rotation (k1) payload: an
-/// `UPDATE` of a different column carries the whole row — including the
-/// unchanged k1 ciphertext — through the `BEFORE UPDATE` trigger, and that
-/// ciphertext must verify under k1's key, not the current k2 key. The trigger
-/// also rejects a plaintext written directly, without the plugin.
+/// The enforcement trigger checks a new or changed encrypted value against the
+/// column's current key only. After a column is rotated from k1 to k2:
+///
+/// - an `UPDATE` of a different column on a row holding a k1 payload is
+///   accepted, because the encrypted value is unchanged and the trigger skips
+///   its check;
+/// - a new write from a connection whose metadata still names k1 is rejected,
+///   since a value signed with a retired key no longer passes;
+/// - after `refresh_encryption_metadata`, that same connection writes under k2
+///   and the write is accepted.
+///
+/// The trigger also rejects a plaintext written directly, without the plugin.
 #[tokio::test]
 async fn kms_trigger_rotation_tolerance() {
     let info = common::env_info();
@@ -1104,9 +1109,8 @@ async fn kms_trigger_rotation_tolerance() {
         .expect("repoint key_id failed");
 
     // Updating the unrelated `note` column on each k1-payload row must be
-    // accepted by the trigger even though the current key is now k2: the row's
-    // encrypted column still holds a k1 payload, which the trigger verifies
-    // under k1's key.
+    // accepted by the trigger even though the current key is now k2: the
+    // encrypted value is unchanged, so the trigger skips its check.
     for i in 0..values.len() {
         plain
             .execute(
@@ -1118,6 +1122,32 @@ async fn kms_trigger_rotation_tolerance() {
                 panic!("trigger rejected an unrelated update to a k1-payload row: {e}")
             });
     }
+
+    // The first connection's metadata still names k1, so its next write is
+    // signed with the retired key and the trigger rejects it.
+    let stale = client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"stale", &"signed-with-k1"],
+        )
+        .await;
+    assert!(
+        stale.is_err(),
+        "the trigger must reject a new value signed with the retired key"
+    );
+
+    // Refreshing the connection's metadata picks up k2; the same write now
+    // passes and its payload names k2.
+    client
+        .refresh_encryption_metadata()
+        .await
+        .expect("metadata refresh failed");
+    insert_typed(&mut client, "fresh", &"signed-with-k2").await;
+    assert_eq!(
+        stored_key_id(&plain, "fresh").await,
+        k2 as u32,
+        "after a refresh the connection writes under k2"
+    );
 
     // The pre-rotation values still read back decrypted after the unrelated
     // updates, through a fresh connection that sees the rotated configuration.
