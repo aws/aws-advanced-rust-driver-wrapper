@@ -52,9 +52,6 @@ mod sealed {
 /// `Row` lookup selects the same column the underlying driver would. Defined
 /// here rather than reusing `tokio_postgres::row::RowIndex`, whose only method is
 /// `#[doc(hidden)]` and outside the crate's stable API.
-///
-/// Sealed: it cannot be implemented outside this crate, so the only indices are
-/// a position or a name, each resolving the way the driver does.
 pub trait AwsRowIndex: sealed::Sealed {
     /// The ordinal of the matching column, or `None` if there is no match.
     fn index_of(&self, columns: &[Column]) -> Option<usize>;
@@ -488,12 +485,11 @@ impl fmt::Debug for Row {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{live_tls, offline_container};
-    use aws_advanced_rust_driver_wrapper_core::ClientWrapper;
-    use rstest::rstest;
+    use crate::test_support::offline_container;
 
-    // A `tokio_postgres::Row` can only come from a server, so value-level checks
-    // are ignored by default and run against the database named by `PG_CONN_STR`.
+    // A `tokio_postgres::Row` can only come from a server, so value-level and
+    // result-shape parity is exercised by the integration-test crate rather than
+    // here; these unit tests cover the offline surface.
 
     fn assert_send_sync<T: Send + Sync>() {}
 
@@ -578,197 +574,6 @@ mod tests {
     fn guard_allows_simple_query_without_kms_feature() {
         let handle = EncryptionHandle::from_container(&offline_container());
         assert!(handle.guard_simple_query().is_ok());
-    }
-
-    // -- Live: row parity --
-
-    const PARITY_SQL: &str = "SELECT 1::int4 AS a, 'x'::text AS b, NULL::text AS c";
-
-    fn conn_str() -> String {
-        std::env::var("PG_CONN_STR").expect("PG_CONN_STR not set")
-    }
-
-    async fn live_row(sql: &str) -> tokio_postgres::Row {
-        let mut wrapper = crate::TokioPgClientWrapper::connect(&conn_str(), live_tls())
-            .await
-            .expect("connect failed");
-        wrapper
-            .inner_mut()
-            .query_one(sql, &[])
-            .await
-            .expect("query failed")
-    }
-
-    /// A column addressed by position or by name.
-    enum Col {
-        At(usize),
-        Named(&'static str),
-    }
-
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn plain_row_metadata_matches_inner_row() {
-        let row = live_row(PARITY_SQL).await;
-        let wrapped = Row::plain(row.clone());
-
-        assert_eq!(wrapped.len(), row.len());
-        assert_eq!(wrapped.len(), 3);
-        assert_eq!(wrapped.is_empty(), row.is_empty());
-        assert_eq!(wrapped.columns().len(), row.columns().len());
-        for (w, r) in wrapped.columns().iter().zip(row.columns()) {
-            assert_eq!(w.name(), r.name());
-            assert_eq!(w.type_(), r.type_());
-        }
-        let names: Vec<_> = wrapped.columns().iter().map(Column::name).collect();
-        assert_eq!(names, ["a", "b", "c"]);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn as_row_and_into_inner_expose_the_driver_row() {
-        let row = live_row(PARITY_SQL).await;
-        let wrapped = Row::plain(row.clone());
-
-        // Borrowed access reads the same values as the driver row.
-        let borrowed = wrapped.as_row();
-        assert_eq!(borrowed.get::<_, i32>("a"), row.get::<_, i32>("a"));
-        assert_eq!(borrowed.get::<_, &str>("b"), row.get::<_, &str>("b"));
-
-        // Consuming access yields a usable driver row.
-        let inner = wrapped.into_inner();
-        assert_eq!(inner.get::<_, i32>("a"), 1);
-        assert_eq!(inner.get::<_, &str>("b"), "x");
-    }
-
-    #[rstest]
-    #[case::int_by_index(Col::At(0))]
-    #[case::int_by_name(Col::Named("a"))]
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn plain_row_get_int_matches_inner_row(#[case] col: Col) {
-        let row = live_row(PARITY_SQL).await;
-        let wrapped = Row::plain(row.clone());
-        let (w, r): (i32, i32) = match col {
-            Col::At(i) => (wrapped.get(i), row.get(i)),
-            Col::Named(n) => (wrapped.get(n), row.get(n)),
-        };
-        assert_eq!(w, r);
-        assert_eq!(w, 1);
-    }
-
-    #[rstest]
-    #[case::text_by_index(Col::At(1), Some("x"))]
-    #[case::text_by_name(Col::Named("b"), Some("x"))]
-    // Uppercase name hits the ASCII case-insensitive fallback; must match the
-    // column the driver's own resolution selects.
-    #[case::text_by_name_case_insensitive(Col::Named("B"), Some("x"))]
-    #[case::null_by_index(Col::At(2), None)]
-    #[case::null_by_name(Col::Named("c"), None)]
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn plain_row_get_text_matches_inner_row(
-        #[case] col: Col,
-        #[case] expected: Option<&str>,
-    ) {
-        let row = live_row(PARITY_SQL).await;
-        let wrapped = Row::plain(row.clone());
-        let (w, r): (Option<&str>, Option<&str>) = match col {
-            Col::At(i) => (wrapped.get(i), row.get(i)),
-            Col::Named(n) => (wrapped.get(n), row.get(n)),
-        };
-        assert_eq!(w, r);
-        assert_eq!(w, expected);
-    }
-
-    #[rstest]
-    #[case::wrong_type(Col::Named("b"))]
-    #[case::unknown_name(Col::Named("zz"))]
-    #[case::index_out_of_range(Col::At(9))]
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn plain_row_try_get_error_matches_inner_row(#[case] col: Col) {
-        let row = live_row(PARITY_SQL).await;
-        let wrapped = Row::plain(row.clone());
-        let (w, r) = match col {
-            Col::At(i) => (wrapped.try_get::<_, i32>(i), row.try_get::<_, i32>(i)),
-            Col::Named(n) => (wrapped.try_get::<_, i32>(n), row.try_get::<_, i32>(n)),
-        };
-        // The wrapper's error renders identically to the inner driver error.
-        assert_eq!(w.unwrap_err().to_string(), r.unwrap_err().to_string());
-    }
-
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn handle_without_encryption_wraps_plain_row() {
-        let row = live_row(PARITY_SQL).await;
-        let wrapped = EncryptionHandle::from_container(&offline_container())
-            .wrap_rows(vec![row])
-            .await
-            .expect("wrap failed")
-            .pop()
-            .unwrap();
-        #[cfg(feature = "kms")]
-        assert!(wrapped.read.is_none());
-        assert_eq!(wrapped.get::<_, i32>("a"), 1);
-    }
-
-    #[cfg(feature = "kms")]
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn handle_with_encryption_but_no_encrypted_columns_wraps_plain_row() {
-        use aws_advanced_rust_driver_wrapper_core::EncryptionServices;
-        let row = live_row(PARITY_SQL).await;
-        let services = Arc::new(EncryptionServices::new_for_tests());
-        let container = offline_container().with_encryption(Arc::clone(&services));
-        let wrapped = EncryptionHandle::from_container(&container)
-            .wrap_rows(vec![row])
-            .await
-            .expect("wrap failed")
-            .pop()
-            .unwrap();
-        // No column is configured, so the row is a transparent pass-through.
-        assert!(wrapped.read.is_none());
-        assert_eq!(wrapped.get::<_, &str>("b"), "x");
-    }
-
-    // -- Live: the client wraps every result shape --
-
-    #[tokio::test]
-    #[ignore = "requires a live database connection"]
-    async fn client_wraps_each_result_shape() {
-        use crate::AwsGenericClient;
-
-        let app = crate::App::new();
-        let mut client = crate::connect(&app, &conn_str(), live_tls())
-            .await
-            .expect("connect failed");
-
-        let rows = client
-            .query("SELECT n::int4 AS n FROM generate_series(1, 3) AS n", &[])
-            .await
-            .expect("query failed");
-        let values: Vec<i32> = rows.iter().map(|r| r.get("n")).collect();
-        assert_eq!(values, [1, 2, 3]);
-
-        let row = client
-            .query_one(PARITY_SQL, &[])
-            .await
-            .expect("query_one failed");
-        assert_eq!(row.get::<_, i32>(0), 1);
-        assert_eq!(row.get::<_, &str>("b"), "x");
-        assert_eq!(row.get::<_, Option<&str>>("c"), None);
-
-        let some = client
-            .query_opt("SELECT 'y'::text AS v", &[])
-            .await
-            .expect("query_opt failed");
-        assert_eq!(some.expect("expected a row").get::<_, &str>("v"), "y");
-
-        let none = client
-            .query_opt("SELECT 1 WHERE false", &[])
-            .await
-            .expect("query_opt failed");
-        assert!(none.is_none());
     }
 }
 

@@ -91,28 +91,6 @@ pub(crate) fn offline_container() -> FullServiceContainer<Dialect, TokioPgConnec
     )
 }
 
-/// A TLS connector for live tests, trusting the web PKI roots and the bundled
-/// RDS CA certificates. With `sslmode=prefer` it also reaches plaintext servers.
-pub(crate) fn live_tls() -> tokio_postgres_rustls::MakeRustlsConnect {
-    let mut roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let bundle = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/global-bundle.pem");
-    if let Ok(pem) = std::fs::read(bundle) {
-        for cert in rustls_pemfile::certs(&mut pem.as_slice()).flatten() {
-            let _ = roots.add(cert);
-        }
-    }
-    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    tokio_postgres_rustls::MakeRustlsConnect::new(config)
-}
-
 /// The wire bytes a parameter serializes to for `ty`, for asserting how a value
 /// binds.
 pub(crate) fn encode(param: &(dyn tokio_postgres::types::ToSql + Sync), ty: &Type) -> Vec<u8> {
