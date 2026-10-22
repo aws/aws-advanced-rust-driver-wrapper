@@ -296,8 +296,6 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     #[cfg(feature = "kms")]
     crate::encryption::config::METADATA_SCHEMA.name,
     #[cfg(feature = "kms")]
-    crate::encryption::config::AUTO_CREATE_SCHEMA.name,
-    #[cfg(feature = "kms")]
     crate::encryption::config::METADATA_CACHE_ENABLED.name,
     #[cfg(feature = "kms")]
     crate::encryption::config::METADATA_CACHE_EXPIRATION.name,

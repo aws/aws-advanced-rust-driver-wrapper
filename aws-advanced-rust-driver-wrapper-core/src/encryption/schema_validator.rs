@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Validates and optionally creates the encryption metadata schema.
+//! Validates the encryption metadata schema.
 //!
 //! Confirms that `key_storage` and `encryption_metadata` exist in the configured
-//! schema with every required column. When creation is enabled, issues the
-//! idempotent DDL. The validator runs its queries through a narrow executor
-//! abstraction so it can be driven by an in-memory mock without a live database.
-//! Every reference to the schema in generated DDL goes through
-//! [`SchemaName::quoted`]; the information_schema lookups pass the schema and
-//! table names as parameters rather than interpolating them.
+//! schema with every required column. Schema and table creation is a documented
+//! administrator step run under an admin role, not something the plugin performs
+//! from the application's connection. The validator runs its queries through a
+//! narrow executor abstraction so it can be driven by an in-memory mock without a
+//! live database. The information_schema lookups pass the schema and table names
+//! as parameters rather than interpolating them.
 
 use thiserror::Error;
 
@@ -118,8 +118,8 @@ impl Row {
 /// A narrow executor the schema validator runs its queries through.
 ///
 /// Deliberately smaller than the driver's query executor: it needs only a
-/// parameterized scalar query and a statement execute, which keeps the in-memory
-/// test mock trivial and keeps the validator independent of a live connection.
+/// parameterized scalar query, which keeps the in-memory test mock trivial and
+/// keeps the validator independent of a live connection.
 #[allow(async_fn_in_trait)]
 pub trait SchemaQueryExecutor {
     /// Runs a parameterized query and returns its rows.
@@ -128,9 +128,6 @@ pub trait SchemaQueryExecutor {
         sql: &str,
         params: &[&str],
     ) -> Result<Vec<Row>, MetadataError>;
-
-    /// Runs a statement for its effect.
-    async fn execute(&mut self, sql: &str) -> Result<(), MetadataError>;
 }
 
 /// The information_schema query listing a schema's tables by name.
@@ -141,36 +138,27 @@ WHERE table_schema OPERATOR(pg_catalog.=) $1 AND table_name OPERATOR(pg_catalog.
 const COLUMNS_QUERY: &str = "SELECT column_name FROM information_schema.columns \
 WHERE table_schema OPERATOR(pg_catalog.=) $1 AND table_name OPERATOR(pg_catalog.=) $2";
 
-/// Validates and optionally creates the encryption metadata schema.
+/// Validates the encryption metadata schema.
 pub struct SchemaValidator {
     schema: SchemaName,
-    auto_create_schema: bool,
 }
 
 impl SchemaValidator {
-    /// Builds a validator for `schema`. When `auto_create_schema` is true,
-    /// [`SchemaValidator::validate`] creates missing objects instead of failing.
-    pub fn new(schema: SchemaName, auto_create_schema: bool) -> Self {
-        Self {
-            schema,
-            auto_create_schema,
-        }
+    /// Builds a validator for `schema`.
+    pub fn new(schema: SchemaName) -> Self {
+        Self { schema }
     }
 
-    /// Validates the metadata schema, creating it first when auto-create is on.
+    /// Validates the metadata schema.
     ///
-    /// Collects every issue (a missing table, each missing column) and, when
-    /// auto-create is off and any issue remains, returns the first as a
-    /// [`MetadataError`]. With auto-create on, the DDL runs first and validation
-    /// then confirms the result.
+    /// Collects every issue (a missing table, each missing column) and returns
+    /// the first as a [`MetadataError`]. Schema and table creation is a
+    /// documented administrator step run under an admin role, not something the
+    /// plugin performs from the application's connection.
     pub async fn validate(
         &self,
         executor: &mut impl SchemaQueryExecutor,
     ) -> Result<(), MetadataError> {
-        if self.auto_create_schema {
-            self.auto_create(executor).await?;
-        }
-
         let issues = self.collect_issues(executor).await?;
         if let Some(first) = issues.into_iter().next() {
             return Err(first);
@@ -231,53 +219,6 @@ impl SchemaValidator {
         }
         Ok(())
     }
-
-    /// Issues the idempotent schema and table DDL. The schema name is always the
-    /// quoted identifier, which is the injection guard.
-    pub async fn auto_create(
-        &self,
-        executor: &mut impl SchemaQueryExecutor,
-    ) -> Result<(), MetadataError> {
-        let schema = self.schema.quoted();
-        executor
-            .execute(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
-            .await?;
-        executor.execute(&self.key_storage_ddl()).await?;
-        executor.execute(&self.encryption_metadata_ddl()).await?;
-        Ok(())
-    }
-
-    /// The `CREATE TABLE IF NOT EXISTS` statement for `key_storage`.
-    fn key_storage_ddl(&self) -> String {
-        let schema = self.schema.quoted();
-        format!(
-            "CREATE TABLE IF NOT EXISTS {schema}.key_storage (\
-id SERIAL PRIMARY KEY, \
-key_id VARCHAR(255) UNIQUE NOT NULL, \
-name VARCHAR NOT NULL, \
-master_key_arn VARCHAR NOT NULL, \
-encrypted_data_key TEXT NOT NULL, \
-hmac_key BYTEA NOT NULL, \
-key_spec VARCHAR NOT NULL, \
-created_at TIMESTAMP NOT NULL, \
-last_used_at TIMESTAMP NOT NULL)"
-        )
-    }
-
-    /// The `CREATE TABLE IF NOT EXISTS` statement for `encryption_metadata`.
-    fn encryption_metadata_ddl(&self) -> String {
-        let schema = self.schema.quoted();
-        format!(
-            "CREATE TABLE IF NOT EXISTS {schema}.encryption_metadata (\
-table_name VARCHAR NOT NULL, \
-column_name VARCHAR NOT NULL, \
-encryption_algorithm VARCHAR NOT NULL, \
-key_id INTEGER NOT NULL REFERENCES {schema}.key_storage(id), \
-created_at TIMESTAMP NOT NULL, \
-updated_at TIMESTAMP NOT NULL, \
-PRIMARY KEY (table_name, column_name))"
-        )
-    }
 }
 
 #[cfg(all(test, feature = "kms"))]
@@ -287,13 +228,11 @@ mod tests {
     use std::collections::HashSet;
 
     /// An in-memory executor reporting a configurable set of existing tables and
-    /// columns, and recording the DDL statements `execute` is given.
+    /// columns.
     #[derive(Default)]
     struct MockExecutor {
         /// Columns present per table name.
         tables: HashMap<String, HashSet<String>>,
-        /// Statements passed to `execute`, in order.
-        executed: Vec<String>,
     }
 
     impl MockExecutor {
@@ -340,28 +279,23 @@ mod tests {
             }
             unimplemented!("MockExecutor received an unexpected query: {sql}")
         }
-
-        async fn execute(&mut self, sql: &str) -> Result<(), MetadataError> {
-            self.executed.push(sql.to_string());
-            Ok(())
-        }
     }
 
-    fn validator(auto_create: bool) -> SchemaValidator {
-        SchemaValidator::new(SchemaName::new("encrypt").unwrap(), auto_create)
+    fn validator() -> SchemaValidator {
+        SchemaValidator::new(SchemaName::new("encrypt").unwrap())
     }
 
     #[tokio::test]
     async fn validate_passes_when_tables_and_columns_present() {
         let mut executor = MockExecutor::fully_populated();
-        validator(false).validate(&mut executor).await.unwrap();
+        validator().validate(&mut executor).await.unwrap();
     }
 
     #[tokio::test]
     async fn validate_reports_missing_table() {
         let mut executor = MockExecutor::default();
         executor.add_table(ENCRYPTION_METADATA_TABLE, ENCRYPTION_METADATA_COLUMNS);
-        let err = validator(false).validate(&mut executor).await.unwrap_err();
+        let err = validator().validate(&mut executor).await.unwrap_err();
         assert_eq!(
             err,
             MetadataError::TableMissing(KEY_STORAGE_TABLE.to_string())
@@ -386,7 +320,7 @@ mod tests {
             ],
         );
         executor.add_table(ENCRYPTION_METADATA_TABLE, ENCRYPTION_METADATA_COLUMNS);
-        let err = validator(false).validate(&mut executor).await.unwrap_err();
+        let err = validator().validate(&mut executor).await.unwrap_err();
         assert_eq!(
             err,
             MetadataError::ColumnMissing {
@@ -399,61 +333,8 @@ mod tests {
     #[tokio::test]
     async fn missing_item_surfaces_as_plugin_encryption_error() {
         let mut executor = MockExecutor::default();
-        let err = validator(false).validate(&mut executor).await.unwrap_err();
+        let err = validator().validate(&mut executor).await.unwrap_err();
         let plugin_err: PluginError = err.into();
         assert!(matches!(plugin_err, PluginError::Encryption(_)));
-    }
-
-    #[tokio::test]
-    async fn auto_create_issues_schema_and_table_statements() {
-        let mut executor = MockExecutor::fully_populated();
-        validator(true).auto_create(&mut executor).await.unwrap();
-
-        assert_eq!(executor.executed.len(), 3);
-        assert!(executor.executed[0].contains("CREATE SCHEMA IF NOT EXISTS \"encrypt\""));
-
-        let key_storage = &executor.executed[1];
-        assert!(key_storage.contains("CREATE TABLE IF NOT EXISTS \"encrypt\".key_storage"));
-        for column in KEY_STORAGE_COLUMNS {
-            assert!(
-                key_storage.contains(column),
-                "key_storage DDL missing column {column}"
-            );
-        }
-        assert!(key_storage.contains("hmac_key BYTEA NOT NULL"));
-        assert!(key_storage.contains("id SERIAL PRIMARY KEY"));
-
-        let metadata = &executor.executed[2];
-        assert!(metadata.contains("CREATE TABLE IF NOT EXISTS \"encrypt\".encryption_metadata"));
-        for column in ENCRYPTION_METADATA_COLUMNS {
-            assert!(
-                metadata.contains(column),
-                "encryption_metadata DDL missing column {column}"
-            );
-        }
-        assert!(metadata.contains("REFERENCES \"encrypt\".key_storage(id)"));
-        assert!(metadata.contains("PRIMARY KEY (table_name, column_name)"));
-    }
-
-    #[tokio::test]
-    async fn generated_sql_uses_the_quoted_identifier() {
-        let mut executor = MockExecutor::fully_populated();
-        let validator = SchemaValidator::new(SchemaName::new("my_schema").unwrap(), true);
-        validator.auto_create(&mut executor).await.unwrap();
-        for statement in &executor.executed {
-            assert!(
-                statement.contains("\"my_schema\""),
-                "statement does not quote the schema identifier: {statement}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn auto_create_then_validate_passes() {
-        // With auto-create on, validate runs the DDL first; the mock then reports
-        // the tables as fully populated so the follow-up validation passes.
-        let mut executor = MockExecutor::fully_populated();
-        validator(true).validate(&mut executor).await.unwrap();
-        assert_eq!(executor.executed.len(), 3);
     }
 }

@@ -63,14 +63,6 @@ pub const METADATA_SCHEMA: WrapperProperty = WrapperProperty::new(
     "The schema holding the encryption key_storage and encryption_metadata tables.",
 );
 
-/// Whether the plugin creates the metadata schema and tables if absent.
-pub const AUTO_CREATE_SCHEMA: WrapperProperty = WrapperProperty::with_choices(
-    "encryption_auto_create_schema",
-    Some("false"),
-    "Create the metadata schema and tables if they do not already exist.",
-    &["true", "false"],
-);
-
 /// Whether the column metadata cache is enabled.
 pub const METADATA_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choices(
     "encryption_metadata_cache_enabled",
@@ -162,8 +154,6 @@ pub struct EncryptionConfig {
     pub kms_endpoint: Option<String>,
     /// The schema holding the metadata tables.
     pub encryption_metadata_schema: SchemaName,
-    /// Whether the plugin creates the metadata schema and tables if absent.
-    pub auto_create_schema: bool,
     /// Whether the column metadata cache is enabled.
     pub metadata_cache_enabled: bool,
     /// Metadata cache entry lifetime.
@@ -218,7 +208,6 @@ impl EncryptionConfig {
             .unwrap_or("encrypt");
         let encryption_metadata_schema = SchemaName::new(schema_value)?;
 
-        let auto_create_schema = AUTO_CREATE_SCHEMA.get_bool(props);
         let metadata_cache_enabled = METADATA_CACHE_ENABLED.get_bool(props);
         let data_key_cache_enabled = DATA_KEY_CACHE_ENABLED.get_bool(props);
         let audit_logging_enabled = AUDIT_LOGGING_ENABLED.get_bool(props);
@@ -244,7 +233,6 @@ impl EncryptionConfig {
             kms_region,
             kms_endpoint,
             encryption_metadata_schema,
-            auto_create_schema,
             metadata_cache_enabled,
             metadata_cache_expiration,
             metadata_cache_refresh_interval,
@@ -389,7 +377,6 @@ mod tests {
         assert_eq!(config.kms_region, "us-east-1");
         assert!(config.kms_endpoint.is_none());
         assert_eq!(config.encryption_metadata_schema.as_str(), "encrypt");
-        assert!(!config.auto_create_schema);
         assert!(config.metadata_cache_enabled);
         assert_eq!(
             span_to_duration(config.metadata_cache_expiration).as_millis(),
