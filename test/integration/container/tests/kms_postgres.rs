@@ -36,10 +36,11 @@ use aws_advanced_rust_driver_wrapper_core::{
 };
 use aws_rust_integration_tests::{DatabaseEngine, Target, TestEnvironmentInfo, rustls_config};
 use aws_sdk_kms::types::DataKeySpec;
-use aws_tokio_postgres::{App, AwsGenericClient, connect};
+use aws_tokio_postgres::{App, AwsGenericClient, AwsRow, PluginError, ToAwsStatement, connect};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rand::RngCore;
+use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// The metadata schema the plugin and the provisioning share.
@@ -1344,6 +1345,328 @@ async fn kms_server_verifies_stored_hmac() {
         verified,
         "the server must accept the stored value's HMAC tag"
     );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// The client method a case writes and reads through.
+#[derive(Clone, Copy, Debug)]
+enum EntryPoint {
+    Execute,
+    Query,
+    QueryOne,
+    QueryOpt,
+}
+
+const ENTRY_POINTS: [EntryPoint; 4] = [
+    EntryPoint::Execute,
+    EntryPoint::Query,
+    EntryPoint::QueryOne,
+    EntryPoint::QueryOpt,
+];
+
+/// How a case's SQL reaches the server: as text, or as a statement from
+/// `prepare` or `prepare_typed`.
+#[derive(Clone, Copy, Debug)]
+enum StatementForm {
+    Unprepared,
+    Prepared,
+    PreparedTyped,
+}
+
+const STATEMENT_FORMS: [StatementForm; 3] = [
+    StatementForm::Unprepared,
+    StatementForm::Prepared,
+    StatementForm::PreparedTyped,
+];
+
+/// Runs a write through `method`. The `query*` methods need rows back, so the
+/// insert carries `RETURNING id`; exactly one row is expected.
+async fn write_through<S>(
+    client: &mut impl AwsGenericClient,
+    method: EntryPoint,
+    statement: &S,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<(), PluginError>
+where
+    S: ?Sized + ToAwsStatement,
+{
+    match method {
+        EntryPoint::Execute => client.execute(statement, params).await.map(|n| {
+            assert_eq!(n, 1, "execute writes one row");
+        }),
+        EntryPoint::Query => client.query(statement, params).await.map(|rows| {
+            assert_eq!(rows.len(), 1, "query returns the inserted row");
+        }),
+        EntryPoint::QueryOne => client.query_one(statement, params).await.map(|_| ()),
+        EntryPoint::QueryOpt => client.query_opt(statement, params).await.map(|row| {
+            assert!(row.is_some(), "query_opt returns the inserted row");
+        }),
+    }
+}
+
+/// Reads one row through the row-returning method that matches `method`
+/// (`execute` returns no rows, so it reads through `query_one`).
+async fn read_through<S>(
+    client: &mut impl AwsGenericClient,
+    method: EntryPoint,
+    statement: &S,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<AwsRow, PluginError>
+where
+    S: ?Sized + ToAwsStatement,
+{
+    match method {
+        EntryPoint::Execute | EntryPoint::QueryOne => client.query_one(statement, params).await,
+        EntryPoint::Query => client.query(statement, params).await.map(|mut rows| {
+            assert_eq!(rows.len(), 1, "query returns one row");
+            rows.pop().expect("one row")
+        }),
+        EntryPoint::QueryOpt => client
+            .query_opt(statement, params)
+            .await
+            .map(|row| row.expect("query_opt returns the row")),
+    }
+}
+
+/// Writes `secret` under `name` through `method` in `form`, then reads it back
+/// through the same method and form and returns the decrypted value.
+async fn round_trip_through(
+    client: &mut impl AwsGenericClient,
+    method: EntryPoint,
+    form: StatementForm,
+    name: &str,
+    secret: &str,
+) -> String {
+    let insert = format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2) RETURNING id");
+    let select = format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1");
+    let write_params: [&(dyn ToSql + Sync); 2] = [&name, &secret];
+    let read_params: [&(dyn ToSql + Sync); 1] = [&name];
+    let case = format!("{method:?}/{form:?} ({name})");
+
+    let row = match form {
+        StatementForm::Unprepared => {
+            write_through(client, method, insert.as_str(), &write_params)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: write failed: {e}"));
+            read_through(client, method, select.as_str(), &read_params).await
+        }
+        StatementForm::Prepared | StatementForm::PreparedTyped => {
+            let (write_stmt, read_stmt) = match form {
+                StatementForm::Prepared => {
+                    (client.prepare(&insert).await, client.prepare(&select).await)
+                }
+                _ => (
+                    client
+                        .prepare_typed(&insert, &[Type::TEXT, Type::BYTEA])
+                        .await,
+                    client.prepare_typed(&select, &[Type::TEXT]).await,
+                ),
+            };
+            let write_stmt = write_stmt.unwrap_or_else(|e| panic!("{case}: prepare failed: {e}"));
+            let read_stmt = read_stmt.unwrap_or_else(|e| panic!("{case}: prepare failed: {e}"));
+            write_through(client, method, &write_stmt, &write_params)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: write failed: {e}"));
+            read_through(client, method, &read_stmt, &read_params).await
+        }
+    };
+    row.unwrap_or_else(|e| panic!("{case}: read failed: {e}"))
+        .try_get::<_, String>(COLUMN)
+        .unwrap_or_else(|e| panic!("{case}: decrypt failed: {e}"))
+}
+
+/// Asserts the stored bytes for `name` are ciphertext, read over the plain
+/// connection so the wrapper cannot mask a plaintext write.
+async fn assert_ciphertext_at_rest(plain: &tokio_postgres::Client, name: &str, secret: &str) {
+    let stored: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&name],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("plain read of {name} failed: {e}"))
+        .get(0);
+    assert!(
+        stored.len() >= 65 && !contains(&stored, secret.as_bytes()),
+        "{name} must be stored as ciphertext"
+    );
+}
+
+/// Every write and read entry point encrypts and decrypts, on the client and in
+/// a transaction, for unprepared SQL and for statements from `prepare` and
+/// `prepare_typed`. Each method builds its own terminal closure, so a regression
+/// in any one of them would send the plaintext while the other entry points kept
+/// passing. The enforcement trigger is installed, so a plaintext write fails the
+/// write itself; the plain-connection check catches anything that slips past.
+#[tokio::test]
+async fn kms_every_entry_point_round_trips() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    for form in STATEMENT_FORMS {
+        for method in ENTRY_POINTS {
+            let name = format!("client-{method:?}-{form:?}");
+            let secret = format!("secret-{name}");
+            let read = round_trip_through(&mut client, method, form, &name, &secret).await;
+            assert_eq!(read, secret, "{name} must decrypt to the written value");
+            assert_ciphertext_at_rest(&plain, &name, &secret).await;
+
+            let name = format!("tx-{method:?}-{form:?}");
+            let secret = format!("secret-{name}");
+            let mut tx = client.transaction().await.expect("begin failed");
+            let read = round_trip_through(&mut tx, method, form, &name, &secret).await;
+            tx.commit().await.expect("commit failed");
+            assert_eq!(read, secret, "{name} must decrypt to the written value");
+            assert_ciphertext_at_rest(&plain, &name, &secret).await;
+        }
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// With `encryption_write_mapping=AnnotationsOnly` a parameter is encrypted only
+/// when an `/*@encrypt:...*/` annotation names its column, so these writes fail
+/// unless the annotation is honoured. Each accepted form (plain, schema-qualified,
+/// alias-qualified, bare) is checked both unprepared and prepared, and in an
+/// `UPDATE` through an alias. An annotation that names no configured column, and
+/// a statement with no annotation, leave the value unencrypted; the write is then
+/// refused and no row is stored.
+#[tokio::test]
+async fn kms_annotations_drive_encryption() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn =
+        wrapper_conn_str(&target, &region, "encryption_write_mapping=AnnotationsOnly");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let accepted = [
+        (
+            "plain",
+            format!(
+                "INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, /*@encrypt:{TABLE}.{COLUMN}*/ $2)"
+            ),
+        ),
+        (
+            "schema",
+            format!(
+                "INSERT INTO {SCHEMA}.{TABLE} (name, {COLUMN}) \
+                 VALUES ($1, /*@encrypt:{SCHEMA}.{TABLE}.{COLUMN}*/ $2)"
+            ),
+        ),
+        (
+            "alias",
+            format!(
+                "INSERT INTO {TABLE} AS u (name, {COLUMN}) VALUES ($1, /*@encrypt:u.{COLUMN}*/ $2)"
+            ),
+        ),
+        (
+            "bare",
+            format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, /*@encrypt:{COLUMN}*/ $2)"),
+        ),
+    ];
+    for (label, sql) in &accepted {
+        let name = format!("ann-{label}");
+        let secret = format!("secret-{name}");
+        client
+            .execute(sql.as_str(), &[&name, &secret])
+            .await
+            .unwrap_or_else(|e| panic!("{label} annotation write failed: {e}"));
+        assert_eq!(read_typed::<String>(&mut client, &name).await, secret);
+        assert_ciphertext_at_rest(&plain, &name, &secret).await;
+
+        // The same annotated SQL through a prepared statement.
+        let name = format!("ann-{label}-prepared");
+        let secret = format!("secret-{name}");
+        let statement = client
+            .prepare(sql)
+            .await
+            .unwrap_or_else(|e| panic!("{label} annotated prepare failed: {e}"));
+        client
+            .execute(&statement, &[&name, &secret])
+            .await
+            .unwrap_or_else(|e| panic!("{label} prepared annotation write failed: {e}"));
+        assert_eq!(read_typed::<String>(&mut client, &name).await, secret);
+        assert_ciphertext_at_rest(&plain, &name, &secret).await;
+    }
+
+    // An UPDATE through an alias: the annotation names the alias, not the table.
+    client
+        .execute(
+            &format!(
+                "UPDATE {TABLE} u SET {COLUMN} = /*@encrypt:u.{COLUMN}*/ $1 WHERE u.name = $2"
+            ),
+            &[&"updated-secret", &"ann-plain"],
+        )
+        .await
+        .expect("alias-annotated update failed");
+    assert_eq!(
+        read_typed::<String>(&mut client, "ann-plain").await,
+        "updated-secret"
+    );
+    assert_ciphertext_at_rest(&plain, "ann-plain", "updated-secret").await;
+
+    // Writes whose value is not annotated with a configured column go out as
+    // plaintext and must not be stored.
+    let refused = [
+        (
+            "unknown-column",
+            format!(
+                "INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, /*@encrypt:{TABLE}.nope*/ $2)"
+            ),
+        ),
+        (
+            "no-annotation",
+            format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+        ),
+    ];
+    for (label, sql) in &refused {
+        let name = format!("ann-{label}");
+        let result = client
+            .execute(sql.as_str(), &[&name, &"plaintext-value"])
+            .await;
+        assert!(
+            result.is_err(),
+            "{label}: an unencrypted write to the encrypted column must be refused"
+        );
+        let stored: i64 = plain
+            .query_one(
+                &format!("SELECT count(*) FROM {TABLE} WHERE name = $1"),
+                &[&name],
+            )
+            .await
+            .expect("count failed")
+            .get(0);
+        assert_eq!(stored, 0, "{label}: no row is stored");
+    }
 
     teardown(&plain).await;
     drop(plain);
