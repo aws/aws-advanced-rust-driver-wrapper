@@ -44,7 +44,7 @@ use crate::{
             },
         },
     },
-    retry_util, utils,
+    property_definition, retry_util, utils,
 };
 
 /// The resolved configuration, available once the first connection is opened.
@@ -213,6 +213,26 @@ impl GlobalFailover {
             .collect()
     }
 
+    /// Why failover found no writer to follow. The host list arrives already
+    /// filtered by the reachable regions, so a writer that moved to an excluded
+    /// region is gone before failover looks for one; naming the restriction points
+    /// at the configuration rather than at the cluster.
+    fn no_reachable_writer_cause(resolved: &Resolved) -> String {
+        match resolved.regions.accessible_regions() {
+            Some(regions) => {
+                let mut listed: Vec<&str> = regions.iter().map(String::as_str).collect();
+                listed.sort_unstable();
+                format!(
+                    "no writer was found among the hosts this application can reach; '{}' is \
+                     limited to [{}], which excludes any region the writer may have moved to",
+                    property_definition::GDB_ACCESSIBLE_REGIONS.name,
+                    listed.join(", ")
+                )
+            }
+            None => "no writer was found in the refreshed global topology".to_string(),
+        }
+    }
+
     pub(crate) async fn failover<D, P>(
         &self,
         core: &FailoverCore,
@@ -239,11 +259,17 @@ impl GlobalFailover {
         // gone from what the attempts get.
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 
-        // Returns once the control plane has settled on a writer.
-        if !plugin_service
+        // Returns once the control plane has settled on a writer. A refresh that
+        // could not confirm one is a failed failover, not a transport error.
+        let refreshed = plugin_service
             .force_refresh_host_list_with_timeout(plugins, props, true, timeout_ms)
-            .await?
-        {
+            .await
+            .map_err(|e| {
+                PluginError::Failover(FailoverError::Failed {
+                    cause: format!("unable to refresh host list: {e}").into(),
+                })
+            })?;
+        if !refreshed {
             return Err(PluginError::Failover(FailoverError::Failed {
                 cause: "unable to refresh host list".into(),
             }));
@@ -251,7 +277,7 @@ impl GlobalFailover {
 
         let writer = utils::get_writer(plugin_service.all_hosts()).ok_or_else(|| {
             PluginError::Failover(FailoverError::Failed {
-                cause: "no writer was found in the refreshed global topology".into(),
+                cause: Self::no_reachable_writer_cause(&resolved).into(),
             })
         })?;
 
@@ -433,5 +459,10 @@ impl GlobalFailover {
     ) -> Option<HashSet<HostSpec>> {
         self.resolved()
             .map(|resolved| Self::allowed_hosts(&resolved, mode, hosts))
+    }
+
+    pub(crate) fn no_writer_cause(&self) -> Option<String> {
+        self.resolved()
+            .map(|resolved| Self::no_reachable_writer_cause(&resolved))
     }
 }

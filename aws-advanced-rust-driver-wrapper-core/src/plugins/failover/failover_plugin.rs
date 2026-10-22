@@ -487,6 +487,43 @@ mod tests {
         assert_eq!(log.attempts(), 1, "no retry is attempted");
     }
 
+    #[tokio::test]
+    async fn connect_failover_rescues_a_failed_connect_onto_the_new_writer() {
+        // The dialled instance refuses the connect and the election has already
+        // moved the writer, so the rescue has one candidate and it is not the
+        // host the caller asked for.
+        let env = PluginEnv::new(INSTANCE_1, [false])
+            .prop(ENABLE_CONNECT_FAILOVER.name, "true")
+            .topology(two_host_topology())
+            .provider(StagedProvider::fetching(vec![host(
+                INSTANCE_2,
+                HostRole::Writer,
+            )]));
+        let log = OpenLog::new([Err(driver_error(SQL_STATE_NETWORK))]);
+
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(INSTANCE_1, HostRole::Writer),
+            &env.ctx(),
+            false,
+            &*terminal(Arc::clone(&log)),
+        )
+        .await;
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(
+            log.attempts(),
+            1,
+            "the rescue does not reuse the open chain"
+        );
+        assert_eq!(env.unread_roles(), 0, "the new writer's role is verified");
+        assert_eq!(
+            env.holder.current_host().expect("a host is attached").host,
+            INSTANCE_2
+        );
+    }
+
     // ─── Execute pipeline ───────────────────────────────────────────────────
 
     /// A terminal execute step that reports `outcome` and records that it ran.

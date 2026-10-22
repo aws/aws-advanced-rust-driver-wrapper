@@ -34,9 +34,10 @@ mod common;
 use std::time::Duration;
 
 use aws_rust_integration_tests::{
-    DatabaseEngine, Target, TestDriver, TestEnvironmentFeatures, TestEnvironmentInfo,
-    install_proxied_host_hook, instance_id_sql, proxied_host_pattern, proxied_tls_connector,
-    require_driver, require_feature, sqlx_mysql_url, sqlx_pg_url, toxiproxy::ProxyRegistry,
+    DatabaseEngine, DatabaseEngineDeployment, Target, TestDriver, TestEnvironmentFeatures,
+    TestEnvironmentInfo, install_proxied_host_hook, instance_id_sql, proxied_host_pattern,
+    proxied_tls_connector, require_driver, require_feature, sqlx_mysql_url, sqlx_pg_url,
+    toxiproxy::ProxyRegistry,
 };
 use aws_sqlx_mysql::AwsMySqlConnection;
 use aws_sqlx_postgres::{App, AwsPgConnection};
@@ -57,6 +58,10 @@ fn liveness_sql(info: &TestEnvironmentInfo) -> &'static str {
 /// Returns `None` (with a logged reason) when the network-outage feature is off
 /// or proxy info is missing — the caller treats that as a skip.
 fn proxy_setup(info: &TestEnvironmentInfo) -> Option<(ProxyRegistry, Target, String)> {
+    // The two outage tests reach this without going through `proxied_guards`.
+    if skip_on_global_database(info) {
+        return None;
+    }
     if require_feature(info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
         return None;
     }
@@ -194,9 +199,32 @@ async fn mysql_proxied_connection_outage() {
 // reader endpoint proxies, that connectivity actually comes BACK after a
 // restore, proxied topology rewriting, and the tokio-postgres driver.
 
+/// Skip a global database, which every connection in this file is the wrong
+/// shape for.
+///
+/// The host pattern here is a single template, and the cluster and reader
+/// endpoints these tests dial belong to one regional cluster. A global database
+/// needs one template per region, refuses the single-region key outright, and
+/// its regional endpoints are not what the cross-region dialect discovers.
+/// Proxied coverage for that deployment lives in the global-database failover
+/// suite, which builds the per-region patterns.
+fn skip_on_global_database(info: &TestEnvironmentInfo) -> bool {
+    if info.request.deployment == DatabaseEngineDeployment::AuroraGlobal {
+        eprintln!(
+            "[skip] deployment AURORA_GLOBAL needs per-region host patterns; \
+             the global-database suites cover the proxied path there"
+        );
+        return true;
+    }
+    false
+}
+
 /// Guard shared by the tests below: proxied endpoints require the
 /// network-outage feature, and each test needs a driver the cell enabled.
 fn proxied_guards(info: &TestEnvironmentInfo, driver: TestDriver) -> bool {
+    if skip_on_global_database(info) {
+        return false;
+    }
     if require_feature(info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
         return false;
     }

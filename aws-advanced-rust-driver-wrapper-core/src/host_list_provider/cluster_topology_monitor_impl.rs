@@ -1191,6 +1191,21 @@ async fn fetch_topology_and_update_cache(
     }
 }
 
+/// The fields that decide whether two reader-reported topologies describe the same
+/// cluster, ordered by host so the comparison does not depend on row order.
+///
+/// The topology query does not order its rows, so two readers routinely report the same
+/// cluster in different sequences. Comparing by position would read that as disagreement
+/// and no reader set larger than one would ever be accepted.
+fn comparable_reader_topology(hosts: &[HostSpec]) -> Vec<(&str, u16, HostRole, HostAvailability)> {
+    let mut fields: Vec<_> = hosts
+        .iter()
+        .map(|h| (h.host.as_str(), h.port, h.role, h.availability()))
+        .collect();
+    fields.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    fields
+}
+
 fn check_stable_reader_topologies(
     ctx: &MonitorLoopContext,
     submitted_nodes: &HashSet<String>,
@@ -1198,8 +1213,6 @@ fn check_stable_reader_topologies(
     let core_services = &ctx.core_services;
     let cluster_id = &ctx.cluster_id;
     let shared = &ctx.shared;
-    let topology_watch_tx = &ctx.topology_watch_tx;
-    let request_to_update = &ctx.request_to_update;
 
     let label = monitor_label(ctx.dialect);
 
@@ -1252,18 +1265,11 @@ fn check_stable_reader_topologies(
         return false;
     }
 
-    let reference = topologies[0];
-    let all_match = topologies.iter().skip(1).all(|t| {
-        if t.len() != reference.len() {
-            return false;
-        }
-        t.iter().zip(reference.iter()).all(|(a, b)| {
-            a.host == b.host
-                && a.port == b.port
-                && a.role == b.role
-                && a.availability() == b.availability()
-        })
-    });
+    let reference = comparable_reader_topology(topologies[0]);
+    let all_match = topologies
+        .iter()
+        .skip(1)
+        .all(|t| comparable_reader_topology(t) == reference);
 
     if !all_match {
         shared.stable_topologies_start_ns.store(0, Ordering::SeqCst);
@@ -1285,30 +1291,74 @@ fn check_stable_reader_topologies(
         shared.stable_topologies_start_ns.store(0, Ordering::SeqCst);
 
         if let Some(hosts) = stable_hosts {
-            if shared.node_threads_connections.lock().is_empty() {
-                return false;
-            }
-
             log::debug!(
-                "[{label}] stable reader topology detected ({} hosts), accepting",
+                "[{label}] stable reader topology detected ({} hosts), publishing",
                 hosts.len()
             );
 
-            update_hosts_availability(&hosts, shared);
-
-            update_topology_cache_static(
-                core_services,
-                cluster_id,
-                &hosts,
-                request_to_update,
-                topology_watch_tx,
-            );
-
-            return true;
+            return publish_stable_reader_topology(ctx, &hosts);
         }
     }
 
     false
+}
+
+/// Stores the agreed topology and wakes anything waiting on a refresh, then reports
+/// whether a connection exists to leave panic mode with.
+///
+/// Storing is unconditional: a blocked refresh only needs the host list, and a worker
+/// hands off its connection once it stops, having withdrawn its topology first.
+fn publish_stable_reader_topology(ctx: &MonitorLoopContext, hosts: &[HostSpec]) -> bool {
+    let demoted = demote_unconfirmed_writer(ctx, hosts);
+    let hosts = demoted.as_deref().unwrap_or(hosts);
+
+    update_hosts_availability(hosts, &ctx.shared);
+
+    update_topology_cache_static(
+        &ctx.core_services,
+        &ctx.cluster_id,
+        hosts,
+        &ctx.request_to_update,
+        &ctx.topology_watch_tx,
+    );
+
+    !ctx.shared.node_threads_connections.lock().is_empty()
+}
+
+/// Clears a writer role no probe confirmed, or `None` to publish `hosts` unchanged.
+///
+/// Only nodes inside the accessible regions are ever monitored, so a writer none of
+/// them confirmed is evidence of nothing: the writer may have moved to a region this
+/// application cannot reach, where no refresh will ever find it. Publishing the role
+/// anyway sends a writer-only failover to spend its whole budget on that host.
+fn demote_unconfirmed_writer(
+    ctx: &MonitorLoopContext,
+    hosts: &[HostSpec],
+) -> Option<Vec<HostSpec>> {
+    if ctx.accessible_regions.is_none() || ctx.shared.writer_host_spec.lock().is_some() {
+        return None;
+    }
+
+    let label = monitor_label(ctx.dialect);
+    let mut found = false;
+    let demoted: Vec<HostSpec> = hosts
+        .iter()
+        .map(|host| {
+            if host.role != HostRole::Writer {
+                return host.clone();
+            }
+            found = true;
+            log::debug!(
+                "[{label}] no reachable node confirmed {} as the writer; publishing it as a reader",
+                host.host
+            );
+            let mut host = host.clone();
+            host.role = HostRole::Reader;
+            host
+        })
+        .collect();
+
+    found.then_some(demoted)
 }
 
 async fn delay(
@@ -1859,6 +1909,22 @@ mod tests {
             connect_fn: failing_connect_fn(),
             topology_utils: None,
             accessible_regions: None,
+        })
+    }
+
+    fn make_restricted_monitor() -> ClusterTopologyMonitorImpl {
+        ClusterTopologyMonitorImpl::new(ClusterTopologyMonitorConfig {
+            core_services: Arc::new(CoreServicesContainer::new()),
+            cluster_id: unique_cluster_id(),
+            initial_host_spec: test_host_spec(),
+            instance_template: test_instance_template(),
+            props: test_props(),
+            refresh_rate_ns: 30_000_000_000,
+            high_refresh_rate_ns: 5_000_000_000,
+            dialect: test_dialect(),
+            connect_fn: failing_connect_fn(),
+            topology_utils: None,
+            accessible_regions: Some(Arc::new(regions("us-east-1"))),
         })
     }
 
@@ -2422,6 +2488,220 @@ mod tests {
         assert_eq!(stored.len(), 2);
         assert_eq!(stored[0].host_id, "w1");
         assert_eq!(stored[1].host_id, "r1");
+    }
+
+    // ─── stable reader topology tests ───────────────────────────────────────────
+
+    fn loop_context(monitor: &ClusterTopologyMonitorImpl) -> MonitorLoopContext {
+        MonitorLoopContext {
+            core_services: Arc::clone(&monitor.core_services),
+            cluster_id: monitor.cluster_id.clone(),
+            initial_host_spec: monitor.initial_host_spec.clone(),
+            instance_template: monitor.instance_template.clone(),
+            props: monitor.monitoring_props.clone(),
+            refresh_rate_ns: monitor.refresh_rate_ns,
+            high_refresh_rate_ns: monitor.high_refresh_rate_ns,
+            dialect: monitor.dialect,
+            connect_fn: monitor.connect_fn.clone(),
+            topology_utils: monitor.topology_utils.clone(),
+            accessible_regions: monitor.accessible_regions.clone(),
+            stopped: Arc::clone(&monitor.stopped),
+            last_activity: Arc::clone(&monitor.last_activity),
+            request_to_update: Arc::clone(&monitor.request_to_update),
+            wake_notify: Arc::clone(&monitor.wake_notify),
+            topology_watch_tx: Arc::clone(&monitor.topology_watch_tx),
+            shared: Arc::clone(&monitor.shared),
+        }
+    }
+
+    fn cluster_hosts() -> Vec<HostSpec> {
+        let reader = |n: u16| {
+            HostSpec::new(
+                format!("i-{n}"),
+                format!("i-{n}.example.com"),
+                5432,
+                HostRole::Reader,
+                0,
+            )
+        };
+        vec![
+            reader(2),
+            reader(3),
+            reader(4),
+            HostSpec::new(
+                "i-1".into(),
+                "i-1.example.com".into(),
+                5432,
+                HostRole::Writer,
+                0,
+            ),
+        ]
+    }
+
+    /// A cluster of one writer and three readers, with every reader having reported a
+    /// topology and completed a cycle. The caller supplies each reader's view so a test
+    /// can vary only the thing it is about.
+    fn stable_reader_fixture(
+        monitor: &ClusterTopologyMonitorImpl,
+        reported: &[(&str, Vec<HostSpec>)],
+    ) -> HashSet<String> {
+        let hosts = cluster_hosts();
+        store_topology(monitor, &hosts);
+
+        let mut completed = monitor.shared.completed_one_cycle.lock();
+        let mut reader_topologies = monitor.shared.reader_topologies_by_id.lock();
+        for host in &hosts {
+            completed.insert(host.host_id.clone());
+        }
+        for (reader_id, view) in reported {
+            reader_topologies.insert((*reader_id).to_string(), view.clone());
+        }
+        drop(completed);
+        drop(reader_topologies);
+
+        hosts.iter().map(|h| h.host.clone()).collect()
+    }
+
+    #[test]
+    fn readers_reporting_the_same_hosts_in_a_different_order_agree() {
+        let monitor = make_monitor();
+        let hosts = cluster_hosts();
+        let mut shuffled = hosts.clone();
+        shuffled.swap(0, 2);
+        let mut rotated = hosts.clone();
+        rotated.rotate_left(1);
+
+        let submitted = stable_reader_fixture(
+            &monitor,
+            &[("i-2", hosts), ("i-3", shuffled), ("i-4", rotated)],
+        );
+
+        // Arming is recorded as the moment agreement began, so a window that survives the
+        // check is the observable signal that the readers were taken to agree. Starting
+        // the window now also keeps maturity out of reach, which this test is not about.
+        let armed_at = nanos_since_start().max(1);
+        monitor
+            .shared
+            .stable_topologies_start_ns
+            .store(armed_at, Ordering::SeqCst);
+
+        assert!(!check_stable_reader_topologies(
+            &loop_context(&monitor),
+            &submitted
+        ));
+        assert_eq!(
+            monitor
+                .shared
+                .stable_topologies_start_ns
+                .load(Ordering::SeqCst),
+            armed_at
+        );
+    }
+
+    #[test]
+    fn readers_reporting_different_hosts_do_not_agree() {
+        let monitor = make_monitor();
+        let hosts = cluster_hosts();
+        let mut short = hosts.clone();
+        short.pop();
+
+        let submitted = stable_reader_fixture(&monitor, &[("i-2", hosts), ("i-3", short)]);
+
+        monitor
+            .shared
+            .stable_topologies_start_ns
+            .store(nanos_since_start().max(1), Ordering::SeqCst);
+
+        assert!(!check_stable_reader_topologies(
+            &loop_context(&monitor),
+            &submitted
+        ));
+        assert_eq!(
+            monitor
+                .shared
+                .stable_topologies_start_ns
+                .load(Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[test]
+    fn a_stable_reader_topology_is_published_without_a_harvested_connection() {
+        let monitor = make_monitor();
+        let reader = HostSpec::new("r1".into(), "r1.com".into(), 5432, HostRole::Reader, 0);
+        let hosts = vec![reader.clone()];
+        monitor
+            .shared
+            .reader_topologies_by_id
+            .lock()
+            .insert(reader.host_id.clone(), hosts.clone());
+
+        let ctx = loop_context(&monitor);
+        let generation_before = *monitor.topology_watch_tx.borrow();
+
+        // No worker has handed off a connection, so panic mode cannot be left yet.
+        assert!(!publish_stable_reader_topology(&ctx, &hosts));
+
+        // The topology is still published: a refresh blocked on this generation
+        // would otherwise spend its whole timeout waiting for an agreed topology.
+        assert_ne!(*monitor.topology_watch_tx.borrow(), generation_before);
+        assert_eq!(monitor.get_stored_hosts().map(|h| h.len()), Some(1));
+        assert!(!monitor.request_to_update.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_restricted_monitor_publishes_an_unconfirmed_writer_as_a_reader() {
+        let monitor = make_restricted_monitor();
+        let hosts = cluster_hosts();
+        let ctx = loop_context(&monitor);
+
+        publish_stable_reader_topology(&ctx, &hosts);
+
+        let stored = monitor.get_stored_hosts().expect("topology was published");
+        assert_eq!(stored.len(), hosts.len());
+        assert!(
+            stored.iter().all(|h| h.role == HostRole::Reader),
+            "a writer no probe confirmed must not be published as the writer"
+        );
+    }
+
+    #[test]
+    fn a_restricted_monitor_keeps_a_writer_a_probe_confirmed() {
+        let monitor = make_restricted_monitor();
+        let hosts = cluster_hosts();
+        let writer = hosts
+            .iter()
+            .find(|h| h.role == HostRole::Writer)
+            .expect("the fixture has a writer")
+            .clone();
+        *monitor.shared.writer_host_spec.lock() = Some(writer.clone());
+        let ctx = loop_context(&monitor);
+
+        publish_stable_reader_topology(&ctx, &hosts);
+
+        let stored = monitor.get_stored_hosts().expect("topology was published");
+        let published_writer = stored.iter().find(|h| h.role == HostRole::Writer);
+        assert_eq!(
+            published_writer.map(|h| h.host.as_str()),
+            Some(writer.host.as_str())
+        );
+    }
+
+    /// Without a restriction an unconfirmed writer may just be a node the monitor has not
+    /// reached yet, and the next refresh can reach it wherever it is.
+    #[test]
+    fn an_unrestricted_monitor_publishes_an_unconfirmed_writer_unchanged() {
+        let monitor = make_monitor();
+        let hosts = cluster_hosts();
+        let ctx = loop_context(&monitor);
+
+        publish_stable_reader_topology(&ctx, &hosts);
+
+        let stored = monitor.get_stored_hosts().expect("topology was published");
+        assert_eq!(
+            stored.iter().filter(|h| h.role == HostRole::Writer).count(),
+            1
+        );
     }
 
     #[test]

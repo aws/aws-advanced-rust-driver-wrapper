@@ -38,6 +38,18 @@ public class TestEnvironmentInfo {
 
   private String blueGreenDeploymentId;
 
+  // Populated for AURORA_GLOBAL only. The primary region is `region` above, which a planned
+  // switchover moves, so it is stale after one.
+  private String globalClusterIdentifier;
+  private String globalClusterEndpoint;
+  private String secondaryRegion;
+  private String secondaryClusterIdentifier;
+
+  // The secondary region's cluster and its proxies. Its instance endpoint suffix differs from the
+  // primary's and cannot be derived from it.
+  private TestDatabaseInfo secondaryDatabaseInfo;
+  private TestProxyDatabaseInfo secondaryProxyDatabaseInfo;
+
   private String clusterParameterGroupName = null;
 
   // Random alphanumeric combination that is used to form a test cluster name or an instance name.
@@ -161,6 +173,59 @@ public class TestEnvironmentInfo {
 
   public void setBlueGreenDeploymentId(final String blueGreenDeploymentId) {
     this.blueGreenDeploymentId = blueGreenDeploymentId;
+  }
+
+  public String getGlobalClusterIdentifier() {
+    return this.globalClusterIdentifier;
+  }
+
+  public void setGlobalClusterIdentifier(String globalClusterIdentifier) {
+    this.globalClusterIdentifier = globalClusterIdentifier;
+  }
+
+  /**
+   * Returns the endpoint that resolves to whichever region currently holds the writer. It names
+   * the global database, carries no region in its DNS name, and follows the writer across a
+   * switchover. Null when the global cluster published none, which older engine versions do.
+   */
+  public String getGlobalClusterEndpoint() {
+    return this.globalClusterEndpoint;
+  }
+
+  public void setGlobalClusterEndpoint(String globalClusterEndpoint) {
+    this.globalClusterEndpoint = globalClusterEndpoint;
+  }
+
+  public String getSecondaryRegion() {
+    return this.secondaryRegion;
+  }
+
+  public void setSecondaryRegion(String secondaryRegion) {
+    this.secondaryRegion = secondaryRegion;
+  }
+
+  public String getSecondaryClusterIdentifier() {
+    return this.secondaryClusterIdentifier;
+  }
+
+  public void setSecondaryClusterIdentifier(String secondaryClusterIdentifier) {
+    this.secondaryClusterIdentifier = secondaryClusterIdentifier;
+  }
+
+  public TestDatabaseInfo getSecondaryDatabaseInfo() {
+    return this.secondaryDatabaseInfo;
+  }
+
+  public void setSecondaryDatabaseInfo(TestDatabaseInfo secondaryDatabaseInfo) {
+    this.secondaryDatabaseInfo = secondaryDatabaseInfo;
+  }
+
+  public TestProxyDatabaseInfo getSecondaryProxyDatabaseInfo() {
+    return this.secondaryProxyDatabaseInfo;
+  }
+
+  public void setSecondaryProxyDatabaseInfo(TestProxyDatabaseInfo secondaryProxyDatabaseInfo) {
+    this.secondaryProxyDatabaseInfo = secondaryProxyDatabaseInfo;
   }
 
   public String getClusterParameterGroupName() {

@@ -64,6 +64,9 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
       if (deployment == DatabaseEngineDeployment.RDS_MULTI_AZ_INSTANCE && config.noMultiAzInstance) {
         continue;
       }
+      if (deployment == DatabaseEngineDeployment.AURORA_GLOBAL && config.noGlobalDatabase) {
+        continue;
+      }
 
       for (DatabaseEngine engine : DatabaseEngine.values()) {
         if (engine == DatabaseEngine.PG && config.noPgEngine) {
@@ -107,9 +110,13 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
               continue;
             }
             if (deployment == DatabaseEngineDeployment.AURORA && numOfInstances == 3) {
-              // Aurora supports clusters with 3 instances but running such tests is similar
-              // to running tests on 5-instance cluster.
-              // Let's save some time and skip tests for this configuration
+              // Aurora 3-instance coverage is close enough to 5-instance to not be worth the
+              // extra runtime.
+              continue;
+            }
+            if (deployment == DatabaseEngineDeployment.AURORA_GLOBAL && numOfInstances != 2) {
+              // A secondary region holds only readers, so failing over inside one needs two
+              // instances; more would be another pair of clusters billing for the whole run.
               continue;
             }
 
@@ -123,7 +130,8 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
                 if (config.noBlueGreen && !config.testBlueGreenOnly) {
                   continue;
                 }
-                // Run BlueGreen test only for MultiAz Instances with 1 node or for Aurora
+                // Run BlueGreen test only for MultiAz Instances with 1 node or for Aurora. Never
+                // for AURORA_GLOBAL: that feature combination is not tested here.
                 if (deployment != DatabaseEngineDeployment.RDS_MULTI_AZ_INSTANCE
                     && deployment != DatabaseEngineDeployment.AURORA) {
                   continue;
@@ -163,7 +171,9 @@ public class TestEnvironmentProvider implements TestTemplateInvocationContextPro
                               ? TestEnvironmentFeatures.SKIP_SQLX_MYSQL_DRIVER_TESTS : null,
                           config.noTracesTelemetry ? null : TestEnvironmentFeatures.TELEMETRY_TRACES_ENABLED,
                           config.noMetricsTelemetry ? null : TestEnvironmentFeatures.TELEMETRY_METRICS_ENABLED,
-                          withBlueGreenFeature ? TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT : null)));
+                          withBlueGreenFeature ? TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT : null,
+                          deployment == DatabaseEngineDeployment.AURORA_GLOBAL
+                              ? TestEnvironmentFeatures.GLOBAL_DATABASE : null)));
             }
           }
         }

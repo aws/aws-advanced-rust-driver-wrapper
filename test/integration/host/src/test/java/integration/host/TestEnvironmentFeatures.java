@@ -29,4 +29,11 @@ public enum TestEnvironmentFeatures {
   TELEMETRY_TRACES_ENABLED,
   TELEMETRY_METRICS_ENABLED,
   BLUE_GREEN_DEPLOYMENT,
+
+  /**
+   * The environment is an Aurora global database spanning two regions. Separate from the
+   * {@code AURORA_GLOBAL} deployment, which says what was provisioned, while this says the
+   * environment can support a cross-region test.
+   */
+  GLOBAL_DATABASE,
 }
