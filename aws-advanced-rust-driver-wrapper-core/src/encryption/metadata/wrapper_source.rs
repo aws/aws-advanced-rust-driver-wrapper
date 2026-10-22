@@ -310,28 +310,33 @@ impl<D: DriverDialect + 'static> MetadataQueryExecutor for WrapperMetadataExecut
         &mut self,
         table: &str,
         column: &str,
-    ) -> Result<Option<(u32, i16)>, MetadataError> {
+    ) -> Result<Vec<(u32, i16)>, MetadataError> {
         // Resolve the catalog object id and attribute number for a table.column,
         // reading both as integers. The table name is matched by its last segment
-        // so a schema-qualified name resolves against pg_class.relname.
+        // against pg_class.relname. Every same-named table across schemas is
+        // returned (no LIMIT), restricted to relations that can carry a stored
+        // column: ordinary and partitioned tables, views, materialized views, and
+        // foreign tables.
         let relname = table.rsplit('.').next().unwrap_or(table);
         let sql = format!(
             "SELECT c.oid::int8, a.attnum::int8 \
-FROM pg_class c \
-JOIN pg_attribute a ON a.attrelid = c.oid \
-WHERE c.relname = '{}' AND a.attname = '{}' AND a.attnum > 0 AND NOT a.attisdropped \
-LIMIT 1",
+FROM pg_catalog.pg_class c \
+JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid \
+WHERE c.relname OPERATOR(pg_catalog.=) '{}' AND a.attname OPERATOR(pg_catalog.=) '{}' \
+AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped \
+AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f']::pg_catalog.\"char\"[])",
             sql_escape(relname),
             sql_escape(column)
         );
         let mut executor = self.dialect.query_executor(&mut self.wrapper);
         let rows = executor.query_rows(&sql).await.map_err(query_error)?;
-        let Some(row) = rows.first() else {
-            return Ok(None);
-        };
-        let oid = int_or_err(row, 0, "oid")? as u32;
-        let attnum = int_or_err(row, 1, "attnum")? as i16;
-        Ok(Some((oid, attnum)))
+        rows.iter()
+            .map(|row| {
+                let oid = int_or_err(row, 0, "oid")? as u32;
+                let attnum = int_or_err(row, 1, "attnum")? as i16;
+                Ok((oid, attnum))
+            })
+            .collect()
     }
 }
 

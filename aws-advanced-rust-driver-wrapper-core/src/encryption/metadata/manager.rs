@@ -168,13 +168,16 @@ pub trait MetadataQueryExecutor {
         sql: &str,
     ) -> impl std::future::Future<Output = Result<Vec<MetadataRow>, MetadataError>> + Send;
 
-    /// Resolves a `table.column` to its `(table_oid, column_id)` through the
-    /// catalog, or `None` when the name is absent from the catalog.
+    /// Resolves a `table.column` to every `(table_oid, column_id)` the catalog
+    /// matches by name, across all schemas. `encryption_metadata` has no schema
+    /// column, so a result column is decrypted when its OID matches any
+    /// same-named table's; returning every match mirrors that. An empty vec means
+    /// the name is absent from the catalog.
     fn resolve_oid(
         &mut self,
         table: &str,
         column: &str,
-    ) -> impl std::future::Future<Output = Result<Option<(u32, i16)>, MetadataError>> + Send;
+    ) -> impl std::future::Future<Output = Result<Vec<(u32, i16)>, MetadataError>> + Send;
 }
 
 /// The `encryption_metadata` LEFT JOIN `key_storage` query. The schema name is
@@ -238,20 +241,21 @@ impl MetadataManager {
 
         let mut by_oid = HashMap::new();
         for config in by_name.values() {
-            match executor
+            let matches = executor
                 .resolve_oid(&config.table_name, &config.column_name)
-                .await?
-            {
-                Some(oid) => {
-                    by_oid.insert(oid, config.clone());
-                }
-                None => {
-                    log::warn!(
-                        "encryption metadata names column {} which is absent from the catalog; \
-                         it will not be matched by result-column id until it exists",
-                        config.column_identifier()
-                    );
-                }
+                .await?;
+            if matches.is_empty() {
+                log::warn!(
+                    "encryption metadata names column {} which is absent from the catalog; \
+                     it will not be matched by result-column id until it exists",
+                    config.column_identifier()
+                );
+                continue;
+            }
+            // A same-named table may exist in several schemas; index the column
+            // under every matching OID so a read from any of them decrypts.
+            for oid in matches {
+                by_oid.insert(oid, config.clone());
             }
         }
 

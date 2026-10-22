@@ -447,7 +447,7 @@ mod tests {
     #[derive(Default)]
     struct MockMetaExecutor {
         rows: Vec<MetadataRow>,
-        oids: HashMap<(String, String), (u32, i16)>,
+        oids: HashMap<(String, String), Vec<(u32, i16)>>,
     }
 
     impl MockMetaExecutor {
@@ -470,7 +470,7 @@ mod tests {
             });
             let oid = 16384 + self.oids.len() as u32;
             self.oids
-                .insert((table.to_string(), column.to_string()), (oid, 1));
+                .insert((table.to_string(), column.to_string()), vec![(oid, 1)]);
             self
         }
     }
@@ -487,11 +487,12 @@ mod tests {
             &mut self,
             table: &str,
             column: &str,
-        ) -> Result<Option<(u32, i16)>, MetadataError> {
+        ) -> Result<Vec<(u32, i16)>, MetadataError> {
             Ok(self
                 .oids
                 .get(&(table.to_string(), column.to_string()))
-                .copied())
+                .cloned()
+                .unwrap_or_default())
         }
     }
 

@@ -28,11 +28,12 @@ use crate::encryption::schema_name::SchemaName;
 use crate::encryption::schema_validator::MetadataError;
 use crate::encryption::type_marker::{AES_128_GCM, AES_256_GCM, EncryptionAlgorithm};
 
-/// A mock executor: scripted metadata rows plus a `table.column` → OID map.
+/// A mock executor: scripted metadata rows plus a `table.column` → OID map. A
+/// name may map to several OIDs, mirroring same-named tables across schemas.
 #[derive(Default)]
 struct MockExecutor {
     rows: Vec<MetadataRow>,
-    oids: HashMap<(String, String), (u32, i16)>,
+    oids: HashMap<(String, String), Vec<(u32, i16)>>,
     resolve_calls: Arc<AtomicU32>,
 }
 
@@ -48,7 +49,9 @@ impl MockExecutor {
 
     fn with_oid(mut self, table: &str, column: &str, oid: u32, column_id: i16) -> Self {
         self.oids
-            .insert((table.to_string(), column.to_string()), (oid, column_id));
+            .entry((table.to_string(), column.to_string()))
+            .or_default()
+            .push((oid, column_id));
         self
     }
 }
@@ -62,12 +65,13 @@ impl MetadataQueryExecutor for MockExecutor {
         &mut self,
         table: &str,
         column: &str,
-    ) -> Result<Option<(u32, i16)>, MetadataError> {
+    ) -> Result<Vec<(u32, i16)>, MetadataError> {
         self.resolve_calls.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .oids
             .get(&(table.to_string(), column.to_string()))
-            .copied())
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -132,6 +136,24 @@ async fn load_builds_both_indexes_for_resolvable_names() {
     // OID index.
     let by_oid = manager.get_column_config_by_oid(16384, 2).unwrap();
     assert_eq!(by_oid.column_identifier(), "users.ssn");
+}
+
+#[tokio::test]
+async fn same_named_tables_across_schemas_are_all_indexed_by_oid() {
+    // One configured "users.ssn", but the catalog has a "users" in two schemas
+    // (public and archive), each with its own OID. Both OIDs must map to the
+    // configuration so a read from either table decrypts.
+    let mut executor = MockExecutor::new()
+        .with_row(row("users", "ssn", AES_256_GCM))
+        .with_oid("users", "ssn", 16384, 2)
+        .with_oid("users", "ssn", 24576, 2);
+    let manager = manager();
+    manager.load_all_metadata(&mut executor).await.unwrap();
+
+    let first = manager.get_column_config_by_oid(16384, 2).unwrap();
+    let second = manager.get_column_config_by_oid(24576, 2).unwrap();
+    assert_eq!(first.column_identifier(), "users.ssn");
+    assert_eq!(second.column_identifier(), "users.ssn");
 }
 
 #[tokio::test]
@@ -287,7 +309,7 @@ async fn background_refresh_triggers_on_interval_and_stops_on_signal() {
             &mut self,
             _table: &str,
             _column: &str,
-        ) -> Result<Option<(u32, i16)>, MetadataError> {
+        ) -> Result<Vec<(u32, i16)>, MetadataError> {
             unimplemented!("the counting executor loads no rows, so no OID is resolved")
         }
     }
