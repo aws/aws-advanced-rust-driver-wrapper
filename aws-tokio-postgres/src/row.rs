@@ -311,6 +311,9 @@ impl Row {
     {
         #[cfg(feature = "kms")]
         {
+            // `RowIndex::__idx` is `#[doc(hidden)]` in tokio-postgres and not
+            // part of its stable API, so a minor release could change it. The
+            // dependency is pinned to a compatible minor version in Cargo.toml.
             if let Some(read) = &self.read
                 && let Some(ordinal) = idx.__idx(self.inner.columns())
                 && read.is_encrypted(ordinal)

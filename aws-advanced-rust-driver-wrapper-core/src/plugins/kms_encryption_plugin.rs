@@ -253,9 +253,25 @@ async fn plan_substitution(
         return Ok(plan);
     }
 
-    // A mapping with no encoder cannot be probed; pass the statement through
-    // defensively rather than guessing at parameter bytes.
+    // A mapping with no encoder cannot be probed. Passing it through would send a
+    // mapped encrypted column as plaintext with no error, so fail loud when any
+    // mapped ordinal resolves to a configured encrypted column. If none does,
+    // there is nothing to encrypt and the statement passes through.
     let Some(encoder) = encoder else {
+        for identifier in mapping.values() {
+            if let Some((table, column)) = split_table_column(identifier)
+                && services
+                    .metadata()
+                    .get_column_config(table, column)
+                    .is_some()
+            {
+                return Err(EncryptionError::UnsupportedStatement(
+                    "parameter maps an encrypted column but no parameter encoder is attached"
+                        .to_string(),
+                )
+                .into());
+            }
+        }
         return Ok(plan);
     };
 
@@ -845,9 +861,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mapping_without_encoder_passes_through() {
+    async fn mapping_encrypted_column_without_encoder_fails_loud() {
         let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        // A parameter maps a configured encrypted column, but no encoder is
+        // attached. Passing through would send plaintext, so it must fail loud.
         let ctx = analysis(vec!["users"], &[(1, "users.ssn")], vec![]);
+
+        let err = plan_substitution(&ctx, None, &services).await.unwrap_err();
+        assert!(matches!(
+            err,
+            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn mapping_without_encoder_passes_through_when_no_encrypted_column() {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        // The mapped column is not configured for encryption, so with no encoder
+        // there is nothing to encrypt and the statement passes through.
+        let ctx = analysis(vec!["users"], &[(1, "users.name")], vec![]);
 
         let plan = plan_substitution(&ctx, None, &services).await.unwrap();
         assert!(plan.is_empty());

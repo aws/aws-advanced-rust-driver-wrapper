@@ -127,6 +127,13 @@ where
             });
     }
 
+    /// Runs a closure against the raw `tokio_postgres::Client` inside the plugin
+    /// pipeline.
+    ///
+    /// The closure receives the underlying driver client directly, so column
+    /// encryption does not apply: writes through it are not encrypted and reads
+    /// are not decrypted. Do not use it on an encrypted table expecting the
+    /// encryption plugin to act.
     pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, PluginError>
     where
         F: FnOnce(&mut tokio_postgres::Client) -> Fut + Send,
