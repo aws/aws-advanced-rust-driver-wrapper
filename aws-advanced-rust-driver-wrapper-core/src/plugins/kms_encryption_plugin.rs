@@ -364,20 +364,23 @@ fn refuse_unsafe_shapes(
                     "a statement could not be parsed; it involves no confirmed encrypted table and will run as written"
                 );
             }
+            // A write whose target columns cannot be listed (no column list,
+            // `INSERT ... SELECT`, `DEFAULT VALUES`) may never touch an encrypted
+            // column, so it runs. Parameters an annotation mapped are still
+            // encrypted; any plaintext that reaches an encrypted column is
+            // rejected by the required enforcement trigger.
             AnalysisLimitation::WriteColumnsNotEstablished { table } => {
                 let table_encrypted = table
                     .as_deref()
                     .is_some_and(|t| metadata.table_has_encrypted_columns(t))
                     || any_table_encrypted(tables, services);
                 if table_encrypted {
-                    return Err(unsupported(
-                        "a write whose target columns could not be established involves an encrypted table",
-                    ));
+                    log::warn!(
+                        "a write to a table with encrypted columns has target columns that could \
+                         not be established; it runs as written and relies on the enforcement \
+                         trigger to reject plaintext"
+                    );
                 }
-                log::warn!(
-                    "a write statement's target columns could not be established; it involves no \
-                     confirmed encrypted table and will run as written"
-                );
             }
             // One parameter written to several columns cannot be mapped to a
             // single column; if any target is encrypted, refuse.
@@ -722,6 +725,15 @@ mod tests {
         vec![],
         (vec!["logs", "events"], vec![], vec![AnalysisLimitation::UnreadableStatement])
     )]
+    // `INSERT INTO users (name, created_at) SELECT ... FROM staging`: the target
+    // columns of the SELECT cannot be listed, but the statement may never touch
+    // an encrypted column, so it runs and relies on the trigger.
+    #[case::unlisted_columns_on_encrypted_table_runs(
+        vec![],
+        (vec!["users"], vec![], vec![AnalysisLimitation::WriteColumnsNotEstablished {
+            table: Some("users".to_string()),
+        }])
+    )]
     #[tokio::test]
     async fn write_path_passes_through(
         #[case] encoder_entries: EncoderEntries,
@@ -777,6 +789,34 @@ mod tests {
             err,
             PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn annotated_parameter_is_encrypted_when_write_columns_are_not_established() {
+        // `INSERT INTO users (id, ssn) SELECT $1, /*@encrypt:users.ssn*/ $2`: the
+        // SELECT's target columns cannot be listed, but the annotation maps $2 to
+        // the encrypted column, so the statement runs and $2 is encrypted.
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[
+            (
+                1,
+                Probe::Value(TypeMarker::Integer, 7i32.to_be_bytes().to_vec()),
+            ),
+            (2, Probe::Value(TypeMarker::String, b"123-45-6789".to_vec())),
+        ]);
+        let ctx = analysis(
+            vec!["users"],
+            &[(2, "users.ssn")],
+            vec![AnalysisLimitation::WriteColumnsNotEstablished {
+                table: Some("users".to_string()),
+            }],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+        assert!(plan.by_ordinal.contains_key(&2));
+        assert!(!plan.by_ordinal.contains_key(&1));
     }
 
     #[tokio::test]
