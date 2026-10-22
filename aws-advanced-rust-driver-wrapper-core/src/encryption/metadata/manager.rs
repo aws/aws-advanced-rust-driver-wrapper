@@ -15,7 +15,10 @@
 //! The metadata manager and the executor abstraction it loads through.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use jiff::Timestamp;
 use zeroize::Zeroizing;
@@ -209,6 +212,8 @@ struct MetadataIndex {
 pub struct MetadataManager {
     index: RwLock<MetadataIndex>,
     schema: SchemaName,
+    /// When the index was last loaded successfully; `None` until the first load.
+    last_loaded: Mutex<Option<Instant>>,
 }
 
 impl MetadataManager {
@@ -217,6 +222,20 @@ impl MetadataManager {
         Self {
             index: RwLock::new(MetadataIndex::default()),
             schema,
+            last_loaded: Mutex::new(None),
+        }
+    }
+
+    /// Whether the index has never loaded, or was last loaded more than
+    /// `max_age` ago. A failed load does not reset the age.
+    pub fn is_stale(&self, max_age: Duration) -> bool {
+        match *self
+            .last_loaded
+            .lock()
+            .expect("metadata load time lock poisoned")
+        {
+            Some(loaded) => loaded.elapsed() > max_age,
+            None => true,
         }
     }
 
@@ -261,6 +280,10 @@ impl MetadataManager {
 
         let new_index = MetadataIndex { by_name, by_oid };
         *self.index.write().expect("metadata index lock poisoned") = new_index;
+        *self
+            .last_loaded
+            .lock()
+            .expect("metadata load time lock poisoned") = Some(Instant::now());
         Ok(())
     }
 

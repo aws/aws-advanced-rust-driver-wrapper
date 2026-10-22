@@ -36,6 +36,7 @@ use crate::encryption::encryption_service;
 use crate::encryption::errors::{EncryptionError, KeyManagementError};
 use crate::encryption::key_management::{KeyManager, KeyStorage, KmsClient};
 use crate::encryption::metadata::{ColumnEncryptionConfig, MetadataManager, RefreshHandle};
+use crate::encryption::span_to_duration;
 use crate::encryption::type_marker::TypeMarker;
 use crate::errors::plugin_error::PluginError;
 
@@ -137,6 +138,12 @@ pub trait MetadataBootstrap: Send + Sync {
         &'a self,
         manager: Arc<MetadataManager>,
     ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, PluginError>> + Send + 'a>>;
+
+    /// Reloads `manager` once over the metadata connection, returning any error.
+    fn refresh<'a>(
+        &'a self,
+        manager: &'a MetadataManager,
+    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
 }
 
 /// Encryption services scoped to a single connection.
@@ -164,6 +171,9 @@ pub struct EncryptionServices {
     /// Guards the bootstrap so it runs exactly once even under concurrent first
     /// statements. Holds the live refresh handle once the bootstrap has run.
     refresh: OnceCell<Mutex<Option<RefreshHandle>>>,
+    /// Serializes on-demand reloads so concurrent statements that find the index
+    /// stale trigger one reload, not one each.
+    reload: AsyncMutex<()>,
 }
 
 impl EncryptionServices {
@@ -183,6 +193,7 @@ impl EncryptionServices {
             audit,
             bootstrap: None,
             refresh: OnceCell::new(),
+            reload: AsyncMutex::new(()),
         }
     }
 
@@ -214,6 +225,59 @@ impl EncryptionServices {
             })
             .await?;
         Ok(())
+    }
+
+    /// Bootstraps the metadata if needed, then reloads it when it is older than
+    /// `encryption_metadata_cache_expiration`.
+    ///
+    /// Run before every statement. A fresh index costs one timestamp comparison.
+    /// A stale one (the background refresh has been failing, or is disabled) is
+    /// reloaded inline before the statement proceeds; if that reload fails the
+    /// statement fails rather than encrypting under keys of unknown age.
+    /// Concurrent callers that find the index stale share one reload.
+    ///
+    /// With `encryption_metadata_cache_enabled` off, every statement reloads,
+    /// except the first, which the bootstrap has just loaded.
+    pub async fn ensure_metadata_current(&self) -> Result<(), PluginError> {
+        let Some(bootstrap) = self.bootstrap.as_ref() else {
+            return Ok(());
+        };
+        if !self.config.metadata_cache_enabled {
+            let first_load = self.refresh.get().is_none();
+            self.ensure_metadata_loaded().await?;
+            if first_load {
+                return Ok(());
+            }
+            let _reload = self.reload.lock().await;
+            return bootstrap.refresh(&self.metadata).await;
+        }
+        self.ensure_metadata_loaded().await?;
+
+        let max_age = span_to_duration(self.config.metadata_cache_expiration);
+        if !self.metadata.is_stale(max_age) {
+            return Ok(());
+        }
+        let _reload = self.reload.lock().await;
+        // Another caller may have reloaded while this one waited.
+        if !self.metadata.is_stale(max_age) {
+            return Ok(());
+        }
+        bootstrap.refresh(&self.metadata).await
+    }
+
+    /// Reloads the metadata index now.
+    ///
+    /// Call after provisioning, rotating, or removing a column's encryption so
+    /// this connection picks up the change without waiting for the background
+    /// refresh. Other connections still pick it up on their next refresh. A
+    /// no-op when no metadata bootstrap is attached.
+    pub async fn refresh_metadata(&self) -> Result<(), PluginError> {
+        self.ensure_metadata_loaded().await?;
+        let Some(bootstrap) = self.bootstrap.as_ref() else {
+            return Ok(());
+        };
+        let _reload = self.reload.lock().await;
+        bootstrap.refresh(&self.metadata).await
     }
 
     /// Signals the background refresh task to stop, if one is running.
@@ -658,5 +722,210 @@ mod tests {
     fn return_unverified_data_defaults_off() {
         let services = services_with(Box::new(InMemoryDataKeySource::new()));
         assert!(!services.return_unverified_data());
+    }
+
+    // -- Metadata staleness and on-demand refresh ------------------------------
+
+    use crate::encryption::metadata::{
+        InMemoryMetadataSource, MetadataQueryExecutor, MetadataRow, spawn_refresh,
+    };
+    use crate::encryption::schema_validator::MetadataError;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A metadata executor with no configured columns.
+    struct EmptyExecutor;
+
+    impl MetadataQueryExecutor for EmptyExecutor {
+        async fn load_metadata_rows(
+            &mut self,
+            _sql: &str,
+        ) -> Result<Vec<MetadataRow>, MetadataError> {
+            Ok(Vec::new())
+        }
+
+        async fn resolve_oid(
+            &mut self,
+            _table: &str,
+            _column: &str,
+        ) -> Result<Vec<(u32, i16)>, MetadataError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A bootstrap that loads an empty index and counts on-demand refreshes,
+    /// optionally failing them.
+    #[derive(Clone, Default)]
+    struct CountingBootstrap {
+        refreshes: Arc<AtomicUsize>,
+        fail: Arc<AtomicBool>,
+    }
+
+    impl MetadataBootstrap for CountingBootstrap {
+        fn load<'a>(
+            &'a self,
+            manager: Arc<MetadataManager>,
+        ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, PluginError>> + Send + 'a>> {
+            Box::pin(async move {
+                manager.load_all_metadata(&mut EmptyExecutor).await?;
+                // The background task never fires within a test.
+                Ok(spawn_refresh(
+                    manager,
+                    Arc::new(InMemoryMetadataSource::new(EmptyExecutor)),
+                    jiff::Span::new().hours(24 * 365),
+                ))
+            })
+        }
+
+        fn refresh<'a>(
+            &'a self,
+            manager: &'a MetadataManager,
+        ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>> {
+            Box::pin(async move {
+                self.refreshes.fetch_add(1, Ordering::SeqCst);
+                // Yield to the clock so concurrent callers queue behind the lock.
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err(MetadataError::Query("metadata connection refused".into()).into());
+                }
+                manager.refresh(&mut EmptyExecutor).await?;
+                Ok(())
+            })
+        }
+    }
+
+    /// Services with a one-hour metadata expiration and the given bootstrap.
+    fn services_with_bootstrap(bootstrap: CountingBootstrap) -> EncryptionServices {
+        services_with(Box::new(InMemoryDataKeySource::new()))
+            .with_metadata_bootstrap(Box::new(bootstrap))
+    }
+
+    const EXPIRATION: Duration = Duration::from_secs(3600);
+
+    #[tokio::test(start_paused = true)]
+    async fn fresh_metadata_is_not_reloaded() {
+        let bootstrap = CountingBootstrap::default();
+        let services = services_with_bootstrap(bootstrap.clone());
+
+        services.ensure_metadata_current().await.unwrap();
+        tokio::time::advance(EXPIRATION / 2).await;
+        services.ensure_metadata_current().await.unwrap();
+
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_metadata_is_reloaded_once() {
+        let bootstrap = CountingBootstrap::default();
+        let services = services_with_bootstrap(bootstrap.clone());
+
+        services.ensure_metadata_current().await.unwrap();
+        tokio::time::advance(EXPIRATION + Duration::from_secs(1)).await;
+        services.ensure_metadata_current().await.unwrap();
+        // The reload reset the age, so the next statement does not reload again.
+        services.ensure_metadata_current().await.unwrap();
+
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_stale_statements_share_one_reload() {
+        let bootstrap = CountingBootstrap::default();
+        let services = services_with_bootstrap(bootstrap.clone());
+
+        services.ensure_metadata_current().await.unwrap();
+        tokio::time::advance(EXPIRATION + Duration::from_secs(1)).await;
+        let (a, b, c) = tokio::join!(
+            services.ensure_metadata_current(),
+            services.ensure_metadata_current(),
+            services.ensure_metadata_current(),
+        );
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_reload_of_stale_metadata_fails_the_statement() {
+        let bootstrap = CountingBootstrap::default();
+        let services = services_with_bootstrap(bootstrap.clone());
+
+        services.ensure_metadata_current().await.unwrap();
+        tokio::time::advance(EXPIRATION + Duration::from_secs(1)).await;
+        bootstrap.fail.store(true, Ordering::SeqCst);
+
+        let err = services.ensure_metadata_current().await.unwrap_err();
+        assert!(matches!(err, PluginError::Encryption(_)));
+        // The failed reload did not reset the age; the next statement retries.
+        assert!(services.ensure_metadata_current().await.is_err());
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 2);
+
+        bootstrap.fail.store(false, Ordering::SeqCst);
+        services.ensure_metadata_current().await.unwrap();
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_metadata_reloads_regardless_of_age() {
+        let bootstrap = CountingBootstrap::default();
+        let services = services_with_bootstrap(bootstrap.clone());
+
+        services.refresh_metadata().await.unwrap();
+        services.refresh_metadata().await.unwrap();
+
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 2);
+    }
+
+    /// Services with `encryption_metadata_cache_enabled=false` and the given
+    /// bootstrap.
+    fn uncached_services_with_bootstrap(bootstrap: CountingBootstrap) -> EncryptionServices {
+        let mut props = Properties::new();
+        props.set(
+            crate::encryption::config::METADATA_CACHE_ENABLED.name,
+            "false",
+        );
+        let config =
+            EncryptionConfig::from_properties(&props, |_| Some("us-east-1".to_string())).unwrap();
+        EncryptionServices::new(
+            config,
+            MetadataManager::new(SchemaName::default()),
+            Box::new(InMemoryDataKeySource::new()),
+            AuditLogger::new(false),
+        )
+        .with_metadata_bootstrap(Box::new(bootstrap))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabled_cache_reloads_before_every_statement_after_the_first() {
+        let bootstrap = CountingBootstrap::default();
+        let services = uncached_services_with_bootstrap(bootstrap.clone());
+
+        // The first statement's bootstrap load is enough for it.
+        services.ensure_metadata_current().await.unwrap();
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 0);
+
+        services.ensure_metadata_current().await.unwrap();
+        services.ensure_metadata_current().await.unwrap();
+        assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabled_cache_fails_the_statement_when_the_reload_fails() {
+        let bootstrap = CountingBootstrap::default();
+        let services = uncached_services_with_bootstrap(bootstrap.clone());
+
+        services.ensure_metadata_current().await.unwrap();
+        bootstrap.fail.store(true, Ordering::SeqCst);
+        let err = services.ensure_metadata_current().await.unwrap_err();
+        assert!(matches!(err, PluginError::Encryption(_)));
+    }
+
+    #[tokio::test]
+    async fn refresh_metadata_without_bootstrap_is_a_no_op() {
+        let services = services_with(Box::new(InMemoryDataKeySource::new()));
+        services.refresh_metadata().await.unwrap();
+        services.ensure_metadata_current().await.unwrap();
     }
 }

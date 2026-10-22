@@ -98,6 +98,20 @@ where
         &self.container
     }
 
+    /// Reloads this connection's encryption metadata now.
+    ///
+    /// Call after provisioning, rotating, or removing a column's encryption so
+    /// this connection uses the new configuration immediately. Other connections
+    /// pick it up on their next background refresh. A no-op when the KMS
+    /// encryption plugin is not enabled on this connection.
+    #[cfg(feature = "kms")]
+    pub async fn refresh_encryption_metadata(&self) -> Result<(), PluginError> {
+        match self.container.encryption() {
+            Some(services) => services.refresh_metadata().await,
+            None => Ok(()),
+        }
+    }
+
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {
         let ctx = self.container.pipeline_context();
         run_execute(
@@ -443,7 +457,9 @@ where
         // The simple protocol cannot describe its result columns, so an encrypted
         // column would read back as ciphertext. Refuse when the SQL names a table
         // with encrypted columns.
-        EncryptionHandle::from_container(&self.container).guard_simple_query(query)?;
+        EncryptionHandle::from_container(&self.container)
+            .guard_simple_query(query)
+            .await?;
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),

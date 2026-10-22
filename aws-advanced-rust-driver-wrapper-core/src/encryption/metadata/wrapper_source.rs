@@ -697,6 +697,17 @@ where
             Ok(spawn_refresh(manager, Arc::clone(&self.source), interval))
         })
     }
+
+    fn refresh<'a>(
+        &'a self,
+        manager: &'a crate::encryption::metadata::MetadataManager,
+    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = self.source.acquire().await?;
+            manager.refresh(&mut *guard).await?;
+            Ok(())
+        })
+    }
 }
 
 #[cfg(all(test, feature = "kms"))]

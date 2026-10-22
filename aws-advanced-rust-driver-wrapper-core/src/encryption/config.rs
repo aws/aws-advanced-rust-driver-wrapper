@@ -63,26 +63,50 @@ pub const METADATA_SCHEMA: WrapperProperty = WrapperProperty::new(
     "The schema holding the encryption key_storage and encryption_metadata tables.",
 );
 
-/// Whether the column metadata cache is enabled.
+/// Whether the column metadata cache is enabled. When disabled, the metadata is
+/// reloaded before every statement and no background refresh runs; this is
+/// intended for debugging and development only.
 pub const METADATA_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choices(
     "encryptionMetadataCacheEnabled",
     Some("true"),
-    "Enable the in-memory cache of column encryption metadata.",
+    "Cache column encryption metadata. When false, the metadata is reloaded from the database \
+     before every statement. Intended for debugging only; leave enabled in production and lower \
+     encryption_metadata_cache_refresh_interval if fresher metadata is needed.",
     &["true", "false"],
 );
 
-/// How long a cached metadata entry is retained, in milliseconds.
+/// Set once the disabled-cache warning has been logged, so it appears once per
+/// process rather than once per connection.
+static METADATA_CACHE_DISABLED_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Logs, once per process, that the metadata cache is disabled.
+fn warn_metadata_cache_disabled() {
+    use std::sync::atomic::Ordering;
+    if !METADATA_CACHE_DISABLED_WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!(
+            "{} is false: the encryption metadata is reloaded from the database before every \
+             statement. Use this for debugging only; enable it in production and lower {} if \
+             fresher metadata is needed.",
+            METADATA_CACHE_ENABLED.name,
+            METADATA_CACHE_REFRESH_INTERVAL.name,
+        );
+    }
+}
+
+/// The maximum age of the metadata index, in milliseconds. A statement that
+/// finds the index older than this reloads it before running.
 pub const METADATA_CACHE_EXPIRATION: WrapperProperty = WrapperProperty::new(
     "encryptionMetadataCacheExpiration",
     Some(DEFAULT_METADATA_CACHE_EXPIRATION_MS),
-    "Metadata cache entry lifetime, in milliseconds.",
+    "Maximum age of the metadata cache, in milliseconds. A statement that finds it older reloads it first.",
 );
 
 /// How often the metadata cache refreshes in the background, in milliseconds.
 pub const METADATA_CACHE_REFRESH_INTERVAL: WrapperProperty = WrapperProperty::new(
     "encryptionMetadataCacheRefreshInterval",
     Some(DEFAULT_METADATA_CACHE_REFRESH_INTERVAL_MS),
-    "Metadata cache background refresh interval, in milliseconds. Zero disables background refresh.",
+    "Metadata cache background refresh interval, in milliseconds. Zero disables background refresh; the cache then reloads on demand once it expires.",
 );
 
 /// Whether the plaintext data key cache is enabled.
@@ -156,7 +180,7 @@ pub struct EncryptionConfig {
     pub encryption_metadata_schema: SchemaName,
     /// Whether the column metadata cache is enabled.
     pub metadata_cache_enabled: bool,
-    /// Metadata cache entry lifetime.
+    /// Maximum age of the metadata index before a statement reloads it.
     pub metadata_cache_expiration: Span,
     /// Metadata cache background refresh interval.
     pub metadata_cache_refresh_interval: Span,
@@ -229,6 +253,24 @@ impl EncryptionConfig {
 
         let write_mapping = parse_write_mapping(props)?;
 
+        if !metadata_cache_enabled {
+            warn_metadata_cache_disabled();
+        }
+
+        if metadata_cache_enabled
+            && expiration_undercuts_refresh(
+                metadata_cache_expiration,
+                metadata_cache_refresh_interval,
+            )
+        {
+            log::warn!(
+                "{} is shorter than {}; statements will reload the encryption metadata \
+                 between background refreshes",
+                METADATA_CACHE_EXPIRATION.name,
+                METADATA_CACHE_REFRESH_INTERVAL.name,
+            );
+        }
+
         Ok(Self {
             kms_region,
             kms_endpoint,
@@ -248,11 +290,19 @@ impl EncryptionConfig {
     }
 
     /// Whether the metadata cache should refresh in the background: it is enabled
-    /// and the refresh interval is greater than zero.
+    /// and the refresh interval is greater than zero. With the cache disabled,
+    /// every statement reloads, so a background refresh would add nothing.
     pub fn background_refresh_enabled(&self) -> bool {
         self.metadata_cache_enabled
             && !span_to_duration(self.metadata_cache_refresh_interval).is_zero()
     }
+}
+
+/// Whether the metadata expiration is shorter than a non-zero background
+/// refresh interval, so the index expires before the next refresh replaces it.
+fn expiration_undercuts_refresh(expiration: Span, refresh_interval: Span) -> bool {
+    let refresh = span_to_duration(refresh_interval);
+    !refresh.is_zero() && span_to_duration(expiration) < refresh
 }
 
 /// Resolve the region from the property, then `AWS_REGION`, then
@@ -540,7 +590,29 @@ mod tests {
             (METADATA_CACHE_ENABLED.name, "false"),
         ]);
         let config = EncryptionConfig::from_properties(&props, no_env).unwrap();
+        assert!(!config.metadata_cache_enabled);
         assert!(!config.background_refresh_enabled());
+    }
+
+    #[rstest::rstest]
+    // Defaults: one hour expiry, five minute refresh.
+    #[case::defaults(3_600_000, 300_000, false)]
+    #[case::expiry_shorter_than_refresh(60_000, 300_000, true)]
+    #[case::equal(300_000, 300_000, false)]
+    // No background refresh: on-demand reload is the intended mode.
+    #[case::refresh_disabled(60_000, 0, false)]
+    fn expiration_undercuts_refresh_cases(
+        #[case] expiration_ms: i64,
+        #[case] refresh_ms: i64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            expiration_undercuts_refresh(
+                Span::new().milliseconds(expiration_ms),
+                Span::new().milliseconds(refresh_ms),
+            ),
+            expected
+        );
     }
 
     #[test]

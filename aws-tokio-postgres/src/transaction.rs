@@ -439,7 +439,9 @@ where
         // The simple protocol cannot describe its result columns, so an encrypted
         // column would read back as ciphertext. Refuse when the SQL names a table
         // with encrypted columns.
-        EncryptionHandle::from_container(self.container).guard_simple_query(query)?;
+        EncryptionHandle::from_container(self.container)
+            .guard_simple_query(query)
+            .await?;
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),

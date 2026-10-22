@@ -25,7 +25,6 @@
 //! `execute` initializes once and passes through after the backstop.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 
@@ -53,14 +52,13 @@ pub const KMS_ENCRYPTION_PLUGIN_CODE: &str = "kmsEncryption";
 /// Consumer plugin that encrypts write parameters using the shared SQL analysis.
 ///
 /// Subscribes to every method so it observes each statement, and reads the
-/// analysis the SQL parser recorded in the pipeline `SqlContext`. One-time
-/// initialization is tracked with an atomic so the first statement triggers it
-/// and later statements skip it. The plugin chain is built per connection, so a
-/// plugin instance is per connection.
+/// analysis the SQL parser recorded in the pipeline `SqlContext`. Before each
+/// statement it makes sure the connection's metadata index is loaded and
+/// current. The plugin chain is built per connection, so a plugin instance is
+/// per connection.
 pub struct KmsEncryptionPlugin {
     subscribed_methods: HashSet<&'static str>,
     config: EncryptionConfig,
-    initialized: AtomicBool,
 }
 
 impl KmsEncryptionPlugin {
@@ -69,20 +67,16 @@ impl KmsEncryptionPlugin {
         Self {
             subscribed_methods: HashSet::from([db_method::ALL]),
             config,
-            initialized: AtomicBool::new(false),
         }
     }
 
-    /// Run one-time setup on the first statement and skip it thereafter.
+    /// Makes sure the metadata index is loaded and not older than the cache
+    /// expiration before the statement runs.
     ///
-    /// Schema validation and the first metadata load run over a dedicated
-    /// metadata connection, driven by the bootstrap the connect-time wiring
-    /// attached to the services. The atomic is a fast-path skip; the actual
-    /// once-only guarantee is enforced inside
-    /// [`EncryptionServices::ensure_metadata_loaded`], which handles concurrent
-    /// first statements. With no services (plugin enabled but nothing attached)
-    /// this is a no-op. The encrypt path then reads `services.metadata()`, which
-    /// the bootstrap populated.
+    /// The first statement runs the bootstrap (schema validation, first load,
+    /// background refresh); later statements only check the index's age, see
+    /// [`EncryptionServices::ensure_metadata_current`]. With no services (plugin
+    /// enabled but nothing attached) this is a no-op.
     async fn ensure_initialized<D, P>(
         &self,
         ctx: &PipelineContext<'_, D, P>,
@@ -91,15 +85,9 @@ impl KmsEncryptionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        if self.initialized.load(Ordering::Acquire) {
-            return Ok(());
-        }
-
         if let Some(services) = ctx.encryption() {
-            services.ensure_metadata_loaded().await?;
+            services.ensure_metadata_current().await?;
         }
-
-        self.initialized.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -123,7 +111,7 @@ fn missing_analysis_error() -> PluginError {
 }
 
 /// The config is identity for comparison via its stable scalar fields; the
-/// atomic is runtime state and the subscription is fixed, so compare the region,
+/// subscription is fixed, so compare the region,
 /// metadata schema, and flags that distinguish one configuration from another.
 impl PartialEq for KmsEncryptionPlugin {
     fn eq(&self, other: &Self) -> bool {
@@ -144,7 +132,6 @@ impl std::fmt::Debug for KmsEncryptionPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KmsEncryptionPlugin")
             .field("subscribed_methods", &self.subscribed_methods)
-            .field("initialized", &self.initialized.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
@@ -956,14 +943,6 @@ mod tests {
     }
 
     #[test]
-    fn the_atomic_is_not_part_of_identity() {
-        let a = KmsEncryptionPlugin::new(test_config());
-        let b = KmsEncryptionPlugin::new(test_config());
-        a.initialized.store(true, Ordering::Release);
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn plugins_with_different_regions_differ() {
         let a = KmsEncryptionPlugin::new(test_config());
         let other = EncryptionConfig::from_properties(&Properties::new(), |_| {
@@ -980,7 +959,6 @@ mod tests {
         let rendered = format!("{plugin:?}");
         assert!(rendered.contains("KmsEncryptionPlugin"));
         assert!(rendered.contains("subscribed_methods"));
-        assert!(rendered.contains("initialized"));
         // The region is config state and must not leak into the debug output.
         assert!(!rendered.contains("us-east-1"));
     }

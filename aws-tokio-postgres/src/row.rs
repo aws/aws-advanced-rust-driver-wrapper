@@ -214,8 +214,12 @@ impl EncryptionHandle {
     /// The check is by name: a view or function that reads an encrypted table
     /// under another name is not detected. SQL that cannot be tokenized is
     /// refused when any column is encrypted.
+    ///
+    /// The guard runs ahead of the plugin pipeline, so it loads or reloads the
+    /// metadata itself; otherwise the first statement on a connection would be
+    /// checked against an empty index.
     #[cfg(feature = "kms")]
-    pub(crate) fn guard_simple_query(
+    pub(crate) async fn guard_simple_query(
         &self,
         sql: &str,
     ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
@@ -224,6 +228,7 @@ impl EncryptionHandle {
         let Some(enc) = self.services() else {
             return Ok(());
         };
+        enc.ensure_metadata_current().await?;
         let metadata = enc.metadata();
         if metadata.any_encrypted_columns()
             && names_encrypted_table(sql, |table| metadata.table_has_encrypted_columns(table))
@@ -236,7 +241,7 @@ impl EncryptionHandle {
     /// Without the `kms` feature there is no encryption, so a simple-protocol
     /// query is always allowed.
     #[cfg(not(feature = "kms"))]
-    pub(crate) fn guard_simple_query(
+    pub(crate) async fn guard_simple_query(
         &self,
         _sql: &str,
     ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
@@ -534,30 +539,45 @@ mod tests {
     // -- Simple-query guard --
 
     #[cfg(feature = "kms")]
-    #[test]
-    fn guard_allows_simple_query_when_no_column_is_encrypted() {
+    #[tokio::test]
+    async fn guard_allows_simple_query_when_no_column_is_encrypted() {
         use aws_advanced_rust_driver_wrapper_core::EncryptionServices;
         // Services with no configured columns: nothing can read back as
         // ciphertext, so a simple-protocol query is allowed.
         let services = Arc::new(EncryptionServices::new_for_tests());
         let container = offline_container().with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
-        assert!(handle.guard_simple_query("SELECT ssn FROM users").is_ok());
+        assert!(
+            handle
+                .guard_simple_query("SELECT ssn FROM users")
+                .await
+                .is_ok()
+        );
     }
 
     #[cfg(feature = "kms")]
-    #[test]
-    fn guard_allows_simple_query_without_encryption_services() {
+    #[tokio::test]
+    async fn guard_allows_simple_query_without_encryption_services() {
         // No encryption services attached at all: always allowed.
         let handle = EncryptionHandle::from_container(&offline_container());
-        assert!(handle.guard_simple_query("SELECT ssn FROM users").is_ok());
+        assert!(
+            handle
+                .guard_simple_query("SELECT ssn FROM users")
+                .await
+                .is_ok()
+        );
     }
 
     #[cfg(not(feature = "kms"))]
-    #[test]
-    fn guard_allows_simple_query_without_kms_feature() {
+    #[tokio::test]
+    async fn guard_allows_simple_query_without_kms_feature() {
         let handle = EncryptionHandle::from_container(&offline_container());
-        assert!(handle.guard_simple_query("SELECT ssn FROM users").is_ok());
+        assert!(
+            handle
+                .guard_simple_query("SELECT ssn FROM users")
+                .await
+                .is_ok()
+        );
     }
 
     /// `users` is the only table with encrypted columns.
