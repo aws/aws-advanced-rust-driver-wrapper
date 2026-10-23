@@ -191,6 +191,8 @@ pub enum PluginType {
     SamlAuth,
     BlueGreen,
     SqlParser,
+    #[cfg(feature = "kms")]
+    KmsEncryption,
 }
 
 impl ConnectionPlugin {
@@ -228,6 +230,8 @@ impl ConnectionPlugin {
             ConnectionPlugin::SamlAuthPlugin(_) => PluginType::SamlAuth,
             ConnectionPlugin::BlueGreenPlugin(_) => PluginType::BlueGreen,
             ConnectionPlugin::SqlParserPlugin(_) => PluginType::SqlParser,
+            #[cfg(feature = "kms")]
+            ConnectionPlugin::KmsEncryptionPlugin(_) => PluginType::KmsEncryption,
         }
     }
 

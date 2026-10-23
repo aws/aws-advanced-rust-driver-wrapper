@@ -220,7 +220,7 @@ where
             self.credentials_handler.as_deref(),
         );
 
-        run_open::<D, P>(&plugins, &self.host, &ctx, None).await
+        run_open::<D, P>(&plugins, &self.host, &ctx, None, true).await
     }
 }
 

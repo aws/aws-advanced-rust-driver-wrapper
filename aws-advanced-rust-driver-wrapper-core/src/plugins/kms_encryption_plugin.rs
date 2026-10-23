@@ -42,7 +42,9 @@ use crate::errors::plugin_error::PluginError;
 use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::sql_context::{AnalysisLimitation, SqlContext};
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc};
+use crate::plugins::connection_plugin::{
+    AnyResult, ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc,
+};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
@@ -147,8 +149,9 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
     /// database.
     async fn execute<'a, D, P>(
         &'a self,
+        _plugins: &[ConnectionPluginEnum],
         wrapper: D::Wrapper,
-        _method: &DBMethod,
+        method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
@@ -172,6 +175,12 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             return execute_func(wrapper).await;
         };
 
+        // Preparing binds no values, so there is nothing to encrypt yet. The
+        // parameters are encrypted when the prepared statement is executed.
+        if binds_no_values(method) {
+            return execute_func(wrapper).await;
+        }
+
         let analysis = ctx.sql_context();
         let plan = match plan_substitution(&analysis, ctx.param_encoder(), services).await {
             Ok(plan) => plan,
@@ -183,6 +192,11 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
         }
         execute_func(wrapper).await
     }
+}
+
+/// Whether `method` prepares a statement without binding parameter values.
+fn binds_no_values(method: &DBMethod) -> bool {
+    matches!(method.name(), db_method::PREPARE | db_method::PREPARE_TYPED)
 }
 
 /// Splits a `"table.column"` identifier on its last `.`, so a schema-qualified
@@ -977,6 +991,20 @@ mod tests {
         #[case] expected: bool,
     ) {
         assert_eq!(needs_analysis_backstop(sql, analysis_present), expected);
+    }
+
+    #[rstest::rstest]
+    // Preparing binds no values, so there is nothing to encrypt yet.
+    #[case::prepare(db_method::PREPARE, true)]
+    #[case::prepare_typed(db_method::PREPARE_TYPED, true)]
+    // Every method that binds values is encrypted, and refused without an encoder.
+    #[case::execute(db_method::EXECUTE, false)]
+    #[case::query(db_method::QUERY, false)]
+    #[case::query_one(db_method::QUERY_ONE, false)]
+    #[case::query_opt(db_method::QUERY_OPT, false)]
+    fn only_prepare_binds_no_values(#[case] name: &str, #[case] expected: bool) {
+        let method = DBMethod::new(name, false, false, false, false);
+        assert_eq!(binds_no_values(&method), expected);
     }
 
     #[test]

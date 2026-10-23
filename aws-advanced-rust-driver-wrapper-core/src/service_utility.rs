@@ -208,10 +208,10 @@ where
     let wrapper = run_open::<D, P>(&plugins, &url_host, &ctx, None, true).await?;
     drop(ctx);
 
-    // Snapshot the host for the metadata connection before `initial_host` is
-    // moved into connection registration.
+    // Snapshot the URL host for the metadata connection before it is moved into
+    // connection registration.
     #[cfg(feature = "kms")]
-    let encryption_host = initial_host.clone();
+    let encryption_host = url_host.clone();
 
     log::debug!("[ServiceUtility] post-connect: registering initial connection");
     // A plugin may have routed the connection to a different host than the one the

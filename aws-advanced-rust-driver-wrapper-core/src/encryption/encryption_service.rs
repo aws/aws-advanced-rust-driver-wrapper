@@ -107,18 +107,18 @@ pub(crate) fn encrypt_with_iv(
     validate_data_key(data_key, algorithm)?;
     validate_hmac_key(hmac_key)?;
 
-    let nonce = Nonce::from_slice(iv);
+    let nonce = Nonce::from(*iv);
     // AES-GCM returns ciphertext || tag; no additional authenticated data.
     let ciphertext_and_tag = match algorithm {
         EncryptionAlgorithm::Aes256Gcm => {
             let cipher = Aes256Gcm::new_from_slice(data_key)
                 .map_err(|e| EncryptionError::EncryptionFailed(e.to_string()))?;
-            cipher.encrypt(nonce, plaintext)
+            cipher.encrypt(&nonce, plaintext)
         }
         EncryptionAlgorithm::Aes128Gcm => {
             let cipher = Aes128Gcm::new_from_slice(data_key)
                 .map_err(|e| EncryptionError::EncryptionFailed(e.to_string()))?;
-            cipher.encrypt(nonce, plaintext)
+            cipher.encrypt(&nonce, plaintext)
         }
     }
     .map_err(|e| EncryptionError::EncryptionFailed(e.to_string()))?;
@@ -174,19 +174,23 @@ pub fn decrypt(
     // HMAC verified: the marker, IV, and ciphertext regions can be trusted to be
     // the ones that were signed.
     let marker = TypeMarker::from_byte(payload[MARKER_OFFSET])?;
-    let nonce = Nonce::from_slice(&payload[IV_OFFSET..CIPHERTEXT_OFFSET]);
+    // The minimum-length check above guarantees the IV region is IV_LEN bytes.
+    let iv: [u8; IV_LEN] = payload[IV_OFFSET..CIPHERTEXT_OFFSET]
+        .try_into()
+        .map_err(|_| EncryptionError::HmacVerificationFailed)?;
+    let nonce = Nonce::from(iv);
     let ciphertext_and_tag = &payload[CIPHERTEXT_OFFSET..];
 
     let plaintext = match algorithm {
         EncryptionAlgorithm::Aes256Gcm => {
             let cipher = Aes256Gcm::new_from_slice(data_key)
                 .map_err(|_| EncryptionError::DecryptionFailed(GCM_FAILURE_REASON.to_string()))?;
-            cipher.decrypt(nonce, ciphertext_and_tag)
+            cipher.decrypt(&nonce, ciphertext_and_tag)
         }
         EncryptionAlgorithm::Aes128Gcm => {
             let cipher = Aes128Gcm::new_from_slice(data_key)
                 .map_err(|_| EncryptionError::DecryptionFailed(GCM_FAILURE_REASON.to_string()))?;
-            cipher.decrypt(nonce, ciphertext_and_tag)
+            cipher.decrypt(&nonce, ciphertext_and_tag)
         }
     }
     .map_err(|_| EncryptionError::DecryptionFailed(GCM_FAILURE_REASON.to_string()))?;

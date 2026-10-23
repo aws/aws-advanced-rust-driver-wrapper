@@ -213,6 +213,8 @@ impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
 impl DriverDialect for ScriptedDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = ScriptedExecutor;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = crate::encryption::NoParamEncoder;
 
     #[cfg(feature = "kms")]
     type ParamEncoder<'p> = crate::encryption::NoParamEncoder;
