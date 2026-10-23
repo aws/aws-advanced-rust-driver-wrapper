@@ -26,7 +26,7 @@
 //!   DB_PASSWORD – database password
 //!
 //! Optional env vars:
-//!   DB_PORT     – defaults to 5432
+//!   DB_PORT     – defaults to 3306
 //!   DB_NAME     – defaults to "mysql"
 
 use aws_sqlx_mysql::{App, AwsMySqlConnection};

@@ -50,7 +50,7 @@ use transaction::AwsMySqlTransaction;
 /// recover the typed `FailoverError` with [`as_failover_error`] instead of
 /// matching on the formatted message. Other non-driver errors fall back to
 /// `Error::Protocol`.
-pub fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
+pub(crate) fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
     match e {
         PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
             Ok(sqlx_err) => *sqlx_err,
@@ -81,8 +81,8 @@ pub struct AwsMySqlConnection {
 
 impl AwsMySqlConnection {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// optionally applying a named configuration profile from the app's
-    /// registry. An unregistered profile name is a configuration error.
+    /// applying the profile named by `wrapperProfileName` in the URL, if any.
+    /// An unregistered profile name is a configuration error.
     ///
     /// The `App` reference must outlive the returned future.
     pub fn connect<'a>(
@@ -118,7 +118,7 @@ impl AwsMySqlConnection {
             let parser = SqlxMySqlConnectionStringParser;
             let core_services = app.core_services();
             let configuration_profile = app
-                .resolve_profile(profile_name)
+                .resolve_profile_for(profile_name, &parser, url)
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
             let container = service_utility::create_standard_service_container(
                 SqlxMySqlDriverDialect,

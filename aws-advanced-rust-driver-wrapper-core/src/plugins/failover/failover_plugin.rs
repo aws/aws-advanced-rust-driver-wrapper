@@ -34,7 +34,7 @@ use crate::{
         failover::{failover_mode::FailoverMode, loop_result::LoopResult},
         stale_dns::aurora_stale_dns_helper::AuroraStaleDnsHelper,
     },
-    rds_utils, retry_util,
+    property_definition, rds_utils, retry_util,
 };
 
 pub const FAILOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
@@ -65,7 +65,8 @@ pub const ENABLE_CONNECT_FAILOVER: WrapperProperty = WrapperProperty::with_choic
 pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty::with_choices(
     "skipFailoverOnInterruptedThread",
     Some("false"),
-    "Enable to skip failover if the current thread is interrupted.",
+    "When true, the plugin never starts a failover. Rust has no thread interruption, so \
+     this disables failover unconditionally.",
     &["true", "false"],
 );
 
@@ -324,7 +325,11 @@ impl FailoverPlugin {
             && conn.transaction_state() == TransactionState::Active
         {
             *self.is_in_transaction.lock().unwrap() = true;
-            let _ = conn.rollback().await;
+            // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
+            // which rolls it back when the old connection closes.
+            if property_definition::ROLLBACK_ON_SWITCH.get_bool(&plugin_service.props()) {
+                let _ = conn.rollback().await;
+            }
         }
     }
 

@@ -1,8 +1,8 @@
 # Release Schedule
 
-| Release Date | Release |
-|--------------|---------|
-| TBD          | The first release of `aws-advanced-rust-driver-wrapper` has not been published yet. |
+| Release Date     | Release                                                                                   |
+|------------------|-------------------------------------------------------------------------------------------|
+| November 17 2026 | [Release 1.0.0](https://github.com/aws/aws-advanced-rust-driver-wrapper/releases/tag/1.0.0) |
 
 `aws-advanced-rust-driver-wrapper` [follows semver](https://semver.org/#semantic-versioning-200) which means we will
 only release breaking changes in major versions. Generally speaking patches will be released to fix existing problems
@@ -20,7 +20,7 @@ the way the wrapper is currently working. In the event that the API changes we w
 
 Please note: Both the roadmap and the release dates reflect intentions rather than firm commitments and may change
 as we learn more or encounter unexpected issues. If dates do need to change, we will be as transparent as possible,
-and log all changes in the changelog at the bottom of this page.
+and log all changes in the release schedule table above.
 
 # Published Crates
 
@@ -28,11 +28,11 @@ This repository is a Cargo workspace. The following crates are published to [cra
 
 | Crate | Purpose |
 |-------|---------|
-| `aws-advanced-rust-driver-wrapper-core` | Core plugin chain and dialect infrastructure shared by the target driver crates. |
-| `aws-sqlx-postgres` | Wrapper for `sqlx-postgres`. |
-| `aws-sqlx-mysql` | Wrapper for `sqlx-mysql`. |
-| `aws-tokio-postgres` | Wrapper for `tokio-postgres`. |
-| `aws-deadpool` | Deadpool-backed connection provider. |
+| [`aws-advanced-rust-driver-wrapper-core`](https://crates.io/crates/aws-advanced-rust-driver-wrapper-core) | Core plugin chain and dialect infrastructure shared by the target driver crates. |
+| [`aws-sqlx-postgres`](https://crates.io/crates/aws-sqlx-postgres) | Wrapper for `sqlx-postgres`. |
+| [`aws-sqlx-mysql`](https://crates.io/crates/aws-sqlx-mysql) | Wrapper for `sqlx-mysql`. |
+| [`aws-tokio-postgres`](https://crates.io/crates/aws-tokio-postgres) | Wrapper for `tokio-postgres`. |
+| [`aws-deadpool`](https://crates.io/crates/aws-deadpool) | Deadpool-backed connection provider. |
 
 The crates are released together under a single version number, so the version of a target driver crate always
 matches the version of the core crate it depends on. The release schedule and maintenance policy on this page apply
@@ -81,4 +81,4 @@ from the updated source after the PRs are merged.
 
 | Major Version | Latest Minor Version | Status | Initial Release | Maintenance Window Start | Maintenance Window End |
 |---------------|----------------------|--------|-----------------|--------------------------|------------------------|
-| N/A           | N/A                  | N/A    | N/A             | N/A                      | N/A                    |
+| 1             | 1.0                  | Current | November 17 2026 | N/A                     | N/A                    |

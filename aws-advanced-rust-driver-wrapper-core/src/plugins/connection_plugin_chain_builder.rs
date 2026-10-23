@@ -47,18 +47,6 @@ impl ConnectionPluginChainBuilder {
         }
     }
 
-    /// Allow external code to register additional plugin factories.
-    ///
-    /// The factory receives the target driver's network-bound method names so a
-    /// plugin that must observe every network call can subscribe to them at
-    /// construction. Factories with a fixed subscription ignore the argument.
-    pub fn register_plugin<F>(&mut self, code: impl Into<String>, factory: F)
-    where
-        F: Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync + 'static,
-    {
-        self.registry.register(code, Box::new(factory));
-    }
-
     /// Build the plugin chain from configuration.
     ///
     /// Reads plugin codes from properties, optionally sorts by weight, resolves

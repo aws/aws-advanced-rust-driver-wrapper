@@ -60,6 +60,16 @@ where
     }
 }
 
+/// Merge a profile's property presets into the connection's properties. Presets are
+/// defaults: a value the connection string already sets wins.
+fn apply_property_presets(props: &mut Properties, presets: &Properties) {
+    for (k, v) in presets.iter() {
+        if props.get(k).is_none() {
+            props.set(k, v);
+        }
+    }
+}
+
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
@@ -88,9 +98,7 @@ where
     if let Some(profile) = &configuration_profile
         && let Some(presets) = &profile.property_presets
     {
-        for (k, v) in presets.iter() {
-            props.set(k, v);
-        }
+        apply_property_presets(&mut props, presets);
     }
 
     let plugin_service = PluginService::<D>::new(
@@ -289,4 +297,28 @@ where
         #[cfg(feature = "iam")]
         credentials_handler,
     ))
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn presets_fill_unset_properties() {
+        let mut props = Properties::new();
+        let mut presets = Properties::new();
+        presets.set("connectTimeout", "10000");
+        apply_property_presets(&mut props, &presets);
+        assert_eq!(props.get("connectTimeout"), Some("10000"));
+    }
+
+    #[test]
+    fn user_values_win_over_presets() {
+        let mut props = Properties::new();
+        props.set("connectTimeout", "2500");
+        let mut presets = Properties::new();
+        presets.set("connectTimeout", "10000");
+        apply_property_presets(&mut props, &presets);
+        assert_eq!(props.get("connectTimeout"), Some("2500"));
+    }
 }

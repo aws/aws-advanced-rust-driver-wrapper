@@ -14,7 +14,7 @@
 
 #![forbid(unsafe_code)]
 
-//! AWS Advanced Rust Wrapper for sqlx-postgres.
+//! AWS Advanced Rust Driver Wrapper for sqlx-postgres.
 //!
 //! Provides `AwsPgConnection`, a wrapper for `PgConnection` that routes all
 //! operations through the plugin chain (topology, failover, auth, etc.).

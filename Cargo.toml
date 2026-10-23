@@ -19,3 +19,5 @@ members = ["aws-advanced-rust-driver-wrapper-core", "aws-deadpool", "aws-sqlx-my
 [workspace.package]
 # Minimum supported Rust version.
 rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/aws/aws-advanced-rust-driver-wrapper"

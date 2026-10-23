@@ -14,13 +14,15 @@
 
 [package]
 name = "aws-deadpool"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version.workspace = true
-description = "Deadpool-backed connection provider for the AWS Advanced Rust Wrapper"
+license.workspace = true
+repository.workspace = true
+description = "Deadpool-backed connection provider for the AWS Advanced Rust Driver Wrapper"
 
 [dependencies]
-aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core" }
+aws-advanced-rust-driver-wrapper-core = { version = "1.0.0", path = "../aws-advanced-rust-driver-wrapper-core" }
 deadpool = { version = "0.12", features = ["managed", "rt_tokio_1"] }
 dashmap = "6"
 thiserror = "2"

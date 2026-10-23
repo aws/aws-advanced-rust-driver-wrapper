@@ -18,7 +18,7 @@
 //! - Open pipeline: instantiates ClientWrapper holding MySqlConnection
 //! - Execute pipeline: Executor methods route through the plugin chain via client_wrapper
 //!
-//! Run with: cargo run -p aws-sqlx-mysql --example aws_iam_auth
+//! Run with: cargo run -p aws-sqlx-mysql --features iam --example aws_iam_auth
 //!
 //! Required env vars:
 //!   DB_HOST          – RDS cluster endpoint

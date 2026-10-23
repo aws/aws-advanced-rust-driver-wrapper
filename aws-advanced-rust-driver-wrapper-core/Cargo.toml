@@ -14,9 +14,11 @@
 
 [package]
 name = "aws-advanced-rust-driver-wrapper-core"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
 
 [features]

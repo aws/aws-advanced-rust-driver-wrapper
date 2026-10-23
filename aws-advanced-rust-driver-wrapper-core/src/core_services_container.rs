@@ -21,13 +21,8 @@
 //! Uses concrete types — the compiler can inline service method calls and
 //! there's no vtable overhead.
 //!
-//! # Implementation status
-//!
-//! Currently uses no-op stub implementations. Real implementations will be
-//! added by:
-//! - TICKET-018: StorageService (shared caching with TTL)
-//! - TICKET-019: MonitorService (background monitor lifecycle)
-//! - TICKET-026: EventPublisher (pub/sub event bus)
+//! Holds the shared `StorageService` (TTL caches), `MonitorService` (background
+//! monitor lifecycle), and `EventPublisher` (pub/sub event bus).
 
 #[cfg(feature = "aws-secrets-manager")]
 use std::sync::Arc;

@@ -5,8 +5,18 @@
 
 version: 2
 updates:
-  - package-ecosystem: "bundler" # See documentation for possible values
-    directory: "/" # Location of package manifests
+  - package-ecosystem: "cargo"
+    directory: "/" # Cargo workspace root
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "cargo"
+    directory: "/test/integration/container" # Separate workspace for the integration test crate
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gradle"
+    directory: "/test/integration/host"
     target-branch: "main"
     schedule:
       interval: "weekly"

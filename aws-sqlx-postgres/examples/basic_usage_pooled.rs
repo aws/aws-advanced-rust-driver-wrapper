@@ -33,7 +33,7 @@
 //! Part 4 — concurrent use: run several `connect_with_profile` calls at once on
 //! the shared profile; all succeed against the one shared pool.
 //!
-//! Run with: cargo run -p aws-sqlx-postgres --example basic_usage_pooled
+//! Run with: cargo run -p aws-sqlx-postgres --features aws-deadpool --example basic_usage_pooled
 //!
 //! Required env vars:
 //!   DB_HOST     – RDS instance endpoint (an instance host, not the cluster URL)

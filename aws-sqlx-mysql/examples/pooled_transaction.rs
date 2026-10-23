@@ -26,7 +26,7 @@
 //! If pooled connections did not track transaction state, step 2's first
 //! statement would fail with "transaction is not active".
 //!
-//! Run with: cargo run -p aws-sqlx-mysql --example pooled_transaction
+//! Run with: cargo run -p aws-sqlx-mysql --features aws-deadpool --example pooled_transaction
 //!
 //! Required env vars:
 //!   DB_HOST     – RDS instance endpoint (an instance host, not the cluster URL)

@@ -14,10 +14,12 @@
 
 [package]
 name = "aws-tokio-postgres"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version.workspace = true
-description = "AWS Advanced Rust Wrapper for tokio-postgres"
+license.workspace = true
+repository.workspace = true
+description = "AWS Advanced Rust Driver Wrapper for tokio-postgres"
 
 [features]
 default = []
@@ -39,23 +41,20 @@ okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
 
 [dependencies]
 async-trait = "0.1"
-aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
-aws-deadpool = { path = "../aws-deadpool", optional = true }
+aws-advanced-rust-driver-wrapper-core = { version = "1.0.0", path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
+aws-deadpool = { version = "1.0.0", path = "../aws-deadpool", optional = true }
 jiff = "0.2"
-env_logger = "0.11"
 log = "0.4"
-native-tls = "0.2"
-postgres-native-tls = "0.5"
-thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
+url = "2"
+
+[dev-dependencies]
+env_logger = "0.11"
 tokio-postgres-rustls = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 webpki-roots = "1.0"
-url = "2"
-
-[dev-dependencies]
 dotenvy = "0.15"
 rstest = "0.26"
 

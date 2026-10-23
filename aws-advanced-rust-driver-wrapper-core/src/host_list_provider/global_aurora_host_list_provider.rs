@@ -80,7 +80,7 @@ impl GlobalAuroraHostListProvider {
         let global_topology_info = dialect.global_topology_info().ok_or_else(|| {
             PluginError::configuration(format!(
                 "Dialect '{}' does not support Aurora Global Database topology. \
-                 Set 'wrapper_dialect' to 'global-aurora-pg' or 'global-aurora-mysql'.",
+                 Set 'wrapperDialect' to 'global-aurora-pg' or 'global-aurora-mysql'.",
                 dialect.code()
             ))
         })?;

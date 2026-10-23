@@ -75,7 +75,7 @@ public class TestEnvironmentConfiguration {
       System.getenv("RDS_DB_DOMAIN"); // "XYZ.us-west-2.rds.amazonaws.com"
 
   public String rdsEndpoint =
-      System.getenv("RDS_ENDPOINT"); // "https://rds-int.amazon.com"
+      System.getenv("RDS_ENDPOINT"); // optional RDS API endpoint override, e.g. "https://rds.us-west-2.amazonaws.com"
 
   // Expected values: "latest", "default", or engine version, for example, "15.4"
   // If left as empty, will use default version

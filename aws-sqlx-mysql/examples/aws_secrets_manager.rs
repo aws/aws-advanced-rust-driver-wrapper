@@ -24,7 +24,7 @@
 //! - Open pipeline: instantiates ClientWrapper holding MySqlConnection
 //! - Execute pipeline: Executor methods route through the plugin chain via client_wrapper
 //!
-//! Run with: cargo run -p aws-sqlx-mysql --example aws_secrets_manager
+//! Run with: cargo run -p aws-sqlx-mysql --features aws-secrets-manager --example aws_secrets_manager
 //!
 //! Required env vars:
 //!   DB_HOST                    – RDS cluster endpoint
@@ -66,17 +66,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let port = std::env::var("DB_PORT").unwrap_or_else(|_| "3306".to_string());
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "mysql".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
-    let secret_id = std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
-    let region = std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-2".to_string());
+    let secret_id =
+        std::env::var("SECRETS_MANAGER_SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
+    let region =
+        std::env::var("SECRETS_MANAGER_REGION").unwrap_or_else(|_| "us-east-1".to_string());
 
     // Optional AWS Secrets Manager Plugin properties
-    // let endpoint = std::env::var("SECRETS_ENDPOINT").unwrap_or_default();
+    // let endpoint = std::env::var("SECRETS_MANAGER_ENDPOINT").unwrap_or_default();
     // let username_property =
-    //     std::env::var("SECRET_USERNAME_PROPERTY").unwrap_or_else(|_| "username".to_string());
+    //     std::env::var("SECRETS_MANAGER_USERNAME_PROPERTY").unwrap_or_else(|_| "username".to_string());
     // let password_property =
-    //     std::env::var("SECRET_PASSWORD_PROPERTY").unwrap_or_else(|_| "password".to_string());
+    //     std::env::var("SECRETS_MANAGER_PASSWORD_PROPERTY").unwrap_or_else(|_| "password".to_string());
     // let expiration_sec =
-    //     std::env::var("SECRET_EXPIRATION_SEC").unwrap_or_else(|_| "870".to_string());
+    //     std::env::var("SECRETS_MANAGER_EXPIRATION_SEC").unwrap_or_else(|_| "870".to_string());
 
     // No user/password in the URL — the Secrets Manager plugin injects the
     // credentials fetched from the secret before the connection is opened.
