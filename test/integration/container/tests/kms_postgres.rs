@@ -28,15 +28,23 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use aws_advanced_rust_driver_wrapper_core::encryption::{
-    MetadataError, Row as MetadataQueryRow, SchemaQueryExecutor,
+    DataKeyCache, EncryptionAlgorithm, KeyManager, KeyMetadata, KeyStorage, KeyStorageError,
+    MetadataError, Row as MetadataQueryRow, SchemaQueryExecutor, SdkKmsClient,
+    WrapperSchemaExecutor, columns_using_key, initialize_encryption_for_column,
+    remove_encryption_for_column, rotate_data_key,
 };
 use aws_advanced_rust_driver_wrapper_core::{
-    SchemaName, install_column_trigger, install_enforcement_function,
+    EncryptionConfig, Properties, SchemaName, install_column_trigger, install_enforcement_function,
 };
 use aws_rust_integration_tests::{DatabaseEngine, Target, TestEnvironmentInfo, rustls_config};
 use aws_sdk_kms::types::DataKeySpec;
-use aws_tokio_postgres::{App, AwsGenericClient, AwsRow, PluginError, ToAwsStatement, connect};
+use aws_tokio_postgres::{
+    App, AwsGenericClient, AwsRow, PluginError, ToAwsStatement, TokioDriverDialect,
+    TokioPgClientWrapper, connect,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rand::RngCore;
@@ -117,6 +125,32 @@ async fn plain_connect(
 /// the plain connection with raw SQL. The demo column is ready for encrypted
 /// writes afterwards.
 async fn provision(plain: &tokio_postgres::Client, key_arn: &str, region: &str) {
+    create_tables(plain).await;
+
+    let key_id = store_data_key(plain, key_arn, region).await;
+    configure_column(plain, key_id).await;
+
+    install_trigger(plain).await;
+}
+
+/// Points the demo column at `key_id` in `encryption_metadata`.
+async fn configure_column(plain: &tokio_postgres::Client, key_id: i32) {
+    plain
+        .execute(
+            &format!(
+                "INSERT INTO {SCHEMA}.encryption_metadata \
+                 (table_name, column_name, encryption_algorithm, key_id) \
+                 VALUES ($1, $2, 'AES-256-GCM', $3) ON CONFLICT DO NOTHING"
+            ),
+            &[&TABLE, &COLUMN, &key_id],
+        )
+        .await
+        .expect("insert metadata row failed");
+}
+
+/// Creates the metadata tables and the demo table, with no key, metadata row or
+/// trigger.
+async fn create_tables(plain: &tokio_postgres::Client) {
     plain
         .batch_execute(&format!(
             "CREATE TABLE IF NOT EXISTS {SCHEMA}.key_storage (\
@@ -142,22 +176,6 @@ async fn provision(plain: &tokio_postgres::Client, key_arn: &str, region: &str) 
         ))
         .await
         .expect("create tables failed");
-
-    let key_id = store_data_key(plain, key_arn, region).await;
-
-    plain
-        .execute(
-            &format!(
-                "INSERT INTO {SCHEMA}.encryption_metadata \
-                 (table_name, column_name, encryption_algorithm, key_id) \
-                 VALUES ($1, $2, 'AES-256-GCM', $3) ON CONFLICT DO NOTHING"
-            ),
-            &[&TABLE, &COLUMN, &key_id],
-        )
-        .await
-        .expect("insert metadata row failed");
-
-    install_trigger(plain).await;
 }
 
 /// Generates a data key through KMS and stores it, returning its surrogate id.
@@ -1668,6 +1686,448 @@ async fn kms_annotations_drive_encryption() {
         assert_eq!(stored, 0, "{label}: no row is stored");
     }
 
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// The simple-query guard refuses a query that names an encrypted table, because
+/// the simple protocol cannot describe its result and the column would come back
+/// as ciphertext. The guard runs ahead of the plugin pipeline, so it loads the
+/// metadata itself: on a fresh connection the first statement must already be
+/// checked against the loaded index, not an empty one. Queries that name no
+/// encrypted table are allowed.
+#[tokio::test]
+async fn kms_simple_query_guard() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let select_encrypted = format!("SELECT {COLUMN} FROM {TABLE}");
+
+    // The very first statement on a new connection is a refused simple query.
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+    let err = client
+        .simple_query(&select_encrypted)
+        .await
+        .expect_err("the first simple query on an encrypted table must be refused");
+    assert!(
+        matches!(
+            err,
+            PluginError::Encryption(
+                aws_advanced_rust_driver_wrapper_core::EncryptionError::ResultNotDescribable
+            )
+        ),
+        "expected ResultNotDescribable, got {err:?}"
+    );
+
+    // Still refused once the connection is warm, and also through a transaction.
+    client
+        .simple_query(&select_encrypted)
+        .await
+        .expect_err("a later simple query on an encrypted table must be refused");
+    {
+        let mut tx = client.transaction().await.expect("begin failed");
+        tx.simple_query(&select_encrypted)
+            .await
+            .expect_err("a simple query in a transaction must be refused");
+        tx.rollback().await.expect("rollback failed");
+    }
+
+    // Queries that name no encrypted table pass, including on a fresh connection.
+    let mut fresh = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("second wrapper connect failed");
+    fresh
+        .simple_query("SELECT 1")
+        .await
+        .expect("SELECT 1 must be allowed");
+    fresh
+        .simple_query("SHOW server_version")
+        .await
+        .expect("SHOW must be allowed");
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// A plain-connection [`KeyStorage`] so the admin utility can be exercised
+/// without the wrapper's metadata connection.
+struct PlainKeyStorage<'a> {
+    client: &'a tokio_postgres::Client,
+}
+
+impl KeyStorage for PlainKeyStorage<'_> {
+    async fn insert_key(&self, meta: &KeyMetadata) -> Result<i32, KeyStorageError> {
+        let row = self
+            .client
+            .query_one(
+                &format!(
+                    "INSERT INTO {SCHEMA}.key_storage \
+                     (key_id, name, master_key_arn, encrypted_data_key, hmac_key, key_spec, \
+                      last_used_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, now()) RETURNING id"
+                ),
+                &[
+                    &meta.key_id,
+                    &meta.key_name,
+                    &meta.master_key_arn,
+                    &meta.encrypted_data_key,
+                    &meta.hmac_key.as_slice(),
+                    &meta.key_spec,
+                ],
+            )
+            .await
+            .map_err(|e| KeyStorageError::new(e.to_string()))?;
+        Ok(row.get::<_, i32>(0))
+    }
+
+    async fn get_key_by_id(&self, _id: i32) -> Result<Option<KeyMetadata>, KeyStorageError> {
+        unimplemented!("the admin utility only inserts keys")
+    }
+
+    async fn touch_key(&self, _key_id: &str) -> Result<(), KeyStorageError> {
+        unimplemented!("the admin utility only inserts keys")
+    }
+}
+
+/// The shipped admin utility provisions, rotates and removes a column's
+/// encryption against a real server, through the shipped schema executor. The
+/// other tests provision with raw SQL, so this is the only live coverage of the
+/// admin SQL and of how the executor passes its parameters.
+///
+/// Each step is checked through the wrapper: after `initialize`, a write
+/// encrypts under the new key; after `rotate`, a refreshed connection writes
+/// under the new key and the old value still reads; after `remove`, the column
+/// is no longer configured, so the trigger refuses the plaintext write.
+#[tokio::test]
+async fn kms_admin_utility_round_trip() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    create_tables(&plain).await;
+
+    let sdk_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+        .region(aws_config::Region::new(region.clone()))
+        .load()
+        .await;
+    // The default cache and retry settings, as the plugin resolves them.
+    let config = EncryptionConfig::from_properties(&Properties::new(), |_| Some(region.clone()))
+        .expect("default encryption config");
+    let mut keys = KeyManager::new(
+        SdkKmsClient::from_conf(&sdk_config, None),
+        PlainKeyStorage { client: &plain },
+        DataKeyCache::new(
+            config.data_key_cache_max_size,
+            config.data_key_cache_expiration,
+        ),
+        config.key_management_max_retries,
+        config.key_management_retry_backoff_base,
+    );
+    let schema = SchemaName::new(SCHEMA).expect("valid schema");
+    // The shipped schema executor, as the admin utility runs in production.
+    let admin_conn = TokioPgClientWrapper::connect(&base_conn_str(&target), tls.clone())
+        .await
+        .expect("admin connect failed");
+    let mut exec =
+        WrapperSchemaExecutor::new(admin_conn, Arc::new(TokioDriverDialect::new(tls.clone())));
+
+    // Initialize: a new data key, a metadata row, then the trigger.
+    let k1 = initialize_encryption_for_column(
+        &mut keys,
+        &mut exec,
+        &schema,
+        TABLE,
+        COLUMN,
+        &key_arn,
+        EncryptionAlgorithm::Aes256Gcm,
+    )
+    .await
+    .expect("initialize failed");
+    install_trigger(&plain).await;
+
+    // Initializing an already-configured column is refused.
+    initialize_encryption_for_column(
+        &mut keys,
+        &mut exec,
+        &schema,
+        TABLE,
+        COLUMN,
+        &key_arn,
+        EncryptionAlgorithm::Aes256Gcm,
+    )
+    .await
+    .expect_err("re-initializing a configured column must be refused");
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+    insert_typed(&mut client, "pre", &"written-under-k1").await;
+    assert_eq!(stored_key_id(&plain, "pre").await, k1 as u32);
+
+    // Rotate, keeping the same master key.
+    let k2 = rotate_data_key(&mut keys, &mut exec, &schema, TABLE, COLUMN, None)
+        .await
+        .expect("rotate failed");
+    assert_ne!(k2, k1, "rotation produces a new key_storage row");
+    assert_eq!(
+        columns_using_key(&mut exec, &schema, k2)
+            .await
+            .expect("columns_using_key failed"),
+        vec![format!("{TABLE}.{COLUMN}")]
+    );
+    assert!(
+        columns_using_key(&mut exec, &schema, k1)
+            .await
+            .expect("columns_using_key failed")
+            .is_empty(),
+        "no column uses the retired key"
+    );
+
+    client
+        .refresh_encryption_metadata()
+        .await
+        .expect("metadata refresh failed");
+    insert_typed(&mut client, "post", &"written-under-k2").await;
+    assert_eq!(stored_key_id(&plain, "post").await, k2 as u32);
+    assert_eq!(
+        read_typed::<String>(&mut client, "pre").await,
+        "written-under-k1",
+        "a value written before rotation stays readable"
+    );
+
+    // Remove: the column is no longer configured, so the wrapper sends the
+    // plaintext and the trigger refuses it.
+    assert!(
+        remove_encryption_for_column(&mut exec, &schema, TABLE, COLUMN)
+            .await
+            .expect("remove failed"),
+        "remove reports that it deleted the configuration"
+    );
+    assert!(
+        !remove_encryption_for_column(&mut exec, &schema, TABLE, COLUMN)
+            .await
+            .expect("second remove failed"),
+        "a second remove finds nothing to delete"
+    );
+    client
+        .refresh_encryption_metadata()
+        .await
+        .expect("metadata refresh failed");
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"after-remove", &"plaintext"],
+        )
+        .await
+        .expect_err("with encryption removed, the trigger refuses the plaintext write");
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// With `encryption_metadata_cache_enabled=false`, every statement reloads the
+/// metadata, so a column configured after the connection opened is encrypted on
+/// the very next write with no refresh call. The column starts unconfigured and
+/// without a trigger, so the first write stores plaintext.
+#[tokio::test]
+async fn kms_disabled_metadata_cache_reloads_each_statement() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    create_tables(&plain).await;
+
+    let wrapper_conn =
+        wrapper_conn_str(&target, &region, "encryption_metadata_cache_enabled=false");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Not configured yet: the value is stored as written.
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"before", &b"stored-as-is".to_vec()],
+        )
+        .await
+        .expect("write before configuration failed");
+    let stored: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"before"],
+        )
+        .await
+        .expect("plain read failed")
+        .get(0);
+    assert_eq!(
+        stored, b"stored-as-is",
+        "an unconfigured column is not encrypted"
+    );
+
+    // Configure the column behind the connection's back.
+    let key_id = store_data_key(&plain, &key_arn, &region).await;
+    configure_column(&plain, key_id).await;
+
+    // The next statement reloads and encrypts, with no refresh call.
+    let secret = "configured-after-connect";
+    insert_typed(&mut client, "after", &secret).await;
+    assert_ciphertext_at_rest(&plain, "after", secret).await;
+    assert_eq!(stored_key_id(&plain, "after").await, key_id as u32);
+    assert_eq!(read_typed::<String>(&mut client, "after").await, secret);
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// The plugin lets a write run when it cannot list the write's target columns
+/// (`INSERT ... SELECT`, `DEFAULT VALUES`), relying on the enforcement trigger to
+/// reject any plaintext that reaches an encrypted column. Plaintext copied in
+/// from another table is rejected and nothing is stored; writes that never touch
+/// the encrypted column succeed; an annotation lets a parameter in an
+/// `INSERT ... SELECT` be encrypted. The rejection is an ordinary error: the
+/// connection stays usable, and a transaction it aborts recovers with rollback.
+#[tokio::test]
+async fn kms_unlisted_column_writes_rely_on_the_trigger() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    let _ = plain
+        .batch_execute(&format!("DROP TABLE IF EXISTS {SCHEMA}.enc_staging_it"))
+        .await;
+    provision(&plain, &key_arn, &region).await;
+    plain
+        .batch_execute(&format!(
+            "CREATE TABLE {SCHEMA}.enc_staging_it (name TEXT, {COLUMN} BYTEA);
+             INSERT INTO {SCHEMA}.enc_staging_it VALUES ('copied', 'plain-ssn'::bytea);"
+        ))
+        .await
+        .expect("create staging failed");
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let count = |name: &'static str| {
+        let plain = &plain;
+        async move {
+            plain
+                .query_one(
+                    &format!("SELECT count(*) FROM {TABLE} WHERE name = $1"),
+                    &[&name],
+                )
+                .await
+                .expect("count failed")
+                .get::<_, i64>(0)
+        }
+    };
+
+    // Plaintext copied from another table reaches the encrypted column.
+    let copy_plaintext = format!(
+        "INSERT INTO {TABLE} (name, {COLUMN}) SELECT name, {COLUMN} FROM {SCHEMA}.enc_staging_it"
+    );
+    client
+        .execute(copy_plaintext.as_str(), &[])
+        .await
+        .expect_err("the trigger must reject plaintext copied into the encrypted column");
+    assert_eq!(count("copied").await, 0, "no plaintext row is stored");
+
+    // The connection is still usable after the rejection.
+    insert_typed(&mut client, "after-reject", &"still-works").await;
+    assert_eq!(
+        read_typed::<String>(&mut client, "after-reject").await,
+        "still-works"
+    );
+
+    // Writes that never touch the encrypted column succeed.
+    client
+        .execute(
+            format!(
+                "INSERT INTO {TABLE} (name) SELECT name || '-name-only' FROM {SCHEMA}.enc_staging_it"
+            )
+            .as_str(),
+            &[],
+        )
+        .await
+        .expect("an INSERT ... SELECT that skips the encrypted column must succeed");
+    assert_eq!(count("copied-name-only").await, 1);
+    client
+        .execute(format!("INSERT INTO {TABLE} DEFAULT VALUES").as_str(), &[])
+        .await
+        .expect("INSERT ... DEFAULT VALUES must succeed");
+
+    // An annotated parameter in an INSERT ... SELECT is encrypted.
+    let secret = "annotated-select";
+    client
+        .execute(
+            format!(
+                "INSERT INTO {TABLE} (name, {COLUMN}) \
+                 SELECT $1::text, /*@encrypt:{TABLE}.{COLUMN}*/ $2::bytea"
+            )
+            .as_str(),
+            &[&"annotated", &secret],
+        )
+        .await
+        .expect("annotated INSERT ... SELECT failed");
+    assert_ciphertext_at_rest(&plain, "annotated", secret).await;
+    assert_eq!(read_typed::<String>(&mut client, "annotated").await, secret);
+
+    // Inside a transaction the rejection aborts it; rollback recovers.
+    {
+        let mut tx = client.transaction().await.expect("begin failed");
+        tx.execute(copy_plaintext.as_str(), &[])
+            .await
+            .expect_err("the trigger must reject the copy inside a transaction");
+        tx.rollback()
+            .await
+            .expect("rollback after rejection failed");
+    }
+    assert_eq!(
+        count("copied").await,
+        0,
+        "the aborted transaction stored nothing"
+    );
+    insert_typed(&mut client, "after-rollback", &"recovered").await;
+    assert_eq!(
+        read_typed::<String>(&mut client, "after-rollback").await,
+        "recovered"
+    );
+
+    let _ = plain
+        .batch_execute(&format!("DROP TABLE IF EXISTS {SCHEMA}.enc_staging_it"))
+        .await;
     teardown(&plain).await;
     drop(plain);
     let _ = plain_join.await;
