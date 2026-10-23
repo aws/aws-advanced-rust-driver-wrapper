@@ -1150,10 +1150,7 @@ async fn kms_trigger_rotation_tolerance() {
             &[&"stale", &"signed-with-k1"],
         )
         .await;
-    assert!(
-        stale.is_err(),
-        "the trigger must reject a new value signed with the retired key"
-    );
+    assert_trigger_rejected(stale, "value signed with the retired key");
 
     // Refreshing the connection's metadata picks up k2; the same write now
     // passes and its payload names k2.
@@ -1668,13 +1665,12 @@ async fn kms_annotations_drive_encryption() {
     ];
     for (label, sql) in &refused {
         let name = format!("ann-{label}");
+        // Bytes, so an unencrypted value reaches the server and the trigger has
+        // to reject it; a `&str` would fail client-side against `bytea`.
         let result = client
-            .execute(sql.as_str(), &[&name, &"plaintext-value"])
+            .execute(sql.as_str(), &[&name, &b"plaintext-value".to_vec()])
             .await;
-        assert!(
-            result.is_err(),
-            "{label}: an unencrypted write to the encrypted column must be refused"
-        );
+        assert_trigger_rejected(result, label);
         let stored: i64 = plain
             .query_one(
                 &format!("SELECT count(*) FROM {TABLE} WHERE name = $1"),
@@ -1932,13 +1928,13 @@ async fn kms_admin_utility_round_trip() {
         .refresh_encryption_metadata()
         .await
         .expect("metadata refresh failed");
-    client
+    let result = client
         .execute(
             &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
-            &[&"after-remove", &"plaintext"],
+            &[&"after-remove", &b"plaintext".to_vec()],
         )
-        .await
-        .expect_err("with encryption removed, the trigger refuses the plaintext write");
+        .await;
+    assert_trigger_rejected(result, "after remove");
 
     teardown(&plain).await;
     drop(plain);
@@ -2058,10 +2054,8 @@ async fn kms_unlisted_column_writes_rely_on_the_trigger() {
     let copy_plaintext = format!(
         "INSERT INTO {TABLE} (name, {COLUMN}) SELECT name, {COLUMN} FROM {SCHEMA}.enc_staging_it"
     );
-    client
-        .execute(copy_plaintext.as_str(), &[])
-        .await
-        .expect_err("the trigger must reject plaintext copied into the encrypted column");
+    let result = client.execute(copy_plaintext.as_str(), &[]).await;
+    assert_trigger_rejected(result, "plaintext copied by INSERT ... SELECT");
     assert_eq!(count("copied").await, 0, "no plaintext row is stored");
 
     // The connection is still usable after the rejection.
@@ -2107,9 +2101,8 @@ async fn kms_unlisted_column_writes_rely_on_the_trigger() {
     // Inside a transaction the rejection aborts it; rollback recovers.
     {
         let mut tx = client.transaction().await.expect("begin failed");
-        tx.execute(copy_plaintext.as_str(), &[])
-            .await
-            .expect_err("the trigger must reject the copy inside a transaction");
+        let result = tx.execute(copy_plaintext.as_str(), &[]).await;
+        assert_trigger_rejected(result, "plaintext copy inside a transaction");
         tx.rollback()
             .await
             .expect("rollback after rejection failed");
@@ -2131,6 +2124,21 @@ async fn kms_unlisted_column_writes_rely_on_the_trigger() {
     teardown(&plain).await;
     drop(plain);
     let _ = plain_join.await;
+}
+
+/// Asserts a write was rejected by the server with the enforcement trigger's
+/// SQLSTATE (`P0001`, a PL/pgSQL `RAISE EXCEPTION`). A client-side failure, such
+/// as a type mismatch, carries no SQLSTATE and fails this check, so the trigger
+/// must actually have run.
+fn assert_trigger_rejected<T: std::fmt::Debug>(result: Result<T, PluginError>, case: &str) {
+    match result {
+        Err(PluginError::Driver(e)) => assert_eq!(
+            e.info.sql_state.as_deref(),
+            Some("P0001"),
+            "{case}: expected the trigger's rejection, got {e}"
+        ),
+        other => panic!("{case}: expected the trigger to reject the write, got {other:?}"),
+    }
 }
 
 /// Reads the stored ciphertext for `name` over the plain connection and extracts
