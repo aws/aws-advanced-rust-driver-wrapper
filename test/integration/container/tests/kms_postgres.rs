@@ -39,7 +39,9 @@ use aws_advanced_rust_driver_wrapper_core::encryption::{
 use aws_advanced_rust_driver_wrapper_core::{
     EncryptionConfig, Properties, SchemaName, install_column_trigger, install_enforcement_function,
 };
-use aws_rust_integration_tests::{DatabaseEngine, Target, TestEnvironmentInfo, rustls_config};
+use aws_rust_integration_tests::{
+    Target, TestDriver, TestEnvironmentInfo, require_driver, rustls_config,
+};
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{
     App, AwsGenericClient, AwsRow, PluginError, ToAwsStatement, TokioDriverDialect,
@@ -59,14 +61,12 @@ const TABLE: &str = "enc_users_it";
 const COLUMN: &str = "ssn";
 
 /// Everything a KMS case needs: the resolved endpoint, the KMS key ARN, and the
-/// region. Returns `None` (a soft-skip) when the environment is not PG or no KMS
-/// key is configured, matching the IAM suite's gating style.
+/// region. Returns `None` (a soft-skip) when the tokio-postgres driver is not
+/// the one under test, or no KMS key is configured, matching the IAM suite's
+/// gating style. These tests connect only through the tokio driver, so they are
+/// gated on it even in the sqlx-postgres cell, which shares the PG engine.
 fn kms_setup(info: &TestEnvironmentInfo) -> Option<(Target, String, String)> {
-    if info.request.engine != DatabaseEngine::Pg {
-        eprintln!(
-            "[skip] engine {:?} is not PG; skipping KMS test",
-            info.request.engine
-        );
+    if require_driver(info, TestDriver::TokioPostgres).skip_logged() {
         return None;
     }
     let Ok(key_arn) = std::env::var("AWS_KMS_KEY_ARN") else {
