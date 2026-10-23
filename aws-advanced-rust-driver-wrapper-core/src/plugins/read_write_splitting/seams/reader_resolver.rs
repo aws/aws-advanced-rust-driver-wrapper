@@ -21,8 +21,8 @@
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::connection_plugin::ConnectionPlugin;
 
 /// The outcome of resolving a reader host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,17 @@ pub(crate) trait ReaderResolver {
     fn is_per_query(&self) -> bool {
         false
     }
+
+    /// Resolve the reader host to route a read to. See
+    /// [`ReaderResolverSeam::resolve_reader_host`] for the semantics.
+    fn resolve_reader_host<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> ReaderResolution
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
 }
 
 /// Enum-dispatched reader resolver.
@@ -82,22 +93,23 @@ impl ReaderResolverSeam {
 
     /// Resolve the reader host to route a read to.
     ///
-    /// Stage 4 returns the host only; Stage 5 opens a connection to it. The generic
-    /// lives on the enum (not the trait) so the trait stays a simple non-generic
-    /// contract.
-    //
-    // Stage 4 selects directly via `HostSelector` over the allowed host list rather
-    // than `PluginService::get_host_spec_by_strategy`, which needs the plugin chain
-    // threaded into `execute` (not available on this branch yet).
-    // TODO(Stage 5): route selection through `get_host_spec_by_strategy` so other
-    // plugins can participate, once `plugins` is threaded into `execute`.
-    pub fn resolve_reader_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> ReaderResolution
+    /// Returns the host only; the engine opens a connection to it. The generic lives on
+    /// the enum (not the trait) so the trait stays a simple non-generic contract.
+    ///
+    /// Selection routes through `PluginService::get_host_spec_by_strategy`, so any plugin
+    /// in the chain that provides the configured strategy participates (matching JDBC's
+    /// `StickyReaderPolicy.pickReader`).
+    pub fn resolve_reader_host<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> ReaderResolution
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         match self {
-            Self::Topology(s) => s.resolve_reader_host(ctx),
+            Self::Topology(s) => s.resolve_reader_host(plugins, ctx),
         }
     }
 }
@@ -121,26 +133,31 @@ impl TopologyReaderResolver {
     pub fn reader_strategy(&self) -> &str {
         &self.reader_strategy
     }
+}
 
-    /// Select a reader from the allowed host list using the configured strategy, falling
-    /// back to the writer when no reader is available (single-host cluster or a topology
-    /// with no readers), matching the JDBC behavior.
-    fn resolve_reader_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> ReaderResolution
+impl ReaderResolver for TopologyReaderResolver {
+    fn name(&self) -> &'static str {
+        "TopologyReaderResolver"
+    }
+
+    /// Select a reader using the configured strategy via the plugin-service strategy
+    /// dispatch, falling back to the writer when no reader is available (single-host
+    /// cluster or a topology with no readers), matching the JDBC behavior.
+    fn resolve_reader_host<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> ReaderResolution
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let hosts = ctx.plugin_service.hosts(&ctx.core_services);
-
-        // Pick a reader via the configured strategy. `HostSelector::get_host` filters by
-        // role (Reader) and availability, so an unknown strategy or no eligible reader
-        // both land in the writer-fallback path below.
-        let selected =
-            HostSelector::from_strategy_name(&self.reader_strategy).and_then(|selector| {
-                selector
-                    .get_host(&hosts, Some(HostRole::Reader), &ctx.props())
-                    .ok()
-            });
+        // `get_host_spec_by_strategy` filters by role (Reader) and availability. An error
+        // (unknown strategy, or no eligible reader) lands in the writer-fallback below.
+        let selected = ctx
+            .plugin_service
+            .get_host_spec_by_strategy(plugins, Some(&HostRole::Reader), &self.reader_strategy, ctx)
+            .ok();
 
         if let Some(reader) = selected {
             return ReaderResolution::Reader(reader);
@@ -152,11 +169,5 @@ impl TopologyReaderResolver {
             Some(writer) => ReaderResolution::WriterFallback(writer),
             None => ReaderResolution::None,
         }
-    }
-}
-
-impl ReaderResolver for TopologyReaderResolver {
-    fn name(&self) -> &'static str {
-        "TopologyReaderResolver"
     }
 }

@@ -29,6 +29,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
+use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
@@ -43,10 +44,10 @@ use super::helpers::RwSplitHelpers;
 use super::seams::{
     CompositeSignal, ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
     InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolution, ReaderResolverSeam,
-    RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchGateSeam,
-    TargetRole, TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam,
-    TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect,
-    WriterResolverSeam,
+    RefreshOutcome, RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal,
+    SwitchContext, SwitchGateSeam, TargetRole, TopologyReaderResolver, TopologyRefresherImpl,
+    TopologyRefresherSeam, TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate,
+    VerifyRoleOnConnect, WriterResolverSeam,
 };
 use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 
@@ -141,13 +142,6 @@ pub struct RwSplitEngine {
     /// large, and the engine is held inline in the `ConnectionPlugin` enum variant.
     helpers: OnceLock<Box<RwSplitHelpers>>,
     state: Mutex<RwSplitContext>,
-    /// Test-only hook that forces the next `execute` to switch to this host.
-    ///
-    // TODO(Stage 3): remove this. Stage 2 has no routing logic, so tests use this to
-    // drive the switch mechanism directly; Stage 3 computes the target from the routing
-    // signal and this field goes away.
-    #[cfg(test)]
-    forced_switch_target: Mutex<Option<HostSpec>>,
 }
 
 // `Debug`/`PartialEq`/`Eq` compare the variant and the bundle (the engine's configured
@@ -179,26 +173,12 @@ impl RwSplitEngine {
             variant,
             helpers: OnceLock::new(),
             state: Mutex::new(RwSplitContext::new()),
-            #[cfg(test)]
-            forced_switch_target: Mutex::new(None),
         }
     }
 
     /// Build the engine for the `auto` (SQL-routed, topology-aware) variant.
     pub fn auto() -> Self {
         Self::new(RwSplitVariant::Auto)
-    }
-
-    /// Test-only: force the next `execute` to switch to `host`.
-    #[cfg(test)]
-    pub fn force_switch_to(&self, host: HostSpec) {
-        *self.forced_switch_target.lock().unwrap() = Some(host);
-    }
-
-    /// Test-only: take the pending forced switch target, if any.
-    #[cfg(test)]
-    pub(crate) fn take_forced_switch_target(&self) -> Option<HostSpec> {
-        self.forced_switch_target.lock().unwrap().take()
     }
 
     /// The seam bundle, built from `ctx`'s connection properties on the first call and
@@ -251,6 +231,7 @@ impl RwSplitEngine {
     /// Pure resolution — no connection is opened (Stage 5 does that).
     pub fn resolve_target_host<D, P>(
         &self,
+        plugins: &[ConnectionPlugin],
         role: TargetRole,
         ctx: &PipelineContext<'_, D, P>,
     ) -> Option<HostSpec>
@@ -261,13 +242,105 @@ impl RwSplitEngine {
         let helpers = self.helpers_for(ctx);
         match role {
             TargetRole::Writer => helpers.writer_resolver.resolve_writer_host(ctx),
-            TargetRole::Reader => match helpers.reader_resolver.resolve_reader_host(ctx) {
+            TargetRole::Reader => match helpers.reader_resolver.resolve_reader_host(plugins, ctx) {
                 ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => {
                     Some(host)
                 }
                 ReaderResolution::None => None,
             },
             TargetRole::Keep | TargetRole::NoDecision => None,
+        }
+    }
+
+    /// Route the current call: decide the target role from the parsed SQL, resolve a
+    /// target host, and, if a switch is warranted and allowed, switch the connection the
+    /// pipeline is carrying to it (see [`switch_connection`](Self::switch_connection)).
+    ///
+    /// Returns whether the connection was switched. No switch happens when the call has
+    /// no routing decision, the switch gate vetoes it (an open transaction), the topology
+    /// refresh fails, there is no target host, `current` is already on the target host,
+    /// or the target cannot be opened. In all those cases `current` is left unchanged.
+    ///
+    /// `current` is `None` when the connection the pipeline carried was already closed;
+    /// it is then treated as not being in a transaction.
+    pub async fn perform_switch<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        current: &mut Option<D::Wrapper>,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        let helpers = self.helpers_for(ctx);
+
+        // 1. Decide the target role from the parsed SQL.
+        let role = self.resolve_target_role(ctx);
+        if matches!(role, TargetRole::Keep | TargetRole::NoDecision) {
+            return false;
+        }
+
+        // 2. Gate: never switch mid-transaction (it would strand the transaction). The
+        //    transaction state is read from the wrapper the pipeline is carrying: during
+        //    `execute` it is out of the service, so the service cannot report it (the
+        //    same reason the failover plugin reads it off the wrapper it holds).
+        let gate_cx = SwitchContext {
+            in_transaction: current
+                .as_ref()
+                .is_some_and(|w| w.transaction_state() == TransactionState::Active),
+            autocommit_off: false,
+        };
+        if !helpers.switch_gate.can_switch(role, gate_cx) {
+            log::debug!("[RwSplit] perform_switch() - switch to {role:?} vetoed by gate");
+            return false;
+        }
+
+        // 3. Refresh topology before selecting. Matching JDBC, an empty host list or a
+        //    topology with no writer is fatal to the switch — a writer is required even
+        //    when switching to a reader. Abort the switch (stay on the current
+        //    connection) rather than route against an unusable topology.
+        match helpers.topology_refresher.refresh(plugins, ctx).await {
+            Ok(RefreshOutcome::Writer(writer)) => {
+                // Record the confirmed writer host (JDBC `setWriterHostSpec`).
+                self.with_state(|state| state.set_writer_host(Some(writer)));
+            }
+            // Endpoint variants have no topology; nothing to record.
+            Ok(RefreshOutcome::NoTopology) => {}
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - topology refresh failed, not switching: {error}"
+                );
+                return false;
+            }
+        }
+
+        // 4. Resolve the concrete target host.
+        let Some(target_host) = self.resolve_target_host(plugins, role, ctx) else {
+            log::debug!("[RwSplit] perform_switch() - no target host for {role:?}, staying put");
+            return false;
+        };
+
+        // 5. Already on the target host? Nothing to do. Comparing the resolved host (not
+        //    just the role) is what makes a writer-fallback for a read a no-op when we are
+        //    already on that writer.
+        if ctx.plugin_service.current_host().as_ref() == Some(&target_host) {
+            return false;
+        }
+
+        // 6. Open the target and switch to it. On failure, keep the current connection.
+        match self
+            .switch_connection(plugins, current, &target_host, ctx)
+            .await
+        {
+            Ok(()) => true,
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - failed to open {}: {error}; staying on current",
+                    target_host.host
+                );
+                false
+            }
         }
     }
 
@@ -287,6 +360,9 @@ impl RwSplitEngine {
     // its role) for reuse on the next flip, instead of closing it. That cache holds
     // `D::Wrapper`, which the non-generic engine/context cannot store directly;
     // resolving where it lives is part of Stage 6.
+    //
+    // The switch goes through `set_current_connection`, which also carries the session
+    // state (autocommit, read_only, catalog, schema, isolation) over to the new connection.
     pub async fn switch_connection<D, P>(
         &self,
         plugins: &[ConnectionPlugin],

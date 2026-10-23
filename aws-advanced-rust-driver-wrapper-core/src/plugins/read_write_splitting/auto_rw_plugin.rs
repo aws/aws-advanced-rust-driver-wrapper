@@ -87,22 +87,6 @@ impl AutoReadWriteSplittingPlugin {
     pub(crate) fn engine(&self) -> &RwSplitEngine {
         &self.engine
     }
-
-    /// The host `execute` should switch to on this call, if any.
-    ///
-    /// Stage 2 has no routing logic, so this is always `None` in a normal build and is
-    /// driven only by the engine's test-only forced-switch hook under `#[cfg(test)]`.
-    /// Stage 3 replaces this with the routing-signal decision.
-    fn pending_switch_target(&self) -> Option<crate::host_info::HostSpec> {
-        #[cfg(test)]
-        {
-            self.engine.take_forced_switch_target()
-        }
-        #[cfg(not(test))]
-        {
-            None
-        }
-    }
 }
 
 #[async_trait]
@@ -133,16 +117,15 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         open_func(host_spec).await
     }
 
-    /// Stages 2-4 scope. Stage 3 resolves the target role from the parsed SQL analysis
-    /// (`ctx.sql_context()`, produced by the `sqlParser` plugin); Stage 4 resolves that
-    /// role to a concrete target host via the reader/writer resolvers. Both are **logged**
-    /// — no switch is driven by the decision yet. The connection-swap *mechanism*
-    /// (Stage 2) is still exercised only by the test-only forced-switch hook. Stage 5
-    /// connects the two: the resolved host drives the switch, replacing the forced hook.
+    /// Routes the call: resolves the target role from the parsed SQL analysis
+    /// (`ctx.sql_context()`, produced by the `sqlParser` plugin), resolves a target host,
+    /// and, when a switch is warranted and the transaction gate allows it, switches the
+    /// connection the pipeline is carrying to the target. All orchestration lives in
+    /// [`RwSplitEngine::perform_switch`]; `execute` hands it the plugin chain and the
+    /// in-flight wrapper, then runs the operation on whichever connection results.
     ///
-    // TODO(Stage 5): act on the resolved host — gated by the switch gate and preceded by
-    //   the topology refresh — and remove the forced-target hook.
-    // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle.
+    // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle, and
+    //   cache the replaced connection for reuse on the next flip.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -156,31 +139,14 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        // Stage 3: compute the routing decision from the parsed SQL.
-        // Stage 4: resolve it to a concrete target host. Both are logged; neither drives
-        // a switch yet (Stage 5 wires that). The engine builds its bundle here if this
-        // connection did not pass through this plugin's `open`.
-        let target_role = self.engine.resolve_target_role(ctx);
-        let target_host = self.engine.resolve_target_host(target_role, ctx);
-        log::debug!(
-            "[AutoRwSplit] execute() method=\"{}\" routing decision = {:?}, target host = {:?}",
-            method.name(),
-            target_role,
-            target_host
-                .as_ref()
-                .map(|h| format!("{}:{}", h.host, h.port))
-        );
+        log::debug!("[AutoRwSplit] execute() method=\"{}\"", method.name());
 
+        // Resolve and, if warranted, switch. A switch replaces `wrapper` in place, so the
+        // operation runs on the new connection and the pipeline stores it back. The
+        // engine builds its bundle here if this connection did not pass through this
+        // plugin's `open`.
         let mut current = Some(wrapper);
-        if let Some(target) = self.pending_switch_target()
-            && let Err(error) = self
-                .engine
-                .switch_connection(plugins, &mut current, &target, ctx)
-                .await
-        {
-            // Could not open the target; keep running on the current connection.
-            log::debug!("[AutoRwSplit] switch skipped, open failed: {error}");
-        }
+        self.engine.perform_switch(plugins, &mut current, ctx).await;
 
         let wrapper = current.expect("a connection switch always leaves a connection in place");
         execute_func(wrapper).await
@@ -279,7 +245,16 @@ mod tests {
         /// Seed the service with a tagged initial ("old") connection on the writer, so a
         /// later switch can be observed replacing it.
         async fn seed_old_connection(&self) {
-            let mut old = crate::tests::mock::MockWrapper::new();
+            self.seed_old(MockWrapper::new()).await;
+        }
+
+        /// Like [`seed_old_connection`](Self::seed_old_connection), but the connection
+        /// reports an open transaction.
+        async fn seed_old_connection_in_transaction(&self) {
+            self.seed_old(MockWrapper::in_transaction()).await;
+        }
+
+        async fn seed_old(&self, mut old: MockWrapper) {
             old.inner_mut().extend_from_slice(TAG_OLD);
             self.holder
                 .set_initial_connection(
@@ -299,61 +274,142 @@ mod tests {
         }
     }
 
-    /// Driving `run_execute` while a switch is forced must leave the NEWLY opened
-    /// connection current (not the old one), with `current_host` updated and the split
-    /// flag set: the target is opened through the chain and replaces the wrapper the
-    /// pipeline carries, which the pipeline then stores back.
-    #[tokio::test]
-    async fn forced_switch_makes_the_new_connection_current() {
-        let env = Env::new();
-        env.seed_old_connection().await;
+    /// Force a read decision by planting a reader routing hint in the shared SqlContext
+    /// (what the `sqlParser` plugin would produce for a read).
+    fn plant_read_decision(ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
+        ctx.update_sql_context(|sql| sql.routing_hint = Some(RoutingHint::Reader));
+    }
 
-        // Sanity: the old, tagged connection is current and we are not yet splitting.
+    fn exec_method() -> DBMethod {
+        DBMethod::new(db_method::EXECUTE, false, false, false, false)
+    }
+
+    /// A read, with a reader available, switches to a newly opened reader: the target
+    /// is opened through the chain and replaces the wrapper the pipeline carries, which
+    /// the pipeline then stores back as current.
+    #[tokio::test]
+    async fn read_switches_to_a_reader() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_connection().await;
         assert_eq!(env.current_tag(), TAG_OLD);
-        assert_eq!(
-            env.holder.current_host().unwrap().host,
-            "writer.example.com"
-        );
         assert!(
             !env.auto_plugin()
                 .engine()
                 .with_state(|s| s.is_in_read_write_split())
         );
 
-        // Force the next execute to switch to a reader.
-        env.auto_plugin()
-            .engine()
-            .force_switch_to(host("reader.example.com", HostRole::Reader));
-
         let ctx = env.ctx();
-        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+        plant_read_decision(&ctx);
+        let method = exec_method();
         let result: Result<u8, PluginError> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
-                // The user operation just returns a sentinel; it runs on whatever
-                // connection the chain made current.
                 (w, Ok(7u8))
             })
             .await;
 
         assert_eq!(result.unwrap(), 7);
-
-        // The freshly opened connection is now current: its tag is NOT the old one
-        // (create_client_wrapper produces an untagged wrapper), and the host switched.
+        // The old (tagged) connection was replaced by a freshly opened one, and the
+        // current host is now a reader.
         assert_ne!(
             env.current_tag(),
             TAG_OLD,
-            "the old connection must have been replaced by the newly opened one"
+            "reader connection must be current"
         );
         assert_eq!(
-            env.holder.current_host().unwrap().host,
-            "reader.example.com",
-            "current host must be the switch target"
+            env.holder.current_host().unwrap().role,
+            HostRole::Reader,
+            "current host must be a reader"
         );
         assert!(
             env.auto_plugin()
                 .engine()
                 .with_state(|s| s.is_in_read_write_split()),
             "the split flag must be set after a switch"
+        );
+    }
+
+    /// A read while in a transaction is pinned by the switch gate: no switch happens.
+    #[tokio::test]
+    async fn read_in_transaction_does_not_switch() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_connection_in_transaction().await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(1u8))
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 1);
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "must stay on the current connection mid-transaction"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    /// A read on a writer-only cluster falls back to the writer: already on it, so no
+    /// switch, and the original connection stays current.
+    #[tokio::test]
+    async fn read_with_no_readers_stays_on_writer() {
+        let env = Env::new().with_topology(vec![host("writer.example.com", HostRole::Writer)]);
+        env.seed_old_connection().await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(2u8))
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 2);
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "writer-fallback resolves to the current writer, so no switch"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    /// Strict JDBC parity: a topology with no writer aborts the switch even for a read.
+    /// The topology refresh requires a writer; without one, `perform_switch` stays on the
+    /// current connection rather than routing against an unusable topology.
+    #[tokio::test]
+    async fn read_with_no_writer_in_topology_does_not_switch() {
+        // Reader-only topology (no writer) — the refresh's writer check fails.
+        let env = Env::new().with_topology(vec![
+            host("reader-1.example.com", HostRole::Reader),
+            host("reader-2.example.com", HostRole::Reader),
+        ]);
+        env.seed_old_connection().await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(3u8))
+            })
+            .await;
+
+        // The operation still runs (on the current connection); only the switch aborts.
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "no writer in topology must abort the switch"
         );
     }
 
@@ -391,15 +447,17 @@ mod tests {
         );
     }
 
-    /// With no forced switch, `execute` is a pure pass-through: the original connection
-    /// stays current and no split is flagged.
+    /// A write (the default decision when no reader hint is present) stays on the writer:
+    /// the current connection is unchanged.
     #[tokio::test]
-    async fn without_a_forced_switch_execute_passes_through() {
-        let env = Env::new();
+    async fn write_stays_on_the_writer() {
+        let env = Env::new().with_topology(multi_host_topology());
         env.seed_old_connection().await;
 
         let ctx = env.ctx();
-        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+        // No routing hint → SQL signal falls back to Writer; already on the writer, so no
+        // switch.
+        let method = exec_method();
         let result: Result<u8, PluginError> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(9u8))
@@ -410,7 +468,7 @@ mod tests {
         assert_eq!(
             env.current_tag(),
             TAG_OLD,
-            "the original connection must remain current"
+            "writer connection must be unchanged"
         );
         assert_eq!(
             env.holder.current_host().unwrap().host,
@@ -425,7 +483,9 @@ mod tests {
 
     // ─── Stage 4: reader/writer host resolution ──────────────────────────────
 
+    use crate::parser::routing_hint::RoutingHint;
     use crate::plugins::read_write_splitting::seams::TargetRole;
+    use crate::tests::mock::MockParser;
 
     fn multi_host_topology() -> Vec<HostSpec> {
         vec![
@@ -442,7 +502,7 @@ mod tests {
         let host = env
             .auto_plugin()
             .engine()
-            .resolve_target_host(TargetRole::Writer, &ctx)
+            .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
             .expect("a writer exists in the topology");
         assert_eq!(host.host, "writer.example.com");
         assert_eq!(host.role, HostRole::Writer);
@@ -455,7 +515,7 @@ mod tests {
         let host = env
             .auto_plugin()
             .engine()
-            .resolve_target_host(TargetRole::Reader, &ctx)
+            .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx)
             .expect("a reader exists in the topology");
         assert_eq!(host.role, HostRole::Reader);
         assert!(host.host.starts_with("reader-"));
@@ -469,7 +529,7 @@ mod tests {
         let host = env
             .auto_plugin()
             .engine()
-            .resolve_target_host(TargetRole::Reader, &ctx)
+            .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx)
             .expect("falls back to the writer");
         assert_eq!(host.host, "writer.example.com");
         assert_eq!(host.role, HostRole::Writer);
@@ -480,10 +540,14 @@ mod tests {
         let env = Env::new().with_topology(multi_host_topology());
         let ctx = env.ctx();
         let engine = env.auto_plugin().engine();
-        assert!(engine.resolve_target_host(TargetRole::Keep, &ctx).is_none());
         assert!(
             engine
-                .resolve_target_host(TargetRole::NoDecision, &ctx)
+                .resolve_target_host(&env.plugins, TargetRole::Keep, &ctx)
+                .is_none()
+        );
+        assert!(
+            engine
+                .resolve_target_host(&env.plugins, TargetRole::NoDecision, &ctx)
                 .is_none()
         );
     }
@@ -495,7 +559,7 @@ mod tests {
         assert!(
             env.auto_plugin()
                 .engine()
-                .resolve_target_host(TargetRole::Writer, &ctx)
+                .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
                 .is_none()
         );
     }

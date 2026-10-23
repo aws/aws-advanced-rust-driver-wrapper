@@ -25,17 +25,28 @@ use crate::pipeline_context::PipelineContext;
 
 /// Internal contract every writer-resolver variant implements. Not part of the public
 /// API: the enum [`WriterResolverSeam`] is the dispatch surface (mirrors the private
-/// `Strategy` trait behind `HostSelector`).
+/// `Strategy` trait behind `HostSelector`). Each variant owns its own
+/// `resolve_writer_host` body; the enum method just delegates.
 pub(crate) trait WriterResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
+
+    /// Resolve the writer host to route writes to, or `None` when there is no writer
+    /// yet. See [`WriterResolverSeam::resolve_writer_host`] for the semantics.
+    //
+    // TODO: return a `WriterResolution` (open the writer, or STAY for Global Write
+    // Forwarding) instead of just the host, once GDB is implemented.
+    fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
 }
 
 /// Enum-dispatched writer resolver.
 ///
 /// Enum dispatch (rather than `Box<dyn WriterResolver>`) matches the house pattern used
-/// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
-/// is only an internal contract the variants satisfy.
+/// by `HostSelector` and `ConnectionPlugin`. Each method delegates to the inner struct,
+/// mirroring `DatabaseDialect`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriterResolverSeam {
     Topology(TopologyWriterResolver),
@@ -51,20 +62,13 @@ impl WriterResolverSeam {
 
     /// Resolve the writer host to route writes to, or `None` when the topology has no
     /// writer yet.
-    ///
-    /// Stage 4 returns the host only; Stage 5 opens a connection to it through the
-    /// plugin chain. The generic lives on the enum (not the trait) so the trait stays a
-    /// simple non-generic contract.
-    //
-    // TODO(Stage 5): return a `WriterResolution` (open the writer, or STAY for Global
-    // Write Forwarding) instead of just the host.
     pub fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         match self {
-            Self::Topology(_) => ctx.plugin_service.writer(),
+            Self::Topology(s) => s.resolve_writer_host(ctx),
         }
     }
 }
@@ -76,5 +80,13 @@ pub struct TopologyWriterResolver;
 impl WriterResolver for TopologyWriterResolver {
     fn name(&self) -> &'static str {
         "TopologyWriterResolver"
+    }
+
+    fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        ctx.plugin_service.writer()
     }
 }

@@ -20,16 +20,27 @@
 
 use super::routing_signal::TargetRole;
 
+/// The call-time facts a [`SwitchGate`] consults.
+///
+/// A small value type (rather than the full `PipelineContext`) so the gate stays
+/// non-generic and trivially testable. New fields are added as gates need them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SwitchContext {
+    /// Whether the current connection is inside an active transaction.
+    pub in_transaction: bool,
+    /// Whether autocommit is currently off.
+    ///
+    // TODO(deferred): not populated yet — needs session-state autocommit tracking.
+    // `TransactionAwareGate` reads it only when `pin_on_autocommit_off` is set.
+    pub autocommit_off: bool,
+}
+
 /// Internal contract every switch-gate variant implements. Not part of the public API:
 /// the enum [`SwitchGateSeam`] is the dispatch surface (mirrors the private `Strategy`
 /// trait behind `HostSelector`).
 pub(crate) trait SwitchGate {
-    /// Whether a switch to `desired` is currently permitted.
-    ///
-    // TODO(Stage 5): wire the real transaction-aware check via
-    // `PluginService::is_in_transaction` (and, once session state exists, the
-    // autocommit-off case). This likely needs the call-time context passed in.
-    fn can_switch(&self, desired: TargetRole) -> bool;
+    /// Whether a switch to `desired` is currently permitted, given the call-time state.
+    fn can_switch(&self, desired: TargetRole, cx: SwitchContext) -> bool;
 }
 
 /// Enum-dispatched switch gate.
@@ -44,9 +55,9 @@ pub enum SwitchGateSeam {
 
 impl SwitchGateSeam {
     /// Whether a switch to `desired` is currently permitted.
-    pub fn can_switch(&self, desired: TargetRole) -> bool {
+    pub fn can_switch(&self, desired: TargetRole, cx: SwitchContext) -> bool {
         match self {
-            Self::TransactionAware(s) => s.can_switch(desired),
+            Self::TransactionAware(s) => s.can_switch(desired, cx),
         }
     }
 }
@@ -54,8 +65,9 @@ impl SwitchGateSeam {
 /// Blocks switching while a transaction is active.
 ///
 /// The two flags mirror the JDBC `TransactionAwareGate` variants used by the SQL-routed
-/// plugins (autocommit-off and in-transaction handling); they are stored now and read by
-/// the real `can_switch` check added in Stage 5.
+/// plugins: `pin_on_open_transaction` refuses a switch while a transaction is active, and
+/// `pin_on_autocommit_off` additionally refuses while autocommit is off (so a switch
+/// never strands an in-progress transaction on the old connection).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransactionAwareGate {
     pin_on_autocommit_off: bool,
@@ -72,10 +84,55 @@ impl TransactionAwareGate {
 }
 
 impl SwitchGate for TransactionAwareGate {
-    fn can_switch(&self, _desired: TargetRole) -> bool {
-        // TODO(Stage 5): refuse to switch while a transaction is active (and, per the
-        // two flags, while autocommit is off), so a switch never strands a transaction
-        // on the old connection. Returns `true` unconditionally until then.
+    fn can_switch(&self, _desired: TargetRole, cx: SwitchContext) -> bool {
+        // Refuse the switch while a transaction is active, so it is never stranded on
+        // the connection being switched away from.
+        if self.pin_on_open_transaction && cx.in_transaction {
+            return false;
+        }
+        // Autocommit-off pinning is opt-in and depends on session-state tracking that is
+        // not wired yet; `cx.autocommit_off` is always false today, so this is a no-op
+        // until that lands.
+        if self.pin_on_autocommit_off && cx.autocommit_off {
+            return false;
+        }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gate() -> TransactionAwareGate {
+        // The `auto` assembly uses both flags on.
+        TransactionAwareGate::new(true, true)
+    }
+
+    #[test]
+    fn allows_switch_outside_a_transaction() {
+        let cx = SwitchContext::default();
+        assert!(gate().can_switch(TargetRole::Reader, cx));
+        assert!(gate().can_switch(TargetRole::Writer, cx));
+    }
+
+    #[test]
+    fn blocks_switch_while_in_a_transaction() {
+        let cx = SwitchContext {
+            in_transaction: true,
+            ..SwitchContext::default()
+        };
+        assert!(!gate().can_switch(TargetRole::Reader, cx));
+        assert!(!gate().can_switch(TargetRole::Writer, cx));
+    }
+
+    #[test]
+    fn a_gate_without_the_flag_allows_switch_in_a_transaction() {
+        let no_pin = TransactionAwareGate::new(false, false);
+        let cx = SwitchContext {
+            in_transaction: true,
+            ..SwitchContext::default()
+        };
+        assert!(no_pin.can_switch(TargetRole::Reader, cx));
     }
 }
