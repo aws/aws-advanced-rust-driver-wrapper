@@ -273,10 +273,16 @@ impl SchemaQueryExecutor for PlainExecutor<'_> {
     }
 }
 
-/// Best-effort teardown of the test table and its trigger.
+/// Best-effort teardown of the test table, its trigger, and the encryption
+/// metadata and keys, so each test starts from an unconfigured column with no
+/// leftover key rows.
 async fn teardown(plain: &tokio_postgres::Client) {
     let _ = plain
-        .batch_execute(&format!("DROP TABLE IF EXISTS {SCHEMA}.{TABLE} CASCADE"))
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS {SCHEMA}.{TABLE} CASCADE;
+             DROP TABLE IF EXISTS {SCHEMA}.encryption_metadata CASCADE;
+             DROP TABLE IF EXISTS {SCHEMA}.key_storage CASCADE;"
+        ))
         .await;
 }
 
