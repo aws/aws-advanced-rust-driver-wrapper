@@ -14,9 +14,9 @@
 
 #![forbid(unsafe_code)]
 
-//! AWS Advanced Rust Wrapper for tokio-postgres.
+//! AWS Advanced Rust Driver Wrapper for tokio-postgres.
 //!
-//! Use `aws_tokio_postgres::connect(conn_str, tls)` to get an `AwsClient`.
+//! Use `aws_tokio_postgres::connect(&app, conn_str, tls)` to get an `AwsClient`.
 //! The connection is driven inside the wrapper (background task).
 //!
 //! Query methods on `AwsClient` return `Result<T, PluginError>`.
@@ -36,6 +36,7 @@ mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
+pub use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 #[cfg(feature = "iam")]
 pub use aws_advanced_rust_driver_wrapper_core::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
@@ -61,14 +62,12 @@ pub use tokio_postgres::NoTls;
 /// Connect using a libpq-style connection string and TLS connector, applying
 /// the default configuration.
 ///
-/// To apply a registered configuration profile, use [`connect_with_profile`].
-///
-/// Pass `Some(profile_name)` to apply a registered configuration profile, or
-/// `None` for the default configuration.
+/// To apply a registered configuration profile, use [`connect_with_profile`], or
+/// set the `wrapperProfileName` property in `conn_str`.
 ///
 /// ```ignore
 /// let app = aws_tokio_postgres::App::new();
-/// let client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls).await?;
+/// let mut client = aws_tokio_postgres::connect(&app, "host=localhost user=postgres", NoTls).await?;
 /// let rows = client.query("SELECT 1", &[]).await?;
 /// ```
 pub async fn connect<Tls>(

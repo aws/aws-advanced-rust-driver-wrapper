@@ -14,7 +14,7 @@
 
 #![forbid(unsafe_code)]
 
-//! AWS Advanced Rust Wrapper for sqlx-mysql.
+//! AWS Advanced Rust Driver Wrapper for sqlx-mysql.
 //!
 //! Provides `AwsMySqlConnection`, a wrapper for `MySqlConnection` that routes all
 //! operations through the plugin chain (topology, failover, auth, etc.).

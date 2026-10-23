@@ -69,7 +69,7 @@ where
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
         let core_services = app.core_services();
-        let configuration_profile = app.resolve_profile(profile_name)?;
+        let configuration_profile = app.resolve_profile_for(profile_name, &parser, conn_str)?;
 
         let container = service_utility::create_standard_service_container(
             dialect,

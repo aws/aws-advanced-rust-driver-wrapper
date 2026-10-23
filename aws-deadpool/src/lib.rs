@@ -14,7 +14,7 @@
 
 #![forbid(unsafe_code)]
 
-//! Deadpool-backed connection provider for the AWS Advanced Rust Wrapper.
+//! Deadpool-backed connection provider for the AWS Advanced Rust Driver Wrapper.
 //!
 //! This crate is deadpool-specific but datasource-generic: it plugs a native
 //! `deadpool` pool into the frozen `ConnectionProvider` seam. It depends only on

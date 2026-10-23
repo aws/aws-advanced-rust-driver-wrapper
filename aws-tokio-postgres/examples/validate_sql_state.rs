@@ -148,8 +148,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // --- Test 3: Connection to invalid host → expect no sql_state (I/O error) ---
-    println!("Test 3: Connect to invalid host → expect sql_state = None (not a DB error)");
+    // --- Test 3: Connection to invalid host → expect a connection-exception state ---
+    // A transport-level connect failure is mapped to 08001 (unable to connect) so the
+    // failover plugin classifies it as a network error. A connect timeout carries no
+    // I/O error and keeps sql_state = None.
+    println!("Test 3: Connect to invalid host → expect sql_state = 08001 or None (not a DB error)");
     {
         let conn_str = format!(
             "host=192.0.2.1 port=5432 user={user} password={password} dbname={dbname} connect_timeout=3"
@@ -161,11 +164,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(err) => {
                 let sql_state = extract_sql_state(err);
                 println!("  ✓ Got error with sql_state = {:?}", sql_state);
-                assert_eq!(
-                    sql_state, None,
-                    "Expected sql_state = None for connection-level I/O errors"
+                assert!(
+                    matches!(sql_state.as_deref(), None | Some("08001")),
+                    "Expected sql_state = 08001 or None for a connection-level failure, got {:?}",
+                    sql_state
                 );
-                println!("  ✓ PASS: sql_state is None for I/O errors\n");
+                println!("  ✓ PASS: sql_state is a connection-level state\n");
             }
             Ok(_) => {
                 println!(

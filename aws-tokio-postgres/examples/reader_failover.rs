@@ -53,8 +53,8 @@
 use std::io::BufReader;
 use std::time::Duration;
 
-use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::{App, PluginError};
+use aws_tokio_postgres::FailoverError;
 use aws_tokio_postgres::{AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;

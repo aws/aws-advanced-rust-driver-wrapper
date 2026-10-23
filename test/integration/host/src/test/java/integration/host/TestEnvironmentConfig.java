@@ -77,7 +77,7 @@ public class TestEnvironmentConfig implements AutoCloseable {
   private boolean reuseDb;
   private String rdsDbName; // "cluster-mysql", "instance-name", "rds-multi-az-cluster-name"
   private String rdsDbDomain; // "XYZ.us-west-2.rds.amazonaws.com"
-  private String rdsEndpoint; // "https://rds-int.amazon.com"
+  private String rdsEndpoint; // optional RDS API endpoint override
 
   private String awsAccessKeyId;
   private String awsSecretAccessKey;

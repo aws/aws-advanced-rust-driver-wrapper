@@ -38,11 +38,12 @@ pub const IAM_HOST: WrapperProperty = WrapperProperty::new(
     "Overrides the host that is used to generate the IAM token",
 );
 
-/// Overrides the default port for IAM token generation when port is not provided.
+/// Overrides the port used for IAM token generation.
 pub const IAM_DEFAULT_PORT: WrapperProperty = WrapperProperty::new(
     "iamDefaultPort",
     None,
-    "Overrides the default port for IAM token generation when port is not provided",
+    "Overrides the port used for IAM token generation. When set, it takes precedence over \
+     the connection port; otherwise the connection port, then the dialect default, is used",
 );
 
 /// Overrides the AWS region used for IAM token generation.

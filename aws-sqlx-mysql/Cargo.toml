@@ -14,10 +14,12 @@
 
 [package]
 name = "aws-sqlx-mysql"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version.workspace = true
-description = "AWS Advanced Rust Wrapper for sqlx-mysql"
+license.workspace = true
+repository.workspace = true
+description = "AWS Advanced Rust Driver Wrapper for sqlx-mysql"
 
 [features]
 default = []
@@ -40,20 +42,18 @@ okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
 [dependencies]
 async-stream = "0.3"
 async-trait = "0.1"
-aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
-aws-deadpool = { path = "../aws-deadpool", optional = true }
+aws-advanced-rust-driver-wrapper-core = { version = "1.0.0", path = "../aws-advanced-rust-driver-wrapper-core", default-features = false }
+aws-deadpool = { version = "1.0.0", path = "../aws-deadpool", optional = true }
 url = "2"
-percent-encoding = "2"
 futures-core = "0.3"
 futures-util = "0.3"
-env_logger = "0.11"
 jiff = "0.2"
 log = "0.4"
 sqlx = { version = "0.8", features = ["runtime-tokio", "mysql", "tls-rustls", "time"] }
-thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+env_logger = "0.11"
 dotenvy = "0.15"
 proptest = "1"
 rstest = "0.26"

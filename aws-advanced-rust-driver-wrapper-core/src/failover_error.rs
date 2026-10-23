@@ -12,17 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Failover error types — replaces JDBC's exception-based control flow.
+//! Failover error types.
 //!
-//! In JDBC, failover outcomes are signaled via exception subclasses:
-//! - `FailoverSuccessSQLException` (08S02) — connection switched, session state may differ
-//! - `TransactionStateUnknownSQLException` (08007) — transaction outcome unknown
-//! - `FailoverFailedSQLException` (08001) — connection dead
-//!
-//! In Rust, these become variants of a structured error enum. The failover plugin
-//! catches downstream network errors, performs failover, and returns the appropriate
-//! variant. The driver crate boundary downcasts `PluginError` into the user-facing
-//! `WrapError` type.
+//! The failover plugin catches downstream network errors, performs failover, and
+//! returns one of these variants inside `PluginError::Failover`. No SQLSTATE is
+//! attached to them. `aws-tokio-postgres` returns the `PluginError` as is; the sqlx
+//! crates box it into `sqlx::Error`, and their `as_failover_error` recovers it.
 
 use thiserror::Error;
 

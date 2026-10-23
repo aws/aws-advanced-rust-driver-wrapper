@@ -23,7 +23,7 @@
 //! API matches tokio-postgres: `client.transaction().await?`, then
 //! `tx.query()` / `tx.query_one()` / `tx.execute()` / `tx.commit().await?`.
 //!
-//! Run with: cargo run -p aws-tokio-postgres --example aws_secrets_manager
+//! Run with: cargo run -p aws-tokio-postgres --features aws-secrets-manager --example aws_secrets_manager
 //!
 //! Required env vars:
 //!   DB_HOST                    – RDS cluster endpoint
@@ -89,17 +89,19 @@ async fn main() -> Result<(), PluginError> {
     let port = std::env::var("DB_PORT").unwrap_or_else(|_| "5432".to_string());
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let wrapper_plugins = std::env::var("WRAPPER_PLUGINS").expect("WRAPPER_PLUGINS must be set");
-    let secret_id = std::env::var("SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
-    let region = std::env::var("SECRET_REGION").unwrap_or_else(|_| "us-east-1".to_string());
+    let secret_id =
+        std::env::var("SECRETS_MANAGER_SECRET_ID").expect("SECRETS_MANAGER_SECRET_ID must be set");
+    let region =
+        std::env::var("SECRETS_MANAGER_REGION").unwrap_or_else(|_| "us-east-1".to_string());
 
     // Optional AWS Secrets Manager Plugin properties
-    // let endpoint = std::env::var("SECRET_ENDPOINT").unwrap_or_default();
+    // let endpoint = std::env::var("SECRETS_MANAGER_ENDPOINT").unwrap_or_default();
     // let username_property =
-    //     std::env::var("SECRET_USERNAME_PROPERTY").unwrap_or_else(|_| "username".to_string());
+    //     std::env::var("SECRETS_MANAGER_USERNAME_PROPERTY").unwrap_or_else(|_| "username".to_string());
     // let password_property =
-    //     std::env::var("SECRET_PASSWORD_PROPERTY").unwrap_or_else(|_| "password".to_string());
+    //     std::env::var("SECRETS_MANAGER_PASSWORD_PROPERTY").unwrap_or_else(|_| "password".to_string());
     // let expiration_sec =
-    //     std::env::var("SECRET_EXPIRATION_SEC").unwrap_or_else(|_| "870".to_string());
+    //     std::env::var("SECRETS_MANAGER_EXPIRATION_SEC").unwrap_or_else(|_| "870".to_string());
 
     // No user/password in the connection string — the Secrets Manager plugin
     // injects the credentials fetched from the secret before the connection is

@@ -141,7 +141,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "aws-advanced-rust-driver-wrapper-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -666,61 +666,47 @@ dependencies = [
 
 [[package]]
 name = "aws-sqlx-mysql"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
  "aws-advanced-rust-driver-wrapper-core",
- "env_logger",
  "futures-core",
  "futures-util",
  "jiff",
  "log",
- "percent-encoding",
  "sqlx",
- "thiserror",
  "tokio",
  "url",
 ]
 
 [[package]]
 name = "aws-sqlx-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
  "aws-advanced-rust-driver-wrapper-core",
- "env_logger",
  "futures-core",
  "futures-util",
  "jiff",
  "log",
- "percent-encoding",
  "sqlx",
- "thiserror",
  "tokio",
  "url",
 ]
 
 [[package]]
 name = "aws-tokio-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "aws-advanced-rust-driver-wrapper-core",
- "env_logger",
  "jiff",
  "log",
- "native-tls",
- "postgres-native-tls",
- "rustls 0.23.45",
- "rustls-pemfile",
- "thiserror",
  "tokio",
  "tokio-postgres",
- "tokio-postgres-rustls",
  "url",
- "webpki-roots 1.0.9",
 ]
 
 [[package]]

@@ -82,7 +82,7 @@ pub struct AwsPgConnection {
 
 impl AwsPgConnection {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// applying the default configuration (no named profile).
+    /// applying the profile named by `wrapperProfileName` in the URL, if any.
     pub fn connect<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         url: &'a str,
@@ -117,7 +117,7 @@ impl AwsPgConnection {
             let parser = SqlxPgConnectionStringParser;
             let core_services = app.core_services();
             let configuration_profile = app
-                .resolve_profile(profile_name)
+                .resolve_profile_for(profile_name, &parser, url)
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
             let container = service_utility::create_standard_service_container(
                 SqlxPgDriverDialect,

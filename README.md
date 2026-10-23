@@ -1,11 +1,87 @@
-## My Project
+# AWS Advanced Rust Driver Wrapper
 
-TODO: Fill this README out!
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-Be sure to:
+The AWS Advanced Rust Driver Wrapper sits on top of an existing Rust database driver and adds
+AWS-specific functionality to its connections: fast failover for Aurora clusters, IAM, AWS
+Secrets Manager, and SAML (ADFS and Okta) authentication, Blue/Green Deployment support, and
+connection pooling.
 
-* Change the title in this README
-* Edit your repository description on GitHub
+| Crate | Wraps |
+|-------|-------|
+| [`aws-tokio-postgres`](https://crates.io/crates/aws-tokio-postgres) | [`tokio-postgres`](https://crates.io/crates/tokio-postgres) 0.7 (PostgreSQL) |
+| [`aws-sqlx-postgres`](https://crates.io/crates/aws-sqlx-postgres) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with PostgreSQL |
+| [`aws-sqlx-mysql`](https://crates.io/crates/aws-sqlx-mysql) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with MySQL |
+| [`aws-deadpool`](https://crates.io/crates/aws-deadpool) | [`deadpool`](https://crates.io/crates/deadpool) 0.12 connection pooling for the driver crates |
+| [`aws-advanced-rust-driver-wrapper-core`](https://crates.io/crates/aws-advanced-rust-driver-wrapper-core) | The plugin chain, plugins, dialects, and host list providers shared by the driver crates |
+
+## Getting started
+
+The crates are published on [crates.io](https://crates.io/crates/aws-tokio-postgres). Add the
+crate for your driver:
+
+```toml
+[dependencies]
+aws-tokio-postgres = "1.0.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+Or with Cargo:
+
+```bash
+cargo add aws-tokio-postgres
+```
+
+Create one `App` and open connections through it. Wrapper properties go in the connection
+string alongside the driver's own:
+
+```rust
+use aws_tokio_postgres::{App, AwsGenericClient, PluginError, connect};
+
+#[tokio::main]
+async fn main() -> Result<(), PluginError> {
+    let app = App::new();
+    let tls = make_tls_connector(); // any tokio-postgres TLS connector
+    let mut client = connect(
+        &app,
+        "host=my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com user=<username> \
+         password=<password> dbname=mydb wrapperPlugins=initialConnection,failover",
+        tls,
+    )
+    .await?;
+    let row = client.query_one("SELECT 1", &[]).await?;
+    Ok(())
+}
+```
+
+Plugins that call AWS services are behind Cargo features: `iam`, `aws-secrets-manager`,
+`federated-auth`, and `okta`. Pooling is behind `aws-deadpool`. Enable them on the driver
+crate, for example `aws-tokio-postgres = { version = "1.0.0", features = ["iam"] }`. Each driver crate has runnable
+examples in its `examples/` directory.
+
+## Documentation
+
+The user guide, plugin reference, compatibility matrices, and development guide are on the
+[AWS Advanced Wrapper documentation site](https://aws.github.io/aws-advanced-wrapper-docs/rust/overview).
+
+## Building and testing
+
+Requires Rust 1.88 or later.
+
+```bash
+cargo build --workspace --all-features
+cargo test --workspace --all-features
+cargo clippy --workspace --all-features --all-targets -- -D warnings
+cargo fmt --all --check
+```
+
+Integration tests run against real Aurora and RDS databases; see `test/integration` and the
+[integration test guide](https://aws.github.io/aws-advanced-wrapper-docs/rust/development-guide/integration-tests).
+
+## Releases
+
+See [Maintenance.md](Maintenance.md) for the release schedule, versioning, and maintenance
+policy.
 
 ## Security
 
@@ -14,4 +90,3 @@ See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more inform
 ## License
 
 This project is licensed under the Apache-2.0 License.
-

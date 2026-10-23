@@ -24,11 +24,13 @@ use std::sync::Arc;
 
 #[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
+use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProvider;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::profile::{ConfigurationProfile, DriverConfigurationProfiles};
+use crate::property_definition;
 
 /// Top-level owner of shared services and the configuration profile registry.
 ///
@@ -143,6 +145,24 @@ where
         }
     }
 
+    /// Resolve the profile for a connection. An explicit `name` wins; otherwise the
+    /// `wrapperProfileName` property in `conn_str` names it. Neither yields `None`.
+    pub fn resolve_profile_for<P: ConnectionStringParser>(
+        &self,
+        name: Option<&str>,
+        parser: &P,
+        conn_str: &str,
+    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, PluginError> {
+        if name.is_some() {
+            return self.resolve_profile(name);
+        }
+        let props = parser.parse(conn_str).map_err(PluginError::ParseError)?;
+        let from_props = property_definition::PROFILE_NAME
+            .get_string(&props)
+            .filter(|n| !n.is_empty());
+        self.resolve_profile(from_props)
+    }
+
     /// Remove a registered active profile by name.
     pub fn remove_profile(&mut self, name: &str) {
         self.profiles.remove(name);
@@ -166,5 +186,82 @@ impl<D> Drop for App<D> {
         if let Some(core) = Arc::get_mut(&mut self.core_services) {
             core.monitor_service.release_resources();
         }
+    }
+}
+
+#[cfg(test)]
+mod resolve_profile_tests {
+    use super::*;
+    use crate::Properties;
+    use crate::profile::Builder;
+    use crate::tests::mock::MockDialect;
+
+    /// Parses `key=value` pairs separated by spaces.
+    #[derive(Debug)]
+    struct KvParser;
+
+    impl ConnectionStringParser for KvParser {
+        fn parse(&self, url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
+            let mut props = Properties::new();
+            for pair in url.split_whitespace() {
+                if let Some((k, v)) = pair.split_once('=') {
+                    props.set(k, v);
+                }
+            }
+            Ok(props)
+        }
+
+        fn build_url(&self, _props: &Properties, host: &str, port: u16) -> String {
+            format!("host={host} port={port}")
+        }
+    }
+
+    fn app_with_profile(name: &str) -> App<MockDialect> {
+        let mut app = App::<MockDialect>::new();
+        app.add_or_replace_profile(
+            Builder::<MockDialect, _>::new()
+                .name(name.to_string())
+                .build()
+                .unwrap(),
+        );
+        app
+    }
+
+    #[test]
+    fn property_selects_profile() {
+        let app = app_with_profile("mine");
+        let profile = app
+            .resolve_profile_for(None, &KvParser, "host=h wrapperProfileName=mine")
+            .unwrap();
+        assert!(profile.is_some());
+    }
+
+    #[test]
+    fn explicit_name_wins_over_property() {
+        let app = app_with_profile("mine");
+        let result = app.resolve_profile_for(Some("other"), &KvParser, "wrapperProfileName=mine");
+        let Err(err) = result else {
+            panic!("expected the explicit, unregistered name to be used");
+        };
+        assert!(err.to_string().contains("'other'"));
+    }
+
+    #[test]
+    fn no_name_and_no_property_is_none() {
+        let app = app_with_profile("mine");
+        assert!(
+            app.resolve_profile_for(None, &KvParser, "host=h")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unregistered_property_name_is_an_error() {
+        let app = app_with_profile("mine");
+        assert!(
+            app.resolve_profile_for(None, &KvParser, "wrapperProfileName=typo")
+                .is_err()
+        );
     }
 }

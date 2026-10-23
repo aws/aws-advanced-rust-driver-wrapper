@@ -12,18 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example demonstrating AwsPgConnection as a drop-in replacement for PgConnection.
+//! Example demonstrating AwsPgConnection with AWS IAM authentication.
 //!
 //! Shows the plugin chain integration:
 //! - Open pipeline: instantiates ClientWrapper holding PgConnection
 //! - Execute pipeline: Executor methods route through the plugin chain via client_wrapper
 //!
-//! Run with: cargo run -p aws-sqlx-postgres --example basic_usage
+//! Run with: cargo run -p aws-sqlx-postgres --features iam --example aws_iam_auth
 //!
 //! Required env vars:
-//!   DB_HOST     – RDS cluster endpoint
-//!   DB_USER     – database user
-//!   DB_PASSWORD – database password
+//!   DB_HOST          – RDS cluster endpoint
+//!   DB_USER          – database user
+//!   WRAPPER_PLUGINS  – plugin list (e.g. "iam")
+//!   IAM_REGION       – AWS region for IAM authentication
 //!
 //! Optional env vars:
 //!   DB_PORT     – defaults to 5432
