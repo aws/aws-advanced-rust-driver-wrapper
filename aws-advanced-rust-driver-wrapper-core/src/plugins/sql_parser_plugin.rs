@@ -121,19 +121,33 @@ impl SqlParserPlugin {
         }
     }
 
-    /// Analyze `sql` into a `SqlContext`, reusing a cached result when present.
+    /// Analyze `sql` under the plugin's configured default mode.
+    #[cfg(test)]
     fn analyze(&self, sql: &str, family: DatabaseFamily, scope: AnalysisScope) -> SqlContext {
+        self.analyze_with_mode(sql, family, scope, self.write_mapping)
+    }
+
+    /// Analyze `sql` into a `SqlContext` under `mode`, reusing a cached result
+    /// when present. The mode is part of the cache key, so a connection that
+    /// changes `encryption_write_mapping` is served a fresh analysis.
+    fn analyze_with_mode(
+        &self,
+        sql: &str,
+        family: DatabaseFamily,
+        scope: AnalysisScope,
+        mode: WriteMappingMode,
+    ) -> SqlContext {
         let key = ParseCacheKey {
             sql: sql.to_string(),
-            mode: self.write_mapping,
+            mode,
             scope,
         };
         if let Some(cached) = self.parse_cache.get(&key) {
             return cached;
         }
         let ctx = match scope {
-            AnalysisScope::Single => analyze_single(sql, family, self.write_mapping),
-            AnalysisScope::PerStatement => analyze_each(sql, family, self.write_mapping),
+            AnalysisScope::Single => analyze_single(sql, family, mode),
+            AnalysisScope::PerStatement => analyze_each(sql, family, mode),
         };
         self.parse_cache.put(key, ctx.clone(), PARSE_CACHE_TTL);
         ctx
@@ -260,10 +274,20 @@ impl ConnectionPlugin for SqlParserPlugin {
         D::Wrapper: 'a,
     {
         if let Some(sql) = ctx.sql {
-            let analysis = self.analyze(
+            // Resolve the write-mapping mode from this connection's properties,
+            // falling back to the plugin's configured default. The property
+            // (encryption_write_mapping) is owned by the encryption config but
+            // consumed here, where the analysis is produced.
+            let mode = if ctx.props().get("encryption_write_mapping").is_some() {
+                WriteMappingMode::from_props(&ctx.props())
+            } else {
+                self.write_mapping
+            };
+            let analysis = self.analyze_with_mode(
                 sql,
                 ctx.driver_dialect.database_family(),
                 AnalysisScope::for_method(method),
+                mode,
             );
             ctx.update_sql_context(|c| install_analysis(c, analysis));
         }
