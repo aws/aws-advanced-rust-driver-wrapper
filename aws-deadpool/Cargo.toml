@@ -23,7 +23,7 @@ description = "Deadpool-backed connection provider for the AWS Advanced Rust Dri
 
 [dependencies]
 aws-advanced-rust-driver-wrapper-core = { version = "1.0.0", path = "../aws-advanced-rust-driver-wrapper-core" }
-deadpool = { version = "0.12", features = ["managed", "rt_tokio_1"] }
+deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
 dashmap = "6"
 thiserror = "2"
 
