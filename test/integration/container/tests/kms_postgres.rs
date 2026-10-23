@@ -1655,9 +1655,20 @@ async fn kms_annotations_drive_encryption() {
     );
     assert_ciphertext_at_rest(&plain, "ann-plain", "updated-secret").await;
 
-    // Writes whose value is not annotated with a configured column go out as
-    // plaintext and must not be stored.
-    let refused = [
+    // A value whose annotation names no configured column, and a value with no
+    // annotation at all, are not encrypted by the plugin under AnnotationsOnly.
+    // The write goes out as the plaintext bytes we passed. These assert the
+    // plugin's non-encryption directly, reading the stored bytes back rather
+    // than relying on the trigger (the trigger's own rejection of plaintext is
+    // covered by kms_round_trip and kms_unlisted_column_writes_rely_on_the_trigger).
+    // The enforcement trigger is removed first so the unencrypted write lands.
+    plain
+        .batch_execute(&format!(
+            "DROP TRIGGER IF EXISTS {TABLE}_{COLUMN}_encrypted ON {SCHEMA}.{TABLE}"
+        ))
+        .await
+        .expect("drop trigger failed");
+    let not_encrypted = [
         (
             "unknown-column",
             format!(
@@ -1669,23 +1680,25 @@ async fn kms_annotations_drive_encryption() {
             format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
         ),
     ];
-    for (label, sql) in &refused {
+    for (label, sql) in &not_encrypted {
         let name = format!("ann-{label}");
-        // Bytes, so an unencrypted value reaches the server and the trigger has
-        // to reject it; a `&str` would fail client-side against `bytea`.
-        let result = client
-            .execute(sql.as_str(), &[&name, &b"plaintext-value".to_vec()])
-            .await;
-        assert_trigger_rejected(result, label);
-        let stored: i64 = plain
+        let plaintext = b"plaintext-value".to_vec();
+        client
+            .execute(sql.as_str(), &[&name, &plaintext])
+            .await
+            .unwrap_or_else(|e| panic!("{label}: unannotated write failed: {e}"));
+        let stored: Vec<u8> = plain
             .query_one(
-                &format!("SELECT count(*) FROM {TABLE} WHERE name = $1"),
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
                 &[&name],
             )
             .await
-            .expect("count failed")
+            .expect("stored read failed")
             .get(0);
-        assert_eq!(stored, 0, "{label}: no row is stored");
+        assert_eq!(
+            stored, plaintext,
+            "{label}: the plugin must not encrypt a value with no usable annotation"
+        );
     }
 
     teardown(&plain).await;
