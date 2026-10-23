@@ -36,6 +36,7 @@ pub mod decryption_context;
 pub mod driver_dialect;
 #[cfg(feature = "kms")]
 pub mod encryption;
+pub mod encryption_properties;
 #[cfg(feature = "kms")]
 pub mod encryption_services;
 pub mod errors;
