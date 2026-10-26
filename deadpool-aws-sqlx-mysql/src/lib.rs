@@ -36,3 +36,45 @@ mod manager;
 
 pub use config::AwsSqlxMySqlPoolConfig;
 pub use manager::{AwsSqlxMySqlManager, AwsSqlxMySqlPool};
+
+#[cfg(test)]
+mod wiring_tests {
+    //! Compile-only wiring checks: the crate's public re-export surface and the
+    //! `Manager` associated-type bindings. These open no connection and need no
+    //! database; a successful build is the assertion.
+
+    // Re-export surface: this `use` of the crate-root path fails to compile if
+    // any of these items is not re-exported from the crate root.
+    #[allow(unused_imports)]
+    use crate::{AwsSqlxMySqlManager, AwsSqlxMySqlPool, AwsSqlxMySqlPoolConfig};
+
+    use aws_sqlx_mysql::AwsMySqlConnection;
+    use deadpool::managed::{Manager, Pool};
+
+    /// A reflexive marker trait: `T: SameAs<U>` holds only when `T` and `U` are
+    /// the same type, so a type-equality assertion becomes a trait bound.
+    trait SameAs<T> {}
+    impl<T> SameAs<T> for T {}
+
+    fn assert_type_eq<T, U>()
+    where
+        T: SameAs<U>,
+    {
+    }
+
+    /// Compile-time proof that the pool alias equals the spelled-out deadpool
+    /// pool type and that the manager binds `Type = AwsMySqlConnection` and
+    /// `Error = sqlx::Error`.
+    #[test]
+    fn public_types_bind_as_expected() {
+        assert_type_eq::<AwsSqlxMySqlPool, Pool<AwsSqlxMySqlManager>>();
+        assert_type_eq::<<AwsSqlxMySqlManager as Manager>::Type, AwsMySqlConnection>();
+        assert_type_eq::<<AwsSqlxMySqlManager as Manager>::Error, sqlx::Error>();
+
+        // `AwsSqlxMySqlPoolConfig::new` is reachable through the public surface.
+        let _ctor: fn(
+            &'static str,
+            std::sync::Arc<aws_sqlx_mysql::App<aws_sqlx_mysql::SqlxMySqlDriverDialect>>,
+        ) -> AwsSqlxMySqlPoolConfig = AwsSqlxMySqlPoolConfig::new;
+    }
+}

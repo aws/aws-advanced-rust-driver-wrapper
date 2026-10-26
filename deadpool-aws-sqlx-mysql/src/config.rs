@@ -96,3 +96,90 @@ impl AwsSqlxMySqlPoolConfig {
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use aws_sqlx_mysql::App;
+    use deadpool::managed::Timeouts;
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    use super::{AwsSqlxMySqlPoolConfig, DEFAULT_MAX_SIZE};
+    use crate::manager::AwsSqlxMySqlPool;
+
+    /// Build a shared `App` offline. `App::new` performs no I/O and opens no
+    /// connection, so it is safe to use in the offline suite.
+    fn test_app() -> Arc<App<aws_sqlx_mysql::SqlxMySqlDriverDialect>> {
+        Arc::new(App::new())
+    }
+
+    fn timeouts(wait_ms: Option<u64>, create_ms: Option<u64>, recycle_ms: Option<u64>) -> Timeouts {
+        Timeouts {
+            wait: wait_ms.map(Duration::from_millis),
+            create: create_ms.map(Duration::from_millis),
+            recycle: recycle_ms.map(Duration::from_millis),
+        }
+    }
+
+    /// Build a pool from an optional `max_size` and the given timeouts. Building
+    /// a pool opens no connection, so this stays offline.
+    fn build_pool(max_size: Option<usize>, timeouts: Timeouts) -> AwsSqlxMySqlPool {
+        let mut config =
+            AwsSqlxMySqlPoolConfig::new("mysql://u:p@localhost/db", test_app()).timeouts(timeouts);
+        if let Some(n) = max_size {
+            config = config.max_size(n);
+        }
+        config
+            .build()
+            .expect("build should succeed for valid config")
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        // Feature: external-pooling-sqlx-mysql, Property 5: The built pool reflects the configured size and timeouts
+        #[test]
+        fn built_pool_reflects_size_and_timeouts(
+            max_size in proptest::option::of(1usize..=1024),
+            wait in proptest::option::of(0u64..=10_000),
+            create in proptest::option::of(0u64..=10_000),
+            recycle in proptest::option::of(0u64..=10_000),
+        ) {
+            let t = timeouts(wait, create, recycle);
+            let pool = build_pool(max_size, t);
+
+            let expected_size = max_size.unwrap_or(DEFAULT_MAX_SIZE);
+            prop_assert_eq!(pool.status().max_size, expected_size);
+
+            let applied = pool.timeouts();
+            prop_assert_eq!(applied.wait, t.wait);
+            prop_assert_eq!(applied.create, t.create);
+            prop_assert_eq!(applied.recycle, t.recycle);
+        }
+    }
+
+    #[rstest]
+    #[case(None, 10)]
+    #[case(Some(1), 1)]
+    #[case(Some(8), 8)]
+    #[case(Some(64), 64)]
+    fn builder_applies_max_size(#[case] max_size: Option<usize>, #[case] expected: usize) {
+        let pool = build_pool(max_size, Timeouts::default());
+        assert_eq!(pool.status().max_size, expected);
+    }
+
+    #[rstest]
+    #[case(timeouts(Some(100), None, None))]
+    #[case(timeouts(None, Some(250), Some(500)))]
+    #[case(timeouts(Some(1), Some(2), Some(3)))]
+    fn builder_applies_timeouts(#[case] t: Timeouts) {
+        let pool = build_pool(Some(4), t);
+        let applied = pool.timeouts();
+        assert_eq!(applied.wait, t.wait);
+        assert_eq!(applied.create, t.create);
+        assert_eq!(applied.recycle, t.recycle);
+    }
+}
