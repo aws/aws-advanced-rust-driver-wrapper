@@ -1325,6 +1325,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "deadpool-aws-sqlx-postgres"
+version = "0.1.0"
+dependencies = [
+ "aws-sqlx-postgres",
+ "deadpool",
+ "proptest",
+ "rstest",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "deadpool-runtime"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

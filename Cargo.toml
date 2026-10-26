@@ -14,7 +14,7 @@
 
 [workspace]
 resolver = "3"
-members = ["aws-advanced-rust-driver-wrapper-core", "aws-deadpool", "aws-sqlx-mysql", "aws-sqlx-postgres", "aws-tokio-postgres", "deadpool-aws-postgres", "deadpool-aws-sqlx-mysql"]
+members = ["aws-advanced-rust-driver-wrapper-core", "aws-deadpool", "aws-sqlx-mysql", "aws-sqlx-postgres", "aws-tokio-postgres", "deadpool-aws-postgres", "deadpool-aws-sqlx-mysql", "deadpool-aws-sqlx-postgres"]
 
 [workspace.package]
 # Minimum supported Rust version.
