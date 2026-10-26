@@ -2211,3 +2211,380 @@ where
     row.try_get::<_, T>(COLUMN)
         .unwrap_or_else(|e| panic!("decode of {name} failed: {e}"))
 }
+
+/// A second encrypted column, keyed independently of the first, so one row holds
+/// two encrypted values under two different data keys. A single INSERT writes
+/// both, and a single SELECT reads both back decrypted, exercising more than one
+/// mapped column per statement and more than one current key per result.
+#[tokio::test]
+async fn kms_multiple_encrypted_columns_one_row() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+    const COLUMN2: &str = "dob";
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    // Add a second encrypted column with its own data key and metadata row, then
+    // install the trigger on it too.
+    plain
+        .batch_execute(&format!(
+            "ALTER TABLE {SCHEMA}.{TABLE} ADD COLUMN {COLUMN2} BYTEA"
+        ))
+        .await
+        .expect("add second column failed");
+    let key2 = store_data_key(&plain, &key_arn, &region).await;
+    plain
+        .execute(
+            &format!(
+                "INSERT INTO {SCHEMA}.encryption_metadata \
+                 (table_name, column_name, encryption_algorithm, key_id) \
+                 VALUES ($1, $2, 'AES-256-GCM', $3) ON CONFLICT DO NOTHING"
+            ),
+            &[&TABLE, &COLUMN2, &key2],
+        )
+        .await
+        .expect("insert second metadata row failed");
+    {
+        let schema = SchemaName::new(SCHEMA).expect("valid schema");
+        let mut exec = PlainExecutor { client: &plain };
+        install_column_trigger(&mut exec, &schema, TABLE, COLUMN2)
+            .await
+            .expect("install second column trigger failed");
+    }
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // One INSERT writes both encrypted columns, each annotated to its own column
+    // so the plugin encrypts both.
+    let ssn = "111-22-3333";
+    let dob = "1980-07-04";
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}, {COLUMN2}) VALUES ($1, $2, $3)"),
+            &[&"two-cols", &ssn, &dob],
+        )
+        .await
+        .expect("two-column insert failed");
+
+    // One SELECT reads both back; each decrypts under its own key.
+    let row = client
+        .query_one(
+            &format!("SELECT {COLUMN}, {COLUMN2} FROM {TABLE} WHERE name = $1"),
+            &[&"two-cols"],
+        )
+        .await
+        .expect("two-column read failed");
+    assert_eq!(
+        row.try_get::<_, String>(COLUMN)
+            .expect("decrypt ssn failed"),
+        ssn,
+        "the first encrypted column decrypts"
+    );
+    assert_eq!(
+        row.try_get::<_, String>(COLUMN2)
+            .expect("decrypt dob failed"),
+        dob,
+        "the second encrypted column decrypts under its own key"
+    );
+
+    // The two columns were written under two distinct keys.
+    let id1 = stored_key_id(&plain, "two-cols").await;
+    let stored2: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN2} FROM {TABLE} WHERE name = $1"),
+            &[&"two-cols"],
+        )
+        .await
+        .expect("plain read of second column failed")
+        .get(0);
+    let id2 = u32::from_be_bytes([stored2[32], stored2[33], stored2[34], stored2[35]]);
+    assert_ne!(
+        id1, id2,
+        "each encrypted column must carry its own key id ({id1} vs {id2})"
+    );
+    assert_eq!(
+        id2, key2 as u32,
+        "the second column uses its configured key"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// A genuinely encrypted value whose signed region has one byte flipped, stored
+/// with the trigger absent so it reaches the read path. Unlike the 16-byte
+/// legacy case, this value is the right length and carries a real key id, so it
+/// passes the length check and the key-id lookup and fails only at the HMAC
+/// check. The default read surfaces that integrity failure; with
+/// `encryption_return_unverified_data=true` the same read returns the stored
+/// bytes undecrypted.
+#[tokio::test]
+async fn kms_unverifiable_value_without_trigger() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Write a real encrypted value, then read its ciphertext back over the plain
+    // connection.
+    insert_typed(&mut client, "unverifiable", &"a-real-secret".to_string()).await;
+    let mut tampered: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"unverifiable"],
+        )
+        .await
+        .expect("stored read failed")
+        .get(0);
+
+    // Flip the last byte (inside the HMAC-covered region) and store it with the
+    // trigger absent, so the altered value survives on disk and reaches reads.
+    plain
+        .batch_execute(&format!(
+            "DROP TRIGGER IF EXISTS \"{TABLE}_{COLUMN}_encrypted\" ON {SCHEMA}.{TABLE}"
+        ))
+        .await
+        .ok();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xFF;
+    plain
+        .execute(
+            &format!("UPDATE {TABLE} SET {COLUMN} = $1 WHERE name = $2"),
+            &[&tampered, &"unverifiable"],
+        )
+        .await
+        .expect("store tampered value failed");
+
+    // Default mode: the read fails the HMAC check rather than the length check.
+    {
+        let mut c = connect(&app, &wrapper_conn, tls.clone())
+            .await
+            .expect("default-mode connect failed");
+        let err = c
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&"unverifiable"],
+            )
+            .await
+            .expect("read failed")
+            .try_get::<_, String>(COLUMN)
+            .expect_err("a tampered value must not read back cleanly in default mode");
+        assert!(
+            matches!(
+                err,
+                aws_tokio_postgres::AwsRowError::Encryption(
+                    aws_advanced_rust_driver_wrapper_core::EncryptionError::HmacVerificationFailed
+                )
+            ),
+            "default mode surfaces an HMAC failure, got {err:?}"
+        );
+    }
+
+    // Unverified mode: the same read returns the stored (tampered) bytes.
+    {
+        let unverified_conn =
+            wrapper_conn_str(&target, &region, "encryption_return_unverified_data=true");
+        let mut c = connect(&app, &unverified_conn, tls.clone())
+            .await
+            .expect("unverified-mode connect failed");
+        let got: Vec<u8> = c
+            .query_one(
+                &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+                &[&"unverifiable"],
+            )
+            .await
+            .expect("read failed")
+            .try_get::<_, Vec<u8>>(COLUMN)
+            .expect("unverified mode returns the stored bytes");
+        assert_eq!(
+            got, tampered,
+            "unverified mode returns the stored bytes unchanged"
+        );
+    }
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// The replay case the v2 trigger protects against: after a column is rotated
+/// from k1 to k2, an UPDATE that copies another row's pre-rotation (k1)
+/// ciphertext into the column is rejected, because the moved value is signed
+/// with a retired key rather than the column's current one.
+#[tokio::test]
+async fn kms_update_to_retired_key_ciphertext_rejected() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    // Two rows written under k1: a donor to copy from, and a target to overwrite.
+    insert_typed(&mut client, "donor", &"donor-secret").await;
+    insert_typed(&mut client, "target", &"target-secret").await;
+    let k1 = stored_key_id(&plain, "donor").await;
+
+    // Rotate the column to k2, keeping the k1 key_storage row.
+    let k2 = store_data_key(&plain, &key_arn, &region).await;
+    plain
+        .execute(
+            &format!(
+                "UPDATE {SCHEMA}.encryption_metadata SET key_id = $1, updated_at = now() \
+                 WHERE table_name = $2 AND column_name = $3"
+            ),
+            &[&k2, &TABLE, &COLUMN],
+        )
+        .await
+        .expect("repoint key_id failed");
+    assert_ne!(k1, k2 as u32, "rotation must change the key id");
+
+    // Copy the donor's k1 ciphertext into the target row over the plain
+    // connection. The moved value is signed with the retired k1, so the trigger,
+    // which checks against the current key k2, rejects it.
+    let replay = plain
+        .execute(
+            &format!(
+                "UPDATE {TABLE} SET {COLUMN} = (SELECT {COLUMN} FROM {TABLE} WHERE name = 'donor') \
+                 WHERE name = 'target'"
+            ),
+            &[],
+        )
+        .await;
+    assert!(
+        replay.is_err(),
+        "the trigger must reject an UPDATE that replays a retired-key ciphertext"
+    );
+
+    // The target row still holds its original value.
+    let mut reader = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("reader connect failed");
+    assert_eq!(
+        read_typed::<String>(&mut reader, "target").await,
+        "target-secret",
+        "the rejected replay left the target row unchanged"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// A documented footgun: an equality predicate on the encrypted column compares
+/// against the randomised ciphertext at rest, not the plaintext, so a search by
+/// plaintext value matches nothing. It returns zero rows rather than erroring,
+/// which is the behaviour users will hit when they try to look a row up by its
+/// encrypted value.
+#[tokio::test]
+async fn kms_equality_search_on_encrypted_column_finds_nothing() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let secret = "search-me";
+    insert_typed(&mut client, "searchable", &secret).await;
+
+    // A lookup by plaintext value compares the bound parameter against stored
+    // ciphertext and matches nothing. The parameter is annotated so the plugin
+    // encrypts it before the comparison, mirroring how a user would write it.
+    let rows = client
+        .query(
+            &format!(
+                "SELECT name FROM {TABLE} WHERE {COLUMN} = /*@encrypt:{TABLE}.{COLUMN}*/ $1::bytea"
+            ),
+            &[&secret],
+        )
+        .await
+        .expect("equality search must not error");
+    assert!(
+        rows.is_empty(),
+        "an equality search on the encrypted column returns no rows, got {}",
+        rows.len()
+    );
+
+    // The row is still there and still reads back correctly by its name.
+    assert_eq!(
+        read_typed::<String>(&mut client, "searchable").await,
+        secret
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// A `false` boolean round-trips through an encrypted column, alongside the
+/// `true` case `kms_all_types_round_trip` already covers. The type marker rides
+/// inside the payload, so the value decodes back to `bool` with its original
+/// value.
+#[tokio::test]
+async fn kms_bool_false_round_trip() {
+    let info = common::env_info();
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str(&target, &region, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    insert_typed(&mut client, "bool_false", &false).await;
+    assert!(
+        !read_typed::<bool>(&mut client, "bool_false").await,
+        "a false boolean round-trips as false"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
