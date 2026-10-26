@@ -51,10 +51,10 @@ jiff = "0.2"
 log = "0.4"
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "tls-rustls", "time"] }
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
 dotenvy = "0.15"
+tokio = { version = "1", features = ["full"] }
 rstest = "0.26"
 
 [[example]]

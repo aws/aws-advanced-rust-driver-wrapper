@@ -19,3 +19,9 @@ members = ["aws-advanced-rust-driver-wrapper-core", "aws-deadpool", "aws-sqlx-my
 [workspace.package]
 # Minimum supported Rust version.
 rust-version = "1.88"
+
+# Skip debug info for third-party dependencies. The AWS SDK and sqlx trees make
+# each test/example binary several hundred MB otherwise. Workspace crates keep
+# full debug info, so stepping through wrapper code is unaffected.
+[profile.dev.package."*"]
+debug = false

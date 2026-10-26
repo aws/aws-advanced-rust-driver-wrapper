@@ -47,7 +47,7 @@ log = "0.4"
 native-tls = "0.2"
 postgres-native-tls = "0.5"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt"] }
 tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
 tokio-postgres-rustls = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
@@ -57,6 +57,7 @@ url = "2"
 
 [dev-dependencies]
 dotenvy = "0.15"
+tokio = { version = "1", features = ["full"] }
 rstest = "0.26"
 
 [[example]]

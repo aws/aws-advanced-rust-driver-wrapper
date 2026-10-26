@@ -51,10 +51,10 @@ jiff = "0.2"
 log = "0.4"
 sqlx = { version = "0.8", features = ["runtime-tokio", "mysql", "tls-rustls", "time"] }
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
 dotenvy = "0.15"
+tokio = { version = "1", features = ["full"] }
 proptest = "1"
 rstest = "0.26"
 # Used by the aws_secrets_manager example to install a default rustls crypto

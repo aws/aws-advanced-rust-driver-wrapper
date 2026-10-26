@@ -54,7 +54,12 @@ aws-sdk-sts = { version = "1", default-features = false, optional = true, featur
     "sigv4a",
 ] }
 aws-sigv4 = { version = "1", optional = true }
-aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"], optional = true }
+# `default-features = false` for the same reason as `aws-sdk-sts` above.
+aws-sdk-secretsmanager = { version = "1.114.0", default-features = false, optional = true, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+] }
 jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 encoding_rs = { version = "0.8", optional = true }
