@@ -63,6 +63,20 @@ jobs:
           aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
           output-credentials: true
 
+      # The KMS integration tests soft-skip when AWS_KMS_KEY_ARN is unset, which
+      # libtest reports as passed. In the tokio-postgres cell, where they run, a
+      # missing or misnamed secret would therefore show them green without ever
+      # running. Fail the cell early instead so the gap is visible.
+      - name: 'Require the KMS key for the tokio-postgres cell'
+        if: matrix.driver == 'tokio-postgres'
+        env:
+          AWS_KMS_KEY_ARN: ${{ secrets.AWS_KMS_KEY_ARN }}
+        run: |
+          if [ -z "$AWS_KMS_KEY_ARN" ]; then
+            echo "AWS_KMS_KEY_ARN is not set; the KMS integration tests would silently skip." >&2
+            exit 1
+          fi
+
       - name: 'Run integration tests'
         run: |
           cd test/integration/host
