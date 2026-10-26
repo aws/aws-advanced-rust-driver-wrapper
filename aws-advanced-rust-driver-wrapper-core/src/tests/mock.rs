@@ -214,6 +214,9 @@ impl DriverDialect for ScriptedDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = ScriptedExecutor;
 
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = crate::encryption::NoParamEncoder;
+
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
     }
