@@ -375,9 +375,7 @@ impl Row {
         // through to the driver with a sentinel out-of-bounds position so it
         // raises its own "no such column" error.
         let driver_index = ordinal.unwrap_or(self.inner.columns().len());
-        self.inner
-            .try_get(driver_index)
-            .map_err(RowError::Driver)
+        self.inner.try_get(driver_index).map_err(RowError::Driver)
     }
 
     /// Borrows the underlying driver row, so code written against

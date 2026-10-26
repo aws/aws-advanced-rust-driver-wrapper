@@ -264,11 +264,13 @@ impl<D: DriverDialect + 'static> WrapperMetadataExecutor<D> {
         let schema = self.schema.quoted();
         format!(
             "SELECT em.table_name, em.column_name, em.encryption_algorithm, em.key_id, \
-to_char(em.created_at, '{fmt}'), to_char(em.updated_at, '{fmt}'), \
-ks.key_id, ks.name, ks.master_key_arn, ks.encrypted_data_key, encode(ks.hmac_key, 'base64'), \
-ks.key_spec, to_char(ks.created_at, '{fmt}'), to_char(ks.last_used_at, '{fmt}') \
+pg_catalog.to_char(em.created_at, '{fmt}'), pg_catalog.to_char(em.updated_at, '{fmt}'), \
+ks.key_id, ks.name, ks.master_key_arn, ks.encrypted_data_key, \
+pg_catalog.encode(ks.hmac_key, 'base64'), \
+ks.key_spec, pg_catalog.to_char(ks.created_at, '{fmt}'), \
+pg_catalog.to_char(ks.last_used_at, '{fmt}') \
 FROM {schema}.encryption_metadata em \
-LEFT JOIN {schema}.key_storage ks ON em.key_id = ks.id",
+LEFT JOIN {schema}.key_storage ks ON em.key_id OPERATOR(pg_catalog.=) ks.id",
             fmt = TIMESTAMP_FORMAT
         )
     }
@@ -551,8 +553,8 @@ where
         let sql = format!(
             "INSERT INTO {schema}.key_storage \
 (key_id, name, master_key_arn, encrypted_data_key, hmac_key, key_spec, created_at, last_used_at) \
-VALUES ('{key_id}', '{name}', '{arn}', '{edk}', decode('{hmac}', 'base64'), '{spec}', \
-'{created}'::timestamp, '{last_used}'::timestamp) RETURNING id",
+VALUES ('{key_id}', '{name}', '{arn}', '{edk}', pg_catalog.decode('{hmac}', 'base64'), '{spec}', \
+'{created}'::pg_catalog.timestamp, '{last_used}'::pg_catalog.timestamp) RETURNING id",
             schema = self.schema(),
             key_id = sql_escape(&meta.key_id),
             name = sql_escape(&meta.key_name),
@@ -577,8 +579,9 @@ VALUES ('{key_id}', '{name}', '{arn}', '{edk}', decode('{hmac}', 'base64'), '{sp
     async fn get_key_by_id(&self, id: i32) -> Result<Option<KeyMetadata>, KeyStorageError> {
         let sql = format!(
             "SELECT id, key_id, name, master_key_arn, encrypted_data_key, \
-encode(hmac_key, 'base64'), key_spec, to_char(created_at, '{fmt}'), to_char(last_used_at, '{fmt}') \
-FROM {schema}.key_storage WHERE id = {id}",
+pg_catalog.encode(hmac_key, 'base64'), key_spec, \
+pg_catalog.to_char(created_at, '{fmt}'), pg_catalog.to_char(last_used_at, '{fmt}') \
+FROM {schema}.key_storage WHERE id OPERATOR(pg_catalog.=) {id}",
             fmt = TIMESTAMP_FORMAT,
             schema = self.schema(),
             id = id,
@@ -607,7 +610,8 @@ FROM {schema}.key_storage WHERE id = {id}",
 
     async fn touch_key(&self, key_id: &str) -> Result<(), KeyStorageError> {
         let sql = format!(
-            "UPDATE {schema}.key_storage SET last_used_at = now() WHERE key_id = '{key_id}'",
+            "UPDATE {schema}.key_storage SET last_used_at = pg_catalog.now() \
+WHERE key_id OPERATOR(pg_catalog.=) '{key_id}'",
             schema = self.schema(),
             key_id = sql_escape(key_id),
         );
