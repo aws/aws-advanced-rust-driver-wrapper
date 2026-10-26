@@ -34,3 +34,64 @@ pub use key_management::{
 pub use type_marker::{
     AES_128_GCM, AES_256_GCM, EncryptionAlgorithm, TypeMarker, UnsupportedAlgorithm,
 };
+
+/// Masks a KMS master-key ARN for debug output, keeping the service, key-type
+/// prefix and a short suffix while hiding the account id, region and the bulk of
+/// the key id: `arn:aws:kms:***:***:key/***cdef`. A value that is not an ARN of
+/// the expected shape is masked to `***` so an unexpected format never leaks.
+pub(crate) fn mask_arn(arn: &str) -> String {
+    // arn:aws:kms:<region>:<account>:key/<id>  (or alias/<name>)
+    let parts: Vec<&str> = arn.split(':').collect();
+    if parts.len() == 6 && parts[0] == "arn" {
+        let resource = parts[5];
+        let tail: String = resource.chars().rev().take(4).collect();
+        let tail: String = tail.chars().rev().collect();
+        let kind = resource.split('/').next().unwrap_or("key");
+        return format!("{}:{}:kms:***:***:{kind}/***{tail}", parts[0], parts[1]);
+    }
+    "***".to_string()
+}
+
+/// Masks a key identifier for debug output, keeping only a short suffix:
+/// `***cdef`. A short value is fully masked.
+pub(crate) fn mask_key_id(key_id: &str) -> String {
+    if key_id.len() <= 4 {
+        return "***".to_string();
+    }
+    let tail: String = key_id.chars().rev().take(4).collect();
+    let tail: String = tail.chars().rev().collect();
+    format!("***{tail}")
+}
+
+#[cfg(all(test, feature = "kms"))]
+mod mask_tests {
+    use super::{mask_arn, mask_key_id};
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(
+        "arn:aws:kms:us-east-1:123456789012:key/abcd1234-5678-90ab-cdef-1234567890ab",
+        "arn:aws:kms:***:***:key/***90ab"
+    )]
+    #[case(
+        "arn:aws:kms:eu-west-1:999999999999:alias/my-key",
+        "arn:aws:kms:***:***:alias/***-key"
+    )]
+    // Neither the account id nor the region survives.
+    #[case("not-an-arn", "***")]
+    #[case("", "***")]
+    fn mask_arn_hides_account_region_and_key(#[case] arn: &str, #[case] expected: &str) {
+        let masked = mask_arn(arn);
+        assert_eq!(masked, expected);
+        assert!(!masked.contains("123456789012"));
+        assert!(!masked.contains("us-east-1"));
+    }
+
+    #[rstest]
+    #[case("abcd1234-5678-90ab-cdef-1234567890ab", "***90ab")]
+    #[case("abcd", "***")]
+    #[case("", "***")]
+    fn mask_key_id_keeps_only_a_short_suffix(#[case] key_id: &str, #[case] expected: &str) {
+        assert_eq!(mask_key_id(key_id), expected);
+    }
+}
