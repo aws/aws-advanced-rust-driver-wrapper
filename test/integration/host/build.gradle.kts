@@ -50,9 +50,9 @@ dependencies {
     testImplementation("org.slf4j:slf4j-simple:2.0.20")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.14.2")
     testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.21.1")
-    testImplementation("io.opentelemetry:opentelemetry-sdk:1.29.0")
-    testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.29.0")
-    testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.29.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk:1.67.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.67.0")
+    testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.67.0")
     // Note: all org.testcontainers dependencies should have the same version
     testImplementation("org.testcontainers:testcontainers:2.0.3")
     testImplementation("org.testcontainers:testcontainers-mysql:2.0.3")
