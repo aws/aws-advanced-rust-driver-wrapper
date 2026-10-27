@@ -114,7 +114,7 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
     RwSplitHelpers {
         role_classifier: RoleClassifierSeam::Topology(TopologyRoleClassifier),
         routing_signal,
-        switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(true, true)),
+        switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(true)),
         topology_refresher: TopologyRefresherSeam::Topology(TopologyRefresherImpl),
         writer_resolver: WriterResolverSeam::Topology(TopologyWriterResolver),
         reader_resolver: ReaderResolverSeam::Topology(TopologyReaderResolver::new(

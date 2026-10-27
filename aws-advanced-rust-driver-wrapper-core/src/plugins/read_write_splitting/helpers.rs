@@ -59,7 +59,7 @@ mod tests {
         RwSplitHelpers {
             role_classifier: RoleClassifierSeam::Topology(TopologyRoleClassifier),
             routing_signal: RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
-            switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(false, false)),
+            switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(false)),
             topology_refresher: TopologyRefresherSeam::Topology(TopologyRefresherImpl),
             writer_resolver: WriterResolverSeam::Topology(TopologyWriterResolver),
             reader_resolver: ReaderResolverSeam::Topology(TopologyReaderResolver::new("random")),

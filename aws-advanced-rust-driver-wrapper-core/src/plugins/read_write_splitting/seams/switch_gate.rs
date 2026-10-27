@@ -64,30 +64,39 @@ impl SwitchGateSeam {
 
 /// Blocks switching while a transaction is active.
 ///
-/// The two flags mirror the JDBC `TransactionAwareGate` variants used by the SQL-routed
-/// plugins: `pin_on_open_transaction` refuses a switch while a transaction is active, and
-/// `pin_on_autocommit_off` additionally refuses while autocommit is off (so a switch
-/// never strands an in-progress transaction on the old connection).
+/// Mirrors the JDBC `TransactionAwareGate`: a switch is always refused while a
+/// transaction is open (JDBC's `isInTransaction()` pin — unconditional, no flag), so an
+/// in-progress transaction is never stranded on the connection being switched away from.
+/// `pin_on_autocommit_off` additionally refuses while autocommit is off; it is opt-in
+/// because it depends on session-state tracking that is not wired yet.
+//
+// TODO(bound-statement rerouting): JDBC's gate also consults `honorKeepHint` to decide
+// whether an explicit `Keep` decision pins to the current connection. We don't carry that
+// flag yet because the engine's `perform_switch` short-circuits `TargetRole::Keep` (and
+// `NoDecision`) *before* the gate is consulted, so the gate never sees `Keep`. When
+// bound-statement rerouting lands (a re-executed bound statement overriding a prior
+// `Keep`), move the `Keep` handling out of that step-1 bail and into `can_switch` as
+// `honorKeepHint`: `Keep` + honor → veto; `Keep` + !honor → fall through to role routing.
+// Leave the `NoDecision` precondition bail in the engine — it is "no target", not a gate
+// policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransactionAwareGate {
     pin_on_autocommit_off: bool,
-    pin_on_open_transaction: bool,
 }
 
 impl TransactionAwareGate {
-    pub fn new(pin_on_autocommit_off: bool, pin_on_open_transaction: bool) -> Self {
+    pub fn new(pin_on_autocommit_off: bool) -> Self {
         Self {
             pin_on_autocommit_off,
-            pin_on_open_transaction,
         }
     }
 }
 
 impl SwitchGate for TransactionAwareGate {
     fn can_switch(&self, _desired: TargetRole, cx: SwitchContext) -> bool {
-        // Refuse the switch while a transaction is active, so it is never stranded on
-        // the connection being switched away from.
-        if self.pin_on_open_transaction && cx.in_transaction {
+        // Always refuse the switch while a transaction is active, so it is never stranded
+        // on the connection being switched away from (JDBC pins unconditionally here).
+        if cx.in_transaction {
             return false;
         }
         // Autocommit-off pinning is opt-in and depends on session-state tracking that is
@@ -105,8 +114,9 @@ mod tests {
     use super::*;
 
     fn gate() -> TransactionAwareGate {
-        // The `auto` assembly uses both flags on.
-        TransactionAwareGate::new(true, true)
+        // The `auto` assembly turns the autocommit-off pin on; the in-transaction pin is
+        // unconditional and needs no flag.
+        TransactionAwareGate::new(true)
     }
 
     #[test]
@@ -127,12 +137,15 @@ mod tests {
     }
 
     #[test]
-    fn a_gate_without_the_flag_allows_switch_in_a_transaction() {
-        let no_pin = TransactionAwareGate::new(false, false);
+    fn in_transaction_pin_is_unconditional_regardless_of_autocommit_flag() {
+        // The in-transaction pin does not depend on `pin_on_autocommit_off`: even with
+        // that flag off, an active transaction still blocks the switch.
+        let no_autocommit_pin = TransactionAwareGate::new(false);
         let cx = SwitchContext {
             in_transaction: true,
             ..SwitchContext::default()
         };
-        assert!(no_pin.can_switch(TargetRole::Reader, cx));
+        assert!(!no_autocommit_pin.can_switch(TargetRole::Reader, cx));
+        assert!(!no_autocommit_pin.can_switch(TargetRole::Writer, cx));
     }
 }
