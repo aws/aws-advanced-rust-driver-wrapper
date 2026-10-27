@@ -90,5 +90,5 @@ mockall = "0.14"
 proc-macro2 = "1"
 proptest = "1"
 rstest = "0.26"
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 tokio = { version = "1", features = ["rt", "macros", "sync"] }
