@@ -40,8 +40,9 @@
 //!   `WriterResolver::resolve_writer`).
 //! - **Stage 5** — live connection switch (engine `perform_switch`, `SwitchGate`,
 //!   `TopologyRefresher::refresh`).
-//! - **Stage 6** — sticky-cache lifecycle (`notify_connection_changed`,
-//!   `ConnectionUpdatePolicy`, `ReaderResolver::close_stale_reader_if_necessary`).
+//! - **Stage 6** — connection-reuse cache + sticky-cache lifecycle: role-keyed parking
+//!   and reuse of reader/writer connections (the [`connection_cache`] module), plus
+//!   `notify_connection_changed` invalidation driven by `ConnectionUpdatePolicy`.
 //! - **Stage 7** — initial-connection role verification
 //!   (`InitialConnectionHandler::on_connect`).
 //!
@@ -58,6 +59,7 @@
 use crate::properties::WrapperProperty;
 
 pub mod auto_rw_plugin;
+pub(crate) mod connection_cache;
 // The engine internals are scaffolding for the later stages (routing, switching,
 // caching), which use what is not used yet. Each `expect` turns into a warning once its
 // module has no dead code left, which is the cue to remove it.
@@ -66,6 +68,7 @@ pub mod auto_rw_plugin;
     reason = "read/write splitting scaffolding used by later stages"
 )]
 pub(crate) mod context;
+pub(crate) mod engine;
 // Its tests use all of it, so only the non-test build has dead code here.
 #[cfg_attr(
     not(test),
@@ -74,7 +77,6 @@ pub(crate) mod context;
         reason = "read/write splitting scaffolding used by later stages"
     )
 )]
-pub(crate) mod engine;
 pub(crate) mod helpers;
 #[expect(
     dead_code,
@@ -122,4 +124,17 @@ pub const ASSUME_WRITE_TRANSACTION: WrapperProperty = WrapperProperty::with_choi
     "Treat a transaction that was not declared read-only as read-write, routing its \
      reads to the writer.",
     &["true", "false"],
+);
+
+/// How long, in milliseconds, a cached (parked) reader connection is kept for reuse
+/// before it is considered stale and dropped on the next flip.
+///
+/// `0` (the default) keeps a cached connection indefinitely — it is reused until a
+/// topology change invalidates it — matching the JDBC default. A positive value bounds
+/// how long a parked connection is held, which also bounds how long a pooled connection
+/// stays checked out while parked.
+pub const CACHED_READER_KEEP_ALIVE_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
+    "cachedReaderKeepAliveTimeoutMs",
+    Some("0"),
+    "How long (ms) a cached reader connection is kept for reuse; 0 means indefinitely.",
 );

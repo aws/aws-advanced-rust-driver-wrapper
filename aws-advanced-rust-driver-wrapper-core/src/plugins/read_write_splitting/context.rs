@@ -19,21 +19,18 @@
 //! is in progress) and record the hosts they switched to. Keeping this state
 //! behind a single struct is what lets the seams stay small and independently testable.
 //!
-//! ## Why host specs, not connection wrappers
+//! ## Why host specs here, not connection wrappers
 //!
-//! The sticky *connection* wrappers are `D::Wrapper` (generic over the driver dialect),
-//! but a read/write splitting plugin lives in the non-generic, enum-dispatched plugin
-//! chain, so it cannot store a `D`-typed value on itself. The live connection is already
-//! owned by the `PluginService` (generic at call time) and, during `execute`, by the
-//! in-flight owned wrapper the plugin receives. This context therefore tracks the sticky
-//! *host specs* and the split flag — everything needed to decide routing — while the
-//! actual cached-wrapper reuse is handled through call-time state. See the module deferral notes.
+//! This context tracks the sticky *host specs* and the split flag — the routing state.
+//! The live *connection* wrappers (`D::Wrapper`, generic over the driver dialect) are not
+//! stored here: this context is non-generic, like the engine and plugin that own it (they
+//! live in the enum-dispatched plugin chain and cannot carry a `D` type parameter).
 //!
-//! TODO(Stage 5/6): implement cached-wrapper reuse. A switch replaces the in-flight
-//! owned wrapper in place (`PluginService::set_current_connection`); the sticky
-//! `D::Wrapper` connections are held through call-time `PluginService` state (not
-//! stored on this non-generic context). The host specs tracked here are what the engine
-//! keys that reuse on.
+//! Parked connections for reuse across read↔write flips live in the engine's
+//! [`ConnectionCache`](super::connection_cache::ConnectionCache), which type-erases the
+//! wrapper (`Box<dyn Any + Send>`) to escape that non-generic constraint. The host specs
+//! tracked here and the hosts recorded on each cached connection are kept consistent by
+//! the engine's switch path.
 
 use crate::host_info::HostSpec;
 

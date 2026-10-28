@@ -27,7 +27,10 @@
 //! [`AutoReadWriteSplittingPlugin`]: super::auto_rw_plugin::AutoReadWriteSplittingPlugin
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+use enumset::EnumSet;
 
 use crate::client_wrapper::{ClientWrapper, SessionValues, TransactionState};
 use crate::connection_props::ConnectionStringParser;
@@ -35,11 +38,14 @@ use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
+use crate::node_change_options::NodeChangeOptions;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use crate::{SessionStateMutable, db_method};
 
+use super::connection_cache::{CacheSlot, ConnectionCache};
 use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
@@ -48,10 +54,11 @@ use super::seams::{
     RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchContext,
     SwitchGateSeam, TargetRole, TopologyReaderResolver, TopologyRefresherImpl,
     TopologyRefresherSeam, TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate,
-    VerifyRoleOnConnect, WriterResolverSeam,
+    UpdateTarget, VerifyRoleOnConnect, WriterResolverSeam,
 };
 use super::{
-    ASSUME_WRITE_TRANSACTION, READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE,
+    ASSUME_WRITE_TRANSACTION, CACHED_READER_KEEP_ALIVE_TIMEOUT_MS, READER_HOST_SELECTOR_STRATEGY,
+    VERIFY_INITIAL_CONNECTION_ROLE,
 };
 
 /// The methods a read/write splitting plugin subscribes to.
@@ -107,6 +114,9 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
         .unwrap_or(crate::host_selector::STRATEGY_RANDOM)
         .to_string();
     let verify_role = VERIFY_INITIAL_CONNECTION_ROLE.get_bool(props);
+    let cached_reader_keep_alive_ms = CACHED_READER_KEEP_ALIVE_TIMEOUT_MS
+        .get_u64(props)
+        .unwrap_or(0);
 
     // auto routing is SQL-driven.
     let routing_signal = RoutingSignalSeam::Sql(SqlRoutingSignal::new(
@@ -122,7 +132,9 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
         reader_resolver: ReaderResolverSeam::Topology(TopologyReaderResolver::new(
             reader_strategy.clone(),
         )),
-        cache_policy: ConnectionCachePolicySeam::Default(DefaultCachePolicy::from_millis(0)),
+        cache_policy: ConnectionCachePolicySeam::Default(DefaultCachePolicy::from_millis(
+            cached_reader_keep_alive_ms,
+        )),
         initial_connection_handler: InitialConnectionHandlerSeam::VerifyRole(
             VerifyRoleOnConnect::new(reader_strategy, verify_role),
         ),
@@ -144,6 +156,17 @@ pub struct RwSplitEngine {
     /// large, and the engine is held inline in the `ConnectionPlugin` enum variant.
     helpers: OnceLock<Box<RwSplitHelpers>>,
     state: Mutex<RwSplitContext>,
+    /// Role-keyed cache of parked reader/writer connections, for reuse across read↔write
+    /// flips instead of reopening each time. Type-erased (`Box<dyn Any + Send>` inside)
+    /// so the non-generic engine can hold the generic `D::Wrapper`; see
+    /// [`ConnectionCache`]. Behind its own `Mutex` (a parallel lock to `state`) so the
+    /// `&self` plugin hooks can park and reuse through interior mutability. Boxed, like
+    /// the seam bundle, because the engine is held inline in the `ConnectionPlugin` enum.
+    conn_cache: Box<Mutex<ConnectionCache>>,
+    /// Set while this engine's own [`switch_connection`](Self::switch_connection) is
+    /// installing a connection, so its connection-change handler votes to preserve the
+    /// outgoing connection (which is then parked) instead of letting it be closed.
+    own_switch_in_progress: AtomicBool,
 }
 
 // `Debug`/`PartialEq`/`Eq` compare the variant and the bundle (the engine's configured
@@ -175,6 +198,8 @@ impl RwSplitEngine {
             variant,
             helpers: OnceLock::new(),
             state: Mutex::new(RwSplitContext::new()),
+            conn_cache: Box::new(Mutex::new(ConnectionCache::default())),
+            own_switch_in_progress: AtomicBool::new(false),
         }
     }
 
@@ -204,6 +229,91 @@ impl RwSplitEngine {
     pub fn with_state<R>(&self, f: impl FnOnce(&mut RwSplitContext) -> R) -> R {
         let mut state = self.state.lock().unwrap();
         f(&mut state)
+    }
+
+    /// Run a closure against the parked-connection cache under its lock. The park and
+    /// reuse paths in `perform_switch` (and the `notify_connection_changed` handling) go
+    /// through here, so the cache lock is never held across an `.await`.
+    fn with_conn_cache<R>(&self, f: impl FnOnce(&mut ConnectionCache) -> R) -> R {
+        let mut cache = self.conn_cache.lock().unwrap();
+        f(&mut cache)
+    }
+
+    /// The host of the connection parked in `slot`, if any. Test-only inspector for the
+    /// parked-connection cache (the cache itself is private engine state).
+    #[cfg(test)]
+    pub(crate) fn cached_host(&self, slot: CacheSlot) -> Option<HostSpec> {
+        self.with_conn_cache(|cache| cache.host_in(slot).cloned())
+    }
+
+    /// The cache slot a host's role maps to, if any. `Keep`/`NoDecision`/`Unknown` name
+    /// no slot. Shared by the park, reuse, and `notify_connection_changed` paths.
+    fn slot_for_role(role: TargetRole) -> Option<CacheSlot> {
+        match role {
+            TargetRole::Writer => Some(CacheSlot::Writer),
+            TargetRole::Reader => Some(CacheSlot::Reader),
+            TargetRole::Keep | TargetRole::NoDecision => None,
+        }
+    }
+
+    /// Handle a connection change notified by the pipeline (the plugin's
+    /// `notify_connection_changed` hook delegates here).
+    ///
+    /// The current connection may have changed underneath the plugin — most importantly
+    /// after a failover, where a reader can be **promoted to writer** (or the reverse).
+    /// When that happens, a connection parked in a role slot can become stale: it is now
+    /// attached to a host whose role no longer matches the slot it sits in. Reusing such
+    /// a connection would route a read to a writer (or vice versa), so any parked
+    /// connection whose host's *new* role (per the [`ConnectionUpdatePolicy`]) disagrees
+    /// with its slot is invalidated (dropped, closing it / returning it to its pool).
+    ///
+    /// Returns an [`OldConnectionSuggestedAction`] about the pipeline's old connection:
+    /// `Preserve` while this engine's own switch is installing a connection, so the
+    /// outgoing connection is handed back for parking (see
+    /// [`switch_connection`](Self::switch_connection)), and `NoOpinion` for any other
+    /// change (a failover, another plugin's switch), matching the trait default.
+    ///
+    /// [`ConnectionUpdatePolicy`]: super::seams::connection_update_policy::ConnectionUpdatePolicy
+    pub fn handle_connection_changed(
+        &self,
+        changes: EnumSet<NodeChangeOptions>,
+    ) -> OldConnectionSuggestedAction {
+        // Role-changing events are the ones that can invalidate a cached connection.
+        // On any of them, re-check each parked connection against its host's current
+        // role and drop the ones whose slot no longer matches. Without a seam bundle
+        // nothing can have been parked yet.
+        let role_may_have_changed = changes.contains(NodeChangeOptions::PromotedToWriter)
+            || changes.contains(NodeChangeOptions::PromotedToReader)
+            || changes.contains(NodeChangeOptions::ConnectionObjectChanged);
+
+        if role_may_have_changed && let Some(helpers) = self.helpers() {
+            self.with_conn_cache(|cache| {
+                for slot in [CacheSlot::Writer, CacheSlot::Reader] {
+                    let stale = match cache.host_in(slot) {
+                        // A parked host whose role now maps to a *different* slot (or to
+                        // no slot at all) is stale for the slot it currently occupies.
+                        Some(host) => {
+                            helpers.connection_update_policy.update_target(host)
+                                != slot_as_update_target(slot)
+                        }
+                        None => false,
+                    };
+                    if stale {
+                        log::debug!(
+                            "[RwSplit] handle_connection_changed() - invalidating stale {slot:?} \
+                             cached connection after a role change"
+                        );
+                        cache.invalidate(slot);
+                    }
+                }
+            });
+        }
+
+        if self.own_switch_in_progress.load(Ordering::Acquire) {
+            OldConnectionSuggestedAction::Preserve
+        } else {
+            OldConnectionSuggestedAction::NoOpinion
+        }
     }
 
     /// Resolve the role the current call should run against, from the method being run,
@@ -386,23 +496,22 @@ impl RwSplitEngine {
 
     /// Switch the connection the pipeline is carrying to `target_host`.
     ///
-    /// Opens the target through the plugin chain (skipping this plugin, so the open is
-    /// not routed again), then installs it with
-    /// [`set_current_connection`](crate::connection_plugin_service::PluginServiceHolder::set_current_connection).
-    /// That replaces `current` in place, so the rest of the chain and the statement run
-    /// on the new connection and the pipeline stores it back when it finishes. It also
-    /// records `target_host` as the current host and notifies the plugins of the change.
+    /// The target connection is either a live one **parked** in the target role's cache
+    /// slot (reused, when it is still attached to `target_host` and within its
+    /// keep-alive) or a fresh one opened through the plugin chain (skipping this plugin,
+    /// so the open is not routed again). It is installed with
+    /// [`set_current_connection`](crate::connection_plugin_service::PluginServiceHolder::set_current_connection),
+    /// which replaces `current` in place (so the rest of the chain and the statement run
+    /// on it), records `target_host` as the current host, carries the session state over
+    /// to it, and notifies the plugins of the change.
+    ///
+    /// The outgoing connection is parked in its role's slot for reuse on the next flip
+    /// (see [`park_outgoing`](Self::park_outgoing)). To get it back from
+    /// `set_current_connection`, this plugin votes to preserve it while its own switch is
+    /// in progress (see [`handle_connection_changed`](Self::handle_connection_changed)).
     ///
     /// If the target cannot be opened, the error is returned and `current` is left
     /// unchanged, so the caller can keep running on it.
-    ///
-    // TODO(Stage 6): keep the old connection in the sticky writer/reader slot (keyed by
-    // its role) for reuse on the next flip, instead of closing it. That cache holds
-    // `D::Wrapper`, which the non-generic engine/context cannot store directly;
-    // resolving where it lives is part of Stage 6.
-    //
-    // The switch goes through `set_current_connection`, which also carries the session
-    // state (autocommit, read_only, catalog, schema, isolation) over to the new connection.
     pub async fn switch_connection<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
@@ -421,25 +530,106 @@ impl RwSplitEngine {
             target_host.role
         );
 
-        let new_wrapper = ctx
-            .plugin_service
-            .connect(
-                plugins,
-                target_host,
-                ctx,
-                Some(PluginType::AutoReadWriteSplittingPlugin),
-            )
-            .await?;
+        // The connection we are switching *away from*: its host (captured now, before
+        // `current_host` is overwritten) and the cache slot its role maps to.
+        let outgoing_host = ctx.plugin_service.current_host();
+        let outgoing_slot = outgoing_host
+            .as_ref()
+            .and_then(|h| Self::slot_for_role(role_as_target(h.role)));
+
+        // Reuse: if a live connection to the target role is parked and still attached to
+        // this exact target host, swap it back in instead of opening a new one — the
+        // point of the cache. A parked connection to a *different* host (topology moved
+        // the reader, say) or one past its keep-alive is dropped by `take_for_reuse`, and
+        // we open fresh.
+        let reused = match Self::slot_for_role(role_as_target(target_host.role)) {
+            Some(slot) => {
+                let keep_alive = self.helpers_for(ctx).cache_policy.keep_alive();
+                self.with_conn_cache(|cache| {
+                    match cache.take_for_reuse::<D::Wrapper>(slot, keep_alive) {
+                        Some((wrapper, host)) if host == *target_host => Some(wrapper),
+                        // Wrong host (or none): any taken wrapper is dropped here.
+                        _ => None,
+                    }
+                })
+            }
+            None => None,
+        };
+        let new_wrapper = match reused {
+            Some(wrapper) => {
+                log::debug!(
+                    "[RwSplit] switch_connection() - reusing cached {}:{}",
+                    target_host.host,
+                    target_host.port
+                );
+                wrapper
+            }
+            None => {
+                ctx.plugin_service
+                    .connect(
+                        plugins,
+                        target_host,
+                        ctx,
+                        Some(PluginType::AutoReadWriteSplittingPlugin),
+                    )
+                    .await?
+            }
+        };
+
+        // Vote to preserve the outgoing connection for this switch only, so
+        // `set_current_connection` hands it back for parking instead of closing it.
+        self.own_switch_in_progress.store(true, Ordering::Release);
         let switch = ctx
             .plugin_service
             .set_current_connection(plugins, current, new_wrapper, target_host.clone(), None)
             .await;
-        // A preserved old connection is not reused yet (see the Stage 6 TODO), so close
-        // it now rather than when the statement finishes.
-        drop(switch.old_connection);
+        self.own_switch_in_progress.store(false, Ordering::Release);
 
         self.with_state(|state| state.set_in_read_write_split(true));
+        if let Some(outgoing) = switch.old_connection {
+            self.park_outgoing(outgoing, outgoing_host, outgoing_slot);
+        }
         Ok(())
+    }
+
+    /// Park the outgoing connection of a switch in its role's slot for reuse on the next
+    /// flip, or drop it (closing it / returning it to its pool).
+    ///
+    /// Parking is safe because the switch gate refuses to switch mid-transaction, so the
+    /// outgoing connection never has a transaction stranded on it. As a defensive measure
+    /// a connection whose transaction state is not `None`, or whose host/slot is unknown,
+    /// is dropped rather than parked.
+    fn park_outgoing<W>(&self, outgoing: W, host: Option<HostSpec>, slot: Option<CacheSlot>)
+    where
+        W: ClientWrapper + 'static,
+    {
+        if let (Some(slot), Some(host)) = (slot, host)
+            && outgoing.transaction_state() == TransactionState::None
+        {
+            self.with_conn_cache(|cache| cache.park(slot, outgoing, host));
+        }
+        // Otherwise `outgoing` is dropped here.
+    }
+}
+
+/// Map a host [`HostRole`](crate::host_info::HostRole) to the [`TargetRole`] used for
+/// cache-slot selection. `Unknown` names no slot, so it maps to `NoDecision`.
+fn role_as_target(role: crate::host_info::HostRole) -> TargetRole {
+    match role {
+        crate::host_info::HostRole::Writer => TargetRole::Writer,
+        crate::host_info::HostRole::Reader => TargetRole::Reader,
+        crate::host_info::HostRole::Unknown => TargetRole::NoDecision,
+    }
+}
+
+/// The [`UpdateTarget`] that corresponds to a cache slot, so a slot can be compared
+/// against the [`ConnectionUpdatePolicy`](super::seams::connection_update_policy::ConnectionUpdatePolicy)'s
+/// verdict for a host. A parked connection is stale when its host's update target does
+/// not equal the target its slot represents.
+fn slot_as_update_target(slot: CacheSlot) -> UpdateTarget {
+    match slot {
+        CacheSlot::Writer => UpdateTarget::Writer,
+        CacheSlot::Reader => UpdateTarget::Reader,
     }
 }
 

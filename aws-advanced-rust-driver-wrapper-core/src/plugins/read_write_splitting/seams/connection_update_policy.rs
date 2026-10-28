@@ -19,7 +19,7 @@
 //! sticky reader. The `auto` variant uses [`RoleBasedUpdatePolicy`], which decides from
 //! the host's role via the [`RoleClassifier`](super::role_classifier::RoleClassifier).
 
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
 
 /// Which cached slot, if any, a changed connection should update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,9 +74,59 @@ impl ConnectionUpdatePolicySeam {
 pub struct RoleBasedUpdatePolicy;
 
 impl ConnectionUpdatePolicy for RoleBasedUpdatePolicy {
-    fn update_target(&self, _host: &HostSpec) -> UpdateTarget {
-        // TODO(Stage 6): return Writer/Reader based on the host's role; returns `None`
-        // (leave cached slots unchanged) until then.
-        UpdateTarget::None
+    fn update_target(&self, host: &HostSpec) -> UpdateTarget {
+        // Map the host's role to the cached slot it should update. An unknown role
+        // leaves both slots unchanged (we cannot say which one it belongs to).
+        match host.role {
+            HostRole::Writer => UpdateTarget::Writer,
+            HostRole::Reader => UpdateTarget::Reader,
+            HostRole::Unknown => UpdateTarget::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_info::HostSpec;
+
+    fn host(role: HostRole) -> HostSpec {
+        HostSpec::new("h".to_string(), "h".to_string(), 5432, role, 0)
+    }
+
+    #[test]
+    fn writer_host_updates_the_writer_slot() {
+        let policy = RoleBasedUpdatePolicy;
+        assert_eq!(
+            policy.update_target(&host(HostRole::Writer)),
+            UpdateTarget::Writer
+        );
+    }
+
+    #[test]
+    fn reader_host_updates_the_reader_slot() {
+        let policy = RoleBasedUpdatePolicy;
+        assert_eq!(
+            policy.update_target(&host(HostRole::Reader)),
+            UpdateTarget::Reader
+        );
+    }
+
+    #[test]
+    fn unknown_role_leaves_slots_unchanged() {
+        let policy = RoleBasedUpdatePolicy;
+        assert_eq!(
+            policy.update_target(&host(HostRole::Unknown)),
+            UpdateTarget::None
+        );
+    }
+
+    #[test]
+    fn enum_seam_delegates_to_the_inner_policy() {
+        let seam = ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy);
+        assert_eq!(
+            seam.update_target(&host(HostRole::Writer)),
+            UpdateTarget::Writer
+        );
     }
 }
