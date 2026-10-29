@@ -1318,6 +1318,9 @@ version = "0.1.0"
 dependencies = [
  "aws-sqlx-mysql",
  "deadpool",
+ "dotenvy",
+ "env_logger",
+ "log",
  "proptest",
  "rstest",
  "sqlx",
@@ -1330,6 +1333,9 @@ version = "0.1.0"
 dependencies = [
  "aws-sqlx-postgres",
  "deadpool",
+ "dotenvy",
+ "env_logger",
+ "log",
  "proptest",
  "rstest",
  "sqlx",

@@ -32,3 +32,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
 proptest = "1"
 rstest = "0.28"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+# Used only by the runnable `basic_pool_postgres` example (live cluster).
+dotenvy = "0.15"
+env_logger = "0.11"
+log = "0.4"
