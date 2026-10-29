@@ -66,7 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // ── Part 1: checkout and query. ──
     {
         let mut conn = pool.get().await?;
-        let one: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+        // Postgres types the literal `1` as INT4, so decode as i32.
+        let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
         println!("Part 1 (checkout): SELECT 1 -> {one}");
     } // dropped here, returned to the pool
 
@@ -76,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     const CYCLES: usize = 3;
     for i in 1..=CYCLES {
         let mut conn = pool.get().await?;
-        let one: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+        let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
         if one != 1 {
             return Err("Part 2: SELECT 1 did not return 1".into());
         }
@@ -92,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let pool = pool.clone();
         tasks.spawn(async move {
             let mut conn = pool.get().await?;
-            let v: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+            let v: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
             if v != 1 {
                 return Err::<(), Box<dyn std::error::Error + Send + Sync>>(
                     "Part 3: concurrent SELECT 1 did not return 1".into(),
