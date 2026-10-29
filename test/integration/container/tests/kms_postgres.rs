@@ -1563,7 +1563,7 @@ async fn kms_every_entry_point_round_trips() {
     let _ = plain_join.await;
 }
 
-/// With `encryption_write_mapping=AnnotationsOnly` a parameter is encrypted only
+/// With `encryptionWriteMapping=AnnotationsOnly` a parameter is encrypted only
 /// when an `/*@encrypt:...*/` annotation names its column, so these writes fail
 /// unless the annotation is honoured. Each accepted form (plain, schema-qualified,
 /// alias-qualified, bare) is checked both unprepared and prepared, and in an
@@ -1583,7 +1583,7 @@ async fn kms_annotations_drive_encryption() {
     provision(&plain, &key_arn, &region).await;
 
     let wrapper_conn =
-        wrapper_conn_str(&target, &region, "encryption_write_mapping=AnnotationsOnly");
+        wrapper_conn_str(&target, &region, "encryptionWriteMapping=AnnotationsOnly");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -1960,7 +1960,7 @@ async fn kms_admin_utility_round_trip() {
     let _ = plain_join.await;
 }
 
-/// With `encryption_metadata_cache_enabled=false`, every statement reloads the
+/// With `encryptionMetadataCacheEnabled=false`, every statement reloads the
 /// metadata, so a column configured after the connection opened is encrypted on
 /// the very next write with no refresh call. The column starts unconfigured and
 /// without a trigger, so the first write stores plaintext.
@@ -1977,7 +1977,7 @@ async fn kms_disabled_metadata_cache_reloads_each_statement() {
     create_tables(&plain).await;
 
     let wrapper_conn =
-        wrapper_conn_str(&target, &region, "encryption_metadata_cache_enabled=false");
+        wrapper_conn_str(&target, &region, "encryptionMetadataCacheEnabled=false");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -2326,7 +2326,7 @@ async fn kms_multiple_encrypted_columns_one_row() {
 /// legacy case, this value is the right length and carries a real key id, so it
 /// passes the length check and the key-id lookup and fails only at the HMAC
 /// check. The default read surfaces that integrity failure; with
-/// `encryption_return_unverified_data=true` the same read returns the stored
+/// `encryptionReturnUnverifiedData=true` the same read returns the stored
 /// bytes undecrypted.
 #[tokio::test]
 async fn kms_unverifiable_value_without_trigger() {
@@ -2404,7 +2404,7 @@ async fn kms_unverifiable_value_without_trigger() {
     // Unverified mode: the same read returns the stored (tampered) bytes.
     {
         let unverified_conn =
-            wrapper_conn_str(&target, &region, "encryption_return_unverified_data=true");
+            wrapper_conn_str(&target, &region, "encryptionReturnUnverifiedData=true");
         let mut c = connect(&app, &unverified_conn, tls.clone())
             .await
             .expect("unverified-mode connect failed");
