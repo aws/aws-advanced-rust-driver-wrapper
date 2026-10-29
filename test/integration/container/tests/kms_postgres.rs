@@ -44,7 +44,7 @@ use aws_rust_integration_tests::{
 };
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{
-    App, AwsGenericClient, AwsRow, PluginError, ToAwsStatement, TokioDriverDialect,
+    App, AwsGenericClient, Row, PluginError, ToAwsStatement, TokioDriverDialect,
     TokioPgClientWrapper, connect,
 };
 use base64::Engine;
@@ -1029,7 +1029,7 @@ async fn kms_legacy_plaintext() {
         assert!(
             matches!(
                 err,
-                aws_tokio_postgres::AwsRowError::Encryption(
+                aws_tokio_postgres::RowError::Encryption(
                     aws_advanced_rust_driver_wrapper_core::EncryptionError::HmacVerificationFailed
                 )
             ),
@@ -1435,7 +1435,7 @@ async fn read_through<S>(
     method: EntryPoint,
     statement: &S,
     params: &[&(dyn ToSql + Sync)],
-) -> Result<AwsRow, PluginError>
+) -> Result<Row, PluginError>
 where
     S: ?Sized + ToAwsStatement,
 {
@@ -2393,7 +2393,7 @@ async fn kms_unverifiable_value_without_trigger() {
         assert!(
             matches!(
                 err,
-                aws_tokio_postgres::AwsRowError::Encryption(
+                aws_tokio_postgres::RowError::Encryption(
                     aws_advanced_rust_driver_wrapper_core::EncryptionError::HmacVerificationFailed
                 )
             ),
