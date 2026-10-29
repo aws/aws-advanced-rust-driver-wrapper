@@ -248,73 +248,108 @@ async fn plan_substitution(
 
     let mut plan = ParameterSubstitution::default();
 
-    // Nothing to probe: a shape-only refusal pass (e.g. multi-statement) has run
-    // above, so an empty mapping means there is nothing to substitute.
-    if mapping.is_empty() {
+    // Every encrypted column an ordinal touches, from writes (the mapping) and
+    // from WHERE comparisons (a limitation). A WHERE-compared parameter is
+    // encrypted like a written one: randomized encryption means the ciphertext
+    // differs every time and the equality never matches stored data (the query
+    // returns no rows), but the value goes to the server as ciphertext, never
+    // plaintext.
+    let mut targets: Vec<(u32, String, String)> = mapping
+        .iter()
+        .filter_map(|(ordinal, identifier)| {
+            let (table, column) = split_table_column(identifier)?;
+            services
+                .metadata()
+                .get_column_config(table, column)
+                .map(|_| (*ordinal, table.to_string(), column.to_string()))
+        })
+        .collect();
+    targets.extend(compared_encrypted_ordinals(limitations, services));
+
+    // Nothing resolves to a configured encrypted column: a shape-only refusal
+    // pass (e.g. multi-statement) has already run, so there is nothing to
+    // substitute.
+    if targets.is_empty() {
         return Ok(plan);
     }
 
-    // A mapping with no encoder cannot be probed. Passing it through would send a
-    // mapped encrypted column as plaintext with no error, so fail loud when any
-    // mapped ordinal resolves to a configured encrypted column. If none does,
-    // there is nothing to encrypt and the statement passes through.
+    // An encrypted target with no encoder cannot be probed. Passing it through
+    // would send an encrypted column as plaintext with no error, so fail loud.
     let Some(encoder) = encoder else {
-        for identifier in mapping.values() {
-            if let Some((table, column)) = split_table_column(identifier)
-                && services
-                    .metadata()
-                    .get_column_config(table, column)
-                    .is_some()
-            {
-                return Err(EncryptionError::UnsupportedStatement(
-                    "parameter maps an encrypted column but no parameter encoder is attached"
-                        .to_string(),
-                )
-                .into());
-            }
-        }
-        return Ok(plan);
+        return Err(EncryptionError::UnsupportedStatement(
+            "a parameter maps an encrypted column but no parameter encoder is attached".to_string(),
+        )
+        .into());
     };
 
-    // Iterate in sorted ordinal order so audit and substitution order is stable.
-    let mut ordinals: Vec<u32> = mapping.keys().copied().collect();
-    ordinals.sort_unstable();
-
-    for ordinal in ordinals {
-        let identifier = &mapping[&ordinal];
-        let Some((table, column)) = split_table_column(identifier) else {
-            continue;
-        };
-        let Some(config) = services.metadata().get_column_config(table, column) else {
-            // Mapped but not configured for encryption: leave it unsubstituted.
-            continue;
-        };
-
-        let (marker, bytes) = encoder.encode(ordinal)?;
-        // SQL NULL stays NULL: no substitution for this ordinal.
-        let Some(plaintext) = bytes else {
-            continue;
-        };
-
-        let (data_key, hmac_key) = services.keys().data_key_for(&config).await?;
-        let ciphertext = encryption_service::encrypt(
-            &plaintext,
-            config.key_id as u32,
-            marker,
-            &data_key,
-            &hmac_key,
-            config.algorithm,
-        )?;
-        plan.by_ordinal.insert(ordinal, ciphertext);
-        services.audit().record(
-            AuditOp::Encrypt,
-            &config.column_identifier(),
-            config.algorithm,
-            config.key_id,
-        );
+    // Encrypt in sorted ordinal order so audit and substitution order is stable.
+    targets.sort_by_key(|(ordinal, _, _)| *ordinal);
+    for (ordinal, table, column) in targets {
+        encrypt_ordinal(&mut plan, ordinal, &table, &column, encoder, services).await?;
     }
 
     Ok(plan)
+}
+
+/// Encrypts one `$N` parameter and records the substitution, looking up the
+/// column's key and encoding the bound value. A SQL NULL is left unsubstituted.
+async fn encrypt_ordinal(
+    plan: &mut ParameterSubstitution,
+    ordinal: u32,
+    table: &str,
+    column: &str,
+    encoder: &(dyn ParamEncoder + Sync),
+    services: &EncryptionServices,
+) -> Result<(), PluginError> {
+    let Some(config) = services.metadata().get_column_config(table, column) else {
+        return Ok(());
+    };
+
+    let (marker, bytes) = encoder.encode(ordinal)?;
+    // SQL NULL stays NULL: no substitution for this ordinal.
+    let Some(plaintext) = bytes else {
+        return Ok(());
+    };
+
+    let (data_key, hmac_key) = services.keys().data_key_for(&config).await?;
+    let ciphertext = encryption_service::encrypt(
+        &plaintext,
+        config.key_id as u32,
+        marker,
+        &data_key,
+        &hmac_key,
+        config.algorithm,
+    )?;
+    plan.by_ordinal.insert(ordinal, ciphertext);
+    services.audit().record(
+        AuditOp::Encrypt,
+        &config.column_identifier(),
+        config.algorithm,
+        config.key_id,
+    );
+    Ok(())
+}
+
+/// The `(ordinal, table, column)` of every parameter compared against a
+/// configured encrypted column, read from the `ParameterComparedToColumn`
+/// limitations. A comparison against an unencrypted column is ignored.
+fn compared_encrypted_ordinals(
+    limitations: &[AnalysisLimitation],
+    services: &EncryptionServices,
+) -> Vec<(u32, String, String)> {
+    limitations
+        .iter()
+        .filter_map(|limitation| match limitation {
+            AnalysisLimitation::ParameterComparedToColumn { ordinal, column } => {
+                let (table, column_name) = split_table_column(column)?;
+                services
+                    .metadata()
+                    .get_column_config(table, column_name)
+                    .map(|_| (*ordinal, table.to_string(), column_name.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Applies the refusal policy for statement shapes, inspecting the recorded
@@ -340,15 +375,19 @@ fn refuse_unsafe_shapes(
                     ));
                 }
             }
-            // A parameter compared against an encrypted column (not written to it)
-            // is a read-side shape: warn and leave it unsubstituted.
+            // A parameter compared against an encrypted column is encrypted (in
+            // plan_substitution) rather than sent as plaintext. Randomized
+            // encryption means the ciphertext differs every time, so the
+            // comparison never matches stored data and returns no rows; warn so a
+            // silent empty result is explained.
             AnalysisLimitation::ParameterComparedToColumn { column, .. } => {
                 if let Some((table, column_name)) = split_table_column(column)
                     && metadata.is_column_encrypted(table, column_name)
                 {
                     log::warn!(
                         "a parameter is compared against encrypted column {column}; \
-                         it is not encrypted and the comparison will not match stored ciphertext"
+                         it is encrypted before being sent, and because encryption is randomized \
+                         the comparison will not match stored data and returns no rows"
                     );
                 }
             }
@@ -672,6 +711,61 @@ mod tests {
         assert_eq!(&plaintext[..], b"123-45-6789");
     }
 
+    #[tokio::test]
+    async fn parameter_compared_to_encrypted_column_is_encrypted() {
+        // `WHERE ssn = $1` against an encrypted column: the compared parameter is
+        // encrypted before being sent, so the plaintext never reaches the server.
+        // The comparison is recorded as a limitation, not a write mapping.
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder =
+            MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"123-45-6789".to_vec()))]);
+        let ctx = analysis(
+            vec!["users"],
+            &[],
+            vec![AnalysisLimitation::ParameterComparedToColumn {
+                ordinal: 1,
+                column: "users.ssn".to_string(),
+            }],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+
+        let ciphertext = plan.get(1).expect("the compared ordinal is encrypted");
+        let (_, plaintext) = encryption_service::decrypt(
+            ciphertext,
+            &TEST_DATA_KEY,
+            &TEST_HMAC_KEY,
+            EncryptionAlgorithm::Aes256Gcm,
+        )
+        .unwrap();
+        assert_eq!(&plaintext[..], b"123-45-6789");
+    }
+
+    #[tokio::test]
+    async fn parameter_compared_to_unencrypted_column_is_not_substituted() {
+        // A comparison against a column that is not configured for encryption is
+        // left untouched.
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder =
+            MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))]);
+        let ctx = analysis(
+            vec!["users"],
+            &[],
+            vec![AnalysisLimitation::ParameterComparedToColumn {
+                ordinal: 1,
+                column: "users.name".to_string(),
+            }],
+        );
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .unwrap();
+
+        assert!(plan.is_empty());
+    }
+
     /// Scripted encoder entries for a parameterized write-path case.
     type EncoderEntries = Vec<(u32, Probe)>;
     /// Scripted analysis inputs: tables, ordinal→identifier mapping, limitations.
@@ -694,15 +788,6 @@ mod tests {
     #[case::mapped_non_encrypted_column_is_left_untouched(
         vec![(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))],
         (vec!["users"], vec![(1, "users.name")], vec![])
-    )]
-    // A parameter compared against an encrypted column warns and runs; the
-    // comparison ordinal is not a write mapping and is not substituted.
-    #[case::parameter_compared_to_encrypted_column_warns_and_runs(
-        vec![],
-        (vec!["users"], vec![], vec![AnalysisLimitation::ParameterComparedToColumn {
-            ordinal: 1,
-            column: "users.ssn".to_string(),
-        }])
     )]
     // An unreadable statement involving no encrypted table passes through.
     #[case::unreadable_shape_with_no_encrypted_table_passes_through(
