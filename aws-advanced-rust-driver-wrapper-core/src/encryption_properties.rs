@@ -30,21 +30,21 @@ const DEFAULT_KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS: &str = "100";
 
 /// The AWS region hosting the KMS key. Required; falls back to the environment.
 pub const KMS_REGION: WrapperProperty = WrapperProperty::new(
-    "encryption_kms_region",
+    "encryptionKmsRegion",
     None,
     "The AWS region of the KMS key used for client-side column encryption.",
 );
 
 /// An optional custom KMS endpoint override.
 pub const KMS_ENDPOINT: WrapperProperty = WrapperProperty::new(
-    "encryption_kms_endpoint",
+    "encryptionKmsEndpoint",
     None,
     "An optional custom KMS endpoint URL.",
 );
 
 /// The schema holding the encryption metadata tables.
 pub const METADATA_SCHEMA: WrapperProperty = WrapperProperty::new(
-    "encryption_metadata_schema",
+    "encryptionMetadataSchema",
     Some("encrypt"),
     "The schema holding the encryption key_storage and encryption_metadata tables.",
 );
@@ -53,32 +53,32 @@ pub const METADATA_SCHEMA: WrapperProperty = WrapperProperty::new(
 /// reloaded before every statement and no background refresh runs; this is
 /// intended for debugging and development only.
 pub const METADATA_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choices(
-    "encryption_metadata_cache_enabled",
+    "encryptionMetadataCacheEnabled",
     Some("true"),
     "Cache column encryption metadata. When false, the metadata is reloaded from the database \
      before every statement. Intended for debugging only; leave enabled in production and lower \
-     encryption_metadata_cache_refresh_interval if fresher metadata is needed.",
+     encryptionMetadataCacheRefreshInterval if fresher metadata is needed.",
     &["true", "false"],
 );
 
 /// The maximum age of the metadata index, in milliseconds. A statement that
 /// finds the index older than this reloads it before running.
 pub const METADATA_CACHE_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "encryption_metadata_cache_expiration",
+    "encryptionMetadataCacheExpiration",
     Some(DEFAULT_METADATA_CACHE_EXPIRATION_MS),
     "Maximum age of the metadata cache, in milliseconds. A statement that finds it older reloads it first.",
 );
 
 /// How often the metadata cache refreshes in the background, in milliseconds.
 pub const METADATA_CACHE_REFRESH_INTERVAL: WrapperProperty = WrapperProperty::new(
-    "encryption_metadata_cache_refresh_interval",
+    "encryptionMetadataCacheRefreshInterval",
     Some(DEFAULT_METADATA_CACHE_REFRESH_INTERVAL_MS),
     "Metadata cache background refresh interval, in milliseconds. Zero disables background refresh; the cache then reloads on demand once it expires.",
 );
 
 /// Whether the plaintext data key cache is enabled.
 pub const DATA_KEY_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choices(
-    "encryption_data_key_cache_enabled",
+    "encryptionDataKeyCacheEnabled",
     Some("true"),
     "Enable the in-memory cache of plaintext data keys.",
     &["true", "false"],
@@ -86,35 +86,35 @@ pub const DATA_KEY_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choice
 
 /// The maximum number of data keys held in the cache.
 pub const DATA_KEY_CACHE_MAX_SIZE: WrapperProperty = WrapperProperty::new(
-    "encryption_data_key_cache_max_size",
+    "encryptionDataKeyCacheMaxSize",
     Some("1000"),
     "Maximum number of plaintext data keys held in the cache.",
 );
 
 /// How long a cached data key is retained, in milliseconds.
 pub const DATA_KEY_CACHE_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "encryption_data_key_cache_expiration",
+    "encryptionDataKeyCacheExpiration",
     Some(DEFAULT_DATA_KEY_CACHE_EXPIRATION_MS),
     "Data key cache entry lifetime, in milliseconds.",
 );
 
 /// The maximum number of KMS call retries.
 pub const KEY_MANAGEMENT_MAX_RETRIES: WrapperProperty = WrapperProperty::new(
-    "encryption_key_management_max_retries",
+    "encryptionKeyManagementMaxRetries",
     Some("3"),
     "Maximum number of retries for a failed KMS call.",
 );
 
 /// The base backoff delay between KMS retries, in milliseconds.
 pub const KEY_MANAGEMENT_RETRY_BACKOFF_BASE: WrapperProperty = WrapperProperty::new(
-    "encryption_key_management_retry_backoff_base",
+    "encryptionKeyManagementRetryBackoffBase",
     Some(DEFAULT_KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS),
     "Base backoff delay between KMS retries, in milliseconds.",
 );
 
 /// Whether per-column encrypt/decrypt operations are audit-logged.
 pub const AUDIT_LOGGING_ENABLED: WrapperProperty = WrapperProperty::with_choices(
-    "encryption_audit_logging_enabled",
+    "encryptionAuditLoggingEnabled",
     Some("false"),
     "Emit a structured audit log line for each encrypt and decrypt operation.",
     &["true", "false"],
@@ -122,7 +122,7 @@ pub const AUDIT_LOGGING_ENABLED: WrapperProperty = WrapperProperty::with_choices
 
 /// Which producers fill a write statement's parameter-to-column mapping.
 pub const WRITE_MAPPING: WrapperProperty = WrapperProperty::with_choices(
-    "encryption_write_mapping",
+    "encryptionWriteMapping",
     Some("AstWithAnnotationOverride"),
     "How a write statement's parameter-to-column mapping is produced.",
     &["AstWithAnnotationOverride", "AstOnly", "AnnotationsOnly"],
@@ -130,7 +130,7 @@ pub const WRITE_MAPPING: WrapperProperty = WrapperProperty::with_choices(
 
 /// Whether a value that fails integrity verification is returned undecrypted.
 pub const RETURN_UNVERIFIED_DATA: WrapperProperty = WrapperProperty::with_choices(
-    "encryption_return_unverified_data",
+    "encryptionReturnUnverifiedData",
     Some("false"),
     "Return stored bytes undecrypted when integrity verification fails. Unsafe for production.",
     &["true", "false"],

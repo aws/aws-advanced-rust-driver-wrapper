@@ -287,7 +287,7 @@ async fn kms_round_trip() {
     // Round-trip a value and a NULL through the wrapper client.
     let wrapper_conn = format!(
         "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+         encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
     );
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())

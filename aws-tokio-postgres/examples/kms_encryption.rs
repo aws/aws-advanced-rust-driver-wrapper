@@ -131,7 +131,7 @@ async fn main() -> Result<(), PluginError> {
     // 2. Open the wrapper client with the plugin enabled and round-trip a value.
     let wrapper_conn = format!(
         "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
+         encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
     );
 
     let app = App::new();

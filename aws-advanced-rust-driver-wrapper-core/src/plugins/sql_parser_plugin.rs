@@ -129,7 +129,7 @@ impl SqlParserPlugin {
 
     /// Analyze `sql` into a `SqlContext` under `mode`, reusing a cached result
     /// when present. The mode is part of the cache key, so a connection that
-    /// changes `encryption_write_mapping` is served a fresh analysis.
+    /// changes `encryptionWriteMapping` is served a fresh analysis.
     fn analyze_with_mode(
         &self,
         sql: &str,
@@ -276,9 +276,9 @@ impl ConnectionPlugin for SqlParserPlugin {
         if let Some(sql) = ctx.sql {
             // Resolve the write-mapping mode from this connection's properties,
             // falling back to the plugin's configured default. The property
-            // (encryption_write_mapping) is owned by the encryption config but
+            // (encryptionWriteMapping) is owned by the encryption config but
             // consumed here, where the analysis is produced.
-            let mode = if ctx.props().get("encryption_write_mapping").is_some() {
+            let mode = if ctx.props().get("encryptionWriteMapping").is_some() {
                 WriteMappingMode::from_props(&ctx.props())
             } else {
                 self.write_mapping

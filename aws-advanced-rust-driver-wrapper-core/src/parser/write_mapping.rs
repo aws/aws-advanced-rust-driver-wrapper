@@ -49,12 +49,12 @@ pub enum WriteMappingMode {
 }
 
 impl WriteMappingMode {
-    /// The mode named by `encryption_write_mapping`, or the default when the
+    /// The mode named by `encryptionWriteMapping`, or the default when the
     /// property is unset or holds an unrecognized value. Value validation
     /// happens at connect time in the encryption config; this read only selects
     /// a known mode and never fails.
     pub fn from_props(props: &crate::properties::Properties) -> Self {
-        match props.get("encryption_write_mapping") {
+        match props.get("encryptionWriteMapping") {
             Some("AstOnly") => Self::AstOnly,
             Some("AnnotationsOnly") => Self::AnnotationsOnly,
             _ => Self::AstWithAnnotationOverride,
@@ -244,7 +244,7 @@ mod tests {
     ) {
         let mut props = crate::properties::Properties::new();
         if let Some(v) = value {
-            props.set("encryption_write_mapping", v);
+            props.set("encryptionWriteMapping", v);
         }
         assert_eq!(WriteMappingMode::from_props(&props), expected);
     }

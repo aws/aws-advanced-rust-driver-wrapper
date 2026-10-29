@@ -748,8 +748,7 @@ mod tests {
         // A comparison against a column that is not configured for encryption is
         // left untouched.
         let services = services_with_columns(&[("users", "ssn", 1)]).await;
-        let encoder =
-            MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))]);
+        let encoder = MockEncoder::new(&[(1, Probe::Value(TypeMarker::String, b"Alice".to_vec()))]);
         let ctx = analysis(
             vec!["users"],
             &[],
