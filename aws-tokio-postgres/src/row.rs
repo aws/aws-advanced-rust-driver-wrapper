@@ -32,7 +32,7 @@ use tokio_postgres::types::FromSql;
 /// Mirrors the accessors of [`tokio_postgres::Row`]. When the connection has
 /// encryption services, the row carries a handle to them so encrypted columns
 /// can be read through the same accessors.
-pub struct AwsRow {
+pub struct Row {
     inner: tokio_postgres::Row,
     #[cfg(feature = "kms")]
     encryption: Option<Arc<EncryptionServices>>,
@@ -72,21 +72,21 @@ impl EncryptionHandle {
     /// Wrap a row returned by the driver, attaching the connection's
     /// encryption services when it has any.
     #[cfg(feature = "kms")]
-    pub(crate) fn wrap(&self, row: tokio_postgres::Row) -> AwsRow {
+    pub(crate) fn wrap(&self, row: tokio_postgres::Row) -> Row {
         match &self.0 {
-            Some(encryption) => AwsRow::new(row, Some(Arc::clone(encryption))),
-            None => AwsRow::plain(row),
+            Some(encryption) => Row::new(row, Some(Arc::clone(encryption))),
+            None => Row::plain(row),
         }
     }
 
     /// Wrap a row returned by the driver.
     #[cfg(not(feature = "kms"))]
-    pub(crate) fn wrap(&self, row: tokio_postgres::Row) -> AwsRow {
-        AwsRow::plain(row)
+    pub(crate) fn wrap(&self, row: tokio_postgres::Row) -> Row {
+        Row::plain(row)
     }
 }
 
-impl AwsRow {
+impl Row {
     /// Wrap a row that carries no encryption handle.
     pub(crate) fn plain(row: tokio_postgres::Row) -> Self {
         Self {
@@ -141,7 +141,7 @@ impl AwsRow {
         self.inner.get(idx)
     }
 
-    /// Like [`AwsRow::get`], but returns a `Result` rather than panicking.
+    /// Like [`Row::get`], but returns a `Result` rather than panicking.
     pub fn try_get<'a, I, T>(&'a self, idx: I) -> Result<T, tokio_postgres::Error>
     where
         I: RowIndex + fmt::Display,
@@ -156,23 +156,23 @@ impl AwsRow {
     ///
     /// With column encryption on, an encrypted column read through this returns
     /// the stored ciphertext rather than the decrypted value; read encrypted
-    /// columns through [`AwsRow`]'s own accessors to decrypt.
+    /// columns through [`Row`]'s own accessors to decrypt.
     pub fn as_row(&self) -> &tokio_postgres::Row {
         &self.inner
     }
 
     /// Consumes the wrapper and returns the underlying driver row.
     ///
-    /// The same encryption caveat as [`AwsRow::as_row`] applies: an encrypted
+    /// The same encryption caveat as [`Row::as_row`] applies: an encrypted
     /// column read from the returned row yields ciphertext.
     pub fn into_inner(self) -> tokio_postgres::Row {
         self.inner
     }
 }
 
-impl fmt::Debug for AwsRow {
+impl fmt::Debug for Row {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut s = f.debug_struct("AwsRow");
+        let mut s = f.debug_struct("Row");
         s.field("inner", &self.inner);
         #[cfg(feature = "kms")]
         s.field("has_encryption", &self.encryption.is_some());
@@ -194,24 +194,24 @@ mod tests {
 
     #[test]
     fn row_is_send_and_sync() {
-        assert_send_sync::<AwsRow>();
+        assert_send_sync::<Row>();
     }
 
     #[test]
     fn plain_constructor_has_expected_signature() {
-        let _plain: fn(tokio_postgres::Row) -> AwsRow = AwsRow::plain;
+        let _plain: fn(tokio_postgres::Row) -> Row = Row::plain;
     }
 
     #[cfg(feature = "kms")]
     #[test]
     fn new_constructor_has_expected_signature() {
-        let _new: fn(tokio_postgres::Row, Option<Arc<EncryptionServices>>) -> AwsRow = AwsRow::new;
+        let _new: fn(tokio_postgres::Row, Option<Arc<EncryptionServices>>) -> Row = Row::new;
     }
 
     #[test]
     fn escape_hatch_accessors_have_expected_signatures() {
-        let _as_row: fn(&AwsRow) -> &tokio_postgres::Row = AwsRow::as_row;
-        let _into_inner: fn(AwsRow) -> tokio_postgres::Row = AwsRow::into_inner;
+        let _as_row: fn(&Row) -> &tokio_postgres::Row = Row::as_row;
+        let _into_inner: fn(Row) -> tokio_postgres::Row = Row::into_inner;
     }
 
     // -- Encryption handle --
@@ -273,7 +273,7 @@ mod tests {
     #[ignore = "requires a live database connection"]
     async fn plain_row_metadata_matches_inner_row() {
         let row = live_row(PARITY_SQL).await;
-        let wrapped = AwsRow::plain(row.clone());
+        let wrapped = Row::plain(row.clone());
 
         assert_eq!(wrapped.len(), row.len());
         assert_eq!(wrapped.len(), 3);
@@ -291,7 +291,7 @@ mod tests {
     #[ignore = "requires a live database connection"]
     async fn as_row_and_into_inner_expose_the_driver_row() {
         let row = live_row(PARITY_SQL).await;
-        let wrapped = AwsRow::plain(row.clone());
+        let wrapped = Row::plain(row.clone());
 
         // Borrowed access reads the same values as the driver row.
         let borrowed = wrapped.as_row();
@@ -311,7 +311,7 @@ mod tests {
     #[ignore = "requires a live database connection"]
     async fn plain_row_get_int_matches_inner_row(#[case] col: Col) {
         let row = live_row(PARITY_SQL).await;
-        let wrapped = AwsRow::plain(row.clone());
+        let wrapped = Row::plain(row.clone());
         let (w, r): (i32, i32) = match col {
             Col::At(i) => (wrapped.get(i), row.get(i)),
             Col::Named(n) => (wrapped.get(n), row.get(n)),
@@ -332,7 +332,7 @@ mod tests {
         #[case] expected: Option<&str>,
     ) {
         let row = live_row(PARITY_SQL).await;
-        let wrapped = AwsRow::plain(row.clone());
+        let wrapped = Row::plain(row.clone());
         let (w, r): (Option<&str>, Option<&str>) = match col {
             Col::At(i) => (wrapped.get(i), row.get(i)),
             Col::Named(n) => (wrapped.get(n), row.get(n)),
@@ -349,7 +349,7 @@ mod tests {
     #[ignore = "requires a live database connection"]
     async fn plain_row_try_get_error_matches_inner_row(#[case] col: Col) {
         let row = live_row(PARITY_SQL).await;
-        let wrapped = AwsRow::plain(row.clone());
+        let wrapped = Row::plain(row.clone());
         let (w, r) = match col {
             Col::At(i) => (wrapped.try_get::<_, i32>(i), row.try_get::<_, i32>(i)),
             Col::Named(n) => (wrapped.try_get::<_, i32>(n), row.try_get::<_, i32>(n)),
