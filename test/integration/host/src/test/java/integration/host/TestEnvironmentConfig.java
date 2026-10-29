@@ -59,6 +59,10 @@ public class TestEnvironmentConfig implements AutoCloseable {
   private static final String TELEMETRY_XRAY_CONTAINER_NAME = "xray-daemon";
   private static final String TELEMETRY_OTLP_CONTAINER_NAME = "otlp-daemon";
   private static final String PROXIED_DOMAIN_NAME_SUFFIX = ".proxied";
+  // Prefix that turns the RDS domain into an RDS-Proxy-shaped hostname, e.g.
+  // "test-proxy.proxy-XYZ.us-west-2.rds.amazonaws.com". Must match the prefix the
+  // Rust failover test uses to rebuild this name.
+  private static final String RDS_PROXY_SHAPED_ALIAS_PREFIX = "test-proxy.proxy-";
   protected static final int PROXY_CONTROL_PORT = 8474;
   protected static final int PROXY_PORT = 8666;
 
@@ -967,9 +971,22 @@ public class TestEnvironmentConfig implements AutoCloseable {
 
     env.proxyContainers = new ArrayList<>();
 
+    boolean firstInstance = true;
     for (TestInstanceInfo instance : env.info.getDatabaseInfo().getInstances()) {
+      // The first instance's proxy also answers to an RDS-Proxy-shaped hostname, so
+      // tests can reach a real database through a name the wrapper classifies as an
+      // RDS Proxy endpoint (which must disable failover). No RDS Proxy resource is
+      // involved: the classification is a hostname regex. The container test derives
+      // the same name from instanceEndpointSuffix, so keep the two in sync.
+      final String[] extraAliases =
+          firstInstance && !StringUtils.isNullOrEmpty(env.rdsDbDomain)
+              ? new String[] {RDS_PROXY_SHAPED_ALIAS_PREFIX + env.rdsDbDomain}
+              : new String[0];
+      firstInstance = false;
+
       ToxiproxyContainer container =
-          containerHelper.createProxyContainer(env.network, instance, PROXIED_DOMAIN_NAME_SUFFIX);
+          containerHelper.createProxyContainer(
+              env.network, instance, PROXIED_DOMAIN_NAME_SUFFIX, extraAliases);
 
       container.start();
       env.proxyContainers.add(container);

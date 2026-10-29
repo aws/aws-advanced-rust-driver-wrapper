@@ -111,32 +111,48 @@ fn connected_host(host: Option<HostSpec>) -> String {
         .to_ascii_lowercase()
 }
 
-/// The writer's instance id. The host lists instances writer-first.
-fn writer_instance_id(info: &TestEnvironmentInfo) -> &str {
-    &info
-        .database_info
-        .instances
-        .first()
-        .expect("at least one instance")
-        .instance_id
+/// The current writer's instance id, resolved live from the cluster.
+///
+/// Which cluster member is the writer is not fixed — Aurora elects it and it can
+/// move — so the provisioning order in `database_info` cannot be trusted.
+/// Connect to the cluster (writer) endpoint, which routes to the writer, and
+/// read its instance id.
+async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
+    let target = Target::from_env_info(info).expect("cluster endpoint target");
+    let app = App::new();
+    let mut conn =
+        AwsMySqlConnection::connect(&app, &sqlx_mysql_url_with_opts(&target, &no_plugins()))
+            .await
+            .expect("connect to resolve the writer id");
+    let row = sqlx::query("SELECT @@aurora_server_id")
+        .fetch_one(&mut conn)
+        .await
+        .expect("writer-id query");
+    row.get(0)
 }
 
-/// The writer's instance endpoint.
-fn writer_instance_host(info: &TestEnvironmentInfo) -> String {
+/// Options with no wrapper plugins — a direct connection for probing topology.
+fn no_plugins() -> WrapperOpts {
+    WrapperOpts::with_plugins("")
+}
+
+/// The writer's instance endpoint, matched to the live writer id.
+fn host_for_instance_id(info: &TestEnvironmentInfo, instance_id: &str) -> String {
     info.database_info
         .instances
-        .first()
-        .expect("at least one instance")
+        .iter()
+        .find(|i| i.instance_id.eq_ignore_ascii_case(instance_id))
+        .unwrap_or_else(|| panic!("instance '{instance_id}' not in database info"))
         .host
         .to_ascii_lowercase()
 }
 
-/// The readers' instance endpoints.
-fn reader_instance_hosts(info: &TestEnvironmentInfo) -> HashSet<String> {
+/// The readers' instance endpoints: every instance that is not the writer.
+fn reader_instance_hosts(info: &TestEnvironmentInfo, writer_id: &str) -> HashSet<String> {
     info.database_info
         .instances
         .iter()
-        .skip(1)
+        .filter(|i| !i.instance_id.eq_ignore_ascii_case(writer_id))
         .map(|instance| instance.host.to_ascii_lowercase())
         .collect()
 }
@@ -166,13 +182,14 @@ async fn writer_cluster_substitutes_writer_instance() {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
+    let writer_id = writer_instance_id(&info).await;
 
     let landing = landing(&target, &substituting_opts()).await;
     assert!(!landing.is_reader, "should be on the writer");
-    assert_eq!(landing.instance_id, writer_instance_id(&info));
+    assert_eq!(landing.instance_id, writer_id);
     assert_eq!(
         landing.connected_host,
-        writer_instance_host(&info),
+        host_for_instance_id(&info, &writer_id),
         "the writer cluster endpoint should be replaced with the writer instance endpoint"
     );
 }
@@ -188,12 +205,13 @@ async fn reader_cluster_substitutes_reader_instance() {
     let Some(target) = reader_target(&info) else {
         return;
     };
+    let writer_id = writer_instance_id(&info).await;
 
     let landing = landing(&target, &substituting_opts()).await;
     assert!(landing.is_reader, "should be on a reader");
-    assert_ne!(landing.instance_id, writer_instance_id(&info));
+    assert_ne!(landing.instance_id, writer_id);
     assert!(
-        reader_instance_hosts(&info).contains(&landing.connected_host),
+        reader_instance_hosts(&info, &writer_id).contains(&landing.connected_host),
         "the reader cluster endpoint should be replaced with a reader instance endpoint, \
          got {}",
         landing.connected_host
@@ -209,7 +227,8 @@ async fn reader_round_robin_spreads_across_readers() {
     if !require_aurora_mysql(&info) {
         return;
     }
-    let readers = reader_instance_hosts(&info);
+    let writer_id = writer_instance_id(&info).await;
+    let readers = reader_instance_hosts(&info, &writer_id);
     if readers.len() < 2 {
         eprintln!("[skip] cluster has fewer than 2 readers; round-robin has nothing to spread");
         return;

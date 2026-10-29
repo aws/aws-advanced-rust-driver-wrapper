@@ -31,14 +31,21 @@
 //! - `DELETE /proxies/{name}/toxics/{toxic}`  — remove a toxic
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{BoxError, TestEnvironmentInfo};
 
-/// Toxic names we manage. Matching the sibling wrappers so behavior is identical.
+/// Names of the toxics this registry creates and removes.
 const DOWN_STREAM: &str = "DOWN-STREAM";
 const UP_STREAM: &str = "UP-STREAM";
+
+/// How long [`ProxyRegistry::simulate_temporary_failure`] waits after spawning
+/// the outage task before returning. Without it the caller can issue the query
+/// that is supposed to fail before connectivity is actually cut, and the query
+/// succeeds instead.
+const OUTAGE_START_UP_DELAY: Duration = Duration::from_millis(500);
 
 /// A Toxiproxy toxic, matching Toxiproxy's `client.Toxic` JSON shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,8 +133,9 @@ impl ToxiproxyClient {
         Ok(())
     }
 
-    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. Missing toxic is
-    /// treated as success (idempotent enable), matching the sibling wrappers.
+    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. An absent toxic
+    /// is already the desired end state, so 404 counts as success and repeated
+    /// enables stay idempotent.
     pub async fn remove_toxic(&self, proxy_name: &str, toxic_name: &str) -> Result<(), BoxError> {
         let url = format!(
             "{}/proxies/{}/toxics/{}",
@@ -398,23 +406,154 @@ impl ProxyRegistry {
 
     /// Restore connectivity to every registered proxy (all instances + cluster +
     /// reader endpoints). Best-effort: logs and continues on per-proxy errors so
-    /// one failure doesn't leave others poisoned. Useful as a blanket cleanup.
+    /// one failure doesn't leave others poisoned. Useful as a blanket cleanup
+    /// mid-test, where the assertion that follows carries the real signal.
     pub async fn enable_all_connectivity(&self) {
+        if let Err(e) = self.enable_all_connectivity_strict().await {
+            log::warn!("[toxiproxy] {e}");
+        }
+    }
+
+    /// Like [`Self::enable_all_connectivity`], but reports failure instead of
+    /// logging it. Still attempts every proxy, and names each one that could not
+    /// be restored, so a wedged daemon is distinguishable from a wrapper bug.
+    /// Use where a test must not proceed against a half-blocked network.
+    pub async fn enable_all_connectivity_strict(&self) -> Result<(), BoxError> {
+        let mut failures = Vec::new();
         for (id, entry) in &self.by_instance {
             if let Err(e) = entry.enable().await {
-                log::warn!("[toxiproxy] failed to enable connectivity to instance '{id}': {e}");
+                failures.push(format!("instance '{id}': {e}"));
             }
         }
         if let Some(entry) = &self.cluster
             && let Err(e) = entry.enable().await
         {
-            log::warn!("[toxiproxy] failed to enable cluster endpoint connectivity: {e}");
+            failures.push(format!("cluster endpoint: {e}"));
         }
         if let Some(entry) = &self.cluster_read_only
             && let Err(e) = entry.enable().await
         {
-            log::warn!("[toxiproxy] failed to enable cluster read-only connectivity: {e}");
+            failures.push(format!("cluster read-only endpoint: {e}"));
         }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("could not restore connectivity: {}", failures.join("; ")).into())
+        }
+    }
+
+    /// Cut connectivity to every registered proxy (all instances + cluster +
+    /// reader endpoints). Best-effort: logs and continues on per-proxy errors.
+    pub async fn disable_all_connectivity(&self) {
+        for (id, entry) in &self.by_instance {
+            if let Err(e) = entry.disable().await {
+                log::warn!("[toxiproxy] failed to disable connectivity to instance '{id}': {e}");
+            }
+        }
+        if let Some(entry) = &self.cluster
+            && let Err(e) = entry.disable().await
+        {
+            log::warn!("[toxiproxy] failed to disable cluster endpoint connectivity: {e}");
+        }
+        if let Some(entry) = &self.cluster_read_only
+            && let Err(e) = entry.disable().await
+        {
+            log::warn!("[toxiproxy] failed to disable cluster read-only connectivity: {e}");
+        }
+    }
+
+    // --- Preflight ---
+
+    /// Confirm every registered proxy is present on its Toxiproxy control API
+    /// (so the host provisioned the expected per-instance and endpoint proxies).
+    /// Returns an error naming every proxy that could not be found.
+    pub async fn verify_all_proxies_reachable(&self) -> Result<(), BoxError> {
+        let mut failures = Vec::new();
+        for (id, entry) in &self.by_instance {
+            if let Err(e) = entry
+                .client
+                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
+                .await
+            {
+                failures.push(format!("instance '{id}': {e}"));
+            }
+        }
+        if let Some(entry) = &self.cluster
+            && let Err(e) = entry
+                .client
+                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
+                .await
+        {
+            failures.push(format!("cluster endpoint: {e}"));
+        }
+        if let Some(entry) = &self.cluster_read_only
+            && let Err(e) = entry
+                .client
+                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
+                .await
+        {
+            failures.push(format!("cluster read-only endpoint: {e}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unreachable proxies: {}", failures.join("; ")).into())
+        }
+    }
+
+    // --- Bounded outage ---
+
+    /// Cut connectivity to an instance for a bounded window, then restore it, on
+    /// a spawned task so the caller can keep querying while the outage is open.
+    /// Used where the same instance is expected to come back and be re-elected,
+    /// rather than replaced.
+    ///
+    /// `delay` lets the outage start slightly after the caller continues;
+    /// `duration` is how long connectivity stays cut. `include_cluster_endpoints`
+    /// also cuts the cluster and reader endpoint proxies: on an RDS multi-az
+    /// cluster those endpoints resolve independently of the instance, so leaving
+    /// them up would let a connection route around the outage.
+    ///
+    /// Returns only once the spawned task has had [`OUTAGE_START_UP_DELAY`] to
+    /// cut the link, so the caller's next query runs against a severed
+    /// connection.
+    pub async fn simulate_temporary_failure(
+        &self,
+        instance_id: &str,
+        delay: Duration,
+        duration: Duration,
+        include_cluster_endpoints: bool,
+    ) -> tokio::task::JoinHandle<()> {
+        let registry = self.clone();
+        let id = instance_id.to_string();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Err(e) = registry.disable_connectivity(&id).await {
+                log::warn!("[toxiproxy] simulate_temporary_failure: disable '{id}' failed: {e}");
+            }
+            if include_cluster_endpoints {
+                if registry.has_cluster() {
+                    let _ = registry.disable_cluster_connectivity().await;
+                }
+                if registry.has_cluster_read_only() {
+                    let _ = registry.disable_cluster_read_only_connectivity().await;
+                }
+            }
+            tokio::time::sleep(duration).await;
+            if let Err(e) = registry.enable_connectivity(&id).await {
+                log::warn!("[toxiproxy] simulate_temporary_failure: enable '{id}' failed: {e}");
+            }
+            if include_cluster_endpoints {
+                if registry.has_cluster() {
+                    let _ = registry.enable_cluster_connectivity().await;
+                }
+                if registry.has_cluster_read_only() {
+                    let _ = registry.enable_cluster_read_only_connectivity().await;
+                }
+            }
+        });
+        tokio::time::sleep(OUTAGE_START_UP_DELAY).await;
+        handle
     }
 }
 

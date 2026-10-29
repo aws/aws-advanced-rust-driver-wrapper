@@ -48,11 +48,11 @@ use std::time::{Duration, Instant};
 use aws_advanced_rust_driver_wrapper_core::core_services_container::CoreServicesContainer;
 use aws_advanced_rust_driver_wrapper_core::monitoring::blue_green::BlueGreenPhase;
 use aws_advanced_rust_driver_wrapper_core::plugins::blue_green_plugin::BGD_ID;
-use aws_config::BehaviorVersion;
+use aws_rust_integration_tests::aurora_util::build_rds_client;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, RDS_CA_BUNDLE, Target, TestDriver,
-    TestEnvironmentFeatures, TestEnvironmentInfo, allowed_drivers, bg_conn_str,
-    require_deployment_any, require_feature, tokio_conn_str,
+    TestEnvironmentFeatures, allowed_drivers, bg_conn_str, require_deployment_any, require_feature,
+    tokio_conn_str,
 };
 use aws_sdk_rds::Client as RdsClient;
 use aws_sqlx_mysql::AwsMySqlConnection;
@@ -1765,35 +1765,6 @@ async fn bg_query_scalar(
             Ok(row.try_get::<Option<String>, _>(0).ok().flatten())
         }
     }
-}
-
-async fn build_rds_client(info: &TestEnvironmentInfo) -> RdsClient {
-    let region = info.region.as_deref().unwrap_or("us-east-1");
-
-    let mut config_loader = aws_config::defaults(BehaviorVersion::latest())
-        .region(aws_config::Region::new(region.to_string()));
-
-    // If credentials are passed in the environment info, use them explicitly.
-    if let (Some(key), Some(secret)) = (
-        info.aws_access_key_id.as_deref(),
-        info.aws_secret_access_key.as_deref(),
-    ) {
-        let creds = if let Some(token) = info.aws_session_token.as_deref() {
-            aws_sdk_rds::config::Credentials::new(
-                key,
-                secret,
-                Some(token.to_string()),
-                None,
-                "test-env",
-            )
-        } else {
-            aws_sdk_rds::config::Credentials::new(key, secret, None, None, "test-env")
-        };
-        config_loader = config_loader.credentials_provider(creds);
-    }
-
-    let sdk_config = config_loader.load().await;
-    RdsClient::new(&sdk_config)
 }
 
 async fn resolve_ip(host: &str, port: u16) -> Option<IpAddr> {

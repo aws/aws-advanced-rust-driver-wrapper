@@ -70,6 +70,14 @@ pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty
     &["true", "false"],
 );
 
+/// Reported when a connect through a writer cluster endpoint lands on a reader
+/// and the topology offers no instance-level writer to redirect to.
+const STALE_DNS_NO_WRITER_MSG: &str = concat!(
+    "the cluster writer endpoint resolved to a reader and the topology has no ",
+    "instance-level writer to redirect to, which indicates stale DNS after a ",
+    "failover. Retry the connection."
+);
+
 /// Failover plugin: reacts to connection failures by switching to a healthy
 /// host and reports the outcome as a `FailoverError`.
 pub struct FailoverPlugin {
@@ -130,9 +138,8 @@ impl ConnectionPlugin for FailoverPlugin {
             if let Some(conn) = conn {
                 return Ok(conn);
             } else {
-                return Err(PluginError::configuration(
-                    "failover: unable to connect. The cluster writer endpoint resolved to a \
-                     reader, which indicates stale DNS after a failover. Retry the connection.",
+                return Err(PluginError::HostSelection(
+                    STALE_DNS_NO_WRITER_MSG.to_string(),
                 ));
             }
         }
@@ -166,19 +173,27 @@ impl ConnectionPlugin for FailoverPlugin {
                     if !self.should_err_trigger_connection_switch(&e, plugin_service, props) {
                         return Err(e);
                     }
-                }
-            }
 
-            plugin_service.set_availability(plugins, host_spec, HostAvailability::NotAvailable);
+                    // Only reached when the direct connect failed with a switch-worthy
+                    // error. Marking the host unavailable and failing over must stay
+                    // scoped to this arm: doing it after a successful connect would
+                    // move every connection off the host the caller asked for.
+                    plugin_service.set_availability(
+                        plugins,
+                        host_spec,
+                        HostAvailability::NotAvailable,
+                    );
 
-            match self.failover(plugins, plugin_service, props, ctx).await {
-                Ok(_) => {}
-                Err(err) => match err {
-                    PluginError::Failover(FailoverError::Success { .. }) => {
-                        conn = plugin_service.take_client_wrapper()
+                    match self.failover(plugins, plugin_service, props, ctx).await {
+                        Ok(_) => {}
+                        Err(err) => match err {
+                            PluginError::Failover(FailoverError::Success { .. }) => {
+                                conn = plugin_service.take_client_wrapper()
+                            }
+                            e => return Err(e),
+                        },
                     }
-                    e => return Err(e),
-                },
+                }
             }
         } else {
             plugin_service.refresh_host_list(plugins, props).await?;
@@ -193,19 +208,21 @@ impl ConnectionPlugin for FailoverPlugin {
             }
         }
 
-        /*
-        if conn.is_none() {
-            // This should be unreachable, the above logic will either get a connection successfully or throw an exception.
-            unreachable!("Unable to connect");
-            //throw new SQLException(Messages.get("Failover.unableToConnect"));
-        }
-        */
+        // A successful connect can still yield no connection: the stale-DNS helper
+        // reports "writer cluster endpoint resolved to a reader, and topology has no
+        // instance-level writer to redirect to" that way. Report it instead of
+        // unwrapping, so callers can retry rather than take a panic.
+        let Some(conn) = conn else {
+            return Err(PluginError::HostSelection(
+                STALE_DNS_NO_WRITER_MSG.to_string(),
+            ));
+        };
 
         if is_initial_connection {
             plugin_service.refresh_host_list(plugins, props).await?;
         }
 
-        Ok(conn.unwrap())
+        Ok(conn)
     }
 
     async fn execute<'a, D, P>(
@@ -950,5 +967,220 @@ impl FailoverPlugin {
             */
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection_plugin_service::PluginService;
+    use crate::connection_provider::ConnectionProviderManager;
+    use crate::core_services_container::CoreServicesContainer;
+    use crate::driver_dialect::DatabaseFamily;
+    use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
+    use rstest::rstest;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    // HOST_AVAILABILITY_CACHE is global and keyed by host URL, and a topology refresh
+    // re-applies whatever it holds, so these names are kept distinct from the ones other
+    // plugin tests use.
+    const WRITER_CLUSTER: &str = "fodb.cluster-abc123.us-east-1.rds.amazonaws.com";
+    const GLOBAL_WRITER_CLUSTER: &str = "fo-global-db.global-abc123.global.rds.amazonaws.com";
+    const WRITER_INSTANCE: &str = "fo-writer.abc123.us-east-1.rds.amazonaws.com";
+    const READER_INSTANCE: &str = "fo-reader.abc123.us-east-1.rds.amazonaws.com";
+
+    fn host(name: &str, role: HostRole) -> HostSpec {
+        let host_id = name.split('.').next().unwrap_or(name).to_string();
+        HostSpec::new(host_id, name.to_string(), 5432, role, 0)
+    }
+
+    /// Owns everything a [`PipelineContext`] borrows. Tests build one, then call
+    /// [`Env::ctx`] to get a context pointing at it.
+    struct Env {
+        holder: PluginServiceHolder<ScriptedDialect>,
+        dialect: ScriptedDialect,
+        parser: MockParser,
+        core: Arc<CoreServicesContainer>,
+        providers: ConnectionProviderManager<ScriptedDialect>,
+        plugins: Vec<ConnectionPluginEnum>,
+        props: Properties,
+    }
+
+    impl Env {
+        /// `roles` scripts the answers to the host-role query, one per verification:
+        /// `true` reports a reader, `false` a writer.
+        fn new(url_host: &str, roles: impl IntoIterator<Item = bool>) -> Self {
+            let mut props = Properties::new();
+            props.set("host", url_host);
+            props.set("port", "5432");
+            // Pin the dialect so resolution never depends on the shared endpoint cache.
+            props.set("wrapper_dialect", "aurora-pg");
+
+            let service = PluginService::<ScriptedDialect>::new(
+                props.clone(),
+                format!("mock://{url_host}:5432"),
+                DatabaseFamily::Postgres,
+                None,
+            )
+            .unwrap();
+            let holder = PluginServiceHolder::Full(service);
+            // The failover mode is derived from the initial host, so it has to be set
+            // before open() runs.
+            holder.set_initial_connection_host_spec(host(url_host, HostRole::Writer));
+
+            Self {
+                holder,
+                dialect: ScriptedDialect::with_roles(roles),
+                parser: MockParser,
+                core: Arc::new(CoreServicesContainer::new()),
+                providers: ConnectionProviderManager::new(),
+                plugins: vec![ConnectionPluginEnum::DefaultConnectionPlugin(
+                    DefaultConnectionPlugin::new(),
+                )],
+                props,
+            }
+        }
+
+        fn topology(self, hosts: Vec<HostSpec>) -> Self {
+            self.holder.set_hosts(hosts);
+            self
+        }
+
+        fn prop(mut self, name: &str, value: &str) -> Self {
+            self.props.set(name, value);
+            self
+        }
+
+        fn ctx(&self) -> PipelineContext<'_, ScriptedDialect, MockParser> {
+            PipelineContext::new(
+                self.props.clone(),
+                &self.dialect,
+                &self.parser,
+                &self.holder,
+                Arc::clone(&self.core),
+                &self.providers,
+                #[cfg(feature = "iam")]
+                None,
+            )
+        }
+
+        /// How many scripted role answers are still unread. Zero means the connection's
+        /// role was verified; a full script means it never was.
+        fn unread_roles(&self) -> usize {
+            self.dialect.query_bool_script.lock().unwrap().len()
+        }
+    }
+
+    fn terminal() -> Box<OpenFunc<'static, ScriptedDialect>> {
+        Box::new(|_host_spec: &HostSpec| {
+            Box::pin(async { Ok(MockWrapper::new()) })
+                as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+        })
+    }
+
+    #[tokio::test]
+    async fn instance_endpoint_skips_the_role_verification() {
+        let env = Env::new(WRITER_INSTANCE, [true])
+            .topology(vec![host(WRITER_INSTANCE, HostRole::Writer)]);
+        let ctx = env.ctx();
+
+        let result = FailoverPlugin::new()
+            .open(
+                &env.plugins,
+                &host(WRITER_INSTANCE, HostRole::Writer),
+                &ctx,
+                false,
+                &*terminal(),
+            )
+            .await;
+
+        assert!(result.is_ok());
+        // The scripted answer is untouched: a non-cluster endpoint never asks.
+        assert_eq!(env.unread_roles(), 1);
+    }
+
+    #[tokio::test]
+    async fn writer_cluster_landing_on_the_writer_keeps_the_connection() {
+        let env = Env::new(WRITER_CLUSTER, [false]).topology(vec![
+            host(WRITER_INSTANCE, HostRole::Writer),
+            host(READER_INSTANCE, HostRole::Reader),
+        ]);
+        let ctx = env.ctx();
+
+        let result = FailoverPlugin::new()
+            .open(
+                &env.plugins,
+                &host(WRITER_CLUSTER, HostRole::Writer),
+                &ctx,
+                false,
+                &*terminal(),
+            )
+            .await;
+
+        assert!(result.is_ok());
+        assert_eq!(env.unread_roles(), 0);
+    }
+
+    #[tokio::test]
+    async fn writer_cluster_landing_on_a_reader_redirects_to_the_writer() {
+        let env = Env::new(WRITER_CLUSTER, [true]).topology(vec![
+            host(WRITER_INSTANCE, HostRole::Writer),
+            host(READER_INSTANCE, HostRole::Reader),
+        ]);
+        let ctx = env.ctx();
+
+        let result = FailoverPlugin::new()
+            .open(
+                &env.plugins,
+                &host(WRITER_CLUSTER, HostRole::Writer),
+                &ctx,
+                true,
+                &*terminal(),
+            )
+            .await;
+
+        // The reader connection is discarded and replaced by one to the writer instance.
+        // Re-pointing the initial host at that instance only happens on the redirect, so
+        // it is what separates this from simply handing back the connection as-is.
+        assert!(result.is_ok());
+        assert_eq!(env.unread_roles(), 0);
+        assert_eq!(
+            env.holder.initial_connection_host_spec().map(|h| h.host),
+            Some(WRITER_INSTANCE.to_string())
+        );
+    }
+
+    /// A writer cluster endpoint that resolves to a reader while topology still reports a
+    /// cluster-shaped writer leaves nothing to redirect to. The connection is dropped and
+    /// the condition surfaces as an error rather than a panic, on both connect paths.
+    #[rstest]
+    #[case::connect_failover_disabled("false")]
+    #[case::connect_failover_enabled("true")]
+    #[tokio::test]
+    async fn stale_dns_without_an_instance_writer_is_reported(#[case] connect_failover: &str) {
+        let env = Env::new(GLOBAL_WRITER_CLUSTER, [true])
+            .prop(ENABLE_CONNECT_FAILOVER.name, connect_failover)
+            .topology(vec![
+                host(WRITER_CLUSTER, HostRole::Writer),
+                host(READER_INSTANCE, HostRole::Reader),
+            ]);
+        let ctx = env.ctx();
+
+        let result = FailoverPlugin::new()
+            .open(
+                &env.plugins,
+                &host(GLOBAL_WRITER_CLUSTER, HostRole::Writer),
+                &ctx,
+                false,
+                &*terminal(),
+            )
+            .await;
+
+        let error = result.expect_err("expected stale DNS to be reported");
+        assert!(matches!(error, PluginError::HostSelection(_)));
+        assert!(error.to_string().contains("stale DNS"));
     }
 }
