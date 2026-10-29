@@ -71,7 +71,7 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
 
     /// Per-connection encryption services, borrowed from the service container.
     #[cfg(feature = "kms")]
-    encryption: Option<&'a std::sync::Arc<EncryptionServices>>,
+    encryption: Option<&'a EncryptionServices>,
 
     /// SQL statement being executed on this pipeline call, if any.
     pub sql: Option<&'a str>,
@@ -126,10 +126,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
 
     /// Attach the per-connection encryption services to this context.
     #[cfg(feature = "kms")]
-    pub fn with_encryption(
-        mut self,
-        encryption: Option<&'a std::sync::Arc<EncryptionServices>>,
-    ) -> Self {
+    pub fn with_encryption(mut self, encryption: Option<&'a EncryptionServices>) -> Self {
         self.encryption = encryption;
         self
     }
@@ -170,7 +167,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
 
     /// The per-connection encryption services for this operation, if any.
     #[cfg(feature = "kms")]
-    pub fn encryption(&self) -> Option<&std::sync::Arc<EncryptionServices>> {
+    pub fn encryption(&self) -> Option<&EncryptionServices> {
         self.encryption
     }
 
@@ -336,9 +333,9 @@ mod tests {
         #[rstest]
         #[case::direct(false)]
         #[case::through_with_props(true)]
-        fn with_encryption_attaches_same_arc(#[case] via_with_props: bool) {
+        fn with_encryption_attaches_same_services(#[case] via_with_props: bool) {
             let fixture = Fixture::new();
-            let services = Arc::new(EncryptionServices::new());
+            let services = EncryptionServices::new();
             let ctx = fixture.ctx().with_encryption(Some(&services));
             let derived;
             let target = if via_with_props {
@@ -347,13 +344,13 @@ mod tests {
             } else {
                 &ctx
             };
-            assert!(Arc::ptr_eq(target.encryption().unwrap(), &services));
+            assert!(std::ptr::eq(target.encryption().unwrap(), &services));
         }
 
         #[test]
         fn with_encryption_none_clears() {
             let fixture = Fixture::new();
-            let services = Arc::new(EncryptionServices::new());
+            let services = EncryptionServices::new();
             let ctx = fixture
                 .ctx()
                 .with_encryption(Some(&services))

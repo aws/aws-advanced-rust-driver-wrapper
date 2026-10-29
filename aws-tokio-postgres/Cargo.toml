@@ -57,7 +57,9 @@ tokio-postgres-rustls = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 webpki-roots = "1.0"
-bytes = "1.11.1"
+# `BytesMut` is the buffer `ToSql::to_sql_checked` writes into; the `encode`
+# test helper uses it to assert how a parameter serializes on the wire.
+bytes = "1"
 dotenvy = "0.15"
 rstest = "0.26"
 
