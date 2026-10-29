@@ -6,7 +6,7 @@ use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_plugin_error;
-use crate::row::{AwsRow, EncryptionHandle};
+use crate::row::{EncryptionHandle, Row};
 use crate::statement::{
     AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
     prepared_statement, seed_prepared_analysis,
@@ -200,7 +200,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<AwsRow>, PluginError>
+    ) -> Result<Vec<Row>, PluginError>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -242,7 +242,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<AwsRow, PluginError>
+    ) -> Result<Row, PluginError>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -283,7 +283,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<AwsRow>, PluginError>
+    ) -> Result<Option<Row>, PluginError>
     where
         T: ?Sized + ToAwsStatement,
     {

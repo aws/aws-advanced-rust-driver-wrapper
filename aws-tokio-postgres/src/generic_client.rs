@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use tokio_postgres::SimpleQueryMessage;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::row::AwsRow;
+use crate::row::Row;
 use crate::statement::{AwsStatement, ToAwsStatement};
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 
@@ -52,30 +52,30 @@ pub trait AwsGenericClient: Send {
     where
         T: ?Sized + ToAwsStatement;
 
-    /// Like [`tokio_postgres::Client::query`], returning each row as an [`AwsRow`].
+    /// Like [`tokio_postgres::Client::query`], returning each row as a [`Row`].
     async fn query<T>(
         &mut self,
         query: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<AwsRow>, PluginError>
+    ) -> Result<Vec<Row>, PluginError>
     where
         T: ?Sized + ToAwsStatement;
 
-    /// Like [`tokio_postgres::Client::query_one`], returning the row as an [`AwsRow`].
+    /// Like [`tokio_postgres::Client::query_one`], returning the row as a [`Row`].
     async fn query_one<T>(
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<AwsRow, PluginError>
+    ) -> Result<Row, PluginError>
     where
         T: ?Sized + ToAwsStatement;
 
-    /// Like [`tokio_postgres::Client::query_opt`], returning the row, if any, as an [`AwsRow`].
+    /// Like [`tokio_postgres::Client::query_opt`], returning the row, if any, as a [`Row`].
     async fn query_opt<T>(
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<AwsRow>, PluginError>
+    ) -> Result<Option<Row>, PluginError>
     where
         T: ?Sized + ToAwsStatement;
 
@@ -137,9 +137,9 @@ mod consistency_check {
     #[allow(unused, unreachable_code, clippy::diverging_sub_expression)]
     async fn _assert_aws_generic_client_surface(c: &mut impl AwsGenericClient) {
         let _: Result<u64, PluginError> = c.execute("", &[]).await;
-        let _: Result<Vec<crate::AwsRow>, PluginError> = c.query("", &[]).await;
-        let _: Result<crate::AwsRow, PluginError> = c.query_one("", &[]).await;
-        let _: Result<Option<crate::AwsRow>, PluginError> = c.query_opt("", &[]).await;
+        let _: Result<Vec<crate::Row>, PluginError> = c.query("", &[]).await;
+        let _: Result<crate::Row, PluginError> = c.query_one("", &[]).await;
+        let _: Result<Option<crate::Row>, PluginError> = c.query_opt("", &[]).await;
         let _: Result<crate::AwsStatement, PluginError> = c.prepare("").await;
         let _: Result<crate::AwsStatement, PluginError> = c.prepare_typed("", &[]).await;
         let _: Result<(), PluginError> = c.batch_execute("").await;
