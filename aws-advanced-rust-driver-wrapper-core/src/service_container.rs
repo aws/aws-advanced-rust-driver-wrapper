@@ -148,7 +148,7 @@ where
             self.credentials_handler.as_deref(),
         );
         #[cfg(feature = "kms")]
-        let ctx = ctx.with_encryption(self.encryption.as_ref());
+        let ctx = ctx.with_encryption(self.encryption.as_deref());
         ctx
     }
 
@@ -368,9 +368,10 @@ mod tests {
         let services = Arc::new(EncryptionServices::new());
         let container = container.with_encryption(Arc::clone(&services));
         assert!(Arc::ptr_eq(container.encryption().unwrap(), &services));
-        assert!(Arc::ptr_eq(
+        // The context borrows the Arc's contents, so compare by the services address.
+        assert!(std::ptr::eq(
             container.pipeline_context().encryption().unwrap(),
-            &services
+            services.as_ref()
         ));
     }
 
