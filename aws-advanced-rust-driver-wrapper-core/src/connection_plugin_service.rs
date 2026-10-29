@@ -315,6 +315,18 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, host_list_provider)
     }
 
+    /// Whether the current host list provider is static (connection-string-derived)
+    /// rather than topology-backed. Consumers (e.g. read/write splitting's initial-role
+    /// verification) treat a static list leniently: a role it cannot confirm is kept as
+    /// declared rather than failing the connection.
+    pub fn is_static_host_list_provider(&self) -> bool {
+        use crate::host_list_provider::HostListProviderService;
+        match self {
+            Self::Full(p) => HostListProviderService::is_static_host_list_provider(p),
+            Self::Partial(p) => HostListProviderService::is_static_host_list_provider(p),
+        }
+    }
+
     /// Construct a [`HostSpecBuilder`] pre-configured from the connection properties.
     pub fn host_spec_builder(&self) -> HostSpecBuilder {
         delegate_trait!(self, host_spec_builder)

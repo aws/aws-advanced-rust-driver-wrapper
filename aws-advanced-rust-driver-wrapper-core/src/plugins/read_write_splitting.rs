@@ -71,14 +71,6 @@ pub(crate) mod connection_cache;
 )]
 pub(crate) mod context;
 pub(crate) mod engine;
-// Its tests use all of it, so only the non-test build has dead code here.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read/write splitting scaffolding used by later stages"
-    )
-)]
 pub(crate) mod helpers;
 #[expect(
     dead_code,
