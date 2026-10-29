@@ -23,6 +23,13 @@ description = "Integration test package for the AWS Advanced Rust Driver Wrapper
 # main workspace, as it's a test tooling.
 [workspace]
 
+# Every file in tests/ links into its own binary. With full debuginfo each one is
+# hundreds of MB, and together they exhaust the CI runner's disk mid-link (ld dies
+# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 # Shared harness for integration tests.
 [lib]
 name = "aws_rust_integration_tests"
