@@ -50,6 +50,8 @@ aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
     "aws-secrets-manager",
     "kms",
 ] }
+deadpool-aws-sqlx-postgres = { path = "../../../deadpool-aws-sqlx-postgres" }
+deadpool-aws-sqlx-mysql = { path = "../../../deadpool-aws-sqlx-mysql" }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
     "iam",
     "aws-secrets-manager",
