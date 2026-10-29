@@ -366,7 +366,7 @@ mod tests {
     #[case::plain(PLAIN_INSERT, &[(1, "users.name"), (2, "users.ssn")], None)]
     #[case::annotated(
         ANNOTATED_INSERT,
-        &[(1, "users.name"), (2, "vault.secret")],
+        &[(1, "users.name"), (2, "users.secret")],
         Some(PLAIN_INSERT)
     )]
     fn single_statement_write_fields_are_populated(
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(plugin.parse_cache.size(), 2, "another mode is cached apart");
         assert_eq!(
             first.param_mapping,
-            Some(mapping(&[(1, "users.name"), (2, "vault.secret")]))
+            Some(mapping(&[(1, "users.name"), (2, "users.secret")]))
         );
         assert_eq!(
             second.param_mapping,

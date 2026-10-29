@@ -337,7 +337,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
+        #![proptest_config(ProptestConfig::with_cases(200))]
 
         // A pool key changes whenever any component (cluster, host, port) changes,
         // so distinct hosts never collide onto one pool.

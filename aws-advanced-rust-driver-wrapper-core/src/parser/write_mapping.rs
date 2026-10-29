@@ -101,8 +101,10 @@ pub fn analyze_write_parsed(
 /// alias or bare column names the real `table.column`.
 ///
 /// - `table.column` is kept as written.
-/// - `alias.column` resolves the alias to its table when the walk recorded one;
-///   an unknown qualifier is left as written for the metadata lookup to miss.
+/// - `alias.column` resolves the alias to its table when the walk recorded one.
+/// - an unknown qualifier (a typo, a case mismatch, or a source table's alias)
+///   falls back to the sole written table when there is exactly one, with a
+///   warning; when several tables were written it is ambiguous and dropped.
 /// - a bare `column` binds to the sole written table when there is exactly one;
 ///   when several tables were written it is ambiguous and dropped (fail closed)
 ///   rather than guessing.
@@ -122,31 +124,49 @@ fn resolve_annotations(
 /// cannot be bound to a single table.
 fn resolve_target(target: &str, analysis: &WriteAnalysis) -> Option<String> {
     match target.rsplit_once('.') {
-        // Qualified: keep a real table name; map an alias to its table; leave an
-        // unknown qualifier as written so the metadata lookup simply misses.
+        // Qualified. An alias resolves to its table; a written table is kept as
+        // written. An unknown qualifier (a typo, a case mismatch, or a source
+        // table's alias) cannot be bound, so fall back to the one written table
+        // when there is exactly one, mirroring the bare-column path. When the
+        // walk established no tables (an unreadable statement), the annotation
+        // is kept as written for the metadata lookup to resolve.
         Some((qualifier, column)) => {
-            let table = analysis
-                .aliases
-                .get(qualifier)
-                .map(String::as_str)
-                .unwrap_or(qualifier);
-            Some(format!("{table}.{column}"))
+            if let Some(table) = analysis.aliases.get(qualifier) {
+                return Some(format!("{table}.{column}"));
+            }
+            if analysis.tables.iter().any(|t| t == qualifier) {
+                return Some(format!("{qualifier}.{column}"));
+            }
+            match analysis.tables.as_slice() {
+                // No tables to disambiguate against: keep the target as written
+                // so the metadata lookup can still resolve it.
+                [] => Some(target.to_string()),
+                [table] => Some(format!("{table}.{column}")),
+                tables => {
+                    warn_ambiguous_annotation(target, tables.len());
+                    None
+                }
+            }
         }
         // Bare column: bind to the one written table, or fail closed when the
         // statement wrote several (ambiguous) or none.
         None => match analysis.tables.as_slice() {
             [table] => Some(format!("{table}.{target}")),
             tables => {
-                log::warn!(
-                    "ignoring bare kmsEncryption annotation {target:?}: it cannot be bound to a \
-                     single table ({} written); qualify it as table.column. The value will be \
-                     sent unencrypted.",
-                    tables.len()
-                );
+                warn_ambiguous_annotation(target, tables.len());
                 None
             }
         },
     }
+}
+
+/// Logs that an annotation could not be bound to a single table and is dropped.
+fn warn_ambiguous_annotation(target: &str, written_tables: usize) {
+    log::warn!(
+        "ignoring kmsEncryption annotation {target:?}: it cannot be bound to a single table \
+         ({written_tables} written); qualify it as table.column with a written table or alias. \
+         The value will be sent unencrypted."
+    );
 }
 
 /// Split a multi-statement string on top-level `;` and analyze each statement
@@ -199,13 +219,13 @@ mod tests {
     #[rstest]
     #[case::override_plain(AstWithAnnotationOverride, PLAIN, &[(1, "users.name"), (2, "users.ssn")])]
     #[case::override_agreeing(AstWithAnnotationOverride, ANNOTATED, &[(1, "users.name"), (2, "users.ssn")])]
-    #[case::override_conflict(AstWithAnnotationOverride, CONFLICT, &[(1, "users.name"), (2, "vault.secret")])]
+    #[case::override_conflict(AstWithAnnotationOverride, CONFLICT, &[(1, "users.name"), (2, "users.secret")])]
     #[case::override_partial(AstWithAnnotationOverride, PARTIAL, &[(1, "users.name"), (2, "users.ssn")])]
     #[case::ast_only_plain(AstOnly, PLAIN, &[(1, "users.name"), (2, "users.ssn")])]
     #[case::ast_only_conflict(AstOnly, CONFLICT, &[(1, "users.name"), (2, "users.ssn")])]
     #[case::annotations_only_plain(AnnotationsOnly, PLAIN, &[])]
     #[case::annotations_only_annotated(AnnotationsOnly, ANNOTATED, &[(2, "users.ssn")])]
-    #[case::annotations_only_conflict(AnnotationsOnly, CONFLICT, &[(2, "vault.secret")])]
+    #[case::annotations_only_conflict(AnnotationsOnly, CONFLICT, &[(2, "users.secret")])]
     fn mapping_follows_mode(
         #[case] mode: WriteMappingMode,
         #[case] sql: &str,
@@ -275,14 +295,27 @@ mod tests {
     }
 
     #[test]
-    fn unknown_qualifier_is_left_as_written() {
-        // Neither a real table nor a known alias: left verbatim so the metadata
-        // lookup misses rather than being bound to the wrong table.
+    fn unknown_qualifier_falls_back_to_the_sole_written_table() {
+        // Neither a real table nor a known alias (a typo, wrong case, or a source
+        // table's alias): falls back to the one written table, since the bound
+        // value can only land there. Mirrors the bare-column path.
         let analysis = pg(
             "INSERT INTO users (ssn) VALUES (/*@encrypt:other.ssn*/ $1)",
             AnnotationsOnly,
         );
-        assert_eq!(analysis.param_mapping, mapping(&[(1, "other.ssn")]));
+        assert_eq!(analysis.param_mapping, mapping(&[(1, "users.ssn")]));
+    }
+
+    #[test]
+    fn unknown_qualifier_is_dropped_when_several_tables_are_written() {
+        // An unknown qualifier with several written tables is ambiguous, so the
+        // annotation is dropped (fail closed) rather than guessed.
+        let analysis = pg(
+            "INSERT INTO users (ssn) VALUES (/*@encrypt:other.ssn*/ $1); \
+             INSERT INTO orders (note) VALUES ($2)",
+            AnnotationsOnly,
+        );
+        assert!(analysis.param_mapping.is_empty());
     }
 
     #[test]
