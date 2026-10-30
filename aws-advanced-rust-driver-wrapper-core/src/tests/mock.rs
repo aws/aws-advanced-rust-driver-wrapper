@@ -23,7 +23,7 @@
 //! - For service stubs (`StorageService`, `MonitorService`, `EventPublisher`),
 //!   the concrete no-op implementations can be used directly in tests — no mocking needed.
 
-use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
@@ -45,6 +45,8 @@ impl MockWrapper {
         Self { inner: Vec::new() }
     }
 }
+
+impl SessionStateMutable for MockWrapper {}
 
 impl ClientWrapper for MockWrapper {
     type Inner = Vec<u8>;

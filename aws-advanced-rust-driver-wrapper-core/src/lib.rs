@@ -74,7 +74,7 @@ pub use authentication::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
     SharedCredentialsProvider,
 };
-pub use client_wrapper::{ClientWrapper, TransactionState};
+pub use client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
 };

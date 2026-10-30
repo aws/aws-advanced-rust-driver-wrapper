@@ -24,7 +24,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::ClientWrapper;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{ClientWrapper, SessionStateMutable};
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
@@ -63,6 +63,8 @@ impl std::fmt::Debug for MockWrapper {
         f.write_str("MockWrapper::Pooled")
     }
 }
+
+impl SessionStateMutable for MockWrapper {}
 
 impl ClientWrapper for MockWrapper {
     type Inner = MockUnit;

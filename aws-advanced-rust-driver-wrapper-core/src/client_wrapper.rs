@@ -39,31 +39,23 @@ pub enum TransactionState {
     Unknown,
 }
 
-/// Driver-specific connection wrapper. Implemented by each driver (sqlx, tokio-postgres).
-/// The inner connection is created when the wrapper is instantiated; access is
-/// via `inner_mut()`, `with_inner()`, or `with_inner_async()`.
-pub trait ClientWrapper: Send + fmt::Debug {
-    /// The underlying connection/client type (e.g. `PgConnection`, `tokio_postgres::Client`).
-    type Inner: Send + fmt::Debug;
-
-    /// Mutable reference to the inner connection. Use for driver-specific access.
-    fn inner_mut(&mut self) -> &mut Self::Inner;
-
-    /// Full transaction lifecycle state.
-    fn transaction_state(&self) -> TransactionState {
-        TransactionState::None
-    }
-
-    /// Update transaction lifecycle state for this wrapper.
-    fn set_transaction_state(&mut self, _state: TransactionState) {}
-
-    /// Roll back the active transaction on the inner connection and reset the
-    /// wrapper's transaction state to None. A no-op when not in an active
-    /// transaction. Runs the driver's real rollback, so it is async and takes
-    /// &mut self.
-    fn rollback(&mut self) -> RollbackFuture<'_>;
-
-    // TODO: Implement these methods. Might be able to set these the SqlParserPlugin later
+/// Session-state accessors for a driver connection.
+///
+/// Split out from [`ClientWrapper`] as a standalone, **object-safe** trait (it has no
+/// associated type) so that session-state machinery can operate on
+/// `&mut dyn SessionStateMutable` without naming the driver-specific `Inner` type. This
+/// is what lets [`SessionStateService`](crate::states::session_state_service::SessionStateService)
+/// accept any concrete `D::Wrapper` directly: a `ClientWrapper` is a `SessionStateMutable`
+/// (supertrait bound below), so `&mut wrapper` coerces to `&mut dyn SessionStateMutable`
+/// with no erasure of the inner connection and no re-boxing.
+///
+/// Every method has a default so a wrapper only implements the ones its driver supports;
+/// the defaults are conservative no-ops / neutral values.
+//
+// TODO: implement these against the real driver connection per wrapper (most are no-op
+// defaults today). Session-state transfer is inert until they do real work and a tracking
+// seam populates `SessionState`.
+pub trait SessionStateMutable: Send {
     fn set_auto_commit(&mut self, _auto_commit: bool) {}
 
     fn get_auto_commit(&self) -> bool {
@@ -94,4 +86,32 @@ pub trait ClientWrapper: Send + fmt::Debug {
     fn get_transaction_isolation(&self) -> u32 {
         0
     }
+}
+
+/// Driver-specific connection wrapper. Implemented by each driver (sqlx, tokio-postgres).
+/// The inner connection is created when the wrapper is instantiated; access is
+/// via `inner_mut()`, `with_inner()`, or `with_inner_async()`.
+///
+/// Session-state accessors live on the [`SessionStateMutable`] supertrait so they can be
+/// reached through an `Inner`-free trait object.
+pub trait ClientWrapper: SessionStateMutable + fmt::Debug {
+    /// The underlying connection/client type (e.g. `PgConnection`, `tokio_postgres::Client`).
+    type Inner: Send + fmt::Debug;
+
+    /// Mutable reference to the inner connection. Use for driver-specific access.
+    fn inner_mut(&mut self) -> &mut Self::Inner;
+
+    /// Full transaction lifecycle state.
+    fn transaction_state(&self) -> TransactionState {
+        TransactionState::None
+    }
+
+    /// Update transaction lifecycle state for this wrapper.
+    fn set_transaction_state(&mut self, _state: TransactionState) {}
+
+    /// Roll back the active transaction on the inner connection and reset the
+    /// wrapper's transaction state to None. A no-op when not in an active
+    /// transaction. Runs the driver's real rollback, so it is async and takes
+    /// &mut self.
+    fn rollback(&mut self) -> RollbackFuture<'_>;
 }
