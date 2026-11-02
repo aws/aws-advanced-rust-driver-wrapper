@@ -36,6 +36,8 @@ jobs:
       run: cargo msrv verify --path aws-tokio-postgres
     - name: Verify MSRV of aws-deadpool
       run: cargo msrv verify --path aws-deadpool
+    - name: Verify MSRV of deadpool-aws-postgres
+      run: cargo msrv verify --path deadpool-aws-postgres
 
   build:
 
@@ -89,6 +91,10 @@ jobs:
       run: cargo test -p aws-deadpool --verbose --all-features
     - name: Check formatting of aws-deadpool
       run: cargo fmt --check -p aws-deadpool
+    - name: Run deadpool-aws-postgres tests
+      run: cargo test -p deadpool-aws-postgres --verbose --all-features
+    - name: Check formatting of deadpool-aws-postgres
+      run: cargo fmt --check -p deadpool-aws-postgres
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
     # The coverage build compiles the whole workspace into its own

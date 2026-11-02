@@ -13,11 +13,11 @@ use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 /// The health-check query issued at the start of recycle.
 const HEALTH_CHECK_SQL: &str = "SELECT 1";
 
-/// The session-state reset issued before a healthy connection is reused.
-/// `DISCARD ALL` clears session settings, cursors, and prepared statements;
-/// the leading `ROLLBACK` defends against servers that reject `DISCARD ALL`
-/// inside an aborted transaction.
-const SESSION_RESET_SQL: &str = "ROLLBACK; DISCARD ALL";
+/// Ends any transaction left open by the previous borrower.
+const ROLLBACK_SQL: &str = "ROLLBACK";
+
+/// Clears session settings, cursors, temp tables, and prepared statements.
+const SESSION_RESET_SQL: &str = "DISCARD ALL";
 
 /// Shorthand for the full TLS connector bound set that [`AwsClient`] requires.
 ///
@@ -116,6 +116,10 @@ where
             .map_err(RecycleError::Backend)?;
         // Then reset session state so the next checkout starts clean. A reset
         // that fails also discards the connection.
+        client
+            .batch_execute(ROLLBACK_SQL)
+            .await
+            .map_err(RecycleError::Backend)?;
         client
             .batch_execute(SESSION_RESET_SQL)
             .await

@@ -199,18 +199,27 @@ mod wiring {
     #[allow(unused_imports)]
     use deadpool_aws_postgres::{AwsPostgresManager, AwsPostgresPool, AwsPostgresPoolConfig};
 
-    /// Associated-type bindings: a function that only type-checks if the
-    /// manager binds `Type = AwsClient<Tls>` and `Error = PluginError`, and if
-    /// the pool alias equals `Pool<AwsPostgresManager<Tls>>`.
+    /// Compile-time checks: these functions only type-check if the manager
+    /// binds `Type = AwsClient<Tls>` and `Error = PluginError`, and if the pool
+    /// alias is `Pool<AwsPostgresManager<Tls>>`. They are never called.
     #[allow(dead_code)]
-    fn assert_bindings() {
-        fn is_manager<M: Manager>() {}
-        is_manager::<AwsPostgresManager<NoTls>>();
+    fn manager_type_is_aws_client(
+        client: aws_tokio_postgres::AwsClient<NoTls>,
+    ) -> <AwsPostgresManager<NoTls> as Manager>::Type {
+        client
+    }
 
-        // Type equality: these items must name the same types.
-        type _TypeIsAwsClient = <AwsPostgresManager<NoTls> as Manager>::Type;
-        type _ErrorIsPluginError = <AwsPostgresManager<NoTls> as Manager>::Error;
-        let _: fn() -> AwsPostgresPool<NoTls> =
-            || -> Pool<AwsPostgresManager<NoTls>> { unimplemented!() };
+    #[allow(dead_code)]
+    fn manager_error_is_plugin_error(
+        err: aws_tokio_postgres::PluginError,
+    ) -> <AwsPostgresManager<NoTls> as Manager>::Error {
+        err
+    }
+
+    #[allow(dead_code)]
+    fn pool_alias_is_pool_of_manager(
+        pool: Pool<AwsPostgresManager<NoTls>>,
+    ) -> AwsPostgresPool<NoTls> {
+        pool
     }
 }
