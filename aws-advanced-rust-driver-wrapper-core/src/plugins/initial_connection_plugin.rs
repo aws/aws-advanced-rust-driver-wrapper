@@ -1012,6 +1012,7 @@ mod tests {
     use crate::host_list_provider::topology_utils::TopologyUtils;
     use crate::host_list_provider::traits::HostListProvider;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::property_definition;
     use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
     use rstest::rstest;
     use std::collections::VecDeque;
@@ -1790,7 +1791,7 @@ mod tests {
             props.set("host", url_host);
             props.set("port", "5432");
             // Pin the dialect so resolution never depends on the shared endpoint cache.
-            props.set("wrapper_dialect", "aurora-pg");
+            props.set(property_definition::DIALECT.name, "aurora-pg");
             // The retry window only has to be long enough that a test expecting a second
             // pass reliably gets one on a loaded machine; the loop returns as soon as it
             // succeeds, so a generous window costs nothing. Tests that assert on the

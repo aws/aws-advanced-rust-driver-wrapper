@@ -21,6 +21,7 @@ pub mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover;
 pub mod federated_auth;
+pub mod gdb;
 pub mod iam;
 pub mod initial_connection_plugin;
 #[cfg(feature = "kms")]

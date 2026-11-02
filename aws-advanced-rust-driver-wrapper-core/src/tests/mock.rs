@@ -38,11 +38,24 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 pub struct MockWrapper {
     inner: Vec<u8>,
+    transaction_state: TransactionState,
 }
 
 impl MockWrapper {
     pub fn new() -> Self {
-        Self { inner: Vec::new() }
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::None,
+        }
+    }
+
+    /// A wrapper that reports an open transaction, so tests can drive the
+    /// mid-transaction paths through the plugin service.
+    pub fn in_transaction() -> Self {
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::Active,
+        }
     }
 }
 
@@ -54,10 +67,14 @@ impl ClientWrapper for MockWrapper {
         &mut self.inner
     }
     fn transaction_state(&self) -> TransactionState {
-        TransactionState::None
+        self.transaction_state
+    }
+    fn set_transaction_state(&mut self, state: TransactionState) {
+        self.transaction_state = state;
     }
     fn rollback(&mut self) -> crate::client_wrapper::RollbackFuture<'_> {
-        unimplemented!("MockWrapper::rollback")
+        self.transaction_state = TransactionState::None;
+        Box::pin(async { Ok(()) })
     }
 }
 #[derive(Debug, Clone)]
