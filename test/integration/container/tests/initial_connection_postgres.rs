@@ -171,8 +171,8 @@ const AURORA_PG_WRITER_ID_SQL: &str =
 
 /// The current writer's instance id, resolved live from the cluster.
 ///
-/// Which cluster member is the writer is not fixed — Aurora elects it and it can
-/// move — so the provisioning order in `database_info` cannot be trusted. Query
+/// Which cluster member is the writer is not fixed (Aurora elects it and it can
+/// move), so the provisioning order in `database_info` cannot be trusted. Query
 /// it over a plain connection to the cluster endpoint instead.
 async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     use sqlx::Row;
@@ -188,7 +188,7 @@ async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     row.get(0)
 }
 
-/// Options with no wrapper plugins — a direct connection for probing topology.
+/// Options with no wrapper plugins - a direct connection for probing topology.
 fn no_plugins() -> WrapperOpts {
     WrapperOpts::with_plugins("")
 }
