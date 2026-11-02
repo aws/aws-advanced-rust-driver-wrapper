@@ -171,8 +171,8 @@ const AURORA_PG_WRITER_ID_SQL: &str =
 
 /// The current writer's instance id, resolved live from the cluster.
 ///
-/// Which cluster member is the writer is not fixed â€” Aurora elects it and it can
-/// move â€” so the provisioning order in `database_info` cannot be trusted. Query
+/// Which cluster member is the writer is not fixed — Aurora elects it and it can
+/// move — so the provisioning order in `database_info` cannot be trusted. Query
 /// it over a plain connection to the cluster endpoint instead.
 async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     use sqlx::Row;
@@ -188,7 +188,7 @@ async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     row.get(0)
 }
 
-/// Options with no wrapper plugins â€” a direct connection for probing topology.
+/// Options with no wrapper plugins — a direct connection for probing topology.
 fn no_plugins() -> WrapperOpts {
     WrapperOpts::with_plugins("")
 }
@@ -230,7 +230,7 @@ fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
     }
 }
 
-// â”€â”€â”€ Writer cluster substitution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Writer cluster substitution ─────────────────────────────────────────────
 
 /// Once the topology names the writer, the writer cluster endpoint is replaced
 /// with the writer's instance endpoint, and the connection is on the writer.
@@ -291,7 +291,7 @@ async fn sqlx_writer_cluster_cold_start_keeps_cluster_endpoint() {
     );
 }
 
-// â”€â”€â”€ Reader cluster substitution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Reader cluster substitution ─────────────────────────────────────────────
 
 /// The reader cluster endpoint is replaced with a reader's instance endpoint,
 /// and the connection is not on the writer.
@@ -337,7 +337,7 @@ async fn sqlx_reader_cluster_substitutes_reader_instance() {
     );
 }
 
-// â”€â”€â”€ RoundRobin spread across readers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── RoundRobin spread across readers ────────────────────────────────────────
 
 /// With `roundRobin`, several connections through the reader endpoint reach more
 /// than one reader. Skipped with fewer than two readers, since a single reader
@@ -376,7 +376,7 @@ async fn sqlx_reader_round_robin_spreads_across_readers() {
     );
 }
 
-// â”€â”€â”€ No substitution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── No substitution ─────────────────────────────────────────────────────────
 
 /// `endpointSubstitutionRole=none` keeps the cluster endpoint from the URL even
 /// when the topology is available.

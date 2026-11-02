@@ -137,8 +137,8 @@ fn connected_host(host: Option<HostSpec>) -> String {
 
 /// The current writer's instance id, resolved live from the cluster.
 ///
-/// Which cluster member is the writer is not fixed â€” Aurora elects it and it can
-/// move â€” so the provisioning order in `database_info` cannot be trusted.
+/// Which cluster member is the writer is not fixed — Aurora elects it and it can
+/// move — so the provisioning order in `database_info` cannot be trusted.
 /// Connect to the cluster (writer) endpoint, which routes to the writer, and
 /// read its instance id.
 async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
