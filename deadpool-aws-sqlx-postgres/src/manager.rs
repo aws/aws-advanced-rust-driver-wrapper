@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use aws_sqlx_postgres::{App, AwsPgConnection, SqlxPgDriverDialect};
 use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
+use sqlx::Executor;
 
 /// A `deadpool::managed::Manager` for `AwsPgConnection`.
 ///
@@ -76,13 +77,14 @@ impl Manager for AwsSqlxPgManager {
             .await
             .map_err(RecycleError::Backend)?;
 
-        // Session reset: clear any open transaction and per-connection session
-        // state before handing the connection back out. DISCARD ALL resets
-        // session state, cursors, and prepared statements in one round trip;
-        // the leading ROLLBACK is defensive for servers where DISCARD ALL
-        // inside an aborted transaction would otherwise error.
-        sqlx::query("ROLLBACK; DISCARD ALL")
-            .execute(&mut *conn)
+        // Session reset: end any open transaction, then restore session
+        // settings to their defaults.
+        (&mut *conn)
+            .execute("ROLLBACK")
+            .await
+            .map_err(RecycleError::Backend)?;
+        (&mut *conn)
+            .execute("RESET ALL")
             .await
             .map_err(RecycleError::Backend)?;
 
