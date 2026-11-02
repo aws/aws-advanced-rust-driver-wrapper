@@ -352,8 +352,8 @@ async fn decrypt_reports_a_hard_kms_refusal() {
 #[tokio::test(start_paused = true)]
 async fn retries_a_throttled_request_then_succeeds() {
     let kms = MockKms::new().with_decrypt(vec![
-        Outcome::Fail(KmsFailure::Code(KmsErrorCode::ThrottlingException)),
-        Outcome::Fail(KmsFailure::Code(KmsErrorCode::ThrottlingException)),
+        Outcome::Fail(KmsFailure::Code(KmsErrorCode::Throttling)),
+        Outcome::Fail(KmsFailure::Code(KmsErrorCode::Throttling)),
         Outcome::Plaintext(vec![b'a'; 32]),
     ]);
     let mut mgr = manager(kms, MockStorage::new(), 2);
@@ -370,9 +370,9 @@ async fn retries_a_throttled_request_then_succeeds() {
 #[tokio::test(start_paused = true)]
 async fn gives_up_after_the_configured_retries() {
     let kms = MockKms::new().with_decrypt(vec![
-        Outcome::Fail(KmsFailure::Code(KmsErrorCode::ThrottlingException)),
-        Outcome::Fail(KmsFailure::Code(KmsErrorCode::ThrottlingException)),
-        Outcome::Fail(KmsFailure::Code(KmsErrorCode::ThrottlingException)),
+        Outcome::Fail(KmsFailure::Code(KmsErrorCode::Throttling)),
+        Outcome::Fail(KmsFailure::Code(KmsErrorCode::Throttling)),
+        Outcome::Fail(KmsFailure::Code(KmsErrorCode::Throttling)),
     ]);
     let mut mgr = manager(kms, MockStorage::new(), 2);
 
@@ -445,7 +445,7 @@ async fn does_not_retry_a_request_refused_outright() {
 #[tokio::test(start_paused = true)]
 async fn does_not_retry_when_retries_are_turned_off() {
     let kms = MockKms::new().with_decrypt(vec![Outcome::Fail(KmsFailure::Code(
-        KmsErrorCode::ThrottlingException,
+        KmsErrorCode::Throttling,
     ))]);
     let mut mgr = manager(kms, MockStorage::new(), 0);
 

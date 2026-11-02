@@ -29,15 +29,15 @@ const JITTER_RATIO: f64 = 0.25;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KmsErrorCode {
     /// The request was throttled.
-    ThrottlingException,
+    Throttling,
     /// A service limit was exceeded.
-    LimitExceededException,
+    LimitExceeded,
     /// An internal KMS error.
-    KmsInternalException,
+    KmsInternal,
     /// The named key was momentarily unavailable.
-    KeyUnavailableException,
+    KeyUnavailable,
     /// A dependency of KMS timed out.
-    DependencyTimeoutException,
+    DependencyTimeout,
     /// The request timed out.
     RequestTimeout,
     /// KMS was unavailable.
@@ -51,11 +51,11 @@ impl KmsErrorCode {
     /// code is not one of the retryable set.
     pub fn from_code(code: &str) -> Option<Self> {
         let resolved = match code {
-            "ThrottlingException" => Self::ThrottlingException,
-            "LimitExceededException" => Self::LimitExceededException,
-            "KMSInternalException" => Self::KmsInternalException,
-            "KeyUnavailableException" => Self::KeyUnavailableException,
-            "DependencyTimeoutException" => Self::DependencyTimeoutException,
+            "ThrottlingException" => Self::Throttling,
+            "LimitExceededException" => Self::LimitExceeded,
+            "KMSInternalException" => Self::KmsInternal,
+            "KeyUnavailableException" => Self::KeyUnavailable,
+            "DependencyTimeoutException" => Self::DependencyTimeout,
             "RequestTimeout" => Self::RequestTimeout,
             "ServiceUnavailable" => Self::ServiceUnavailable,
             "InternalFailure" => Self::InternalFailure,
@@ -133,11 +133,11 @@ mod tests {
     #[case(KmsFailure::HttpStatus(429), true)]
     #[case(KmsFailure::HttpStatus(400), false)]
     #[case(KmsFailure::HttpStatus(404), false)]
-    #[case(KmsFailure::Code(KmsErrorCode::ThrottlingException), true)]
-    #[case(KmsFailure::Code(KmsErrorCode::LimitExceededException), true)]
-    #[case(KmsFailure::Code(KmsErrorCode::KmsInternalException), true)]
-    #[case(KmsFailure::Code(KmsErrorCode::KeyUnavailableException), true)]
-    #[case(KmsFailure::Code(KmsErrorCode::DependencyTimeoutException), true)]
+    #[case(KmsFailure::Code(KmsErrorCode::Throttling), true)]
+    #[case(KmsFailure::Code(KmsErrorCode::LimitExceeded), true)]
+    #[case(KmsFailure::Code(KmsErrorCode::KmsInternal), true)]
+    #[case(KmsFailure::Code(KmsErrorCode::KeyUnavailable), true)]
+    #[case(KmsFailure::Code(KmsErrorCode::DependencyTimeout), true)]
     #[case(KmsFailure::Code(KmsErrorCode::RequestTimeout), true)]
     #[case(KmsFailure::Code(KmsErrorCode::ServiceUnavailable), true)]
     #[case(KmsFailure::Code(KmsErrorCode::InternalFailure), true)]
@@ -147,14 +147,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case("ThrottlingException", Some(KmsErrorCode::ThrottlingException))]
-    #[case("LimitExceededException", Some(KmsErrorCode::LimitExceededException))]
-    #[case("KMSInternalException", Some(KmsErrorCode::KmsInternalException))]
-    #[case("KeyUnavailableException", Some(KmsErrorCode::KeyUnavailableException))]
-    #[case(
-        "DependencyTimeoutException",
-        Some(KmsErrorCode::DependencyTimeoutException)
-    )]
+    #[case("ThrottlingException", Some(KmsErrorCode::Throttling))]
+    #[case("LimitExceededException", Some(KmsErrorCode::LimitExceeded))]
+    #[case("KMSInternalException", Some(KmsErrorCode::KmsInternal))]
+    #[case("KeyUnavailableException", Some(KmsErrorCode::KeyUnavailable))]
+    #[case("DependencyTimeoutException", Some(KmsErrorCode::DependencyTimeout))]
     #[case("RequestTimeout", Some(KmsErrorCode::RequestTimeout))]
     #[case("ServiceUnavailable", Some(KmsErrorCode::ServiceUnavailable))]
     #[case("InternalFailure", Some(KmsErrorCode::InternalFailure))]
