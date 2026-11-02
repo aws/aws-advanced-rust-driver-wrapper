@@ -155,7 +155,7 @@ async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     row.get(0)
 }
 
-/// Options with no wrapper plugins â€” a direct connection for probing topology.
+/// Options with no wrapper plugins - a direct connection for probing topology.
 fn no_plugins() -> WrapperOpts {
     WrapperOpts::with_plugins("")
 }
