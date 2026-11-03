@@ -138,6 +138,7 @@ macro_rules! delegate_async {
 
 // ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
 
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum ConnectionPlugin {
     #[cfg(feature = "aws-secrets-manager")]

@@ -36,6 +36,7 @@ impl TryFrom<u8> for IntervalRate {
     }
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum BlueGreenPhase {
@@ -123,6 +124,7 @@ pub struct IamHostPlan {
 }
 
 /// Routing action for connect requests during blue/green switchover.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectAction {
     /// Suspend the connection until the status changes.
@@ -144,6 +146,7 @@ pub enum ConnectAction {
 ///
 /// Absence of a matching rule already means "proceed normally", so there is no
 /// variant for it.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecuteAction {
     /// Suspend execution until the status changes.

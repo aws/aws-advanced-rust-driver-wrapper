@@ -1390,6 +1390,7 @@ fn failover_error_kind(
         FailoverError::Success { .. } => FailoverKind::Success,
         FailoverError::TransactionStateUnknown { .. } => FailoverKind::TransactionStateUnknown,
         FailoverError::Failed { .. } => FailoverKind::Failed,
+        _ => panic!("unrecognized failover outcome, FailoverKind needs a new kind: {err}"),
     }
 }
 

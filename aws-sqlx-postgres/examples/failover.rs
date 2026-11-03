@@ -134,6 +134,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     println!("Before failover: {before}; after failover: {after}");
                     break;
                 }
+                Some(other) => {
+                    println!(
+                        "Failover reported an unrecognised outcome ({other}); surfacing the error."
+                    );
+                    return Err(e.into());
+                }
                 None => return Err(e.into()),
             },
         }

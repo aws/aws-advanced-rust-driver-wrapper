@@ -40,6 +40,7 @@ pub trait DnsResolver: Send + Sync {
 
 /// Outcome of a failed blue/green status query, classified at the driver boundary
 /// where the concrete error (and its SQL state) is still available.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum StatusQueryError {
     /// The deployment metadata could not be retrieved, but the connection itself is

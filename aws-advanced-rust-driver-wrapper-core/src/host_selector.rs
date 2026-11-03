@@ -53,6 +53,7 @@ macro_rules! delegate {
 
 /// Host selection strategy enum. Each variant wraps a strategy struct
 /// implementing the internal `Strategy` trait.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum HostSelector {
     Random(RandomSelector),
