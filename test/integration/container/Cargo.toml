@@ -114,3 +114,11 @@ parking_lot = "0.12"
 # Native TLS (used by the blue_green test for direct non-wrapper connections).
 native-tls = "0.2"
 postgres-native-tls = "0.5"
+
+# Every file in tests/ links into its own binary. With full debuginfo each one is
+# hundreds of MB, and together they exhaust the CI runner's disk mid-link (ld dies
+# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size,
+# and incremental caches only add disk for a one-shot CI build.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false

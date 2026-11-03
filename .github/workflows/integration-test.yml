@@ -90,6 +90,13 @@ jobs:
           PG_VERSION: "default"
           MYSQL_VERSION: "default"
 
+      # The integration-test build runs inside a container and links one binary per
+      # test file; report how much runner disk it left so a near-full disk is
+      # visible before it turns into a linker crash.
+      - name: 'Report disk usage'
+        if: always()
+        run: df -h /
+
       - name: 'Archive results'
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
