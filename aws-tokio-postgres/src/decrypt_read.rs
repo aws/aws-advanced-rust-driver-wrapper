@@ -60,6 +60,20 @@ struct ResultDecryptor {
 }
 
 impl ResultDecryptor {
+    /// Builds a decryptor over a result's encrypted columns and the data keys
+    /// they need.
+    fn new(
+        encrypted: HashMap<usize, ColumnEncryptionConfig>,
+        keys: Arc<ResultKeyCache>,
+        return_unverified_data: bool,
+    ) -> Self {
+        Self {
+            encrypted,
+            keys,
+            return_unverified_data,
+        }
+    }
+
     /// Decrypts the stored value at `ordinal`, choosing the key by the payload's
     /// embedded id.
     ///
@@ -169,11 +183,7 @@ pub(crate) async fn decrypt_result(
         .collect();
     let keys = build_result_keys(enc, &encrypted_columns, &peeked).await?;
 
-    let decryptor = ResultDecryptor {
-        encrypted,
-        keys,
-        return_unverified_data: enc.return_unverified_data(),
-    };
+    let decryptor = ResultDecryptor::new(encrypted, keys, enc.return_unverified_data());
 
     let column_count = first.len();
     let decrypted = rows
@@ -239,11 +249,7 @@ mod tests {
                 (Zeroizing::new(dk.to_vec()), Zeroizing::new(hk.to_vec())),
             );
         }
-        ResultDecryptor {
-            encrypted,
-            keys: Arc::new(cache),
-            return_unverified_data,
-        }
+        ResultDecryptor::new(encrypted, Arc::new(cache), return_unverified_data)
     }
 
     fn payload(key_id: u32, data_key: &[u8; 32], hmac_key: &[u8; 32]) -> Vec<u8> {
