@@ -51,7 +51,7 @@ pub struct PluginWeightMap {
 impl PluginWeightMap {
     /// Create the default weight map with built-in plugin weights.
     ///
-    /// The default weights match the Java reference implementation:
+    /// Default weights; a lower weight places the plugin earlier in the chain:
     /// - `bg` → 200 (blue/green deployment routing, ahead of host selection)
     /// - `initialConnection` → 500 (Aurora initial connection strategy)
     /// - `failover` → 900 (enhanced failover)

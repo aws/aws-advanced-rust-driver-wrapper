@@ -20,9 +20,8 @@
 //! credential injection into connection [`Properties`].
 //!
 //! The single behavioural difference between the variants — the cache-refresh
-//! strategy — is captured by [`RefreshStrategy`], mirroring the Java
-//! `updateSecret`/`resolveSecretExpirationTime` overrides in
-//! `AwsSecretsManagerConnectionPlugin`.
+//! strategy — is captured by [`RefreshStrategy`], which the shared code
+//! consults wherever the two variants diverge.
 
 use std::sync::Arc;
 
@@ -37,8 +36,7 @@ use super::property_definitions::{CACHE_DISPOSAL_TIME, SecretsManagerConfig};
 use super::secret::Secret;
 
 /// The minimum credential expiration (in seconds) enforced by the SWR variant,
-/// to avoid excessively frequent background refresh triggers. Mirrors Java's
-/// `AwsSecretsManagerConnectionPlugin.MIN_EXPIRATION_TIME_SECONDS`.
+/// to avoid excessively frequent background refresh triggers.
 pub const MIN_EXPIRATION_TIME_SEC: i64 = 300;
 
 /// The cache-refresh strategy that distinguishes the Secrets Manager plugin
@@ -63,7 +61,6 @@ pub enum RefreshStrategy {
 
 impl RefreshStrategy {
     /// Clamp the configured expiration (in seconds) according to the strategy.
-    /// Mirrors Java's `resolveSecretExpirationTime`.
     pub fn resolve_expiration_secs(self, configured: i64) -> i64 {
         match self {
             RefreshStrategy::Synchronous => configured,
@@ -84,10 +81,8 @@ impl RefreshStrategy {
 
 /// Outcome of a cache-refresh attempt.
 ///
-/// Mirrors the Java `updateSecret` boolean contract: a fresh fetch returns
-/// [`SecretOutcome::Fetched`] (which suppresses the login-failure retry), while
-/// a cache hit returns [`SecretOutcome::Cached`].
-#[non_exhaustive]
+/// A fresh fetch returns [`SecretOutcome::Fetched`], which suppresses the
+/// login-failure retry; a cache hit returns [`SecretOutcome::Cached`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretOutcome {
     /// Credentials were served from the cache (fresh or stale).
@@ -106,8 +101,8 @@ impl SecretOutcome {
 
     /// Whether the credentials were freshly fetched from the service.
     ///
-    /// Corresponds to the `true` return of Java's `updateSecret`, which
-    /// suppresses the login-failure retry.
+    /// True suppresses the login-failure retry: credentials that were already
+    /// fresh will not log in on a second attempt either.
     pub fn was_fetched(&self) -> bool {
         matches!(self, SecretOutcome::Fetched(_))
     }
@@ -162,13 +157,10 @@ impl SecretsManagerCore {
     /// Resolve credentials, applying the configured [`RefreshStrategy`].
     ///
     /// - `force_refetch` (the login-failure retry path) always fetches
-    ///   synchronously, matching Java.
+    ///   synchronously.
     /// - Otherwise: a cache miss fetches synchronously; a fresh cache hit is
     ///   used as-is; a stale cache hit is served immediately (SWR) or re-fetched
     ///   synchronously (base plugin), per the strategy.
-    ///
-    /// Mirrors `AwsSecretsManagerConnectionPlugin.updateSecret` and its SWR
-    /// override.
     pub async fn update_secret(
         &self,
         core_services: &Arc<CoreServicesContainer>,
@@ -214,7 +206,7 @@ impl SecretsManagerCore {
     }
 
     /// Fetch the latest credentials from the service and store them in the
-    /// shared cache. Mirrors Java's `fetchAndStoreSecret` + `fetchLatestCredentials`.
+    /// shared cache.
     pub async fn fetch_and_store_secret(
         &self,
         core_services: &CoreServicesContainer,
@@ -243,7 +235,6 @@ impl SecretsManagerCore {
 
     /// Parse the raw JSON secret payload into a [`Secret`], reading the
     /// configured username/password keys and stamping the expiration.
-    /// Mirrors the JSON handling in Java's `fetchLatestCredentials`.
     fn parse_secret(
         config: &SecretsManagerConfig,
         secret_string: &str,
@@ -279,7 +270,7 @@ impl SecretsManagerCore {
     /// Serves the SWR contract: at most one in-flight refresh per `(secret_id,
     /// region)` key across all connections. The in-flight set lives in the
     /// shared [`CoreServicesContainer`], so concurrent stale-serves for the same
-    /// key collapse to a single fetch. Mirrors Java's `triggerAsyncRefresh`.
+    /// key collapse to a single fetch.
     ///
     /// The spawned task fetches the latest credentials, stores them in the
     /// shared cache, and clears the in-flight marker on completion (success or
@@ -318,7 +309,7 @@ mod tests {
     use std::sync::Mutex;
 
     /// A fake fetcher that returns a canned payload and counts calls, so tests
-    /// never touch AWS. Mirrors the injectable client seam in the Java tests.
+    /// never touch AWS.
     struct FakeFetcher {
         payload: String,
         calls: Mutex<usize>,

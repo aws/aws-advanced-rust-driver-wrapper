@@ -933,9 +933,9 @@ pub fn secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
 }
 
 /// The region to provision the test secret in: the environment's region, or
-/// `us-east-1` as a last resort (matching the plugin's default). The JDBC suite
-/// falls back to `us-east-2`; the environment always carries a region when the
-/// SECRETS_MANAGER+IAM features are present, so the fallback is only defensive.
+/// `us-east-1` as a last resort (matching the plugin's default). The
+/// environment always carries a region when the SECRETS_MANAGER+IAM features
+/// are present, so the fallback is only defensive.
 pub fn secrets_manager_region(info: &TestEnvironmentInfo) -> String {
     info.region
         .clone()

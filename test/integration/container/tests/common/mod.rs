@@ -21,8 +21,7 @@
 //!
 //! Each integration test file pulls this in with `mod common;` and calls
 //! `common::env_info()` to load the host/container contract. If the env var is
-//! absent or malformed the test **panics** (= test failure in libtest), matching
-//! the reference wrappers (Go/Python) — see design doc.
+//! absent or malformed the test **panics** (= test failure in libtest).
 
 use std::sync::Once;
 
@@ -45,9 +44,8 @@ pub fn init_logging() {
 /// logging as a side effect.
 ///
 /// **Panics** (→ test goes RED in libtest) if the variable is absent or
-/// malformed. This matches the reference wrappers (Go: `assert.Nil(t, err)`;
-/// Python: `raise Exception(...)`) — integration tests MUST run under the Java
-/// host, and an absent/broken contract is always a real failure, never a skip.
+/// malformed. These tests only ever run under the Java host, so an absent or
+/// broken contract is always a real failure, never a skip.
 ///
 /// Driver/feature mismatch (test doesn't apply to this environment) is a
 /// different concern and remains a *legitimate* skip via `require_driver` /

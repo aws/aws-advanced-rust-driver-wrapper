@@ -17,11 +17,11 @@
 //! Parity with the Postgres IAM suite for the one Rust MySQL driver. The Java host
 //! creates the IAM user with `IDENTIFIED WITH AWSAuthenticationPlugin`, so RDS
 //! answers with an auth switch to `mysql_clear_password` — hence
-//! `allowsCleartextPassword` in the URL the harness builds. (The Java suite disables
-//! all IAM tests for MariaDB, which cannot be made to use cleartext at all.)
+//! `allowsCleartextPassword` in the URL the harness builds. MariaDB is not
+//! covered: it cannot be made to use cleartext at all.
 //!
 //! Requires the `IAM` feature; cells without it soft-skip, which libtest reports as
-//! PASSED. See `iam_postgres.rs` for the cases that were not ported and why.
+//! PASSED. See `iam_postgres.rs` for the cases neither suite covers and why.
 
 mod common;
 

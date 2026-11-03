@@ -69,16 +69,15 @@ pub(super) struct AvailabilityState {
 /// # Cloning and sharing
 ///
 /// Cloning a `HostSpec` produces a new instance that **shares** the same
-/// availability state via `Arc`. This mirrors Java's behavior where multiple
-/// threads holding references to the same `HostSpec` see updates from monitors
-/// immediately. Immutable fields (host, port, role, weight, etc.) are cloned
-/// independently.
+/// availability state via `Arc`, so a monitor's update is visible immediately
+/// to every holder of a clone. Immutable fields (host, port, role, weight,
+/// etc.) are cloned independently.
 ///
 /// # Equality and hashing
 ///
 /// Equality (`PartialEq`) and hashing (`Hash`) use only `host`, `port`, and `role`
-/// — matching Java's `hashCode()`. Availability is mutable shared state and is
-/// intentionally excluded from identity comparisons.
+/// Availability is mutable shared state and is intentionally excluded from
+/// identity comparisons.
 pub struct HostSpec {
     /// Unique identifier for this host (e.g., instance name or DB identifier).
     pub host_id: String,
@@ -182,7 +181,7 @@ impl Clone for HostSpec {
 }
 
 impl PartialEq for HostSpec {
-    /// Equality based on host, port, and role — matching Java's `hashCode` fields.
+    /// Equality based on host, port, and role; availability is excluded.
     fn eq(&self, other: &Self) -> bool {
         self.host == other.host && self.port == other.port && self.role == other.role
     }
@@ -191,7 +190,7 @@ impl PartialEq for HostSpec {
 impl Eq for HostSpec {}
 
 impl Hash for HostSpec {
-    /// Hash based on host, port, and role — matching Java's `hashCode`.
+    /// Hash based on host, port, and role, consistent with `PartialEq`.
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.host.hash(state);
         self.port.hash(state);

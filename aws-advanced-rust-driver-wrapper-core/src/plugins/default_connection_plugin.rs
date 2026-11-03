@@ -17,7 +17,7 @@
 //! For open, connects to the HostSpec it receives (topology is resolved upstream
 //! by the host list provider before the open pipeline runs).
 //! For execute, calls the provided execute_func directly on the wrapper.
-//! Subscribes to all methods ("*"), same as Java's DefaultConnectionPlugin.
+//! Subscribes to all methods ("*").
 //!
 //! This plugin is stateless — all services come from `PipelineContext` at call time.
 
@@ -51,7 +51,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         &self.subscribed_methods
     }
 
-    /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
+    /// Terminal open: ignores open_func — being last in the chain, there is
+    /// nothing downstream to delegate to.
     /// Builds a connection URL from the HostSpec and Properties, then connects.
     /// After the initial connection, confirms/upgrades the dialect by probing the live connection
     async fn open<D, P>(

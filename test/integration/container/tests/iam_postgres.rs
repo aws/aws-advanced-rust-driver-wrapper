@@ -14,19 +14,19 @@
 
 //! PostgreSQL IAM authentication integration tests.
 //!
-//! Ports the AWS JDBC Wrapper's `AwsIamIntegrationTest` for the two Rust Postgres
-//! drivers: `aws-tokio-postgres` and `aws-sqlx-postgres`.
+//! IAM authentication cases for the two Rust Postgres drivers:
+//! `aws-tokio-postgres` and `aws-sqlx-postgres`.
 //!
 //! Requires the `IAM` feature, which the Java host provides by enabling IAM database
 //! authentication on the cluster and granting `rds_iam` to a dedicated user. Cells
 //! without it soft-skip — and libtest reports a soft-skip as PASSED.
 //!
-//! Cases not ported, with the reason each is inapplicable here: the
-//! `jdbc:aws-wrapper:` protocol prefix (no Rust equivalent); user-in-URL versus the
-//! `Properties` bag (Rust has one connection string); `AwsWrapperDataSource`
-//! property preservation (no datasource, no pool); topology-monitor plugin
-//! inheritance (no public API selects a configuration profile — `wrapperProfileName`
-//! is declared but unread); and the two-token-generator equivalence (Rust has one
+//! Not covered, and why each is inapplicable: a wrapper-specific URL scheme
+//! (this wrapper has none); a user supplied in the URL versus in a separate
+//! property bag (there is one connection string); datasource property
+//! preservation (no datasource, no pool); configuration-profile inheritance by
+//! the topology monitor (no public API selects a profile — `wrapperProfileName`
+//! is declared but unread); and token-generator equivalence (there is one
 //! generator, `core/src/plugins/iam/iam_token_utility.rs`).
 
 mod common;
@@ -41,9 +41,9 @@ use aws_sqlx_postgres::AwsPgConnection;
 use aws_tokio_postgres::connect as tokio_connect;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-/// Placeholder password for the cases where IAM supplies the real credential. Java
-/// passes `"<anything>"`; a URL-safe literal keeps the URL builders free of
-/// percent-encoding noise.
+/// Placeholder password for the cases where IAM supplies the real credential.
+/// The value is never checked; a URL-safe literal keeps the URL builders free
+/// of percent-encoding noise.
 const ANY_PASSWORD: &str = "anypassword";
 
 /// Everything an IAM case needs, or `None` when the environment does not apply.
