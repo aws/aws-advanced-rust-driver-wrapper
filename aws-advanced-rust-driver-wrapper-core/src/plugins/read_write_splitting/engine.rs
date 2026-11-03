@@ -37,7 +37,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
@@ -393,21 +393,33 @@ impl RwSplitEngine {
     /// target host, and, if a switch is warranted and allowed, switch the connection the
     /// pipeline is carrying to it (see [`switch_connection`](Self::switch_connection)).
     ///
-    /// Returns whether the connection was switched. No switch happens when the call has
-    /// no routing decision, the switch gate vetoes it (an open transaction), the topology
-    /// refresh fails, `current` is already on a host with the target role, there is no
-    /// target host, `current` is already on the target host, or the target cannot be
-    /// opened. In all those cases `current` is left unchanged.
+    /// Returns `Ok(true)` when the connection was switched and `Ok(false)` when no switch
+    /// was warranted: the call has no routing decision, the switch gate vetoes it (an open
+    /// transaction), `current` is already on a host with the target role or on the target
+    /// host, there is no target host, or a reader cannot be opened.
+    ///
+    /// Returns `Err` when a warranted switch **fails fatally**, matching the JDBC plugin,
+    /// which throws rather than running the statement on the wrong connection:
+    /// - the topology refresh fails (empty host list / no writer), and
+    /// - opening the target **writer** connection fails.
+    ///
+    /// The caller surfaces the error *instead of* executing the statement. In every case
+    /// `current` is left as it was unless the switch succeeded, so the pipeline always
+    /// keeps a live connection.
     ///
     /// `current` is `None` when the connection the pipeline carried was already closed;
     /// it is then treated as not being in a transaction.
+    //
+    // JDBC also throws when a reader switch fails with no usable fallback, and when
+    // switching on a closed current connection; both need a `ClientWrapper` usability
+    // check the trait does not expose yet, so they remain non-fatal here.
     pub async fn perform_switch<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         current: &mut Option<D::Wrapper>,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> bool
+    ) -> Result<bool, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -431,7 +443,7 @@ impl RwSplitEngine {
         // 1. Decide the target role from the method, the parsed SQL, and the session.
         let role = self.resolve_target_role(method, in_transaction, session, ctx);
         if matches!(role, TargetRole::Keep | TargetRole::NoDecision) {
-            return false;
+            return Ok(false);
         }
 
         // 2. Gate: never switch mid-transaction (it would strand the transaction).
@@ -442,13 +454,13 @@ impl RwSplitEngine {
         };
         if !helpers.switch_gate.can_switch(role, gate_cx) {
             log::debug!("[RwSplit] perform_switch() - switch to {role:?} vetoed by gate");
-            return false;
+            return Ok(false);
         }
 
         // 3. Refresh topology before selecting. Matching JDBC, an empty host list or a
         //    topology with no writer is fatal to the switch — a writer is required even
-        //    when switching to a reader. Abort the switch (stay on the current
-        //    connection) rather than route against an unusable topology.
+        //    when switching to a reader. Surface the error rather than route against an
+        //    unusable topology.
         match helpers.topology_refresher.refresh(plugins, ctx).await {
             Ok(RefreshOutcome::Writer(writer)) => {
                 // Record the confirmed writer host (JDBC `setWriterHostSpec`).
@@ -458,9 +470,9 @@ impl RwSplitEngine {
             Ok(RefreshOutcome::NoTopology) => {}
             Err(error) => {
                 log::debug!(
-                    "[RwSplit] perform_switch() - topology refresh failed, not switching: {error}"
+                    "[RwSplit] perform_switch() - topology refresh failed: {error}; surfacing error"
                 );
-                return false;
+                return Err(error);
             }
         }
 
@@ -475,7 +487,7 @@ impl RwSplitEngine {
                 TargetRole::Keep | TargetRole::NoDecision => false,
             };
             if already_on_role {
-                return false;
+                return Ok(false);
             }
         }
 
@@ -493,7 +505,7 @@ impl RwSplitEngine {
             // Already on that exact connection's host? Then no switch is needed.
             if current_host.as_ref() == Some(&parked_host) {
                 self.with_conn_cache(|cache| cache.park(slot, parked, parked_host));
-                return false;
+                return Ok(false);
             }
             log::debug!(
                 "[RwSplit] perform_switch() - reusing cached {}:{} role={:?}",
@@ -503,34 +515,48 @@ impl RwSplitEngine {
             );
             self.install_connection(plugins, current, parked, &parked_host, ctx)
                 .await;
-            return true;
+            return Ok(true);
         }
 
         // 6. No usable parked connection: resolve the concrete target host.
         let Some(target_host) = self.resolve_target_host(plugins, role, ctx) else {
             log::debug!("[RwSplit] perform_switch() - no target host for {role:?}, staying put");
-            return false;
+            return Ok(false);
         };
 
         // 7. Already on the resolved host? Nothing to do. This backstops the role check
         //    for the cases it cannot see: a read that falls back to the writer while we
         //    are already on that writer, and a current host whose role is unknown.
         if current_host.as_ref() == Some(&target_host) {
-            return false;
+            return Ok(false);
         }
 
-        // 8. Open the target and switch to it. On failure, keep the current connection.
+        // 8. Open the target and switch to it.
         match self
             .switch_connection(plugins, current, &target_host, ctx)
             .await
         {
-            Ok(()) => true,
+            Ok(()) => Ok(true),
+            // Opening the target failed. Matching JDBC, a failed switch to the **writer**
+            // is fatal (errorSwitchingToWriter): a write must not run on the current
+            // (non-writer) connection, so surface the error. A failed switch to a reader
+            // is non-fatal: JDBC falls back to the writer and only errors when the current
+            // connection is also unusable, which needs a usability primitive we do not
+            // have yet, so keep the current connection and run the read there.
+            Err(error) if target_host.role == HostRole::Writer => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - failed to open writer {}: {error}; \
+                     surfacing error",
+                    target_host.host
+                );
+                Err(error)
+            }
             Err(error) => {
                 log::debug!(
                     "[RwSplit] perform_switch() - failed to open {}: {error}; staying on current",
                     target_host.host
                 );
-                false
+                Ok(false)
             }
         }
     }

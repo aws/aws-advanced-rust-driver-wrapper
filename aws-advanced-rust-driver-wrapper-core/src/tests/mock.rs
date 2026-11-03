@@ -211,6 +211,9 @@ pub type BoolScript = Arc<Mutex<VecDeque<bool>>>;
 #[derive(Debug, Clone, Default)]
 pub struct ScriptedDialect {
     pub query_bool_script: BoolScript,
+    /// When set, `create_client_wrapper` fails for a connection whose `host` property
+    /// equals this value, letting tests force a connect failure to a specific host.
+    pub fail_connect_host: Option<String>,
 }
 
 impl ScriptedDialect {
@@ -218,7 +221,15 @@ impl ScriptedDialect {
     pub fn with_roles(is_reader: impl IntoIterator<Item = bool>) -> Self {
         Self {
             query_bool_script: Arc::new(Mutex::new(is_reader.into_iter().collect())),
+            fail_connect_host: None,
         }
+    }
+
+    /// Make `create_client_wrapper` fail when connecting to `host`. Used to simulate a
+    /// connection open that cannot be established to a particular instance.
+    pub fn failing_connect_to(mut self, host: impl Into<String>) -> Self {
+        self.fail_connect_host = Some(host.into());
+        self
     }
 }
 
@@ -275,8 +286,20 @@ impl DriverDialect for ScriptedDialect {
         DatabaseFamily::Postgres
     }
 
-    fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
-        Box::pin(async { Ok(MockWrapper::new()) })
+    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
+        // Fail the open when the target host matches the configured failing host.
+        let fail = match (&self.fail_connect_host, props.get("host")) {
+            (Some(fail_host), Some(host)) => fail_host == host,
+            _ => false,
+        };
+        Box::pin(async move {
+            if fail {
+                return Err(DriverError::without_info(std::io::Error::other(
+                    "scripted connect failure",
+                )));
+            }
+            Ok(MockWrapper::new())
+        })
     }
 
     fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
@@ -318,8 +341,21 @@ impl DriverDialect for ScriptedDialect {
 pub struct MockParser;
 
 impl ConnectionStringParser for MockParser {
-    fn parse(&self, _url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(Properties::new())
+    fn parse(&self, url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
+        // Extract host and port from a `mock://host:port` URL (the shape `build_url`
+        // produces) into properties, so a parsed connection carries its target host —
+        // matching what a real parser does and what host-aware test hooks rely on.
+        let mut props = Properties::new();
+        if let Some(rest) = url.strip_prefix("mock://") {
+            let (host, port) = rest.rsplit_once(':').unwrap_or((rest, ""));
+            if !host.is_empty() {
+                props.set("host", host);
+            }
+            if !port.is_empty() {
+                props.set("port", port);
+            }
+        }
+        Ok(props)
     }
 
     fn build_url(&self, _props: &Properties, host: &str, port: u16) -> String {

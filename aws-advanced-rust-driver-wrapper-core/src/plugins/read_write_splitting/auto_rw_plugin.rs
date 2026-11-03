@@ -132,6 +132,11 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// connection the pipeline is carrying to the target. All orchestration lives in
     /// [`RwSplitEngine::perform_switch`]; `execute` hands it the plugin chain and the
     /// in-flight wrapper, then runs the operation on whichever connection results.
+    ///
+    /// When a warranted switch fails fatally (a failed writer switch, or a fatal topology
+    /// refresh), the operation is **not** run on the current connection: the error is
+    /// returned instead. The current connection is still returned (never lost) so the pipeline
+    /// keeps a live wrapper.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -152,12 +157,21 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         // engine builds its bundle here if this connection did not pass through this
         // plugin's `open`.
         let mut current = Some(wrapper);
-        self.engine
+        match self
+            .engine
             .perform_switch(plugins, &mut current, method, ctx)
-            .await;
-
-        let wrapper = current.expect("a connection switch always leaves a connection in place");
-        execute_func(wrapper).await
+            .await
+        {
+            Ok(_switched) => {
+                let wrapper =
+                    current.expect("a connection switch always leaves a connection in place");
+                execute_func(wrapper).await
+            }
+            // A warranted switch failed fatally. Do not run the statement on the current
+            // connection; surface the error. The connection is returned unchanged so the
+            // pipeline still has a live wrapper to store back.
+            Err(error) => (current, Err(error)),
+        }
     }
 
     /// Reacts to a connection change notified by the pipeline (e.g. a failover that
@@ -479,11 +493,11 @@ mod tests {
         );
     }
 
-    /// Strict JDBC parity: a topology with no writer aborts the switch even for a read.
-    /// The topology refresh requires a writer; without one, `perform_switch` stays on the
-    /// current connection rather than routing against an unusable topology.
+    /// Strict JDBC parity: a topology with no writer is a fatal refresh failure. The
+    /// topology refresh requires a writer; without one, `perform_switch` surfaces an error
+    /// and the statement does NOT run on the current connection
     #[tokio::test]
-    async fn read_with_no_writer_in_topology_does_not_switch() {
+    async fn read_with_no_writer_in_topology_surfaces_an_error() {
         // Reader-only topology (no writer) — the refresh's writer check fails.
         let env = Env::new().with_topology(vec![
             host("reader-1.example.com", HostRole::Reader),
@@ -496,16 +510,59 @@ mod tests {
         let method = exec_method();
         let result: Result<u8, PluginError> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                // Must never run: a fatal topology refresh short-circuits before execute.
                 (w, Ok(3u8))
             })
             .await;
 
-        // The operation still runs (on the current connection); only the switch aborts.
-        assert_eq!(result.unwrap(), 3);
+        assert!(
+            result.is_err(),
+            "a no-writer topology must surface an error, not run the statement"
+        );
+        // The current connection is kept (never lost), still the seeded writer.
         assert_eq!(
             env.current_tag(),
             TAG_OLD,
-            "no writer in topology must abort the switch"
+            "the current connection must be kept after a fatal switch"
+        );
+    }
+
+    /// A failed switch to the **writer** surfaces an error instead of running the write on
+    /// the current (reader) connection, mirroring JDBC's `errorSwitchingToWriter`. The
+    /// current connection is kept so the pipeline still has a live wrapper.
+    #[tokio::test]
+    async fn failed_writer_switch_surfaces_an_error() {
+        // An env whose dialect fails to connect to the writer host, with the current
+        // connection seeded on a reader so a write warrants a writer switch.
+        let mut env = Env::new();
+        env.dialect = std::mem::take(&mut env.dialect).failing_connect_to("writer.example.com");
+        let env = env.with_topology(multi_host_topology());
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("reader-1.example.com", HostRole::Reader),
+        )
+        .await;
+
+        let ctx = env.ctx();
+        // No routing hint → SQL signal falls back to Writer → wants to switch to the
+        // writer, whose connect is scripted to fail.
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                // Must never run: the fatal writer-switch failure short-circuits execute.
+                (w, Ok(5u8))
+            })
+            .await;
+
+        assert!(
+            result.is_err(),
+            "a failed writer switch must surface an error, not run the write on the reader"
+        );
+        // The current (reader) connection is kept, never lost.
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "the current connection must be kept after a fatal writer switch"
         );
     }
 
