@@ -122,3 +122,13 @@ pub(crate) const BG_RDS_PG_STATUS_EXISTS_QUERY: &str =
 pub(crate) const BG_MYSQL_STATUS_EXISTS_QUERY: &str = "SELECT 1 AS tmp FROM information_schema.tables WHERE table_schema = 'mysql' AND table_name = 'rds_topology'";
 pub(crate) const BG_MYSQL_STATUS_QUERY: &str =
     "SELECT version, endpoint, port, status, role FROM mysql.rds_topology";
+
+// ─── Multi-AZ Cluster PostgreSQL ─────────────────────────────────────────────
+
+pub(crate) const MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY: &str = "SELECT multi_az_db_cluster_source_dbi_resource_id FROM rds_tools.multi_az_db_cluster_source_dbi_resource_id()";
+
+// ─── Multi-AZ Cluster MySQL ──────────────────────────────────────────────────
+
+pub(crate) const MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_TABLE_EXISTS_QUERY: &str = "SELECT 1 AS tmp FROM information_schema.tables WHERE table_schema = 'mysql' AND table_name = 'rds_topology'";
+pub(crate) const MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_QUERY: &str =
+    "SELECT id, endpoint, port FROM mysql.rds_topology";

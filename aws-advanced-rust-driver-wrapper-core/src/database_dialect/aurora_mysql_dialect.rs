@@ -20,6 +20,7 @@ use crate::database_dialect::dialect_trait::{
     BlueGreenInfo, Dialect, HostListProviderType, TopologyInfo,
 };
 use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
+use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
@@ -56,7 +57,10 @@ impl Dialect for AuroraMysqlDialect {
     }
 
     fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
-        &[DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect)]
+        &[
+            DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
+            DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect),
+        ]
     }
 
     fn host_alias_query(&self) -> &'static str {

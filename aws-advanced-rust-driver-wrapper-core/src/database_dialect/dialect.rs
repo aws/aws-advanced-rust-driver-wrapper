@@ -28,6 +28,8 @@ use crate::database_dialect::dialect_trait::{
 };
 use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
 use crate::database_dialect::global_aurora_pg_dialect::GlobalAuroraPgDialect;
+use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
+use crate::database_dialect::multi_az_cluster_pg_dialect::MultiAzClusterPgDialect;
 use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
@@ -49,10 +51,12 @@ macro_rules! delegate {
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*),
+            DatabaseDialect::MultiAzClusterPg(d) => d.$method($($arg),*),
             DatabaseDialect::Mysql(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::MultiAzClusterMysql(d) => d.$method($($arg),*),
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
             }
@@ -68,10 +72,12 @@ macro_rules! delegate_async {
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::MultiAzClusterPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::MultiAzClusterMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
             }
@@ -91,10 +97,13 @@ pub enum DatabaseDialect {
     AuroraPg(AuroraPgDialect),
     GlobalAuroraPg(GlobalAuroraPgDialect),
     RdsPg(RdsPgDialect),
+    MultiAzClusterPg(MultiAzClusterPgDialect),
     Mysql(MysqlDialect),
     AuroraMysql(AuroraMysqlDialect),
     GlobalAuroraMysql(GlobalAuroraMysqlDialect),
     RdsMysql(RdsMysqlDialect),
+    MultiAzClusterMysql(MultiAzClusterMysqlDialect),
+
     /// Placeholder for unidentified database engines.
     ///
     /// Used transiently during dialect resolution when the host URL doesn't match
@@ -157,10 +166,12 @@ impl DatabaseDialect {
             return &[
                 Self::GlobalAuroraPg(GlobalAuroraPgDialect),
                 Self::AuroraPg(AuroraPgDialect),
+                Self::MultiAzClusterPg(MultiAzClusterPgDialect),
                 Self::RdsPg(RdsPgDialect),
                 Self::Pg(PgDialect),
                 Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
                 Self::AuroraMysql(AuroraMysqlDialect),
+                Self::MultiAzClusterMysql(MultiAzClusterMysqlDialect),
                 Self::RdsMysql(RdsMysqlDialect),
                 Self::Mysql(MysqlDialect),
             ];
@@ -272,10 +283,14 @@ impl DatabaseDialect {
             "aurora-pg" => Some(Self::AuroraPg(AuroraPgDialect)),
             "global-aurora-pg" => Some(Self::GlobalAuroraPg(GlobalAuroraPgDialect)),
             "rds-pg" => Some(Self::RdsPg(RdsPgDialect)),
+            "rds-multi-az-pg-cluster" => Some(Self::MultiAzClusterPg(MultiAzClusterPgDialect)),
             "mysql" => Some(Self::Mysql(MysqlDialect)),
             "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
             "global-aurora-mysql" => Some(Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect)),
             "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
+            "rds-multi-az-mysql-cluster" => {
+                Some(Self::MultiAzClusterMysql(MultiAzClusterMysqlDialect))
+            }
             _ => None,
         }
     }
@@ -289,10 +304,12 @@ impl DatabaseDialect {
             "aurora-pg",
             "global-aurora-pg",
             "rds-pg",
+            "rds-multi-az-pg-cluster",
             "mysql",
             "aurora-mysql",
             "global-aurora-mysql",
             "rds-mysql",
+            "rds-multi-az-mysql-cluster",
         ]
     }
 
@@ -303,10 +320,12 @@ impl DatabaseDialect {
             Self::AuroraPg(_) => "aurora-pg",
             Self::GlobalAuroraPg(_) => "global-aurora-pg",
             Self::RdsPg(_) => "rds-pg",
+            Self::MultiAzClusterPg(_) => "rds-multi-az-pg-cluster",
             Self::Mysql(_) => "mysql",
             Self::AuroraMysql(_) => "aurora-mysql",
             Self::GlobalAuroraMysql(_) => "global-aurora-mysql",
             Self::RdsMysql(_) => "rds-mysql",
+            Self::MultiAzClusterMysql(_) => "rds-multi-az-mysql-cluster",
             Self::Unknown => "unknown",
         }
     }

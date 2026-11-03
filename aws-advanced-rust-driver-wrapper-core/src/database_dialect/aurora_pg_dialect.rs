@@ -20,6 +20,7 @@ use crate::database_dialect::dialect_trait::{
     BlueGreenInfo, Dialect, HostListProviderType, TopologyInfo,
 };
 use crate::database_dialect::global_aurora_pg_dialect::GlobalAuroraPgDialect;
+use crate::database_dialect::multi_az_cluster_pg_dialect::MultiAzClusterPgDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
@@ -65,6 +66,7 @@ impl Dialect for AuroraPgDialect {
     fn dialect_update_candidates(&self) -> &'static [DatabaseDialect] {
         &[
             DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
+            DatabaseDialect::MultiAzClusterPg(MultiAzClusterPgDialect),
             DatabaseDialect::RdsPg(RdsPgDialect),
         ]
     }
