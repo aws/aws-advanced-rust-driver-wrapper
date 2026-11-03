@@ -21,14 +21,20 @@
 //! plugin substituted, and the URL endpoint when it did not.
 //!
 //! Covered:
-//! - Writer cluster endpoint substitutes the writer instance endpoint.
+//! - Writer cluster endpoint substitutes the writer instance endpoint once the
+//!   topology names the writer.
+//! - Writer cluster endpoint is kept on a cold start, while the writer is still
+//!   unknown, and the connection is verified to be on the writer.
 //! - Reader cluster endpoint substitutes a reader instance endpoint.
 //! - `roundRobin` spreads reader connections across more than one reader.
 //! - `endpointSubstitutionRole=none` keeps the cluster endpoint.
 //! - An instance endpoint is never substituted.
 //!
-//! Every substitution case sets `waitForInitialTopologyMs`, so the first
-//! connection substitutes even when the topology cache is still empty.
+//! Every substitution case sets `waitForInitialTopologyMs`, so a reader cluster
+//! endpoint substitutes even when the topology cache is still empty. A writer
+//! cluster endpoint is only substituted once the topology shows its writer is in
+//! the same region, so the writer cases first warm the topology cache through a
+//! connection on the same `App`.
 //!
 //! Gating: these require `TEST_ENV_INFO_JSON` (host-driven; `common::env_info`
 //! hard-fails without it) and self-gate to Aurora PG. Cases needing readers
@@ -83,12 +89,35 @@ fn substituting_opts() -> WrapperOpts {
     WrapperOpts::with_plugins(PLUGIN).prop("waitForInitialTopologyMs", TOPOLOGY_WAIT_MS)
 }
 
-async fn tokio_landing(info: &TestEnvironmentInfo, target: &Target, opts: &WrapperOpts) -> Landing {
+/// Whether the measured connection starts with an empty topology cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Topology {
+    /// A fresh `App`, so the topology is unknown on the measured connection.
+    Cold,
+    /// A connection is opened and closed on the same `App` first, so the topology
+    /// cache is populated before the measured connection.
+    Warm,
+}
+
+async fn tokio_landing(
+    info: &TestEnvironmentInfo,
+    target: &Target,
+    opts: &WrapperOpts,
+    topology: Topology,
+) -> Landing {
     let sql = instance_id_sql(info.request.engine, info.request.deployment)
         .expect("Aurora PG has an instance-id query");
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
     let app = App::new();
-    let mut client = connect(&app, &tokio_conn_str_with_opts(target, opts), tls)
+    let conn_str = tokio_conn_str_with_opts(target, opts);
+    if topology == Topology::Warm {
+        drop(
+            connect(&app, &conn_str, tls.clone())
+                .await
+                .expect("tokio-postgres warm-up connect through the wrapper"),
+        );
+    }
+    let mut client = connect(&app, &conn_str, tls)
         .await
         .expect("tokio-postgres connect through the wrapper");
     let row = client.query_one(sql, &[]).await.expect("instance-id query");
@@ -98,12 +127,25 @@ async fn tokio_landing(info: &TestEnvironmentInfo, target: &Target, opts: &Wrapp
     }
 }
 
-async fn sqlx_landing(info: &TestEnvironmentInfo, target: &Target, opts: &WrapperOpts) -> Landing {
+async fn sqlx_landing(
+    info: &TestEnvironmentInfo,
+    target: &Target,
+    opts: &WrapperOpts,
+    topology: Topology,
+) -> Landing {
     use sqlx::Row;
     let sql = instance_id_sql(info.request.engine, info.request.deployment)
         .expect("Aurora PG has an instance-id query");
     let app = App::new();
-    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url_with_opts(target, opts))
+    let url = sqlx_pg_url_with_opts(target, opts);
+    if topology == Topology::Warm {
+        drop(
+            AwsPgConnection::connect(&app, &url)
+                .await
+                .expect("sqlx-postgres warm-up connect through the wrapper"),
+        );
+    }
+    let mut conn = AwsPgConnection::connect(&app, &url)
         .await
         .expect("sqlx-postgres connect through the wrapper");
     let row = sqlx::query(sql)
@@ -129,8 +171,8 @@ const AURORA_PG_WRITER_ID_SQL: &str =
 
 /// The current writer's instance id, resolved live from the cluster.
 ///
-/// Which cluster member is the writer is not fixed — Aurora elects it and it can
-/// move — so the provisioning order in `database_info` cannot be trusted. Query
+/// Which cluster member is the writer is not fixed (Aurora elects it and it can
+/// move), so the provisioning order in `database_info` cannot be trusted. Query
 /// it over a plain connection to the cluster endpoint instead.
 async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     use sqlx::Row;
@@ -146,7 +188,7 @@ async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     row.get(0)
 }
 
-/// Options with no wrapper plugins — a direct connection for probing topology.
+/// Options with no wrapper plugins - a direct connection for probing topology.
 fn no_plugins() -> WrapperOpts {
     WrapperOpts::with_plugins("")
 }
@@ -190,8 +232,8 @@ fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
 
 // ─── Writer cluster substitution ─────────────────────────────────────────────
 
-/// The writer cluster endpoint is replaced with the writer's instance endpoint,
-/// and the connection is on the writer.
+/// Once the topology names the writer, the writer cluster endpoint is replaced
+/// with the writer's instance endpoint, and the connection is on the writer.
 #[tokio::test]
 async fn tokio_writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
@@ -201,7 +243,7 @@ async fn tokio_writer_cluster_substitutes_writer_instance() {
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = tokio_landing(&info, &target, &substituting_opts()).await;
+    let landing = tokio_landing(&info, &target, &substituting_opts(), Topology::Warm).await;
     assert_eq!(landing.instance_id, writer_id);
     assert_eq!(
         landing.connected_host,
@@ -219,12 +261,33 @@ async fn sqlx_writer_cluster_substitutes_writer_instance() {
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = sqlx_landing(&info, &target, &substituting_opts()).await;
+    let landing = sqlx_landing(&info, &target, &substituting_opts(), Topology::Warm).await;
     assert_eq!(landing.instance_id, writer_id);
     assert_eq!(
         landing.connected_host,
         host_for_instance_id(&info, &writer_id),
         "the writer cluster endpoint should be replaced with the writer instance endpoint"
+    );
+}
+
+/// While the writer is still unknown, the writer cluster endpoint cannot be shown
+/// to front the writer, so it is kept. The connection is still verified to be on
+/// the writer.
+#[tokio::test]
+async fn sqlx_writer_cluster_cold_start_keeps_cluster_endpoint() {
+    let info = common::env_info();
+    if !require_aurora_pg(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("cluster endpoint target");
+    let writer_id = writer_instance_id(&info).await;
+
+    let landing = sqlx_landing(&info, &target, &substituting_opts(), Topology::Cold).await;
+    assert_eq!(landing.instance_id, writer_id);
+    assert_eq!(
+        landing.connected_host,
+        target.host.to_ascii_lowercase(),
+        "the writer is unknown on a cold start, so the cluster endpoint should be kept"
     );
 }
 
@@ -243,7 +306,7 @@ async fn tokio_reader_cluster_substitutes_reader_instance() {
     };
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = tokio_landing(&info, &target, &substituting_opts()).await;
+    let landing = tokio_landing(&info, &target, &substituting_opts(), Topology::Cold).await;
     assert_ne!(landing.instance_id, writer_id);
     assert!(
         reader_instance_hosts(&info, &writer_id).contains(&landing.connected_host),
@@ -264,7 +327,7 @@ async fn sqlx_reader_cluster_substitutes_reader_instance() {
     };
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = sqlx_landing(&info, &target, &substituting_opts()).await;
+    let landing = sqlx_landing(&info, &target, &substituting_opts(), Topology::Cold).await;
     assert_ne!(landing.instance_id, writer_id);
     assert!(
         reader_instance_hosts(&info, &writer_id).contains(&landing.connected_host),
@@ -299,7 +362,7 @@ async fn sqlx_reader_round_robin_spreads_across_readers() {
     let attempts = readers.len() * 2;
     let mut seen = HashSet::new();
     for _ in 0..attempts {
-        let landing = sqlx_landing(&info, &target, &opts).await;
+        let landing = sqlx_landing(&info, &target, &opts, Topology::Cold).await;
         assert!(
             readers.contains(&landing.connected_host),
             "round-robin should only select readers, got {}",
@@ -326,7 +389,7 @@ async fn tokio_no_substitution_keeps_cluster_endpoint() {
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
 
-    let landing = tokio_landing(&info, &target, &opts).await;
+    let landing = tokio_landing(&info, &target, &opts, Topology::Cold).await;
     assert_eq!(
         landing.connected_host,
         target.host.to_ascii_lowercase(),
@@ -343,7 +406,7 @@ async fn sqlx_no_substitution_keeps_cluster_endpoint() {
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
 
-    let landing = sqlx_landing(&info, &target, &opts).await;
+    let landing = sqlx_landing(&info, &target, &opts, Topology::Cold).await;
     assert_eq!(
         landing.connected_host,
         target.host.to_ascii_lowercase(),
@@ -367,7 +430,7 @@ async fn sqlx_instance_endpoint_is_not_substituted() {
     target.host = instance.host.clone();
     target.port = instance.port;
 
-    let landing = sqlx_landing(&info, &target, &substituting_opts()).await;
+    let landing = sqlx_landing(&info, &target, &substituting_opts(), Topology::Cold).await;
     assert_eq!(landing.instance_id, instance.instance_id);
     assert_eq!(landing.connected_host, instance.host.to_ascii_lowercase());
 }
