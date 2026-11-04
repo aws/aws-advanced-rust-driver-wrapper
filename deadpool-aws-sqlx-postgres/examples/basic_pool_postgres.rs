@@ -18,23 +18,23 @@
 //! full plugin chain (topology, failover, auth, and so on). Checked-out objects
 //! deref to `AwsPgConnection`, so sqlx queries run directly on `&mut *obj`.
 //!
-//! Part 1 — checkout and query: get a connection from the pool and run a query.
-//! Part 2 — sequential reuse: get/query/drop several times; dropped connections
+//! Part 1 - checkout and query: get a connection from the pool and run a query.
+//! Part 2 - sequential reuse: get/query/drop several times; dropped connections
 //!          return to the pool and are recycled (`SELECT 1` then
 //!          `ROLLBACK; DISCARD ALL`) before reuse.
-//! Part 3 — concurrent use: share the pool across tasks and check out several
+//! Part 3 - concurrent use: share the pool across tasks and check out several
 //!          connections at once, bounded by `max_size`.
 //!
 //! Run with: cargo run -p deadpool-aws-sqlx-postgres --example basic_pool_postgres
 //!
 //! Required env vars:
-//!   DB_HOST     – RDS cluster endpoint
-//!   DB_USER     – database user
-//!   DB_PASSWORD – database password
+//!   DB_HOST     - RDS cluster endpoint
+//!   DB_USER     - database user
+//!   DB_PASSWORD - database password
 //!
 //! Optional env vars:
-//!   DB_PORT – defaults to 5432
-//!   DB_NAME – defaults to "postgres"
+//!   DB_PORT - defaults to 5432
+//!   DB_NAME - defaults to "postgres"
 
 use std::sync::Arc;
 
@@ -63,7 +63,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = Arc::new(App::new());
     let pool = AwsSqlxPgPoolConfig::new(url, app).max_size(4).build()?;
 
-    // ── Part 1: checkout and query. ──
     {
         let mut conn = pool.get().await?;
         // Postgres types the literal `1` as INT4, so decode as i32.
@@ -71,7 +70,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("Part 1 (checkout): SELECT 1 -> {one}");
     } // dropped here, returned to the pool
 
-    // ── Part 2: sequential reuse. ──
     // Each cycle checks out, queries, then drops before the next checkout, so
     // the returned connection is recycled and reused.
     const CYCLES: usize = 3;
@@ -84,7 +82,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("Part 2 (sequential reuse): cycle {i}/{CYCLES} checkout+query+drop OK");
     }
 
-    // ── Part 3: concurrent use. ──
     // The pool is cheap to clone (an Arc internally) and shared across tasks.
     // All checkouts succeed, bounded by `max_size`.
     const N: usize = 4;

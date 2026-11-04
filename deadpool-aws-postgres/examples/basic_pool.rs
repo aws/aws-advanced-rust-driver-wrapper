@@ -17,28 +17,28 @@
 //! Builds an `AwsPostgresPool` with `AwsPostgresPoolConfig`, then exercises the
 //! end-to-end checkout flow against a live cluster:
 //!
-//! Part 1 — checkout + query: `pool.get()` yields a pooled client; call
+//! Part 1 - checkout + query: `pool.get()` yields a pooled client; call
 //! `AwsClient` methods directly on it via `Deref`/`DerefMut`.
 //!
-//! Part 2 — return + reuse: drop the checked-out object (it returns to the
+//! Part 2 - return + reuse: drop the checked-out object (it returns to the
 //! pool), then check out again. The second checkout reuses the pooled
 //! connection and recycle runs `SELECT 1` + `ROLLBACK; DISCARD ALL` on it.
 //!
-//! Part 3 — concurrent checkouts: borrow several connections at once up to
+//! Part 3 - concurrent checkouts: borrow several connections at once up to
 //! `max_size` and query on each.
 //!
 //! Run with:
 //!   cargo run -p deadpool-aws-postgres --example basic_pool
 //!
 //! Required env vars:
-//!   DB_HOST     – RDS cluster or instance endpoint
-//!   DB_USER     – database user
-//!   DB_PASSWORD – database password
+//!   DB_HOST     - RDS cluster or instance endpoint
+//!   DB_USER     - database user
+//!   DB_PASSWORD - database password
 //!
 //! Optional env vars:
-//!   DB_PORT       – defaults to 5432
-//!   DB_NAME       – defaults to "postgres"
-//!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to the aws-tokio-postgres
+//!   DB_PORT       - defaults to 5432
+//!   DB_NAME       - defaults to "postgres"
+//!   RDS_CA_BUNDLE - path to RDS CA bundle (defaults to the aws-tokio-postgres
 //!                   examples bundle)
 
 use std::io::BufReader;
@@ -118,14 +118,12 @@ async fn main() -> Result<(), PluginError> {
         pool.status().size
     );
 
-    // ── Part 1: checkout + query. ──
     {
         let mut client = pool.get().await.map_err(pool_err)?;
         let one: i32 = client.query_one("SELECT 1", &[]).await?.get(0);
         println!("Part 1 (checkout + query): SELECT 1 -> {one}");
-    } // client dropped here → returned to the pool
+    } // client dropped here -> returned to the pool
 
-    // ── Part 2: return + reuse. ──
     // The connection returned above is health-checked and reset on recycle,
     // then handed back out on this checkout.
     {
@@ -138,7 +136,6 @@ async fn main() -> Result<(), PluginError> {
         );
     }
 
-    // ── Part 3: concurrent checkouts up to max_size. ──
     println!("Part 3 (concurrent checkouts):");
     let mut handles = Vec::new();
     for i in 0..4 {

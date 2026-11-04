@@ -31,7 +31,7 @@ const DEFAULT_MAX_SIZE: usize = 10;
 /// Requires a wrapper connection URL and a shared [`App`]. Pool size, timeouts,
 /// deadpool runtime, and an optional configuration profile have sensible
 /// defaults and can be overridden with the fluent setters before calling
-/// [`build`](Self::build). It is plain and not generic — the pooled connection
+/// [`build`](Self::build). It is plain and not generic; the pooled connection
 /// carries no TLS type parameter, so there is no TLS connector input.
 pub struct AwsSqlxMySqlPoolConfig {
     url: String,

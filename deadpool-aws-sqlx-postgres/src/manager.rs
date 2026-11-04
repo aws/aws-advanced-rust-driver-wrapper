@@ -25,7 +25,7 @@ use sqlx::Executor;
 /// Owns everything needed to open a wrapper connection: the connection URL
 /// (carrying any wrapper properties), a shared `App` service root borrowed per
 /// `create`, and an optional configuration profile name. It is plain and not
-/// generic — the pooled connection carries no TLS type parameter.
+/// generic; the pooled connection carries no TLS type parameter.
 ///
 /// `Debug` is intentionally not derived: `App` does not implement `Debug`, so
 /// the `Arc<App<..>>` field would block the derive.
