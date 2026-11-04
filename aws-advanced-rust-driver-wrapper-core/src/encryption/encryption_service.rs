@@ -32,7 +32,6 @@
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
-use rand::Rng;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -84,8 +83,7 @@ pub fn encrypt(
     hmac_key: &[u8],
     algorithm: EncryptionAlgorithm,
 ) -> Result<Vec<u8>, EncryptionError> {
-    let mut iv = [0u8; IV_LEN];
-    rand::rng().fill_bytes(&mut iv);
+    let iv: [u8; IV_LEN] = rand::random();
     encrypt_with_iv(
         plaintext, key_id, marker, &iv, data_key, hmac_key, algorithm,
     )
