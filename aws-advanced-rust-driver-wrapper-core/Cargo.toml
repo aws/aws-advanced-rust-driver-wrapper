@@ -89,6 +89,6 @@ serde_json = "1.0.151"
 mockall = "0.14"
 proc-macro2 = "1"
 proptest = "1"
-rstest = "0.26"
+rstest = "0.28"
 syn = { version = "3", features = ["full", "visit"] }
 tokio = { version = "1", features = ["rt", "macros", "sync"] }
