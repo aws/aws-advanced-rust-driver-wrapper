@@ -62,17 +62,43 @@ use sqlparser::tokenizer::{Token, Tokenizer};
 /// Returns one [`StatementType`] per statement. See the module docs for the
 /// exact return/failure contract.
 pub fn classify_statements(sql: &str, family: DatabaseFamily) -> Vec<StatementType> {
+    analyze_parsed(sql, family, parse_statements(sql, family).as_deref()).0
+}
+
+/// Parse `sql` into statements under the given database family.
+///
+/// Returns `None` when the text does not parse. The parser's error is dropped
+/// rather than returned, because its message can quote a literal from the
+/// statement and must never reach a log.
+pub fn parse_statements(sql: &str, family: DatabaseFamily) -> Option<Vec<Statement>> {
     let parsed = match family {
         DatabaseFamily::Postgres => Parser::parse_sql(&PostgreSqlDialect {}, sql),
         DatabaseFamily::Mysql => Parser::parse_sql(&MySqlDialect {}, sql),
     };
+    parsed.ok()
+}
 
+/// Classify already-parsed statements and detect a row-locking clause.
+///
+/// `parsed` is the result of [`parse_statements`] for the same `sql`, so a
+/// caller that also walks the statements for other purposes parses only once.
+/// `sql` is consulted only when `parsed` is `None`, to rescue a lone PostgreSQL
+/// `ABORT`. Returns the same `(statement_types, for_update)` as [`analyze_sql`].
+pub fn analyze_parsed(
+    sql: &str,
+    family: DatabaseFamily,
+    parsed: Option<&[Statement]>,
+) -> (Vec<StatementType>, bool) {
     match parsed {
         // Empty or comment-only input tokenizes to zero statements.
-        Ok(stmts) if stmts.is_empty() => vec![StatementType::Unknown],
-        Ok(stmts) => stmts.iter().map(classify_statement).collect(),
+        Some([]) => (vec![StatementType::Unknown], false),
+        Some(stmts) => {
+            let statement_types = stmts.iter().map(classify_statement).collect();
+            let for_update = matches!(stmts, [Statement::Query(q)] if query_has_lock(q));
+            (statement_types, for_update)
+        }
         // Parse failure: only a lone Postgres ABORT is rescued; everything else is Unknown.
-        Err(_) => vec![abort_fallback(sql, family)],
+        None => (vec![abort_fallback(sql, family)], false),
     }
 }
 
@@ -106,6 +132,29 @@ fn abort_fallback(sql: &str, family: DatabaseFamily) -> StatementType {
     } else {
         StatementType::Unknown
     }
+}
+
+/// Every identifier word in PostgreSQL `sql`, folded the way the write analyzer
+/// keys names: unquoted identifiers lowercased, quoted ones kept as written.
+///
+/// Keywords are included, since a table may share its name with a non-reserved
+/// keyword. Each part of a qualified name (`schema.table`) is its own word.
+/// Returns `None` when the text does not tokenize. The tokenizer's error is
+/// dropped because it can quote the statement.
+pub fn identifier_words(sql: &str) -> Option<Vec<String>> {
+    let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize().ok()?;
+    Some(
+        tokens
+            .into_iter()
+            .filter_map(|token| match token {
+                Token::Word(w) => Some(match w.quote_style {
+                    Some(_) => w.value,
+                    None => w.value.to_ascii_lowercase(),
+                }),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 fn classify_statement(stmt: &Statement) -> StatementType {
@@ -235,36 +284,15 @@ fn set_expr_is_write(body: &SetExpr) -> bool {
 /// `for_update` is `true` when a single parsed query carries a lock clause (see
 /// [`has_lock_clause`] for the parser limitation on `FOR NO KEY UPDATE` etc.).
 pub fn analyze_sql(sql: &str, family: DatabaseFamily) -> (Vec<StatementType>, bool) {
-    let parsed = match family {
-        DatabaseFamily::Postgres => Parser::parse_sql(&PostgreSqlDialect {}, sql),
-        DatabaseFamily::Mysql => Parser::parse_sql(&MySqlDialect {}, sql),
-    };
-    match parsed {
-        Ok(stmts) if stmts.is_empty() => (vec![StatementType::Unknown], false),
-        Ok(stmts) => {
-            let statement_types: Vec<StatementType> =
-                stmts.iter().map(classify_statement).collect();
-            let for_update =
-                stmts.len() == 1 && matches!(&stmts[0], Statement::Query(q) if query_has_lock(q));
-            (statement_types, for_update)
-        }
-        Err(_) => (vec![abort_fallback(sql, family)], false),
-    }
+    analyze_parsed(sql, family, parse_statements(sql, family).as_deref())
 }
 
 /// Whether `sql` contains a row-locking clause (`FOR UPDATE` / `FOR SHARE`).
 pub fn has_lock_clause(sql: &str, family: DatabaseFamily) -> bool {
-    let parsed = match family {
-        DatabaseFamily::Postgres => Parser::parse_sql(&PostgreSqlDialect {}, sql),
-        DatabaseFamily::Mysql => Parser::parse_sql(&MySqlDialect {}, sql),
-    };
-    match parsed {
-        Ok(stmts) if stmts.len() == 1 => match &stmts[0] {
-            Statement::Query(query) => query_has_lock(query),
-            _ => false,
-        },
-        _ => false,
-    }
+    matches!(
+        parse_statements(sql, family).as_deref(),
+        Some([Statement::Query(query)]) if query_has_lock(query)
+    )
 }
 
 fn query_has_lock(query: &Query) -> bool {

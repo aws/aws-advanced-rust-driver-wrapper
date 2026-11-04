@@ -85,6 +85,9 @@ impl ConnectionPluginChainBuilder {
             DefaultConnectionPlugin::new(),
         ));
 
+        #[cfg(feature = "kms")]
+        enforce_kms_ordering(&plugins)?;
+
         Ok(plugins)
     }
 
@@ -164,6 +167,39 @@ impl ConnectionPluginChainBuilder {
 
         weighted.sort_by_key(|(_, w)| *w);
         weighted.into_iter().map(|(plugin, _)| plugin).collect()
+    }
+}
+
+/// Verify the KMS encryption plugin runs after the SQL parser.
+///
+/// The KMS plugin consumes the parser's analysis, so when the chain contains it
+/// the parser must be present and positioned ahead of it. Auto-sort already
+/// orders them this way via the weight map; this guards the cases where
+/// auto-sort is off or the parser was never configured. The parser is not added
+/// automatically — a misconfiguration fails with a configuration error naming
+/// both plugin codes.
+#[cfg(feature = "kms")]
+fn enforce_kms_ordering(plugins: &[ConnectionPlugin]) -> Result<(), PluginError> {
+    use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+    use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
+
+    let kms_pos = plugins
+        .iter()
+        .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE));
+    let Some(kms_pos) = kms_pos else {
+        return Ok(());
+    };
+
+    let parser_pos = plugins
+        .iter()
+        .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE));
+
+    match parser_pos {
+        Some(parser_pos) if parser_pos < kms_pos => Ok(()),
+        _ => Err(PluginError::configuration(format!(
+            "{KMS_ENCRYPTION_PLUGIN_CODE} requires {SQL_PARSER_PLUGIN_CODE} to be present and \
+             ordered ahead of it in the plugin chain"
+        ))),
     }
 }
 
@@ -318,5 +354,86 @@ mod tests {
             "Second plugin should be InitialConnectionPlugin, got: {}",
             debug_str
         );
+    }
+
+    #[cfg(feature = "kms")]
+    mod kms_ordering {
+        use super::*;
+        use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+        use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
+
+        fn error_message(result: Result<Vec<ConnectionPlugin>, PluginError>) -> String {
+            let err = result.expect_err("chain build should fail");
+            assert!(
+                matches!(err, PluginError::Configuration(_)),
+                "expected a configuration error, got: {err:?}"
+            );
+            err.to_string()
+        }
+
+        #[test]
+        fn fails_when_sql_parser_is_absent() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "kmsEncryption");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let message = error_message(builder.get_plugins(&props, &[]));
+            assert!(message.contains(KMS_ENCRYPTION_PLUGIN_CODE));
+            assert!(message.contains(SQL_PARSER_PLUGIN_CODE));
+        }
+
+        #[test]
+        fn fails_when_kms_is_ordered_before_sql_parser_with_auto_sort_off() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "kmsEncryption,sqlParser");
+            props.set("autoSortWrapperPluginOrder", "false");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let message = error_message(builder.get_plugins(&props, &[]));
+            assert!(message.contains(KMS_ENCRYPTION_PLUGIN_CODE));
+            assert!(message.contains(SQL_PARSER_PLUGIN_CODE));
+        }
+
+        #[test]
+        fn succeeds_when_sql_parser_is_ahead_with_auto_sort_off() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "sqlParser,kmsEncryption");
+            props.set("autoSortWrapperPluginOrder", "false");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let plugins = builder
+                .get_plugins(&props, &[])
+                .expect("chain builds with the parser ahead");
+            let parser_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE))
+                .expect("parser present");
+            let kms_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
+                .expect("kms present");
+            assert!(parser_pos < kms_pos);
+        }
+
+        #[test]
+        fn auto_sort_places_sql_parser_ahead_of_kms() {
+            let mut props = Properties::new();
+            // Declared KMS-first, but auto-sort (parser 1050 < kms 1100) reorders.
+            props.set("wrapperPlugins", "kmsEncryption,sqlParser");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let plugins = builder
+                .get_plugins(&props, &[])
+                .expect("auto-sort orders the parser ahead");
+            let parser_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE))
+                .expect("parser present");
+            let kms_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
+                .expect("kms present");
+            assert!(parser_pos < kms_pos);
+        }
     }
 }

@@ -27,13 +27,53 @@ use crate::parser::routing_hint::RoutingHint;
 use crate::parser::statement_type::StatementType;
 use std::collections::HashMap;
 
+/// Something the SQL analysis could not establish about a statement.
+///
+/// Recorded instead of guessing, so a consumer can decide whether the statement
+/// is still safe to run (e.g. an encryption plugin refusing a write it cannot
+/// map to columns). New variants may be added, so matches need a wildcard arm.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AnalysisLimitation {
+    /// The statement could not be parsed, so neither its type nor the columns it
+    /// writes are known.
+    UnreadableStatement,
+    /// The statement writes to a table, but the target columns of its values
+    /// could not be determined (e.g. no column list, `INSERT ... SELECT`).
+    WriteColumnsNotEstablished {
+        /// The written table, when known.
+        table: Option<String>,
+    },
+    /// A value other than a bare `$N` parameter (a literal, expression, or
+    /// sub-query) is written to a column.
+    NonParameterValueWritten {
+        /// The target column as `"table.column"`.
+        column: String,
+    },
+    /// A `$N` parameter is compared against a column (e.g. in a `WHERE` clause)
+    /// rather than written to it.
+    ParameterComparedToColumn {
+        /// 1-based `$N` ordinal.
+        ordinal: u32,
+        /// The compared column as `"table.column"`.
+        column: String,
+    },
+    /// One `$N` parameter is written to more than one column, so it cannot be
+    /// mapped to a single column.
+    ParameterWrittenToSeveralColumns {
+        /// 1-based `$N` ordinal.
+        ordinal: u32,
+        /// Every column written, as `"table.column"`, in statement order.
+        columns: Vec<String>,
+    },
+}
+
 /// SQL analysis results for the current operation.
 ///
 /// Every field is optional: a producer fills in what it computed, and a value is
-/// absent until some plugin sets it. New fields are added as consumers need them
-/// (e.g. encryption metadata for KMS); this type is marked `#[non_exhaustive]`
-/// and constructed via [`SqlContext::default`] so adding fields is not a breaking
-/// change.
+/// absent until some plugin sets it. Any plugin may read any field. This type is
+/// marked `#[non_exhaustive]` and constructed via [`SqlContext::default`] so
+/// adding fields is not a breaking change.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default)]
 pub struct SqlContext {
@@ -43,12 +83,20 @@ pub struct SqlContext {
     pub for_update: Option<bool>,
     /// Routing hint parsed from a SQL comment.
     pub routing_hint: Option<RoutingHint>,
-    /// Affected table names.
+    /// Tables the statement writes to, as unquoted names in statement order
+    /// without duplicates. `None` until analyzed; `Some(empty)` for statements
+    /// that write no table.
     pub tables: Option<Vec<String>>,
-    /// Parameter index to column name mapping.
+    /// 1-based `$N` ordinal to the `"table.column"` it is written to. Only
+    /// ordinals whose target column was established appear. `None` until
+    /// analyzed.
     pub param_mapping: Option<HashMap<u32, String>>,
-    /// SQL with wrapper annotations stripped.
+    /// The SQL to send to the server, with wrapper annotations removed and every
+    /// `$N` placeholder preserved. `None` means send the original SQL unchanged.
     pub clean_sql: Option<String>,
+    /// What the analysis could not establish about the statement. `None` until
+    /// analyzed; `Some(empty)` when the analysis is complete.
+    pub limitations: Option<Vec<AnalysisLimitation>>,
 }
 
 #[cfg(test)]
@@ -64,6 +112,28 @@ mod tests {
         assert!(ctx.tables.is_none());
         assert!(ctx.param_mapping.is_none());
         assert!(ctx.clean_sql.is_none());
+        assert!(ctx.limitations.is_none());
+    }
+
+    #[test]
+    fn write_analysis_fields_round_trip() {
+        let ctx = SqlContext {
+            tables: Some(vec!["users".to_string()]),
+            param_mapping: Some(HashMap::from([(2, "users.ssn".to_string())])),
+            clean_sql: Some("INSERT INTO users (name, ssn) VALUES ($1, $2)".to_string()),
+            limitations: Some(vec![AnalysisLimitation::ParameterComparedToColumn {
+                ordinal: 3,
+                column: "users.id".to_string(),
+            }]),
+            ..Default::default()
+        };
+        let copy = ctx.clone();
+        assert_eq!(copy.tables.as_deref(), Some(&["users".to_string()][..]));
+        assert_eq!(
+            copy.param_mapping.as_ref().and_then(|m| m.get(&2)),
+            Some(&"users.ssn".to_string())
+        );
+        assert_eq!(copy.limitations, ctx.limitations);
     }
 
     #[test]

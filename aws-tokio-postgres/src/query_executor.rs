@@ -41,6 +41,9 @@ fn decode_column(row: &Row, i: usize) -> SqlValue {
     if let Ok(v) = row.try_get::<_, Option<i32>>(i) {
         return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
     }
+    if let Ok(v) = row.try_get::<_, Option<i16>>(i) {
+        return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
+    }
     if let Ok(v) = row.try_get::<_, Option<String>>(i) {
         return v.map_or(SqlValue::Null, SqlValue::Text);
     }

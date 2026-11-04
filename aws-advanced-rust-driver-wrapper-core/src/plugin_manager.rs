@@ -383,19 +383,17 @@ where
     let (wrapper, chain_result) =
         call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method, ctx, terminal).await;
 
-    let any_result = match chain_result {
-        Ok(any) => any,
-        Err(e) => return (wrapper, Err(e)),
-    };
-
-    match any_result.downcast::<R>() {
-        Ok(b) => (wrapper, Ok(*b)),
-        Err(_) => (
-            wrapper,
-            Err(PluginError::configuration(
-                "execute chain: failed to downcast result to expected type",
-            )),
-        ),
+    match chain_result {
+        Ok(any) => match any.downcast::<R>() {
+            Ok(b) => (wrapper, Ok(*b)),
+            Err(_) => (
+                wrapper,
+                Err(PluginError::configuration(
+                    "execute chain: failed to downcast result to expected type",
+                )),
+            ),
+        },
+        Err(e) => (wrapper, Err(e)),
     }
 }
 

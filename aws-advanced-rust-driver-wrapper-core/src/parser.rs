@@ -23,13 +23,33 @@
 //! - [`routing_hint`] — the [`RoutingHint`] parsed from SQL comments.
 //! - [`sql_context`] — the [`SqlContext`] shared analysis result.
 //! - [`sql_analysis`] — classification and lock/hint extraction over the SQL AST.
+//! - [`annotation_parser`] — `/*@encrypt:table.column*/` placeholder annotations.
+//! - [`write_analysis`] — `$N` parameter → written column, over the SQL AST.
+//! - [`write_mapping`] — the AST walk and annotations combined per [`WriteMappingMode`].
+//! - [`statement_split`] — splitting a multi-statement string on top-level `;`.
 
+pub mod annotation_parser;
+mod lexer;
 pub mod routing_hint;
 pub mod sql_analysis;
 pub mod sql_context;
+pub mod statement_split;
 pub mod statement_type;
+pub mod write_analysis;
+pub mod write_mapping;
 
+pub use annotation_parser::{has_annotations, parse_annotations, strip_annotations};
 pub use routing_hint::RoutingHint;
-pub use sql_analysis::{analyze_sql, classify_statements, has_lock_clause, parse_routing_hint};
-pub use sql_context::SqlContext;
+pub use sql_analysis::{
+    analyze_parsed, analyze_sql, classify_statements, has_lock_clause, identifier_words,
+    parse_routing_hint, parse_statements,
+};
+pub use sql_context::{AnalysisLimitation, SqlContext};
+pub use statement_split::split_statements;
 pub use statement_type::StatementType;
+pub use write_analysis::{
+    WriteAnalysis, analyze_write_ast, analyze_write_sql, analyze_write_statement,
+};
+pub use write_mapping::{
+    WriteMappingMode, analyze_write, analyze_write_each, analyze_write_parsed, clean_sql,
+};
