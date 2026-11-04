@@ -17,7 +17,7 @@
 //! Each plugin declares which methods it subscribes to via `subscribed_methods()`.
 //! The plugin chain calls only subscribed plugins for a given method name.
 //! Plugins receive a "next" callable to delegate downstream, enabling
-//! pre/post hooks, short-circuiting, and error interception (like JDBC).
+//! pre/post hooks, short-circuiting, and error interception.
 //!
 //! All services are accessed through `PipelineContext` passed at call time,
 //! eliminating the need for plugins to store `Arc` references.
@@ -44,7 +44,7 @@ use crate::{
 
 /// Plugin interface for the connection plugin chain.
 ///
-/// Mirrors Java's `ConnectionPlugin` with two pipelines:
+/// Two pipelines:
 /// - `open`: creates a new `ClientWrapper` (connection establishment)
 /// - `execute`: runs an operation on an existing `ClientWrapper` (ownership-passing)
 ///

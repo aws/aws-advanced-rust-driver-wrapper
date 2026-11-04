@@ -25,8 +25,7 @@ use crate::property_definition;
 
 /// Builder for constructing [`HostSpec`] instances.
 ///
-/// The `host` field is required; all others have sensible defaults matching
-/// the Java `HostSpecBuilder` behavior.
+/// The `host` field is required; all others have sensible defaults.
 ///
 /// # Example
 /// ```

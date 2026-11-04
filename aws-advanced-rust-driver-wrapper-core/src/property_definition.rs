@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Known wrapper property definitions — mirrors Java's `PropertyDefinition`.
+//! Known wrapper property definitions.
 //!
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.

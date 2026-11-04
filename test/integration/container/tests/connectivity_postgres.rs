@@ -14,8 +14,7 @@
 
 //! PostgreSQL basic connectivity integration tests.
 //!
-//! Ports the plain-connectivity cases from the .NET wrapper's
-//! `BasicConnectivityTests.cs` for the two Rust Postgres drivers:
+//! Plain-connectivity cases for the two Rust Postgres drivers:
 //! `aws-tokio-postgres` and `aws-sqlx-postgres`. Each connects through the
 //! wrapper and runs the deployment-appropriate connectivity query plus a
 //! parameterized query.

@@ -16,8 +16,7 @@
 //!
 //! Defines the wrapper property constants (shared by every Secrets Manager
 //! plugin variant) and [`SecretsManagerConfig`], which is parsed from the
-//! connection `Properties` at open time. This mirrors the field resolution done
-//! in the Java `AwsSecretsManagerConnectionPlugin` constructor.
+//! connection `Properties` at open time.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -31,8 +30,7 @@ use crate::properties::{Properties, WrapperProperty};
 pub const DEFAULT_CREDENTIALS_EXPIRATION_SEC: &str = "870";
 
 /// How long a cached secret is retained before the cache disposes of it,
-/// independent of the credential expiration. Mirrors Java's
-/// `CACHE_DISPOSAL_TIME_NANO` of 30 minutes.
+/// independent of the credential expiration.
 pub const CACHE_DISPOSAL_TIME: Duration = Duration::from_secs(30 * 60);
 
 /// The name or the ARN of the secret to retrieve.
@@ -77,8 +75,7 @@ pub const EXPIRATION_SEC: WrapperProperty = WrapperProperty::new(
     "Secrets Manager credentials' expiration time in seconds.",
 );
 
-/// Pattern used to extract the region from a Secrets Manager ARN. Mirrors the
-/// Java `SECRETS_ARN_PATTERN`.
+/// Pattern used to extract the region from a Secrets Manager ARN.
 static SECRETS_ARN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^arn:aws:secretsmanager:(?<region>[^:\n]*):[^:\n]*:([^:/\n]*[:/])?(.*)$")
         .expect("Secrets Manager ARN pattern is a valid regex")
@@ -86,8 +83,8 @@ static SECRETS_ARN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The cache key for a secret: the secret id paired with the resolved region.
 ///
-/// Mirrors Java's `Pair<secretId, region>` cache key. Two plugin instances that
-/// resolve to the same `(secret_id, region)` share the same cached credentials.
+/// Two plugin instances that resolve to the same `(secret_id, region)` share
+/// the same cached credentials.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretKey {
     secret_id: String,
@@ -112,8 +109,8 @@ impl SecretKey {
 
     /// The string used as the shared `StorageService` cache key.
     ///
-    /// The Java cache keys on the `(secretId, region)` pair; here we render that
-    /// pair to a single string since the cache is keyed by `String`.
+    /// The `(secret_id, region)` pair is rendered to a single string because
+    /// the cache is keyed by `String`.
     pub fn cache_key(&self) -> String {
         format!("{}/{}", self.region, self.secret_id)
     }
@@ -142,7 +139,7 @@ impl SecretsManagerConfig {
     /// The `resolve_expiration` closure lets each plugin variant clamp the
     /// configured expiration (e.g. the SWR variant enforces a minimum). It
     /// receives the configured value in seconds and returns the effective value
-    /// in seconds. Mirrors Java's `resolveSecretExpirationTime`.
+    /// in seconds.
     ///
     /// # Errors
     ///
@@ -203,8 +200,7 @@ impl SecretsManagerConfig {
 }
 
 /// Resolve the region from the `secretsManagerRegion` property, falling back to
-/// the region embedded in the secret ARN. Mirrors the Java constructor's region
-/// resolution.
+/// the region embedded in the secret ARN.
 fn resolve_region(props: &Properties, secret_id: &str) -> String {
     // The property has a non-empty default ("us-east-1"), so an explicitly-set
     // empty value is treated as "not set" and we fall back to the ARN.

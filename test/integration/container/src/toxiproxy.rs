@@ -222,9 +222,8 @@ impl ProxyEntry {
     }
 }
 
-/// Registry of every proxy the host provisioned, mirroring the sibling
-/// wrappers' `ProxyHelper` / `initProxies`. Covers all three proxy kinds the
-/// host creates (see `TestEnvironmentConfig.createProxyContainers`):
+/// Registry of every proxy the host provisioned. Covers all three proxy kinds
+/// the host creates (see `TestEnvironmentConfig.createProxyContainers`):
 ///   - one per DB instance (keyed by instance id),
 ///   - the cluster (writer) endpoint,
 ///   - the cluster read-only (reader) endpoint.

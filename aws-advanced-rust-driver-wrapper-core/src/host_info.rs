@@ -22,9 +22,8 @@
 //! # Shared availability state
 //!
 //! Availability is stored behind `Arc<Mutex<>>` so that cloning a `HostSpec`
-//! shares the same availability state — matching Java's behavior where multiple
-//! threads holding references to the same `HostSpec` see availability updates
-//! from monitoring threads immediately.
+//! shares the same availability state, so an update from a monitoring thread
+//! is visible immediately to every holder of a clone.
 
 pub mod host_availability;
 pub mod host_spec;

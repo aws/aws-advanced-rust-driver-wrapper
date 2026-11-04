@@ -49,8 +49,7 @@ pub struct CoreServicesContainer {
     ///
     /// Shared across all connections so the SWR AWS Secrets Manager plugin can
     /// guarantee at most one concurrent background refresh per secret key, even
-    /// though a fresh plugin core is built on every open. Mirrors the dedup role
-    /// of Java's per-key async-refresh guard in `triggerAsyncRefresh`.
+    /// though a fresh plugin core is built on every open.
     #[cfg(feature = "aws-secrets-manager")]
     pub secrets_refresh_in_flight: Arc<DashSet<String>>,
 }

@@ -14,8 +14,8 @@
 
 //! Plugin chain builder — resolves plugin codes to plugin instances and sorts by weight.
 //!
-//! Mirrors Java's `ConnectionPluginChainBuilder`. Reads `wrapperPlugins` from Properties,
-//! resolves plugin codes to factories via the [`PluginRegistry`], optionally sorts by
+//! Reads `wrapperPlugins` from Properties, resolves plugin codes to factories
+//! via the [`PluginRegistry`], optionally sorts by
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 

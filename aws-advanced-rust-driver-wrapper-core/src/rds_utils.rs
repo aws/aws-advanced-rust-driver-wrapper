@@ -573,7 +573,7 @@ pub fn is_rds_instance(host: &str) -> bool {
     if prepared.is_empty() {
         return false;
     }
-    // JDBC: getDnsGroup(host) == null && isRdsDns(host)
+    // An instance endpoint is RDS DNS that carries no cluster or proxy DNS group.
     get_dns_group(&prepared).is_none() && is_rds_dns_internal(&prepared)
 }
 
@@ -586,7 +586,7 @@ pub fn is_rds_dns(host: &str) -> bool {
 }
 
 /// Internal helper that checks if a prepared host matches any RDS DNS pattern,
-/// populating the dns_pattern_cache as a side effect (matching JDBC behavior).
+/// populating the dns_pattern_cache as a side effect.
 fn is_rds_dns_internal(prepared: &str) -> bool {
     if prepared.is_empty() {
         return false;
@@ -602,7 +602,7 @@ fn is_rds_dns_internal(prepared: &str) -> bool {
 
     for pattern in patterns {
         if let Some(captures) = pattern.captures(prepared) {
-            // Cache the dns group as a side effect (matches JDBC's isRdsDns behavior)
+            // Cache the dns group as a side effect
             let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
             DNS_PATTERN_CACHE.insert(prepared.to_string(), dns_group);
             return true;

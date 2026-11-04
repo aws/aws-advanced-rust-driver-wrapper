@@ -119,9 +119,8 @@ impl PluginRegistry {
                 )))
             }),
         );
-        // The SWR Secrets Manager plugin is registered under `awsSecretsManager`,
-        // matching the Java reference. The `awsSecretsManager` code is reserved
-        // for the future synchronous base plugin.
+        // Only the stale-while-revalidate variant is registered; the
+        // synchronous base plugin is future work and has no code of its own yet.
         #[cfg(feature = "aws-secrets-manager")]
         registry.register(
             ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
