@@ -35,115 +35,31 @@ const AWS_REGION_ENV: &str = "AWS_REGION";
 /// Environment variable consulted after `AWS_REGION` when the property is unset.
 const AWS_DEFAULT_REGION_ENV: &str = "AWS_DEFAULT_REGION";
 
-// Default durations, expressed in whole milliseconds to match the millisecond
-// unit every duration property carries.
-const DEFAULT_METADATA_CACHE_EXPIRATION_MS: &str = "3600000"; // 60 minutes
-const DEFAULT_METADATA_CACHE_REFRESH_INTERVAL_MS: &str = "300000"; // 5 minutes
-const DEFAULT_DATA_KEY_CACHE_EXPIRATION_MS: &str = "300000"; // 5 minutes
-const DEFAULT_KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS: &str = "100";
+pub use crate::encryption_properties::{
+    AUDIT_LOGGING_ENABLED, DATA_KEY_CACHE_ENABLED, DATA_KEY_CACHE_EXPIRATION,
+    DATA_KEY_CACHE_MAX_SIZE, KEY_MANAGEMENT_MAX_RETRIES, KEY_MANAGEMENT_RETRY_BACKOFF_BASE,
+    KMS_ENDPOINT, KMS_REGION, METADATA_CACHE_ENABLED, METADATA_CACHE_EXPIRATION,
+    METADATA_CACHE_REFRESH_INTERVAL, METADATA_SCHEMA, RETURN_UNVERIFIED_DATA, WRITE_MAPPING,
+};
 
-/// The AWS region hosting the KMS key. Required; falls back to the environment.
-pub const KMS_REGION: WrapperProperty = WrapperProperty::new(
-    "encryptionKmsRegion",
-    None,
-    "The AWS region of the KMS key used for client-side column encryption.",
-);
+/// Set once the disabled-cache warning has been logged, so it appears once per
+/// process rather than once per connection.
+static METADATA_CACHE_DISABLED_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-/// An optional custom KMS endpoint override.
-pub const KMS_ENDPOINT: WrapperProperty = WrapperProperty::new(
-    "encryptionKmsEndpoint",
-    None,
-    "An optional custom KMS endpoint URL.",
-);
-
-/// The schema holding the encryption metadata tables.
-pub const METADATA_SCHEMA: WrapperProperty = WrapperProperty::new(
-    "encryptionMetadataSchema",
-    Some("encrypt"),
-    "The schema holding the encryption key_storage and encryption_metadata tables.",
-);
-
-/// Whether the column metadata cache is enabled.
-pub const METADATA_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choices(
-    "encryptionMetadataCacheEnabled",
-    Some("true"),
-    "Enable the in-memory cache of column encryption metadata.",
-    &["true", "false"],
-);
-
-/// How long a cached metadata entry is retained, in milliseconds.
-pub const METADATA_CACHE_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "encryptionMetadataCacheExpiration",
-    Some(DEFAULT_METADATA_CACHE_EXPIRATION_MS),
-    "Metadata cache entry lifetime, in milliseconds.",
-);
-
-/// How often the metadata cache refreshes in the background, in milliseconds.
-pub const METADATA_CACHE_REFRESH_INTERVAL: WrapperProperty = WrapperProperty::new(
-    "encryptionMetadataCacheRefreshInterval",
-    Some(DEFAULT_METADATA_CACHE_REFRESH_INTERVAL_MS),
-    "Metadata cache background refresh interval, in milliseconds. Zero disables background refresh.",
-);
-
-/// Whether the plaintext data key cache is enabled.
-pub const DATA_KEY_CACHE_ENABLED: WrapperProperty = WrapperProperty::with_choices(
-    "encryptionDataKeyCacheEnabled",
-    Some("true"),
-    "Enable the in-memory cache of plaintext data keys.",
-    &["true", "false"],
-);
-
-/// The maximum number of data keys held in the cache.
-pub const DATA_KEY_CACHE_MAX_SIZE: WrapperProperty = WrapperProperty::new(
-    "encryptionDataKeyCacheMaxSize",
-    Some("1000"),
-    "Maximum number of plaintext data keys held in the cache.",
-);
-
-/// How long a cached data key is retained, in milliseconds.
-pub const DATA_KEY_CACHE_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "encryptionDataKeyCacheExpiration",
-    Some(DEFAULT_DATA_KEY_CACHE_EXPIRATION_MS),
-    "Data key cache entry lifetime, in milliseconds.",
-);
-
-/// The maximum number of KMS call retries.
-pub const KEY_MANAGEMENT_MAX_RETRIES: WrapperProperty = WrapperProperty::new(
-    "encryptionKeyManagementMaxRetries",
-    Some("3"),
-    "Maximum number of retries for a failed KMS call.",
-);
-
-/// The base backoff delay between KMS retries, in milliseconds.
-pub const KEY_MANAGEMENT_RETRY_BACKOFF_BASE: WrapperProperty = WrapperProperty::new(
-    "encryptionKeyManagementRetryBackoffBase",
-    Some(DEFAULT_KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS),
-    "Base backoff delay between KMS retries, in milliseconds.",
-);
-
-/// Whether per-column encrypt/decrypt operations are audit-logged.
-pub const AUDIT_LOGGING_ENABLED: WrapperProperty = WrapperProperty::with_choices(
-    "encryptionAuditLoggingEnabled",
-    Some("false"),
-    "Emit a structured audit log line for each encrypt and decrypt operation.",
-    &["true", "false"],
-);
-
-/// Which producers fill a write statement's parameter-to-column mapping.
-pub const WRITE_MAPPING: WrapperProperty = WrapperProperty::with_choices(
-    "encryptionWriteMapping",
-    Some("AstWithAnnotationOverride"),
-    "How a write statement's parameter-to-column mapping is produced.",
-    &["AstWithAnnotationOverride", "AstOnly", "AnnotationsOnly"],
-);
-
-/// Whether a value that fails integrity verification is returned undecrypted.
-pub const RETURN_UNVERIFIED_DATA: WrapperProperty = WrapperProperty::with_choices(
-    "encryptionReturnUnverifiedData",
-    Some("false"),
-    "Return stored bytes undecrypted when integrity verification fails. Unsafe for production.",
-    &["true", "false"],
-);
+/// Logs, once per process, that the metadata cache is disabled.
+fn warn_metadata_cache_disabled() {
+    use std::sync::atomic::Ordering;
+    if !METADATA_CACHE_DISABLED_WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!(
+            "{} is false: the encryption metadata is reloaded from the database before every \
+             statement. Use this for debugging only; enable it in production and lower {} if \
+             fresher metadata is needed.",
+            METADATA_CACHE_ENABLED.name,
+            METADATA_CACHE_REFRESH_INTERVAL.name,
+        );
+    }
+}
 
 /// Resolved configuration for client-side column encryption.
 #[derive(Debug, Clone)]
@@ -156,7 +72,7 @@ pub struct EncryptionConfig {
     pub encryption_metadata_schema: SchemaName,
     /// Whether the column metadata cache is enabled.
     pub metadata_cache_enabled: bool,
-    /// Metadata cache entry lifetime.
+    /// Maximum age of the metadata index before a statement reloads it.
     pub metadata_cache_expiration: Span,
     /// Metadata cache background refresh interval.
     pub metadata_cache_refresh_interval: Span,
@@ -229,6 +145,24 @@ impl EncryptionConfig {
 
         let write_mapping = parse_write_mapping(props)?;
 
+        if !metadata_cache_enabled {
+            warn_metadata_cache_disabled();
+        }
+
+        if metadata_cache_enabled
+            && expiration_undercuts_refresh(
+                metadata_cache_expiration,
+                metadata_cache_refresh_interval,
+            )
+        {
+            log::warn!(
+                "{} is shorter than {}; statements will reload the encryption metadata \
+                 between background refreshes",
+                METADATA_CACHE_EXPIRATION.name,
+                METADATA_CACHE_REFRESH_INTERVAL.name,
+            );
+        }
+
         Ok(Self {
             kms_region,
             kms_endpoint,
@@ -248,11 +182,19 @@ impl EncryptionConfig {
     }
 
     /// Whether the metadata cache should refresh in the background: it is enabled
-    /// and the refresh interval is greater than zero.
+    /// and the refresh interval is greater than zero. With the cache disabled,
+    /// every statement reloads, so a background refresh would add nothing.
     pub fn background_refresh_enabled(&self) -> bool {
         self.metadata_cache_enabled
             && !span_to_duration(self.metadata_cache_refresh_interval).is_zero()
     }
+}
+
+/// Whether the metadata expiration is shorter than a non-zero background
+/// refresh interval, so the index expires before the next refresh replaces it.
+fn expiration_undercuts_refresh(expiration: Span, refresh_interval: Span) -> bool {
+    let refresh = span_to_duration(refresh_interval);
+    !refresh.is_zero() && span_to_duration(expiration) < refresh
 }
 
 /// Resolve the region from the property, then `AWS_REGION`, then
@@ -540,7 +482,29 @@ mod tests {
             (METADATA_CACHE_ENABLED.name, "false"),
         ]);
         let config = EncryptionConfig::from_properties(&props, no_env).unwrap();
+        assert!(!config.metadata_cache_enabled);
         assert!(!config.background_refresh_enabled());
+    }
+
+    #[rstest::rstest]
+    // Defaults: one hour expiry, five minute refresh.
+    #[case::defaults(3_600_000, 300_000, false)]
+    #[case::expiry_shorter_than_refresh(60_000, 300_000, true)]
+    #[case::equal(300_000, 300_000, false)]
+    // No background refresh: on-demand reload is the intended mode.
+    #[case::refresh_disabled(60_000, 0, false)]
+    fn expiration_undercuts_refresh_cases(
+        #[case] expiration_ms: i64,
+        #[case] refresh_ms: i64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            expiration_undercuts_refresh(
+                Span::new().milliseconds(expiration_ms),
+                Span::new().milliseconds(refresh_ms),
+            ),
+            expected
+        );
     }
 
     #[test]

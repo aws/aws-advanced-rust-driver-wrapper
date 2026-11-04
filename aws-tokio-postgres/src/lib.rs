@@ -25,6 +25,8 @@ mod bound_params;
 mod client;
 mod client_wrapper;
 mod connection_props;
+#[cfg(feature = "kms")]
+mod decrypt_read;
 mod dialect;
 #[cfg(feature = "kms")]
 mod encode_probe;
@@ -62,7 +64,7 @@ pub use pooled::TokioPooledConn;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
-pub use row::Row;
+pub use row::{AwsRowIndex, Row, RowError};
 pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 

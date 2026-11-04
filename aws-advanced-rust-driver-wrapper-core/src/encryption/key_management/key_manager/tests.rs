@@ -128,6 +128,26 @@ impl KmsClient for MockKms {
             }
         }
     }
+
+    async fn create_key(
+        &self,
+        _description: &str,
+        _policy: Option<&str>,
+    ) -> Result<String, KmsCallError> {
+        unimplemented!("MockKms::create_key is not exercised by key manager tests")
+    }
+
+    async fn create_alias(
+        &self,
+        _alias_name: &str,
+        _target_key_arn: &str,
+    ) -> Result<(), KmsCallError> {
+        unimplemented!("MockKms::create_alias is not exercised by key manager tests")
+    }
+
+    async fn describe_key_usable(&self, _master_key_arn: &str) -> Result<bool, KmsCallError> {
+        unimplemented!("MockKms::describe_key_usable is not exercised by key manager tests")
+    }
 }
 
 /// An in-memory key storage. Insert assigns a monotonically increasing id.
@@ -594,6 +614,46 @@ async fn data_key_by_id_decrypts_and_returns_the_hmac_key() {
     let (data_key, hmac_key) = mgr.data_key_by_id(7).await.unwrap();
     assert_eq!(data_key.to_vec(), vec![b'a'; 32]);
     assert_eq!(hmac_key.to_vec(), vec![b'h'; 32]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_key_for_metadata_needs_no_key_storage_read() {
+    // Storage is empty, so any read by id would be NotFound; the metadata path
+    // succeeds because it uses the already-loaded key row.
+    let mut meta = valid_metadata();
+    meta.hmac_key = Zeroizing::new(vec![b'h'; 32]);
+    let kms = MockKms::new().with_decrypt(vec![Outcome::Plaintext(vec![b'a'; 32])]);
+    let mut mgr = manager(kms, MockStorage::new(), 2);
+
+    let (data_key, hmac_key) = mgr.data_key_for_metadata(&meta).await.unwrap();
+    assert_eq!(data_key.to_vec(), vec![b'a'; 32]);
+    assert_eq!(hmac_key.to_vec(), vec![b'h'; 32]);
+    assert_eq!(mgr.kms_client.decrypt_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_key_for_metadata_reuses_the_data_key_cache() {
+    // One scripted KMS outcome: a second call that reached KMS would panic.
+    let meta = valid_metadata();
+    let kms = MockKms::new().with_decrypt(vec![Outcome::Plaintext(vec![b'a'; 32])]);
+    let mut mgr = manager(kms, MockStorage::new(), 2);
+
+    mgr.data_key_for_metadata(&meta).await.unwrap();
+    let (data_key, _) = mgr.data_key_for_metadata(&meta).await.unwrap();
+    assert_eq!(data_key.to_vec(), vec![b'a'; 32]);
+    assert_eq!(mgr.kms_client.decrypt_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_key_for_metadata_refuses_a_missing_key_row() {
+    // A metadata row whose key join found nothing carries empty key metadata.
+    let mut mgr = manager(MockKms::new(), MockStorage::new(), 2);
+    let err = mgr
+        .data_key_for_metadata(&KeyMetadata::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, KeyManagementError::InvalidMetadata(_)));
+    assert_eq!(mgr.kms_client.decrypt_calls(), 0);
 }
 
 #[tokio::test(start_paused = true)]
