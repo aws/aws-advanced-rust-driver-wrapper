@@ -761,6 +761,7 @@ mod tests {
             .auto_plugin()
             .engine()
             .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
+            .expect("writer resolution does not error")
             .expect("a writer exists in the topology");
         assert_eq!(host.host, "writer.example.com");
         assert_eq!(host.role, HostRole::Writer);
@@ -774,6 +775,7 @@ mod tests {
             .auto_plugin()
             .engine()
             .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx)
+            .expect("reader resolution does not error")
             .expect("a reader exists in the topology");
         assert_eq!(host.role, HostRole::Reader);
         assert!(host.host.starts_with("reader-"));
@@ -781,16 +783,37 @@ mod tests {
 
     #[test]
     fn resolve_reader_role_falls_back_to_writer_when_no_readers() {
-        // Single-host (writer-only) cluster: a read must fall back to the writer.
+        // Single-host (writer-only) cluster: a read falls back to the writer.
         let env = Env::new().with_topology(vec![host("writer.example.com", HostRole::Writer)]);
         let ctx = env.ctx();
         let host = env
             .auto_plugin()
             .engine()
             .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx)
+            .expect("single-host reader resolution falls back, not errors")
             .expect("falls back to the writer");
         assert_eq!(host.host, "writer.example.com");
         assert_eq!(host.role, HostRole::Writer);
+    }
+
+    #[test]
+    fn resolve_reader_role_errors_on_multi_host_with_no_reader() {
+        // Multi-host cluster but every host is a writer (no reader): a read cannot be
+        // routed, so resolution errors (JDBC `noReadersAvailable`), rather than falling
+        // back — fallback is only for a single-host cluster.
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("writer-2.example.com", HostRole::Writer),
+        ]);
+        let ctx = env.ctx();
+        let result =
+            env.auto_plugin()
+                .engine()
+                .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx);
+        assert!(
+            result.is_err(),
+            "a multi-host cluster with no reader must error, got {result:?}"
+        );
     }
 
     #[test]
@@ -801,24 +824,28 @@ mod tests {
         assert!(
             engine
                 .resolve_target_host(&env.plugins, TargetRole::Keep, &ctx)
+                .expect("keep does not error")
                 .is_none()
         );
         assert!(
             engine
                 .resolve_target_host(&env.plugins, TargetRole::NoDecision, &ctx)
+                .expect("no-decision does not error")
                 .is_none()
         );
     }
 
     #[test]
-    fn resolve_writer_role_with_empty_topology_returns_none() {
-        let env = Env::new(); // no topology set
+    fn resolve_writer_role_with_empty_topology_errors() {
+        let env = Env::new(); // no topology set, so no writer to route a write to
         let ctx = env.ctx();
-        assert!(
+        let result =
             env.auto_plugin()
                 .engine()
-                .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
-                .is_none()
+                .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx);
+        assert!(
+            result.is_err(),
+            "a topology with no writer must error, got {result:?}"
         );
     }
 

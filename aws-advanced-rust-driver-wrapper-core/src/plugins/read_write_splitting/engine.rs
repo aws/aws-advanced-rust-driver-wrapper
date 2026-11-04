@@ -360,10 +360,13 @@ impl RwSplitEngine {
     /// Resolve the concrete target host for a routing decision, by delegating to the
     /// writer/reader resolver seams.
     ///
-    /// - `Writer` → the topology writer (or `None` if there is none yet).
-    /// - `Reader` → a reader selected by the configured strategy, falling back to the
-    ///   writer when no reader is available (single-host cluster / no readers).
-    /// - `Keep` / `NoDecision` → `None`: stay on the current connection.
+    /// - `Writer` → `Ok(Some(writer))`; no writer in the topology is an `Err` (a write
+    ///   cannot be routed).
+    /// - `Reader` → a reader selected by the configured strategy over the allowed host
+    ///   list; a single-host cluster falls back to the writer. No reader (multi-host) or
+    ///   no writer (single-host) is an `Err` — the read cannot be routed (JDBC
+    ///   `noReadersAvailable`).
+    /// - `Keep` / `NoDecision` → `Ok(None)`: stay on the current connection.
     ///
     /// Pure resolution — no connection is opened (Stage 5 does that).
     pub fn resolve_target_host<D, P>(
@@ -371,21 +374,21 @@ impl RwSplitEngine {
         plugins: &[ConnectionPlugin],
         role: TargetRole,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Option<HostSpec>
+    ) -> Result<Option<HostSpec>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         let helpers = self.helpers_for(ctx);
         match role {
-            TargetRole::Writer => helpers.writer_resolver.resolve_writer_host(ctx),
-            TargetRole::Reader => match helpers.reader_resolver.resolve_reader_host(plugins, ctx) {
-                ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => {
-                    Some(host)
-                }
-                ReaderResolution::None => None,
-            },
-            TargetRole::Keep | TargetRole::NoDecision => None,
+            TargetRole::Writer => Ok(Some(helpers.writer_resolver.resolve_writer_host(ctx)?)),
+            TargetRole::Reader => {
+                let host = match helpers.reader_resolver.resolve_reader_host(plugins, ctx)? {
+                    ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => host,
+                };
+                Ok(Some(host))
+            }
+            TargetRole::Keep | TargetRole::NoDecision => Ok(None),
         }
     }
 
@@ -518,10 +521,26 @@ impl RwSplitEngine {
             return Ok(true);
         }
 
-        // 6. No usable parked connection: resolve the concrete target host.
-        let Some(target_host) = self.resolve_target_host(plugins, role, ctx) else {
-            log::debug!("[RwSplit] perform_switch() - no target host for {role:?}, staying put");
-            return Ok(false);
+        // 6. No usable parked connection: resolve the concrete target host. A resolution
+        //    error (e.g. a read against a multi-host cluster with no reachable reader, or a
+        //    single-host cluster with no writer to fall back to) is fatal: surface it
+        //    rather than run the statement against an unroutable topology (JDBC
+        //    `noReadersAvailable`).
+        let target_host = match self.resolve_target_host(plugins, role, ctx) {
+            Ok(Some(host)) => host,
+            Ok(None) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - no target host for {role:?}, staying put"
+                );
+                return Ok(false);
+            }
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - could not resolve a {role:?} host: {error}; \
+                     surfacing error"
+                );
+                return Err(error);
+            }
         };
 
         // 7. Already on the resolved host? Nothing to do. This backstops the role check

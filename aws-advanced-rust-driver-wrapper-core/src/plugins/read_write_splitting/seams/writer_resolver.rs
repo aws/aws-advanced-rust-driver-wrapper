@@ -20,6 +20,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 
@@ -31,12 +32,15 @@ pub(crate) trait WriterResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
 
-    /// Resolve the writer host to route writes to, or `None` when there is no writer
-    /// yet. See [`WriterResolverSeam::resolve_writer_host`] for the semantics.
+    /// Resolve the writer host to route writes to, or a `PluginError` when there is no
+    /// writer. See [`WriterResolverSeam::resolve_writer_host`] for the semantics.
     //
     // TODO: return a `WriterResolution` (open the writer, or STAY for Global Write
     // Forwarding) instead of just the host, once GDB is implemented.
-    fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
+    fn resolve_writer_host<D, P>(
+        &self,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -60,9 +64,12 @@ impl WriterResolverSeam {
         }
     }
 
-    /// Resolve the writer host to route writes to, or `None` when the topology has no
-    /// writer yet.
-    pub fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
+    /// Resolve the writer host to route writes to. A topology with no writer is a
+    /// `PluginError`: a write cannot be routed anywhere.
+    pub fn resolve_writer_host<D, P>(
+        &self,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -82,11 +89,16 @@ impl WriterResolver for TopologyWriterResolver {
         "TopologyWriterResolver"
     }
 
-    fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Option<HostSpec>
+    fn resolve_writer_host<D, P>(
+        &self,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<HostSpec, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        ctx.plugin_service.writer()
+        ctx.plugin_service.writer().ok_or_else(|| {
+            PluginError::configuration("No writer host is available in the topology.")
+        })
     }
 }
