@@ -32,7 +32,6 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
@@ -45,7 +44,6 @@ use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::SqlParserPlugin;
-use crate::properties::Properties;
 use enumset::EnumSet;
 use std::any::Any;
 use std::collections::HashMap;
@@ -359,24 +357,6 @@ impl ConnectionPlugin {
             role,
             strategy,
             ctx
-        )
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn init_host_provider(
-        &mut self,
-        initial_url: &str,
-        props: &Properties,
-        host_list_provider_service: &'static dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        delegate!(
-            self,
-            init_host_provider,
-            initial_url,
-            props,
-            host_list_provider_service,
-            init_host_provider_func
         )
     }
 

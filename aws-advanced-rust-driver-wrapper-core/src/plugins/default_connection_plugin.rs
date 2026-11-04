@@ -26,16 +26,15 @@ use std::collections::HashSet;
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
 use crate::client_wrapper::{ClientWrapper as ClientWrapperTrait, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
-use crate::host_list_provider::HostListProviderService;
 use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::sql_method_analyzer;
-use crate::{Properties, db_method};
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
@@ -160,19 +159,6 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     {
         self.open_internal(plugins, host_spec, ctx, force_open_func, true)
             .await
-    }
-
-    fn init_host_provider(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService,
-        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        // do nothing
-        // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
-        // can be omitted.
-        Ok(())
     }
 
     fn accepts_strategy<D, P>(

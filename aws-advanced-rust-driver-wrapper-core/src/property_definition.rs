@@ -107,17 +107,11 @@ pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
      MySQL only.",
 );
 
-pub const LOGIN_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
-
-pub const CONNECT_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("connectTimeout", None, "Socket connect timeout in msec");
-
-pub const TCP_KEEP_ALIVE: WrapperProperty = WrapperProperty::with_choices(
-    "tcpKeepAlive",
-    Some("false"),
-    "Enable or disable TCP keep-alive probe",
-    &["true", "false"],
+pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
+    "connectTimeout",
+    None,
+    "Connect timeout in msec for topology monitor and blue/green status provider \
+     connections. Does not apply to the main connection.",
 );
 
 pub const TRANSFER_SESSION_STATE_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
@@ -212,9 +206,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     AUTO_SORT_PLUGIN_ORDER.name,
     PROFILE_NAME.name,
     DIALECT.name,
-    LOGIN_TIMEOUT.name,
     CONNECT_TIMEOUT.name,
-    TCP_KEEP_ALIVE.name,
     TRANSFER_SESSION_STATE_ON_SWITCH.name,
     RESET_SESSION_STATE_ON_CLOSE.name,
     ROLLBACK_ON_SWITCH.name,

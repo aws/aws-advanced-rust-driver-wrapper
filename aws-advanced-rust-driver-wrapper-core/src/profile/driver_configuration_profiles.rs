@@ -97,81 +97,37 @@ impl<D: DriverDialect> DriverConfigurationProfiles<D> {
 /// Each preset is wrapped in an `Arc` so it can be shared out on resolution
 /// alongside the active profiles.
 pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<ConfigurationProfile<D>>> {
-    let mut presets = HashMap::new();
-
-    presets.insert(
-        preset_codes::A0.to_string(),
-        Arc::new(ConfigurationProfile {
-            name: preset_codes::A0.to_string(),
-            plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
-            property_presets: Some(get_properties(&[
-                (property_definition::CONNECT_TIMEOUT.name, "10000"),
-                (property_definition::LOGIN_TIMEOUT.name, "10000"),
-                (property_definition::TCP_KEEP_ALIVE.name, "false"),
-            ])),
-            dialect: None,
-            error_handler: None,
-            connection_provider: None,
-        }),
-    );
-
-    presets.insert(
-        preset_codes::A1.to_string(),
-        Arc::new(ConfigurationProfile {
-            name: preset_codes::A1.to_string(),
-            plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
-            property_presets: Some(get_properties(&[
-                (property_definition::CONNECT_TIMEOUT.name, "30000"),
-                (property_definition::LOGIN_TIMEOUT.name, "30000"),
-                (property_definition::TCP_KEEP_ALIVE.name, "false"),
-            ])),
-            dialect: None,
-            error_handler: None,
-            connection_provider: None,
-        }),
-    );
-
-    presets.insert(
-        preset_codes::A2.to_string(),
-        Arc::new(ConfigurationProfile {
-            name: preset_codes::A2.to_string(),
-            plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
-            property_presets: Some(get_properties(&[
-                (property_definition::CONNECT_TIMEOUT.name, "3000"),
-                (property_definition::LOGIN_TIMEOUT.name, "3000"),
-                (property_definition::TCP_KEEP_ALIVE.name, "false"),
-            ])),
-            dialect: None,
-            error_handler: None,
-            connection_provider: None,
-        }),
-    );
-
-    presets.insert(
-        preset_codes::B.to_string(),
-        Arc::new(ConfigurationProfile {
-            name: preset_codes::B.to_string(),
-            plugin_factories: Some(vec![]), // empty Vec is important here! it shouldn't be a None.
-            property_presets: Some(get_properties(&[
-                (property_definition::CONNECT_TIMEOUT.name, "10000"),
-                (property_definition::LOGIN_TIMEOUT.name, "10000"),
-                (property_definition::TCP_KEEP_ALIVE.name, "true"),
-            ])),
-            dialect: None,
-            error_handler: None,
-            connection_provider: None,
-        }),
-    );
-
-    presets
+    [
+        (preset_codes::A0, "10000"),
+        (preset_codes::A1, "30000"),
+        (preset_codes::A2, "3000"),
+        (preset_codes::B, "10000"),
+    ]
+    .into_iter()
+    .map(|(code, connect_timeout_ms)| {
+        (code.to_string(), Arc::new(preset(code, connect_timeout_ms)))
+    })
+    .collect()
 }
 
-fn get_properties(args: &[(&str, &str)]) -> Properties {
+/// Build a preset that installs no wrapper plugins.
+///
+/// `connect_timeout_ms` only affects wrapper-internal connections (topology
+/// monitors and the blue/green status provider), not the main connection.
+fn preset<D>(name: &str, connect_timeout_ms: &str) -> ConfigurationProfile<D> {
     let mut props = Properties::new();
+    props.set(
+        property_definition::CONNECT_TIMEOUT.name,
+        connect_timeout_ms,
+    );
 
-    for (k, v) in args {
-        props.set(*k, *v);
+    ConfigurationProfile {
+        name: name.to_string(),
+        // An empty Vec (not None) so the preset installs no wrapper plugins.
+        plugin_factories: Some(vec![]),
+        property_presets: Some(props),
+        dialect: None,
+        error_handler: None,
+        connection_provider: None,
     }
-
-    props
 }
