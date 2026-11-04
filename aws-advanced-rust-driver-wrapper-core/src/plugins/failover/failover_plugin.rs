@@ -13,10 +13,7 @@
 // limitations under the License.
 
 use std::{collections::HashSet, sync::Mutex};
-use tokio::{
-    sync::Mutex as AsyncMutex,
-    time::{Duration, Instant},
-};
+use tokio::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
@@ -84,7 +81,7 @@ pub struct FailoverPlugin {
     subscribed_methods: HashSet<&'static str>,
     rds_url_type: Mutex<Option<RdsUrlType>>,
     failover_mode: Mutex<Option<FailoverMode>>,
-    stale_dns_helper: AsyncMutex<AuroraStaleDnsHelper>,
+    stale_dns_helper: AuroraStaleDnsHelper,
     closed_explicitly: Mutex<bool>,
     is_in_transaction: Mutex<bool>,
 }
@@ -124,8 +121,6 @@ impl ConnectionPlugin for FailoverPlugin {
         if !ENABLE_CONNECT_FAILOVER.get_bool(props) {
             let conn = self
                 .stale_dns_helper
-                .lock()
-                .await
                 .get_verified_connection(
                     is_initial_connection,
                     host_spec.clone(),
@@ -156,8 +151,6 @@ impl ConnectionPlugin for FailoverPlugin {
         {
             match self
                 .stale_dns_helper
-                .lock()
-                .await
                 .get_verified_connection(
                     is_initial_connection,
                     host_spec.clone(),
@@ -296,7 +289,7 @@ impl FailoverPlugin {
             subscribed_methods: HashSet::from([db_method::ALL]),
             rds_url_type: None.into(),
             failover_mode: None.into(),
-            stale_dns_helper: AuroraStaleDnsHelper::new().into(),
+            stale_dns_helper: AuroraStaleDnsHelper::default(),
             closed_explicitly: false.into(),
             is_in_transaction: false.into(),
         }
@@ -1145,6 +1138,49 @@ mod tests {
         // The reader connection is discarded and replaced by one to the writer instance.
         // Re-pointing the initial host at that instance only happens on the redirect, so
         // it is what separates this from simply handing back the connection as-is.
+        assert!(result.is_ok());
+        assert_eq!(env.unread_roles(), 0);
+        assert_eq!(
+            env.holder.initial_connection_host_spec().map(|h| h.host),
+            Some(WRITER_INSTANCE.to_string())
+        );
+    }
+
+    /// The redirect to the writer reconnects through the full chain, which re-enters this
+    /// same failover plugin's `open`. That nested call must not wait on anything the outer
+    /// call still holds.
+    #[rstest]
+    #[case::connect_failover_disabled("false")]
+    #[case::connect_failover_enabled("true")]
+    #[tokio::test]
+    async fn stale_dns_redirect_through_the_chain_does_not_deadlock(
+        #[case] connect_failover: &str,
+    ) {
+        let mut env = Env::new(WRITER_CLUSTER, [true])
+            .prop(ENABLE_CONNECT_FAILOVER.name, connect_failover)
+            .topology(vec![
+                host(WRITER_INSTANCE, HostRole::Writer),
+                host(READER_INSTANCE, HostRole::Reader),
+            ]);
+        env.plugins.insert(
+            0,
+            ConnectionPluginEnum::FailoverPlugin(FailoverPlugin::new()),
+        );
+        let ctx = env.ctx();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            env.plugins[0].open(
+                &env.plugins,
+                &host(WRITER_CLUSTER, HostRole::Writer),
+                &ctx,
+                true,
+                &*terminal(),
+            ),
+        )
+        .await
+        .expect("open deadlocked while redirecting to the writer");
+
         assert!(result.is_ok());
         assert_eq!(env.unread_roles(), 0);
         assert_eq!(

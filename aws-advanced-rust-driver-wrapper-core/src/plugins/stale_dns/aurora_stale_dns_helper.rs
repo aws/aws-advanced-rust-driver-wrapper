@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::Mutex;
+
 use crate::{
     ConnectionPlugin, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
     PluginError, Properties, RdsUrlType, WrapperProperty, plugins::OpenFunc, rds_utils, utils,
@@ -23,20 +25,21 @@ pub const SKIP_INACTIVE_WRITER_CLUSTER_CHECK: WrapperProperty = WrapperProperty:
     "Allows to avoid connection check for inactive cluster writer endpoint.",
 );
 
-#[derive(Debug, Clone)]
+/// Detects a writer cluster endpoint that resolves to a reader and redirects the
+/// connection to the writer instance.
+///
+/// The cached writer sits behind a synchronous lock that is only taken to read or
+/// write the field, never across an await. The redirect reconnects through the
+/// full plugin chain, which re-enters the owning plugin's `open`, so holding a
+/// lock across that call would deadlock.
+#[derive(Debug, Default)]
 pub(crate) struct AuroraStaleDnsHelper {
-    writer_host_spec: Option<HostSpec>,
+    writer_host_spec: Mutex<Option<HostSpec>>,
 }
 
 impl AuroraStaleDnsHelper {
-    pub fn new() -> Self {
-        Self {
-            writer_host_spec: None,
-        }
-    }
-
     pub async fn get_verified_connection<D, P>(
-        &mut self,
+        &self,
         is_initial_connection: bool,
         host_spec: HostSpec,
         props: &Properties,
@@ -103,7 +106,10 @@ impl AuroraStaleDnsHelper {
         // TODO: Add log_topology function
         //log::debug!(log_topology(plugin_service.all_hosts()));
 
-        if self.writer_host_spec.is_none() {
+        let cached_writer = self.writer_host_spec.lock().unwrap().clone();
+        let writer_host = if cached_writer.is_some() {
+            cached_writer
+        } else {
             let writer_candidate = utils::get_writer(plugin_service.all_hosts());
             if let Some(candidate) = writer_candidate.clone()
                 && rds_utils::is_rds_cluster_dns(&candidate.host)
@@ -124,13 +130,16 @@ impl AuroraStaleDnsHelper {
                 // Connected to a writer — the connection is valid, topology just lagging.
                 return Ok(Some(conn));
             }
-            self.writer_host_spec = writer_candidate;
-        }
+            // A concurrent open may have cached a writer since the read above; keep it.
+            let mut cached = self.writer_host_spec.lock().unwrap();
+            if cached.is_none() {
+                *cached = writer_candidate;
+            }
+            cached.clone()
+        };
 
         //LOGGER.finest(() -> Messages.get("AuroraStaleDnsHelper.writerHostSpec",
         //    new Object[]{this.writerHostSpec}));
-
-        let writer_host = self.writer_host_spec.clone();
 
         if let Some(writer_host) = writer_host {
             if is_connected_to_reader {
