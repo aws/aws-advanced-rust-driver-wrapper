@@ -5,16 +5,20 @@
 
 version: 2
 updates:
+  # The integration test crate is a separate workspace that depends on the wrapper crates by
+  # path, so both are updated from one entry to avoid opening the same bump twice.
   - package-ecosystem: "cargo"
-    directory: "/" # Cargo workspace root
+    directories:
+      - "/" # Cargo workspace root
+      - "/test/integration/container" # Separate workspace for the integration test crate
     target-branch: "main"
     schedule:
       interval: "weekly"
-  - package-ecosystem: "cargo"
-    directory: "/test/integration/container" # Separate workspace for the integration test crate
-    target-branch: "main"
-    schedule:
-      interval: "weekly"
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+      cargo-major:
+        update-types: ["major"]
   - package-ecosystem: "gradle"
     directory: "/test/integration/host"
     target-branch: "main"
