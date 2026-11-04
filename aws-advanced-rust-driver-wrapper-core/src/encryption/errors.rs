@@ -23,7 +23,7 @@
 use thiserror::Error;
 
 /// A failure in the encryption or decryption path.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum EncryptionError {
     /// Encryption of a value failed. The payload is fixed operator context, never
     /// the value being encrypted.
@@ -82,13 +82,18 @@ pub enum EncryptionError {
     /// single error type reaches callers of the encryption path.
     #[error(transparent)]
     KeyManagement(#[from] KeyManagementError),
+
+    /// Validating or creating the encryption metadata schema failed. Surfaced
+    /// through `EncryptionError` so a single error type reaches callers.
+    #[error(transparent)]
+    Metadata(#[from] crate::encryption::schema_validator::MetadataError),
 }
 
 /// A failure in key management: a KMS call, retry exhaustion, key storage access,
 /// or a missing key.
 ///
 /// Messages carry only fixed text and the key id, never key material.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum KeyManagementError {
     /// A KMS request failed. The payload is the KMS error context, never key
     /// material.

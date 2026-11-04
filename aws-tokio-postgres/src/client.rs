@@ -98,6 +98,20 @@ where
         &self.container
     }
 
+    /// Reloads this connection's encryption metadata now.
+    ///
+    /// Call after provisioning, rotating, or removing a column's encryption so
+    /// this connection uses the new configuration immediately. Other connections
+    /// pick it up on their next background refresh. A no-op when the KMS
+    /// encryption plugin is not enabled on this connection.
+    #[cfg(feature = "kms")]
+    pub async fn refresh_encryption_metadata(&self) -> Result<(), PluginError> {
+        match self.container.encryption() {
+            Some(services) => services.refresh_metadata().await,
+            None => Ok(()),
+        }
+    }
+
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {
         let ctx = self.container.pipeline_context();
         run_execute(
@@ -127,6 +141,13 @@ where
             });
     }
 
+    /// Runs a closure against the raw `tokio_postgres::Client` inside the plugin
+    /// pipeline.
+    ///
+    /// The closure receives the underlying driver client directly, so column
+    /// encryption does not apply: writes through it are not encrypted and reads
+    /// are not decrypted. Do not use it on an encrypted table expecting the
+    /// encryption plugin to act.
     pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, PluginError>
     where
         F: FnOnce(&mut tokio_postgres::Client) -> Fut + Send,
@@ -169,6 +190,14 @@ where
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
         }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
+        }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
         let ctx_ref = &ctx;
@@ -196,6 +225,7 @@ where
         )
         .await
     }
+
     async fn query<T>(
         &mut self,
         statement: &T,
@@ -208,6 +238,14 @@ where
         let mut ctx = self.container.pipeline_context();
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
+        }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
@@ -236,8 +274,9 @@ where
         )
         .await?;
         let handle = EncryptionHandle::from_container(&self.container);
-        Ok(rows.into_iter().map(|r| handle.wrap(r)).collect())
+        handle.wrap_rows(rows).await
     }
+
     async fn query_one<T>(
         &mut self,
         statement: &T,
@@ -250,6 +289,14 @@ where
         let mut ctx = self.container.pipeline_context();
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
+        }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
@@ -277,8 +324,14 @@ where
             },
         )
         .await?;
-        Ok(EncryptionHandle::from_container(&self.container).wrap(row))
+        let handle = EncryptionHandle::from_container(&self.container);
+        Ok(handle
+            .wrap_rows(vec![row])
+            .await?
+            .pop()
+            .expect("one row wraps to one row"))
     }
+
     async fn query_opt<T>(
         &mut self,
         statement: &T,
@@ -291,6 +344,14 @@ where
         let mut ctx = self.container.pipeline_context();
         if let Some(sql) = &sql_owned {
             ctx = ctx.with_sql(sql);
+        }
+        // Give the encryption plugin a probe over this call's parameters. The
+        // encoder borrows `params`, which outlive the pipeline call.
+        #[cfg(feature = "kms")]
+        let encoder = crate::encode_probe::TokioParamEncoder::new(params);
+        #[cfg(feature = "kms")]
+        {
+            ctx = ctx.with_param_encoder(Some(&encoder));
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
@@ -319,8 +380,9 @@ where
         )
         .await?;
         let handle = EncryptionHandle::from_container(&self.container);
-        Ok(row.map(|r| handle.wrap(r)))
+        handle.wrap_opt(row).await
     }
+
     async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
@@ -346,6 +408,7 @@ where
         .await?;
         Ok(prepared_statement(&ctx, statement, effective))
     }
+
     async fn prepare_typed(
         &mut self,
         query: &str,
@@ -371,6 +434,7 @@ where
         .await?;
         Ok(prepared_statement(&ctx, statement, effective))
     }
+
     async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
@@ -388,7 +452,14 @@ where
         )
         .await
     }
+
     async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
+        // The simple protocol cannot describe its result columns, so an encrypted
+        // column would read back as ciphertext. Refuse when the SQL names a table
+        // with encrypted columns.
+        EncryptionHandle::from_container(&self.container)
+            .guard_simple_query(query)
+            .await?;
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),

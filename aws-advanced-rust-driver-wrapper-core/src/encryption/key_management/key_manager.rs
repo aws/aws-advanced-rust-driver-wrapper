@@ -31,12 +31,14 @@ use crate::encryption::errors::KeyManagementError;
 use crate::encryption::key_management::base64;
 use crate::encryption::key_management::data_key_cache::DataKeyCache;
 use crate::encryption::key_management::retry::{self, KmsFailure};
+use crate::encryption::span_to_duration;
 
 /// The length, in bytes, of the HMAC-SHA256 key generated alongside each data
 /// key.
 const HMAC_KEY_LENGTH: usize = 32;
-/// The default key spec recorded in stored metadata.
-const DEFAULT_KEY_SPEC: &str = "AES_256";
+/// The default key spec recorded in stored metadata. The only data key spec this
+/// wrapper generates and stores; AES-128 is not offered.
+pub(crate) const DEFAULT_KEY_SPEC: &str = "AES_256";
 /// The prefix on every data key cache key.
 const DATA_KEY_CACHE_PREFIX: &str = "datakey_";
 
@@ -179,32 +181,71 @@ impl fmt::Debug for KeyMetadata {
 
 /// A KMS client scoped to the two operations key management needs. Implemented by
 /// a thin SDK wrapper in production and by an in-memory mock in tests.
-#[allow(async_fn_in_trait)]
+///
+/// The futures are `Send` so a key manager can be driven from a data-key source
+/// shared across threads on the write path.
 pub trait KmsClient {
     /// Asks KMS for a new 256-bit data key wrapped with `master_key_arn`.
-    async fn generate_data_key(&self, master_key_arn: &str) -> Result<GeneratedKms, KmsCallError>;
+    fn generate_data_key(
+        &self,
+        master_key_arn: &str,
+    ) -> impl std::future::Future<Output = Result<GeneratedKms, KmsCallError>> + Send;
 
     /// Asks KMS to unwrap `ciphertext_blob`, optionally naming the master key the
     /// data was wrapped with.
-    async fn decrypt_data_key(
+    fn decrypt_data_key(
         &self,
         ciphertext_blob: &[u8],
         master_key_arn: Option<&str>,
-    ) -> Result<Zeroizing<Vec<u8>>, KmsCallError>;
+    ) -> impl std::future::Future<Output = Result<Zeroizing<Vec<u8>>, KmsCallError>> + Send;
+
+    /// Creates a symmetric encrypt/decrypt master key, returning its ARN. An
+    /// optional key policy is attached when supplied.
+    fn create_key(
+        &self,
+        description: &str,
+        policy: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<String, KmsCallError>> + Send;
+
+    /// Creates an alias pointing at a master key. A best-effort convenience; the
+    /// key is usable by its ARN whether or not an alias exists.
+    fn create_alias(
+        &self,
+        alias_name: &str,
+        target_key_arn: &str,
+    ) -> impl std::future::Future<Output = Result<(), KmsCallError>> + Send;
+
+    /// Reports whether the master key exists, is enabled, and is usable for
+    /// encrypt and decrypt.
+    fn describe_key_usable(
+        &self,
+        master_key_arn: &str,
+    ) -> impl std::future::Future<Output = Result<bool, KmsCallError>> + Send;
 }
 
 /// Persistence for key metadata rows. The SQL-backed implementation is wired
 /// elsewhere; tests supply an in-memory store.
-#[allow(async_fn_in_trait)]
+///
+/// The futures are `Send` so a key manager can be driven from a data-key source
+/// shared across threads on the write path.
 pub trait KeyStorage {
     /// Inserts a metadata row, returning its surrogate id.
-    async fn insert_key(&self, meta: &KeyMetadata) -> Result<i32, KeyStorageError>;
+    fn insert_key(
+        &self,
+        meta: &KeyMetadata,
+    ) -> impl std::future::Future<Output = Result<i32, KeyStorageError>> + Send;
 
     /// Reads one metadata row by its surrogate id.
-    async fn get_key_by_id(&self, id: i32) -> Result<Option<KeyMetadata>, KeyStorageError>;
+    fn get_key_by_id(
+        &self,
+        id: i32,
+    ) -> impl std::future::Future<Output = Result<Option<KeyMetadata>, KeyStorageError>> + Send;
 
     /// Stamps a key as used.
-    async fn touch_key(&self, key_id: &str) -> Result<(), KeyStorageError>;
+    fn touch_key(
+        &self,
+        key_id: &str,
+    ) -> impl std::future::Future<Output = Result<(), KeyStorageError>> + Send;
 }
 
 /// Owns the data keys: generates, stores, and decrypts them, caching plaintext
@@ -353,6 +394,22 @@ where
             .map_err(|e| KeyManagementError::Storage(e.message))
     }
 
+    /// Decrypts the data key of an already-loaded key row and returns it with
+    /// the row's HMAC key, without reading key storage.
+    ///
+    /// The data-key cache is checked before KMS, so a warm cache costs neither a
+    /// database read nor a KMS call. A row with no encrypted data key (a metadata
+    /// row whose key join found nothing) is refused.
+    pub async fn data_key_for_metadata(
+        &mut self,
+        meta: &KeyMetadata,
+    ) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>), KeyManagementError> {
+        let data_key = self
+            .decrypt_data_key(&meta.encrypted_data_key, Some(&meta.master_key_arn))
+            .await?;
+        Ok((data_key, meta.hmac_key.clone()))
+    }
+
     /// Reads a stored key by id and returns its decrypted data key and HMAC key.
     ///
     /// A missing row is a [`KeyManagementError::NotFound`].
@@ -367,11 +424,7 @@ where
             .map_err(|e| KeyManagementError::Storage(e.message))?
             .ok_or(KeyManagementError::NotFound(id))?;
 
-        let hmac_key = meta.hmac_key.clone();
-        let data_key = self
-            .decrypt_data_key(&meta.encrypted_data_key, Some(&meta.master_key_arn))
-            .await?;
-        Ok((data_key, hmac_key))
+        self.data_key_for_metadata(&meta).await
     }
 
     /// Stamps a key as used. Best-effort: a failure is logged and swallowed, so
@@ -426,13 +479,7 @@ pub fn data_key_cache_key(encrypted_data_key: &str) -> String {
 /// Waits for `delay`. In production this is a real timer; tokio's paused-time
 /// test clock advances it with no wall-clock wait.
 async fn sleep_span(delay: Span) {
-    // The backoff span carries only time-based units, so it converts straight to
-    // a `std::time::Duration`. A negative or unconvertible span waits not at all.
-    let duration = jiff::SignedDuration::try_from(delay)
-        .ok()
-        .and_then(|signed| std::time::Duration::try_from(signed).ok())
-        .unwrap_or(std::time::Duration::ZERO);
-    tokio::time::sleep(duration).await;
+    tokio::time::sleep(span_to_duration(delay)).await;
 }
 
 #[cfg(all(test, feature = "kms"))]

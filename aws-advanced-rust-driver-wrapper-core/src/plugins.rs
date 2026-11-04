@@ -23,6 +23,8 @@ pub mod failover;
 pub mod federated_auth;
 pub mod iam;
 pub mod initial_connection_plugin;
+#[cfg(feature = "kms")]
+pub mod kms_encryption_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
 pub mod secrets_manager;
@@ -42,4 +44,6 @@ pub use initial_connection_plugin::{
     OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
     VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
+#[cfg(feature = "kms")]
+pub use kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};

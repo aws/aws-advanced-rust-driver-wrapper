@@ -19,18 +19,49 @@
 //! `EncryptionAlgorithm`. The encrypt/decrypt free functions and key management
 //! are added on top of these types.
 
+pub mod admin;
+pub mod audit_logger;
+pub mod config;
 pub mod encryption_service;
+pub mod enforcement;
 pub mod errors;
 pub mod key_management;
+pub mod metadata;
+pub mod param_encoder;
+pub mod read_path;
+pub mod schema_name;
+pub mod schema_validator;
 pub mod type_marker;
 
+pub use admin::{
+    columns_using_key, create_master_key, generate_and_store_data_key,
+    initialize_encryption_for_column, install_column_trigger, install_enforcement_function,
+    remove_encryption_for_column, rotate_data_key, validate_master_key,
+};
+pub use audit_logger::{AuditLogger, AuditOp};
+pub use config::EncryptionConfig;
 pub use encryption_service::{decrypt, encrypt, looks_encrypted, peek_key_id};
+pub use enforcement::{
+    ENFORCE_FUNCTION_NAME, ENFORCE_FUNCTION_VERSION, create_column_trigger_sql,
+    create_enforcement_function_sql, trigger_name,
+};
 pub use errors::{EncryptionError, KeyManagementError};
 pub use key_management::{
     CacheStats, DataKeyCache, GeneratedKey, GeneratedKms, KeyManager, KeyMetadata, KeyStorage,
     KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, SdkKmsClient, backoff,
     data_key_cache_key, generate_key_id, is_retryable,
 };
+pub use metadata::{
+    ColumnEncryptionConfig, InMemoryMetadataSource, MetadataConnectionSource, MetadataManager,
+    MetadataQueryExecutor, MetadataRow, RefreshHandle, WrapperKeyStorage, WrapperMetadataBootstrap,
+    WrapperMetadataExecutor, WrapperMetadataSource, WrapperSchemaExecutor, spawn_refresh,
+};
+pub use param_encoder::{EncodedParam, NoParamEncoder, ParamEncoder};
+pub use read_path::{
+    ResultKeyCache, UnverifiedAction, build_result_keys, peek_value_key_id, unverified_action,
+};
+pub use schema_name::SchemaName;
+pub use schema_validator::{MetadataError, Row, SchemaQueryExecutor, SchemaValidator};
 pub use type_marker::{
     AES_128_GCM, AES_256_GCM, EncryptionAlgorithm, TypeMarker, UnsupportedAlgorithm,
 };
@@ -93,5 +124,46 @@ mod mask_tests {
     #[case("", "***")]
     fn mask_key_id_keeps_only_a_short_suffix(#[case] key_id: &str, #[case] expected: &str) {
         assert_eq!(mask_key_id(key_id), expected);
+    }
+}
+
+/// Converts a time-based [`jiff::Span`] to a [`std::time::Duration`], flooring
+/// negatives and unconvertible values at zero. Every duration setting is held as
+/// a `Span` of time-based units, which converts straight to a `SignedDuration`.
+pub(crate) fn span_to_duration(span: jiff::Span) -> std::time::Duration {
+    jiff::SignedDuration::try_from(span)
+        .ok()
+        .and_then(|signed| std::time::Duration::try_from(signed).ok())
+        .unwrap_or(std::time::Duration::ZERO)
+}
+
+#[cfg(all(test, feature = "kms"))]
+mod span_to_duration_tests {
+    use super::span_to_duration;
+    use jiff::Span;
+    use rstest::rstest;
+    use std::time::Duration;
+
+    #[rstest]
+    #[case(Span::new().milliseconds(100), 100)]
+    #[case(Span::new().seconds(5), 5_000)]
+    #[case(Span::new().minutes(2), 120_000)]
+    #[case(Span::new().hours(1), 3_600_000)]
+    #[case(Span::new().minutes(5), 300_000)]
+    fn converts_time_based_units(#[case] span: Span, #[case] expected_ms: u128) {
+        assert_eq!(span_to_duration(span).as_millis(), expected_ms);
+    }
+
+    #[test]
+    fn negative_span_floors_to_zero() {
+        assert_eq!(
+            span_to_duration(Span::new().milliseconds(-1)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn zero_span_is_zero() {
+        assert_eq!(span_to_duration(Span::new()), Duration::ZERO);
     }
 }

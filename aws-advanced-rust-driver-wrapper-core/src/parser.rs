@@ -41,8 +41,8 @@ pub mod write_mapping;
 pub use annotation_parser::{has_annotations, parse_annotations, strip_annotations};
 pub use routing_hint::RoutingHint;
 pub use sql_analysis::{
-    analyze_parsed, analyze_sql, classify_statements, has_lock_clause, parse_routing_hint,
-    parse_statements,
+    analyze_parsed, analyze_sql, classify_statements, has_lock_clause, identifier_words,
+    parse_routing_hint, parse_statements,
 };
 pub use sql_context::{AnalysisLimitation, SqlContext};
 pub use statement_split::split_statements;

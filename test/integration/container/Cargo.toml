@@ -29,26 +29,31 @@ name = "aws_rust_integration_tests"
 path = "src/lib.rs"
 
 [dependencies]
-# The wrapper crates under test. `iam` is a non-default feature on all of them,
-# and the IAM plugin is only registered under `#[cfg(feature = "iam")]` — without
-# it, `wrapperPlugins=iam` fails with `Unknown plugin code "iam"`. The host runner
-# invokes plain `cargo build --tests` / `cargo test`, so the feature has to be
-# requested here.
+# The wrapper crates under test. `iam`, `aws-secrets-manager` and `kms` are
+# non-default features on all of them, and each plugin is only registered under
+# its own `#[cfg(feature)]` - without it, `wrapperPlugins=iam`/`kmsEncryption`
+# fails with `Unknown plugin code`. The host runner invokes plain
+# `cargo build --tests` / `cargo test`, so the features have to be requested
+# here, on every wrapper crate: Cargo unifies features across the graph.
 aws-tokio-postgres = { path = "../../../aws-tokio-postgres", features = [
     "iam",
     "aws-secrets-manager",
+    "kms",
 ] }
 aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres", features = [
     "iam",
     "aws-secrets-manager",
+    "kms",
 ] }
 aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
     "iam",
     "aws-secrets-manager",
+    "kms",
 ] }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
     "iam",
     "aws-secrets-manager",
+    "kms",
 ] }
 
 # AWS SDK for provisioning a Secrets Manager secret in-test (create/delete),
@@ -60,6 +65,14 @@ aws-sdk-secretsmanager = { version = "1.114.0", features = [
 ] }
 # Unique secret names per test run so a leaked secret is self-identifying.
 uuid = { version = "1", features = ["v4"] }
+
+# KMS integration tests generate a data key through KMS and base64-wrap it for
+# key_storage; a random HMAC key accompanies it. The KMS tests also provision and
+# read at rest over a plain tokio-postgres connection (no wrapper).
+aws-sdk-kms = { version = "1", features = ["behavior-version-latest"] }
+base64 = "0.22"
+rand = "0.9"
+tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
 
 # sqlx is used directly for the sqlx driver paths (query builder + Row).
 sqlx = { version = "0.8", features = [
@@ -101,4 +114,11 @@ parking_lot = "0.12"
 # Native TLS (used by the blue_green test for direct non-wrapper connections).
 native-tls = "0.2"
 postgres-native-tls = "0.5"
-tokio-postgres = "0.7"
+
+# Every file in tests/ links into its own binary. With full debuginfo each one is
+# hundreds of MB, and together they exhaust the CI runner's disk mid-link (ld dies
+# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size,
+# and incremental caches only add disk for a one-shot CI build.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false

@@ -47,6 +47,8 @@ pub struct SqlxPgDriverDialect;
 impl DriverDialect for SqlxPgDriverDialect {
     type Wrapper = SqlxPgConnectionWrapper;
     type Executor<'a> = SqlxPgQueryExecutor<'a>;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = aws_advanced_rust_driver_wrapper_core::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
