@@ -48,6 +48,20 @@ pub enum WriteMappingMode {
     AnnotationsOnly,
 }
 
+impl WriteMappingMode {
+    /// The mode named by `encryptionWriteMapping`, or the default when the
+    /// property is unset or holds an unrecognized value. Value validation
+    /// happens at connect time in the encryption config; this read only selects
+    /// a known mode and never fails.
+    pub fn from_props(props: &crate::properties::Properties) -> Self {
+        match props.get("encryptionWriteMapping") {
+            Some("AstOnly") => Self::AstOnly,
+            Some("AnnotationsOnly") => Self::AnnotationsOnly,
+            _ => Self::AstWithAnnotationOverride,
+        }
+    }
+}
+
 /// The SQL to send for `sql`: `Some` with annotations removed when it holds
 /// any, `None` when the original text can be sent unchanged.
 pub fn clean_sql(sql: &str) -> Option<String> {
@@ -214,6 +228,25 @@ mod tests {
     #[test]
     fn default_mode_is_ast_with_annotation_override() {
         assert_eq!(WriteMappingMode::default(), AstWithAnnotationOverride);
+    }
+
+    #[rstest]
+    #[case(Some("AstOnly"), AstOnly)]
+    #[case(Some("AnnotationsOnly"), AnnotationsOnly)]
+    #[case(Some("AstWithAnnotationOverride"), AstWithAnnotationOverride)]
+    // Unset or unrecognized falls back to the default; config validation rejects
+    // a bad value at connect time, so this read never needs to fail.
+    #[case(None, AstWithAnnotationOverride)]
+    #[case(Some("nonsense"), AstWithAnnotationOverride)]
+    fn from_props_selects_the_mode(
+        #[case] value: Option<&str>,
+        #[case] expected: WriteMappingMode,
+    ) {
+        let mut props = crate::properties::Properties::new();
+        if let Some(v) = value {
+            props.set("encryptionWriteMapping", v);
+        }
+        assert_eq!(WriteMappingMode::from_props(&props), expected);
     }
 
     #[rstest]

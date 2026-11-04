@@ -21,6 +21,13 @@ license.workspace = true
 repository.workspace = true
 description = "Deadpool-backed connection provider for the AWS Advanced Rust Driver Wrapper"
 
+[features]
+default = []
+# Forwards to the core crate's `kms` feature. This provider does not encrypt
+# parameters, but the forward keeps feature unification consistent so the mock
+# dialect's `NoParamEncoder` associated type is present when core's `kms` is on.
+kms = ["aws-advanced-rust-driver-wrapper-core/kms"]
+
 [dependencies]
 aws-advanced-rust-driver-wrapper-core = { version = "1.0.0", path = "../aws-advanced-rust-driver-wrapper-core" }
 deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }

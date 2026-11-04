@@ -17,6 +17,7 @@
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
 
+use crate::encryption_properties as enc;
 use crate::host_info::host_availability::{
     DEFAULT_HOST_AVAILABILITY_STRATEGY, HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME,
     HOST_AVAILABILITY_STRATEGY_MAX_RETRIES,
@@ -288,6 +289,22 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
     // Aurora stale-DNS helper, reached through the failover plugin.
     SKIP_INACTIVE_WRITER_CLUSTER_CHECK.name,
+    // Client-side KMS column encryption config. Listed unconditionally: a build
+    // without `kms` must still strip these rather than forward them.
+    enc::KMS_REGION.name,
+    enc::KMS_ENDPOINT.name,
+    enc::METADATA_SCHEMA.name,
+    enc::METADATA_CACHE_ENABLED.name,
+    enc::METADATA_CACHE_EXPIRATION.name,
+    enc::METADATA_CACHE_REFRESH_INTERVAL.name,
+    enc::DATA_KEY_CACHE_ENABLED.name,
+    enc::DATA_KEY_CACHE_MAX_SIZE.name,
+    enc::DATA_KEY_CACHE_EXPIRATION.name,
+    enc::KEY_MANAGEMENT_MAX_RETRIES.name,
+    enc::KEY_MANAGEMENT_RETRY_BACKOFF_BASE.name,
+    enc::AUDIT_LOGGING_ENABLED.name,
+    enc::WRITE_MAPPING.name,
+    enc::RETURN_UNVERIFIED_DATA.name,
 ];
 
 /// Prefix applied to a topology-monitoring connection's property overrides.

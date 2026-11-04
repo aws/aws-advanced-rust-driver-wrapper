@@ -35,6 +35,9 @@ pub mod db_method;
 pub mod decryption_context;
 pub mod driver_dialect;
 #[cfg(feature = "kms")]
+pub mod encryption;
+pub mod encryption_properties;
+#[cfg(feature = "kms")]
 pub mod encryption_services;
 pub mod errors;
 pub mod events;
@@ -92,7 +95,25 @@ pub use driver_dialect::{
     QueryExecutor, RecyclePooledFuture, WrapperInner,
 };
 #[cfg(feature = "kms")]
-pub use encryption_services::EncryptionServices;
+pub use encryption::{
+    AuditLogger, AuditOp, CacheStats, ColumnEncryptionConfig, DataKeyCache, EncodedParam,
+    EncryptionAlgorithm, EncryptionConfig, EncryptionError, GeneratedKey, GeneratedKms,
+    InMemoryMetadataSource, KeyManagementError, KeyManager, KeyMetadata, KeyStorage,
+    KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource,
+    MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, NoParamEncoder,
+    ParamEncoder, RefreshHandle, ResultKeyCache, SchemaName, SchemaValidator, SdkKmsClient,
+    TypeMarker, UnsupportedAlgorithm, UnverifiedAction, backoff, build_result_keys,
+    columns_using_key, create_master_key, data_key_cache_key, decrypt, encrypt,
+    generate_and_store_data_key, generate_key_id, initialize_encryption_for_column,
+    install_column_trigger, install_enforcement_function, is_retryable, looks_encrypted,
+    peek_key_id, peek_value_key_id, remove_encryption_for_column, rotate_data_key, spawn_refresh,
+    unverified_action, validate_master_key,
+};
+#[cfg(feature = "kms")]
+pub use encryption_services::{
+    DataKeyFuture, DataKeyPair, DataKeySource, EncryptionServices, InMemoryDataKeySource,
+    KeyManagerDataKeySource,
+};
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
@@ -110,6 +131,8 @@ pub use parser::{
     has_lock_clause, parse_routing_hint,
 };
 pub use pipeline_context::PipelineContext;
+#[cfg(feature = "kms")]
+pub use plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE,
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,

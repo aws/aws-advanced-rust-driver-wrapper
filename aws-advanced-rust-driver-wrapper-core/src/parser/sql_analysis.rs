@@ -134,6 +134,29 @@ fn abort_fallback(sql: &str, family: DatabaseFamily) -> StatementType {
     }
 }
 
+/// Every identifier word in PostgreSQL `sql`, folded the way the write analyzer
+/// keys names: unquoted identifiers lowercased, quoted ones kept as written.
+///
+/// Keywords are included, since a table may share its name with a non-reserved
+/// keyword. Each part of a qualified name (`schema.table`) is its own word.
+/// Returns `None` when the text does not tokenize. The tokenizer's error is
+/// dropped because it can quote the statement.
+pub fn identifier_words(sql: &str) -> Option<Vec<String>> {
+    let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize().ok()?;
+    Some(
+        tokens
+            .into_iter()
+            .filter_map(|token| match token {
+                Token::Word(w) => Some(match w.quote_style {
+                    Some(_) => w.value,
+                    None => w.value.to_ascii_lowercase(),
+                }),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 fn classify_statement(stmt: &Statement) -> StatementType {
     use StatementType::{SessionControl, TransactionControl, Write};
 

@@ -18,6 +18,8 @@
 //! `DriverError` wraps driver-specific errors with extracted `ErrorInfo` metadata.
 
 use crate::connection_url_parser::ConnectionUrlParseError;
+#[cfg(feature = "kms")]
+use crate::encryption::{EncryptionError, KeyManagementError};
 use crate::failover_error::FailoverError;
 use thiserror::Error;
 
@@ -98,6 +100,20 @@ pub enum PluginError {
     /// A timeout expired before the operation could complete.
     #[error("timeout: {0}")]
     Timeout(String),
+
+    /// A client-side column encryption error.
+    #[cfg(feature = "kms")]
+    #[error(transparent)]
+    Encryption(#[from] EncryptionError),
+}
+
+/// Key management failures surface through `PluginError::Encryption` so callers
+/// see one encryption error type.
+#[cfg(feature = "kms")]
+impl From<KeyManagementError> for PluginError {
+    fn from(err: KeyManagementError) -> Self {
+        PluginError::Encryption(EncryptionError::from(err))
+    }
 }
 
 impl PluginError {
