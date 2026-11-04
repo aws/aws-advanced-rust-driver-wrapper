@@ -38,9 +38,9 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter-params:5.9.1")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
 
-    testImplementation("org.apache.commons:commons-dbcp2:2.9.0")
+    testImplementation("org.apache.commons:commons-dbcp2:2.14.0")
     testImplementation("org.apache.commons:commons-lang3:3.21.0")
-    testImplementation("org.postgresql:postgresql:42.5.0")
+    testImplementation("org.postgresql:postgresql:42.7.14")
     testImplementation("mysql:mysql-connector-java:8.0.30")
     testImplementation("org.mockito:mockito-inline:4.8.0")
     testImplementation("software.amazon.awssdk:rds:2.31.64")
@@ -54,11 +54,11 @@ dependencies {
     testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.67.0")
     testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.67.0")
     // Note: all org.testcontainers dependencies should have the same version
-    testImplementation("org.testcontainers:testcontainers:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-mysql:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-postgresql:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-toxiproxy:2.0.3")
+    testImplementation("org.testcontainers:testcontainers:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-mysql:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-toxiproxy:2.0.5")
 }
 
 tasks.test {

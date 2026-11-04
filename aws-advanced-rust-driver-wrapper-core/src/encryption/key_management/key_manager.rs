@@ -23,7 +23,7 @@
 use std::fmt;
 
 use jiff::{Span, Timestamp};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 

@@ -36,6 +36,6 @@ thiserror = "2"
 
 [dev-dependencies]
 proptest = "1"
-rstest = "0.26"
+rstest = "0.28"
 async-trait = "0.1"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

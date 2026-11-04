@@ -44,12 +44,12 @@ use aws_rust_integration_tests::{
 };
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{
-    App, AwsGenericClient, Row, PluginError, ToAwsStatement, TokioDriverDialect,
+    App, AwsGenericClient, PluginError, Row, ToAwsStatement, TokioDriverDialect,
     TokioPgClientWrapper, connect,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rand::RngCore;
+use rand::Rng;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -1582,8 +1582,7 @@ async fn kms_annotations_drive_encryption() {
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn =
-        wrapper_conn_str(&target, &region, "encryptionWriteMapping=AnnotationsOnly");
+    let wrapper_conn = wrapper_conn_str(&target, &region, "encryptionWriteMapping=AnnotationsOnly");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -1976,8 +1975,7 @@ async fn kms_disabled_metadata_cache_reloads_each_statement() {
     teardown(&plain).await;
     create_tables(&plain).await;
 
-    let wrapper_conn =
-        wrapper_conn_str(&target, &region, "encryptionMetadataCacheEnabled=false");
+    let wrapper_conn = wrapper_conn_str(&target, &region, "encryptionMetadataCacheEnabled=false");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await

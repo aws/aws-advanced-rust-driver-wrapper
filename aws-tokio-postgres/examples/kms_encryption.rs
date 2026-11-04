@@ -51,7 +51,7 @@ use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rand::RngCore;
+use rand::Rng;
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use tokio_postgres_rustls::MakeRustlsConnect;

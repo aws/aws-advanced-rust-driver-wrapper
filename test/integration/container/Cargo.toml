@@ -71,7 +71,7 @@ uuid = { version = "1", features = ["v4"] }
 # read at rest over a plain tokio-postgres connection (no wrapper).
 aws-sdk-kms = { version = "1", features = ["behavior-version-latest"] }
 base64 = "0.22"
-rand = "0.9"
+rand = "0.10"
 tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
 
 # sqlx is used directly for the sqlx driver paths (query builder + Row).
