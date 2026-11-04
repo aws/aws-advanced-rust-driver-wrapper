@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use rand::Rng;
+use rand::RngExt;
 
 use crate::PluginError;
 use crate::host_info::HostSpec;
