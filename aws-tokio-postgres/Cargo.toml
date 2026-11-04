@@ -103,7 +103,3 @@ required-features = ["okta"]
 [[example]]
 name = "kms_encryption"
 required-features = ["kms"]
-
-[[test]]
-name = "kms_integration"
-required-features = ["kms"]
