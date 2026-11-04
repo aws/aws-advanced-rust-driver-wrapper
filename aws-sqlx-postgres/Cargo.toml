@@ -55,7 +55,7 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 env_logger = "0.11"
 dotenvy = "0.15"
-rstest = "0.26"
+rstest = "0.28"
 # Used by the aws_secrets_manager example to install a default rustls crypto
 # provider; see the matching note in aws-sqlx-mysql/Cargo.toml.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

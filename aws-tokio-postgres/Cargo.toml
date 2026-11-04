@@ -56,7 +56,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 webpki-roots = "1.0"
 dotenvy = "0.15"
-rstest = "0.26"
+rstest = "0.28"
 
 [[example]]
 name = "aws_iam_auth"
