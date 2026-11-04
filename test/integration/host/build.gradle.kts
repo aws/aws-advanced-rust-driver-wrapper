@@ -40,7 +40,7 @@ dependencies {
 
     testImplementation("org.apache.commons:commons-dbcp2:2.9.0")
     testImplementation("org.apache.commons:commons-lang3:3.21.0")
-    testImplementation("org.postgresql:postgresql:42.5.0")
+    testImplementation("org.postgresql:postgresql:42.7.14")
     testImplementation("mysql:mysql-connector-java:8.0.30")
     testImplementation("org.mockito:mockito-inline:4.8.0")
     testImplementation("software.amazon.awssdk:rds:2.31.64")
