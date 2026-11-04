@@ -56,12 +56,13 @@ pub(crate) trait ReaderResolver {
         false
     }
 
-    /// Resolve the reader host to route a read to. See
-    /// [`ReaderResolverSeam::resolve_reader_host`] for the semantics.
+    /// Resolve the reader host to route a read to, skipping the reader hosts in `tried`.
+    /// See [`ReaderResolverSeam::resolve_reader_host`] for the semantics.
     fn resolve_reader_host<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
+        tried: &[HostSpec],
     ) -> Result<ReaderResolution, PluginError>
     where
         D: DriverDialect + 'static,
@@ -104,17 +105,25 @@ impl ReaderResolverSeam {
     ///   `PluginError` (JDBC `noReadersAvailable`);
     /// - a **single-host** cluster has no reader, so it falls back to the writer; no
     ///   writer is a `PluginError`.
+    ///
+    /// `tried` lists reader hosts the caller already failed to open. They are removed from
+    /// the candidate set before the strategy runs, so a retry never re-selects a host
+    /// that just failed (an unavailable-host filter cannot be relied on: a failed open
+    /// does not mark the host unavailable). Once every reader has been tried the
+    /// candidate set is empty and resolution returns an error, which is how the caller
+    /// learns the readers are exhausted.
     pub fn resolve_reader_host<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
+        tried: &[HostSpec],
     ) -> Result<ReaderResolution, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         match self {
-            Self::Topology(s) => s.resolve_reader_host(plugins, ctx),
+            Self::Topology(s) => s.resolve_reader_host(plugins, ctx, tried),
         }
     }
 }
@@ -158,6 +167,7 @@ impl ReaderResolver for TopologyReaderResolver {
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
+        tried: &[HostSpec],
     ) -> Result<ReaderResolution, PluginError>
     where
         D: DriverDialect + 'static,
@@ -165,13 +175,19 @@ impl ReaderResolver for TopologyReaderResolver {
     {
         let hosts = ctx.plugin_service.hosts(&ctx.core_services);
 
+        // Cluster size, not candidate count, decides single- vs multi-host: a retry that
+        // has tried every reader must error, not fall back to the writer from here (the
+        // caller owns that fallback).
         if hosts.len() > 1 {
-            // Multi-host: select a reader over the allowed host list. The strategy
-            // dispatch filters by role (Reader) and availability and returns an error
-            // when the strategy is unusable or no eligible reader exists — propagate it.
+            // Multi-host: select a reader over the allowed host list, minus readers that
+            // already failed to open. The strategy dispatch filters by role (Reader) and
+            // availability and returns an error when the strategy is unusable or no
+            // eligible reader exists — propagate it.
+            let candidates: Vec<HostSpec> =
+                hosts.into_iter().filter(|h| !tried.contains(h)).collect();
             let reader = ctx.plugin_service.get_host_spec_by_strategy_from_hosts(
                 plugins,
-                &hosts,
+                &candidates,
                 Some(&HostRole::Reader),
                 &self.reader_strategy,
                 ctx,

@@ -36,6 +36,7 @@ use crate::client_wrapper::{ClientWrapper, SessionValues, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
@@ -162,7 +163,7 @@ pub struct RwSplitEngine {
     /// `&self` plugin hooks can park and reuse through interior mutability. Boxed, like
     /// the seam bundle, because the engine is held inline in the `ConnectionPlugin` enum.
     conn_cache: Box<Mutex<ConnectionCache>>,
-    /// Set while this engine's own [`switch_connection`](Self::switch_connection) is
+    /// Set while this engine's own [`install_connection`](Self::install_connection) is
     /// installing a connection, so its connection-change handler votes to preserve the
     /// outgoing connection (which is then parked) instead of letting it be closed.
     own_switch_in_progress: AtomicBool,
@@ -280,7 +281,7 @@ impl RwSplitEngine {
     /// Returns an [`OldConnectionSuggestedAction`] about the pipeline's old connection:
     /// `Preserve` while this engine's own switch is installing a connection, so the
     /// outgoing connection is handed back for parking (see
-    /// [`switch_connection`](Self::switch_connection)), and `NoOpinion` for any other
+    /// [`install_connection`](Self::install_connection)), and `NoOpinion` for any other
     /// change (a failover, another plugin's switch), matching the trait default.
     pub fn handle_connection_changed(
         &self,
@@ -368,11 +369,15 @@ impl RwSplitEngine {
     ///   `noReadersAvailable`).
     /// - `Keep` / `NoDecision` → `Ok(None)`: stay on the current connection.
     ///
+    /// `tried` lists reader hosts that already failed to open during the current switch;
+    /// they are excluded from reader selection (ignored for the writer).
+    ///
     /// Pure resolution — no connection is opened (Stage 5 does that).
     pub fn resolve_target_host<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: TargetRole,
+        tried: &[HostSpec],
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<Option<HostSpec>, PluginError>
     where
@@ -383,7 +388,10 @@ impl RwSplitEngine {
         match role {
             TargetRole::Writer => Ok(Some(helpers.writer_resolver.resolve_writer_host(ctx)?)),
             TargetRole::Reader => {
-                let host = match helpers.reader_resolver.resolve_reader_host(plugins, ctx)? {
+                let host = match helpers
+                    .reader_resolver
+                    .resolve_reader_host(plugins, ctx, tried)?
+                {
                     ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => host,
                 };
                 Ok(Some(host))
@@ -394,17 +402,25 @@ impl RwSplitEngine {
 
     /// Route the current call: decide the target role from the parsed SQL, resolve a
     /// target host, and, if a switch is warranted and allowed, switch the connection the
-    /// pipeline is carrying to it (see [`switch_connection`](Self::switch_connection)).
+    /// pipeline is carrying to it (see [`install_connection`](Self::install_connection)).
     ///
     /// Returns `Ok(true)` when the connection was switched and `Ok(false)` when no switch
     /// was warranted: the call has no routing decision, the switch gate vetoes it (an open
     /// transaction), `current` is already on a host with the target role or on the target
     /// host, there is no target host, or a reader cannot be opened.
     ///
+    /// A read whose reader fails to open is **retried against another reader**, chosen by
+    /// the configured strategy from the candidates minus every reader already tried (JDBC
+    /// `openNewReaderConnection`). When every reader has failed the read falls back to the
+    /// **writer** (JDBC `performSwitch`'s catch around `switchToReader`); if the writer
+    /// cannot be opened either, the read runs on the current connection.
+    ///
     /// Returns `Err` when a warranted switch **fails fatally**, matching the JDBC plugin,
     /// which throws rather than running the statement on the wrong connection:
-    /// - the topology refresh fails (empty host list / no writer), and
-    /// - opening the target **writer** connection fails.
+    /// - the topology refresh fails (empty host list / no writer),
+    /// - the first host resolution fails (no reader in a multi-host cluster, or no writer),
+    /// - opening the target **writer** connection fails, and
+    /// - opening a reader fails with a **login** error (it would fail on every reader).
     ///
     /// The caller surfaces the error *instead of* executing the statement. In every case
     /// `current` is left as it was unless the switch succeeded, so the pipeline always
@@ -521,92 +537,138 @@ impl RwSplitEngine {
             return Ok(true);
         }
 
-        // 6. No usable parked connection: resolve the concrete target host. A resolution
-        //    error (e.g. a read against a multi-host cluster with no reachable reader, or a
-        //    single-host cluster with no writer to fall back to) is fatal: surface it
-        //    rather than run the statement against an unroutable topology (JDBC
-        //    `noReadersAvailable`).
-        let target_host = match self.resolve_target_host(plugins, role, ctx) {
-            Ok(Some(host)) => host,
-            Ok(None) => {
-                log::debug!(
-                    "[RwSplit] perform_switch() - no target host for {role:?}, staying put"
-                );
+        // No usable parked connection. Open one, retrying other readers on failure.
+        //
+        // Readers that failed to open during this switch. Each is excluded from the next
+        // selection, so the loop below visits every reader at most once and ends when the
+        // candidates run out (JDBC `openNewReaderConnection`'s bounded attempt loop).
+        let mut tried: Vec<HostSpec> = Vec::new();
+
+        loop {
+            // 6. Resolve the concrete target host, excluding readers already tried. A
+            //    resolution error on the first attempt (e.g. a read against a multi-host
+            //    cluster with no readers, or a single-host cluster with no writer to fall
+            //    back to) is fatal: surface it rather than run the statement against an
+            //    unroutable topology (JDBC `noReadersAvailable`). After at least one
+            //    failed reader, an error just means the readers are exhausted, which falls
+            //    back to the writer below.
+            let resolved = match self.resolve_target_host(plugins, role, &tried, ctx) {
+                // A strategy that returns a host we already excluded would never end;
+                // treat it as exhausted rather than loop.
+                Ok(Some(host)) if tried.contains(&host) => None,
+                Ok(Some(host)) => Some(host),
+                Ok(None) => {
+                    log::debug!(
+                        "[RwSplit] perform_switch() - no target host for {role:?}, staying put"
+                    );
+                    return Ok(false);
+                }
+                Err(_) if !tried.is_empty() => None,
+                Err(error) => {
+                    log::debug!(
+                        "[RwSplit] perform_switch() - could not resolve a {role:?} host: \
+                         {error}; surfacing error"
+                    );
+                    return Err(error);
+                }
+            };
+            let Some(target_host) = resolved else {
+                return Ok(self
+                    .fall_back_to_writer(plugins, current, ctx, tried.len())
+                    .await);
+            };
+
+            // 7. Already on the resolved host? Nothing to do. This backstops the role
+            //    check for the cases it cannot see: a read that falls back to the writer
+            //    while we are already on that writer, and a current host whose role is
+            //    unknown.
+            if current_host.as_ref() == Some(&target_host) {
                 return Ok(false);
             }
-            Err(error) => {
-                log::debug!(
-                    "[RwSplit] perform_switch() - could not resolve a {role:?} host: {error}; \
-                     surfacing error"
-                );
-                return Err(error);
-            }
-        };
 
-        // 7. Already on the resolved host? Nothing to do. This backstops the role check
-        //    for the cases it cannot see: a read that falls back to the writer while we
-        //    are already on that writer, and a current host whose role is unknown.
-        if current_host.as_ref() == Some(&target_host) {
-            return Ok(false);
-        }
-
-        // 8. Open the target and switch to it.
-        match self
-            .switch_connection(plugins, current, &target_host, ctx)
-            .await
-        {
-            Ok(()) => Ok(true),
-            // Opening the target failed. Matching JDBC, a failed switch to the **writer**
-            // is fatal (errorSwitchingToWriter): a write must not run on the current
-            // (non-writer) connection, so surface the error. A failed switch to a reader
-            // is non-fatal: JDBC falls back to the writer and only errors when the current
-            // connection is also unusable, which needs a usability primitive we do not
-            // have yet, so keep the current connection and run the read there.
-            Err(error) if target_host.role == HostRole::Writer => {
-                log::debug!(
-                    "[RwSplit] perform_switch() - failed to open writer {}: {error}; \
-                     surfacing error",
-                    target_host.host
-                );
-                Err(error)
-            }
-            Err(error) => {
-                log::debug!(
-                    "[RwSplit] perform_switch() - failed to open {}: {error}; staying on current",
-                    target_host.host
-                );
-                Ok(false)
+            // 8. Reuse a parked connection to this exact host, else open one, and switch
+            //    to it.
+            match self.acquire_target(plugins, ctx, &target_host).await {
+                Ok(new_wrapper) => {
+                    self.install_connection(plugins, current, new_wrapper, &target_host, ctx)
+                        .await;
+                    return Ok(true);
+                }
+                Err(error) => {
+                    // Matching JDBC, a failed switch to the **writer** is fatal
+                    // (`errorSwitchingToWriter`): a write must not run on the current
+                    // (non-writer) connection.
+                    if target_host.role == HostRole::Writer {
+                        log::debug!(
+                            "[RwSplit] perform_switch() - failed to open writer {}: {error}; \
+                             surfacing error",
+                            target_host.host
+                        );
+                        return Err(error);
+                    }
+                    // A login failure would fail identically on every reader (bad
+                    // credentials), so retrying is pointless: fail fast.
+                    if ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login {
+                        log::debug!(
+                            "[RwSplit] perform_switch() - login failure opening reader {}: \
+                             {error}; surfacing error",
+                            target_host.host
+                        );
+                        return Err(error);
+                    }
+                    // Any other failure: drop this reader from the candidates and retry
+                    // with another.
+                    log::debug!(
+                        "[RwSplit] perform_switch() - failed to open reader {}: {error}; \
+                         trying another reader",
+                        target_host.host
+                    );
+                    tried.push(target_host);
+                }
             }
         }
     }
 
-    /// Switch the connection the pipeline is carrying to a freshly opened connection to
-    /// `target_host`.
+    /// Reuse a parked connection to `target_host` if one is still valid, otherwise open a
+    /// fresh one through the plugin chain (skipping this plugin so its own `open` hook is
+    /// not re-entered).
     ///
-    /// Opens the target through the plugin chain (skipping this plugin, so the open is not
-    /// routed again), then installs it (see [`install_connection`](Self::install_connection)).
-    ///
-    /// If the target cannot be opened, the error is returned and `current` is left
-    /// unchanged, so the caller can keep running on it.
-    pub async fn switch_connection<D, P>(
+    /// The cache slot comes from the target host's role (not the requested role), so a
+    /// read that falls back to the writer reuses a parked *writer*. A parked connection to
+    /// a different host (topology moved the reader, say) or one past its keep-alive is
+    /// dropped, and a fresh one is opened.
+    async fn acquire_target<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut Option<D::Wrapper>,
-        target_host: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+        target_host: &HostSpec,
+    ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        log::debug!(
-            "[RwSplit] switch_connection() -> {}:{} role={:?}",
-            target_host.host,
-            target_host.port,
-            target_host.role
-        );
+        // `perform_switch` already tried to reuse a parked connection for the *requested*
+        // role before the retry loop. This second check covers a target whose role differs
+        // from the requested one: a read that falls back to the writer can reuse a parked
+        // writer. `take_valid_cached` re-validates the parked host against the live
+        // topology and honors the reader-only keep-alive, as the first check does.
+        if let Some(slot) = Self::slot_for_role(role_as_target(target_host.role))
+            && let Some((reused_wrapper, parked_host)) = self.take_valid_cached(slot, ctx)
+        {
+            if parked_host == *target_host {
+                log::debug!(
+                    "[RwSplit] perform_switch() - reused cached {}:{} role={:?}",
+                    target_host.host,
+                    target_host.port,
+                    target_host.role
+                );
+                return Ok(reused_wrapper);
+            }
+            // Parked on a different host than the one selected: drop it and open fresh.
+            drop(reused_wrapper);
+        }
 
-        let new_wrapper = ctx
+        let wrapper = ctx
             .plugin_service
             .connect(
                 plugins,
@@ -615,9 +677,75 @@ impl RwSplitEngine {
                 Some(PluginType::AutoReadWriteSplittingPlugin),
             )
             .await?;
-        self.install_connection(plugins, current, new_wrapper, target_host, ctx)
-            .await;
-        Ok(())
+        log::debug!(
+            "[RwSplit] perform_switch() - opened {}:{} role={:?}",
+            target_host.host,
+            target_host.port,
+            target_host.role
+        );
+        Ok(wrapper)
+    }
+
+    /// Every reader failed to open: fall back to the writer, as JDBC's `performSwitch`
+    /// does when `switchToReader` throws (it logs a WARNING and serves the read from the
+    /// writer). Returns whether `current` was switched.
+    ///
+    /// If the writer cannot be resolved or opened either, stay on the current connection
+    /// and run the read there. JDBC throws at that point only when the current connection
+    /// is unusable; that check needs a `ClientWrapper::is_closed()`-style primitive the
+    /// trait does not expose yet, so this path stays non-fatal (deferred, see
+    /// `perform_switch`).
+    async fn fall_back_to_writer<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        current: &mut Option<D::Wrapper>,
+        ctx: &PipelineContext<'_, D, P>,
+        tried_count: usize,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::warn!(
+            "[RwSplit] perform_switch() - no reader could be opened ({tried_count} tried); \
+             falling back to the writer"
+        );
+
+        let writer = match self
+            .helpers_for(ctx)
+            .writer_resolver
+            .resolve_writer_host(ctx)
+        {
+            Ok(writer) => writer,
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - writer fallback unavailable: {error}; \
+                     staying on current"
+                );
+                return false;
+            }
+        };
+
+        // Already on the writer: the read runs there with no switch.
+        if ctx.plugin_service.current_host().as_ref() == Some(&writer) {
+            return false;
+        }
+
+        match self.acquire_target(plugins, ctx, &writer).await {
+            Ok(new_wrapper) => {
+                self.install_connection(plugins, current, new_wrapper, &writer, ctx)
+                    .await;
+                true
+            }
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - writer fallback {} failed to open: {error}; \
+                     staying on current",
+                    writer.host
+                );
+                false
+            }
+        }
     }
 
     /// Make `new_wrapper` (attached to `new_host`) the connection the pipeline carries,
