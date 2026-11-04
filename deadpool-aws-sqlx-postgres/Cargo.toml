@@ -21,7 +21,7 @@ description = "Deadpool-managed external connection pool for the AWS Advanced Ru
 
 [dependencies]
 aws-sqlx-postgres = { path = "../aws-sqlx-postgres" }
-deadpool = { version = "0.12", features = ["managed", "rt_tokio_1"] }
+deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
 # App, SqlxPgDriverDialect, and AwsPgConnection come via the aws-sqlx-postgres
 # re-exports. sqlx::Error, sqlx::query, and the sqlx::Executor trait are not
 # re-exported there, so depend on sqlx directly, version-aligned with
@@ -30,5 +30,5 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
 
 [dev-dependencies]
 proptest = "1"
-rstest = "0.26"
+rstest = "0.28"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
