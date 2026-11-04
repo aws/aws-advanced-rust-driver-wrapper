@@ -68,6 +68,7 @@ const HOST_PORT_SEPARATOR: char = ':';
 // ---------------------------------------------------------------------------
 
 /// Errors that can occur when parsing connection URLs.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectionUrlParseError {
     /// The URL string could not be parsed.

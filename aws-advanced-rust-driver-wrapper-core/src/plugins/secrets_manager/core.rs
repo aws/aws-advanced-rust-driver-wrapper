@@ -47,6 +47,7 @@ pub const MIN_EXPIRATION_TIME_SEC: i64 = 300;
 /// This is the one behavioural seam between the (future) base plugin and the
 /// SWR `AwsSecretsManagerPlugin`. Everything else — fetching, parsing, caching,
 /// credential injection — is shared in [`SecretsManagerCore`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshStrategy {
     /// Base-plugin behaviour: fetch synchronously on a cache miss, forced
@@ -86,6 +87,7 @@ impl RefreshStrategy {
 /// Mirrors the Java `updateSecret` boolean contract: a fresh fetch returns
 /// [`SecretOutcome::Fetched`] (which suppresses the login-failure retry), while
 /// a cache hit returns [`SecretOutcome::Cached`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretOutcome {
     /// Credentials were served from the cache (fresh or stale).

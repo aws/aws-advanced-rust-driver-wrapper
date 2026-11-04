@@ -88,6 +88,7 @@ pub struct MonitorInitContext {
 }
 
 /// Error type for monitor service operations.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum MonitorServiceError {
     #[error("monitor initialization failed: {0}")]

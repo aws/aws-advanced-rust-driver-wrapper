@@ -135,6 +135,7 @@ static PREPARE_HOST_FUNC: LazyLock<RwLock<Option<Box<PrepareHostFn>>>> =
 static DNS_PATTERN_CACHE: LazyLock<DashMap<String, Option<String>>> = LazyLock::new(DashMap::new);
 
 /// Classification of an RDS endpoint hostname.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RdsUrlType {
     /// The host is an IP address (IPv4 or IPv6).

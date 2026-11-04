@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum BlueGreenMonitorError {
     #[error("monitor already started")]

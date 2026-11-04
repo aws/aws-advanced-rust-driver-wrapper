@@ -15,6 +15,7 @@
 //! Statement classification categories shared between plugins.
 
 /// The category of a single SQL statement.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatementType {
     /// Reads only (e.g. `SELECT` without locking or `INTO`).

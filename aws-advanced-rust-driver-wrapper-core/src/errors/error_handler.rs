@@ -21,6 +21,7 @@
 ///
 /// Priority: Login > Network (e.g., "08004" is Login, not Network).
 /// If a SQL state doesn't match any known category, returns [`ErrorCategory::None`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCategory {
     /// The error indicates a network/connectivity failure

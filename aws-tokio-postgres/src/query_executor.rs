@@ -174,7 +174,8 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
                     );
                     Ok(false)
                 }
-                ProbeOutcome::Failure => Err(pg_driver_error(e)),
+                // Any other outcome is a real failure rather than a "no".
+                _ => Err(pg_driver_error(e)),
             },
         }
     }
