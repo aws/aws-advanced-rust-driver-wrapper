@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Host and port resolution shared by the plugins that generate RDS IAM tokens.
+//! Host, port and region resolution shared by the plugins that generate RDS IAM tokens.
 
+use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
+use crate::plugins::iam::properties::IAM_REGION;
+use crate::properties::Properties;
+use crate::rds_utils;
 
 /// Resolve the host used to generate the token.
 /// Priority: the `iamHost` override, then the target host.
@@ -44,6 +48,32 @@ pub(crate) fn get_iam_port(
     }
 
     dialect_default_port
+}
+
+/// The `iamRegion` property, when set to a non-empty value.
+///
+/// An explicit region always wins: callers check this before reading a region
+/// from the hostname or looking one up for a global writer endpoint.
+pub(crate) fn get_iam_region_property(props: &Properties) -> Option<&str> {
+    IAM_REGION
+        .get_string(props)
+        .filter(|region| !region.is_empty())
+}
+
+/// The region in an RDS hostname.
+///
+/// A global writer endpoint carries none; see [`super::gdb_region`].
+pub(crate) fn get_region_from_host(host: &str) -> Result<String, PluginError> {
+    rds_utils::get_rds_region(host).ok_or_else(|| region_not_found(host))
+}
+
+/// The error for a host whose signing region cannot be determined.
+pub(crate) fn region_not_found(host: &str) -> PluginError {
+    PluginError::configuration(format!(
+        "Unable to determine the connection region for '{host}'. If you are using a \
+         non-standard RDS URL, please set the '{}' property.",
+        IAM_REGION.name
+    ))
 }
 
 #[cfg(test)]
@@ -102,5 +132,44 @@ mod tests {
             get_iam_port(iam_default_port, &spec, DIALECT_DEFAULT_PORT),
             expected
         );
+    }
+
+    // ─── get_iam_region_property ────────────────────────────────────────────
+
+    fn props_with_region(region: &str) -> Properties {
+        let mut props = Properties::new();
+        props.set("iamRegion", region);
+        props
+    }
+
+    #[rstest]
+    #[case::set(props_with_region("us-west-2"), Some("us-west-2"))]
+    #[case::unset(Properties::new(), None)]
+    #[case::empty(props_with_region(""), None)]
+    fn only_a_non_empty_iam_region_counts(
+        #[case] props: Properties,
+        #[case] expected: Option<&str>,
+    ) {
+        assert_eq!(get_iam_region_property(&props), expected);
+    }
+
+    // ─── get_region_from_host ───────────────────────────────────────────────
+
+    #[rstest]
+    fn the_region_is_read_from_the_hostname() {
+        assert_eq!(
+            get_region_from_host("mydb.cluster-abc123.ap-southeast-2.rds.amazonaws.com").unwrap(),
+            "ap-southeast-2"
+        );
+    }
+
+    #[rstest]
+    #[case::non_rds("localhost")]
+    #[case::global_writer("my-global-db.global-abc123.global.rds.amazonaws.com")]
+    fn a_host_without_a_region_is_an_error(#[case] host: &str) {
+        let message = get_region_from_host(host).unwrap_err().to_string();
+        assert!(message.contains("Unable to determine the connection region"));
+        assert!(message.contains(host));
+        assert!(message.contains("iamRegion"));
     }
 }

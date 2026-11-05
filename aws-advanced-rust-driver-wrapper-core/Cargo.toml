@@ -51,6 +51,11 @@ kms = [
 _saml = ["iam", "dep:aws-sdk-sts", "dep:encoding_rs", "dep:reqwest"]
 federated-auth = ["_saml"]
 okta = ["_saml"]
+# Aurora Global Database support for the IAM, Okta and federated auth plugins.
+# Without `iamRegion`, a global writer endpoint carries no region, so the plugins
+# call `rds:DescribeGlobalClusters` to find the writer's region. Pulls in
+# aws-sdk-rds, which is large, so it is kept out of `iam`.
+gdb-auth = ["iam", "dep:aws-sdk-rds"]
 
 [dependencies]
 async-trait = "0.1"
@@ -69,6 +74,12 @@ aws-sdk-sts = { version = "1", default-features = false, optional = true, featur
     "sigv4a",
 ] }
 aws-sigv4 = { version = "1", optional = true }
+# `default-features = false` for the same reason as aws-sdk-sts above.
+aws-sdk-rds = { version = "1", default-features = false, optional = true, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+] }
 aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"], optional = true }
 # Client-side KMS column encryption (`kms` feature). The crypto crates are the
 # stable RustCrypto generation that shares `digest` 0.10, so aes-gcm, hmac, and

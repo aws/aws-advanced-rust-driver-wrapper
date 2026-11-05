@@ -55,7 +55,8 @@ async fn main() -> Result<(), PluginError> {
 ```
 
 Plugins that call AWS services are behind Cargo features: `iam`, `aws-secrets-manager`,
-`federated-auth`, and `okta`. Pooling is behind `aws-deadpool`. Enable them on the driver
+`federated-auth`, and `okta`. `gdb-auth` adds Aurora Global Database endpoint support to the
+authentication plugins. Pooling is behind `aws-deadpool`. Enable them on the driver
 crate, for example `aws-tokio-postgres = { version = "1.0.0", features = ["iam"] }`. Each driver crate has runnable
 examples in its `examples/` directory.
 

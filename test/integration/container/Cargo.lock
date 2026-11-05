@@ -186,6 +186,7 @@ dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-sdk-kms",
+ "aws-sdk-rds",
  "aws-sdk-secretsmanager",
  "aws-sigv4",
  "aws-smithy-types",

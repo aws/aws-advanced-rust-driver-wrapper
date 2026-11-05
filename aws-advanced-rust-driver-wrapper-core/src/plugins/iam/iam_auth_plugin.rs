@@ -30,11 +30,12 @@ use crate::db_method;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostSpec, HostSpecBuilder};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
 use crate::plugins::connection_plugin::OpenFunc;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
+use crate::plugins::iam::gdb_region::{self, GlobalClusterLookup, RdsGlobalClusterLookup};
 use crate::plugins::iam::iam_auth_utils;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 pub use crate::plugins::iam::properties::{
@@ -42,7 +43,7 @@ pub use crate::plugins::iam::properties::{
 };
 use crate::plugins::token_info::TokenInfo;
 use crate::properties::Properties;
-use crate::rds_utils;
+use crate::rds_utils::{self, RdsUrlType};
 
 use aws_credential_types::provider::SharedCredentialsProvider;
 
@@ -110,7 +111,8 @@ impl ConnectionPlugin for IamAuthPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.open_internal(host_spec, ctx, open_func).await
+        self.open_internal(host_spec, ctx, open_func, &RdsGlobalClusterLookup)
+            .await
     }
 
     async fn force_open<D, P>(
@@ -125,7 +127,8 @@ impl ConnectionPlugin for IamAuthPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.open_internal(host_spec, ctx, force_open_func).await
+        self.open_internal(host_spec, ctx, force_open_func, &RdsGlobalClusterLookup)
+            .await
     }
 }
 
@@ -152,6 +155,7 @@ impl IamAuthPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
+        lookup: &dyn GlobalClusterLookup,
     ) -> Result<D::Wrapper, PluginError> {
         let storage_service = &ctx.core_services.storage_service;
         let props = ctx.props();
@@ -171,7 +175,30 @@ impl IamAuthPlugin {
             ));
         }
 
-        let region = self.resolve_region(&host, &props)?;
+        let region = if let Some(region) = iam_auth_utils::get_iam_region_property(&props) {
+            region.to_string()
+        } else if rds_utils::identify_rds_type(&host) == RdsUrlType::RdsGlobalWriterCluster {
+            // The lookup credentials are requested for the `iamHost` host, the host
+            // the token is for. Signing below requests them for the connection host.
+            let (region, _) = gdb_region::get_global_writer_region(&host, lookup, || async {
+                if host == host_spec.host {
+                    return self
+                        .resolve_credentials_provider(host_spec, &props, ctx.credentials_handler)
+                        .await;
+                }
+                let iam_host_spec = HostSpecBuilder::new()
+                    .copy_from(host_spec)
+                    .host(host.as_str())
+                    .build()
+                    .map_err(PluginError::configuration)?;
+                self.resolve_credentials_provider(&iam_host_spec, &props, ctx.credentials_handler)
+                    .await
+            })
+            .await?;
+            region
+        } else {
+            iam_auth_utils::get_region_from_host(&host)?
+        };
         let cache_key = Self::build_cache_key(&host, port, &username, &region);
 
         let token_ctx = IamTokenContext {
@@ -338,24 +365,6 @@ impl IamAuthPlugin {
         )
     }
 
-    /// Resolve the AWS region for token generation.
-    /// Priority: iamRegion property > extracted from hostname.
-    fn resolve_region(&self, host: &str, props: &Properties) -> Result<String, PluginError> {
-        if let Some(region) = IAM_REGION.get_string(props)
-            && !region.is_empty()
-        {
-            return Ok(region.to_string());
-        }
-
-        rds_utils::get_rds_region(host).ok_or_else(|| {
-            PluginError::configuration(format!(
-                "Unable to determine the connection region for '{host}'. If you are using a \
-                 non-standard RDS URL, please set the '{}' property.",
-                IAM_REGION.name
-            ))
-        })
-    }
-
     /// Resolve the credentials provider to use for signing.
     ///
     /// If the configured handler returns a provider, use it. Otherwise, fall back
@@ -420,6 +429,7 @@ mod tests {
     use crate::driver_dialect::DatabaseFamily;
     use crate::host_info::{HostRole, HostSpec, NO_PORT};
     use crate::pipeline_context::PipelineContext;
+    use crate::plugins::iam::gdb_region::tests::FakeLookup;
     use crate::tests::mock::{MockDialect, MockParser, MockWrapper};
     use aws_credential_types::Credentials;
     use aws_credential_types::provider::SharedCredentialsProvider;
@@ -684,61 +694,6 @@ mod tests {
         );
     }
 
-    // ─── resolve_region ─────────────────────────────────────────────────────
-
-    #[rstest]
-    fn resolve_region_uses_iam_region_property() {
-        let plugin = make_plugin();
-        let mut props = Properties::new();
-        props.set("iamRegion", "eu-west-1");
-        let result = plugin.resolve_region("some-host.example.com", &props);
-        assert_eq!(result.unwrap(), "eu-west-1");
-    }
-
-    #[rstest]
-    fn resolve_region_extracts_from_rds_hostname() {
-        let plugin = make_plugin();
-        let props = Properties::new();
-        let result =
-            plugin.resolve_region("mydb.cluster-abc123.us-east-1.rds.amazonaws.com", &props);
-        assert_eq!(result.unwrap(), "us-east-1");
-    }
-
-    #[rstest]
-    fn resolve_region_ignores_empty_property() {
-        let plugin = make_plugin();
-        let mut props = Properties::new();
-        props.set("iamRegion", "");
-        let result = plugin.resolve_region(
-            "mydb.cluster-abc123.ap-southeast-2.rds.amazonaws.com",
-            &props,
-        );
-        assert_eq!(result.unwrap(), "ap-southeast-2");
-    }
-
-    #[rstest]
-    fn resolve_region_errors_for_non_rds_hostname_without_property() {
-        let plugin = make_plugin();
-        let props = Properties::new();
-        let result = plugin.resolve_region("localhost", &props);
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Unable to determine the connection region"));
-        assert!(err_msg.contains("localhost"));
-        assert!(err_msg.contains("iamRegion"));
-    }
-
-    #[rstest]
-    fn resolve_region_property_takes_precedence_over_hostname() {
-        let plugin = make_plugin();
-        let mut props = Properties::new();
-        props.set("iamRegion", "us-west-2");
-        // Even though hostname has us-east-1, the property wins
-        let result =
-            plugin.resolve_region("mydb.cluster-abc123.us-east-1.rds.amazonaws.com", &props);
-        assert_eq!(result.unwrap(), "us-west-2");
-    }
-
     // ─── build_cache_key ────────────────────────────────────────────────────
 
     #[rstest]
@@ -888,7 +843,9 @@ mod tests {
         );
 
         let (open_func, open_calls) = make_open_func();
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
         assert!(err_msg.contains("username"));
@@ -940,7 +897,9 @@ mod tests {
         );
 
         let (open_func, _) = make_open_func();
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
         assert!(result.is_ok(), "{result:?}");
     }
 
@@ -982,7 +941,9 @@ mod tests {
         );
 
         let (open_func, open_calls) = make_open_func();
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
         assert!(result.is_ok());
         assert_eq!(open_calls.load(Ordering::Relaxed), 1);
 
@@ -1003,6 +964,149 @@ mod tests {
             .storage_service
             .get_token_info(&cache_key, false);
         assert!(cached.is_some());
+    }
+
+    /// Runs `open_internal` against `host` with a fake global cluster lookup,
+    /// recording the host each credentials request was made for.
+    async fn open_with_lookup(
+        host: &str,
+        props: Properties,
+        lookup: &FakeLookup,
+        core_services: Arc<CoreServicesContainer>,
+    ) -> (Result<MockWrapper, PluginError>, Vec<String>) {
+        let plugin = make_plugin();
+        let host_spec = make_host_spec(host, 5432);
+        let requested_hosts = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requested_hosts);
+        let test_provider = make_test_credentials_provider();
+        let handler = FnCredentialsHandler(move |spec: &HostSpec, _: &Properties| {
+            recorded.lock().push(spec.host.clone());
+            Some(test_provider.clone())
+        });
+
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+            None,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            core_services,
+            &cpm,
+            Some(&handler),
+        );
+
+        let (open_func, _) = make_open_func();
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, lookup)
+            .await;
+        let hosts = requested_hosts.lock().clone();
+        (result, hosts)
+    }
+
+    const GLOBAL_HOST: &str = "my-global-db.global-abc123.global.rds.amazonaws.com";
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_global_endpoint_signs_for_the_writer_region() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let mut props = Properties::new();
+        props.set("user", "global_user");
+        let lookup = FakeLookup::writer_in("eu-west-2");
+
+        let (result, hosts) =
+            open_with_lookup(GLOBAL_HOST, props, &lookup, Arc::clone(&core_services)).await;
+
+        assert!(result.is_ok());
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 1);
+        // Once for the lookup, once for signing.
+        assert_eq!(hosts, vec![GLOBAL_HOST, GLOBAL_HOST]);
+        let cache_key =
+            IamAuthPlugin::build_cache_key(GLOBAL_HOST, 5432, "global_user", "eu-west-2");
+        assert!(
+            core_services
+                .storage_service
+                .get_token_info(&cache_key, false)
+                .is_some()
+        );
+    }
+
+    /// The lookup credentials are requested for the `iamHost` host and the signing
+    /// credentials for the connection host.
+    #[rstest]
+    #[tokio::test]
+    async fn the_lookup_credentials_are_requested_for_the_iam_host() {
+        const CONNECTION_HOST: &str = "10.0.0.1";
+        let mut props = Properties::new();
+        props.set("user", "global_user");
+        props.set("iamHost", GLOBAL_HOST);
+        let lookup = FakeLookup::writer_in("eu-west-2");
+
+        let (result, hosts) = open_with_lookup(
+            CONNECTION_HOST,
+            props,
+            &lookup,
+            Arc::new(CoreServicesContainer::new()),
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(hosts, vec![GLOBAL_HOST, CONNECTION_HOST]);
+    }
+
+    /// An empty `iamRegion` is not an explicit region, so the lookup still runs.
+    #[rstest]
+    #[tokio::test]
+    async fn an_empty_iam_region_does_not_skip_the_global_lookup() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let mut props = Properties::new();
+        props.set("user", "global_user");
+        props.set("iamRegion", "");
+        let lookup = FakeLookup::writer_in("eu-west-2");
+
+        let (result, _) =
+            open_with_lookup(GLOBAL_HOST, props, &lookup, Arc::clone(&core_services)).await;
+
+        assert!(result.is_ok());
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 1);
+        let cache_key =
+            IamAuthPlugin::build_cache_key(GLOBAL_HOST, 5432, "global_user", "eu-west-2");
+        assert!(
+            core_services
+                .storage_service
+                .get_token_info(&cache_key, false)
+                .is_some()
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn iam_region_skips_the_global_lookup() {
+        let mut props = Properties::new();
+        props.set("user", "global_user");
+        props.set("iamRegion", "us-west-2");
+        let lookup = FakeLookup::writer_in("eu-west-2");
+
+        let (result, hosts) = open_with_lookup(
+            GLOBAL_HOST,
+            props,
+            &lookup,
+            Arc::new(CoreServicesContainer::new()),
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hosts, vec![GLOBAL_HOST]);
     }
 
     #[rstest]
@@ -1050,12 +1154,16 @@ mod tests {
         let (open_func, open_calls) = make_open_func();
 
         // First call — generates a fresh token.
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
         assert!(result.is_ok());
         assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
 
         // Second call — should use cached token (handler not called again).
-        let result2 = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result2 = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
         assert!(result2.is_ok());
         assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
 
@@ -1102,7 +1210,9 @@ mod tests {
         );
 
         let (open_func, _open_calls) = make_open_func();
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
         assert!(result.is_ok());
 
         // Verify token was set on the custom property name.
@@ -1171,7 +1281,9 @@ mod tests {
 
         // Fail once with a login error, then succeed on the retry.
         let (open_func, open_calls) = make_failing_open_func(1, login_error);
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
 
         assert!(result.is_ok());
         // open_func called twice: initial attempt (login failure) + retry (success).
@@ -1225,7 +1337,9 @@ mod tests {
         // The token is freshly generated (cache empty). A login failure must NOT
         // trigger a retry because the token was not from the cache.
         let (open_func, open_calls) = make_failing_open_func(1, login_error);
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
 
         assert!(result.is_err());
         // open_func called exactly once: no retry.
@@ -1289,7 +1403,9 @@ mod tests {
 
         // A non-login error must be propagated without a retry.
         let (open_func, open_calls) = make_failing_open_func(1, non_login_error);
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
 
         assert!(result.is_err());
         // open_func called exactly once: no retry.
@@ -1353,7 +1469,9 @@ mod tests {
 
         // The cached token is expired, so a fresh token must be generated.
         let (open_func, open_calls) = make_open_func();
-        let result = plugin.open_internal(&host_spec, &ctx, &open_func).await;
+        let result = plugin
+            .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
+            .await;
 
         assert!(result.is_ok());
         // open_func called exactly once (no login failure, so no retry).

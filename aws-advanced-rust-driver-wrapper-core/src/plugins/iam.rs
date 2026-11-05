@@ -15,6 +15,8 @@
 pub mod properties;
 
 #[cfg(feature = "iam")]
+pub(crate) mod gdb_region;
+#[cfg(feature = "iam")]
 pub mod iam_auth_plugin;
 #[cfg(feature = "iam")]
 pub(crate) mod iam_auth_utils;

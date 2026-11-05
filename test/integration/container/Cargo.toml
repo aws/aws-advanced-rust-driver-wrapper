@@ -36,7 +36,7 @@ name = "aws_rust_integration_tests"
 path = "src/lib.rs"
 
 [dependencies]
-# The wrapper crates under test. `iam`, `aws-secrets-manager` and `kms` are
+# The wrapper crates under test. `iam`, `aws-secrets-manager`, `kms` and `gdb-auth` are
 # non-default features on all of them, and each plugin is only registered under
 # its own `#[cfg(feature)]` - without it, `wrapperPlugins=iam`/`kmsEncryption`
 # fails with `Unknown plugin code`. The host runner invokes plain
@@ -46,16 +46,19 @@ aws-tokio-postgres = { path = "../../../aws-tokio-postgres", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
+    "gdb-auth",
 ] }
 aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
+    "gdb-auth",
 ] }
 aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
+    "gdb-auth",
 ] }
 deadpool-aws-postgres = { path = "../../../deadpool-aws-postgres" }
 deadpool-aws-sqlx-postgres = { path = "../../../deadpool-aws-sqlx-postgres" }
@@ -67,6 +70,7 @@ aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-dri
     "iam",
     "aws-secrets-manager",
     "kms",
+    "gdb-auth",
 ] }
 
 # AWS SDK for provisioning a Secrets Manager secret in-test (create/delete),
