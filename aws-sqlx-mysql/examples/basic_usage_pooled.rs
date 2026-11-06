@@ -26,9 +26,9 @@
 //! Part 2 — sequential reuse: connect/query/drop several times on the same
 //! profile. Each reconnect reuses the shared per-host pool.
 //!
-//! Part 3 — recycle proof: session state set on one connection is gone after it
-//! is returned and reacquired (3a), and a connection left mid-transaction is
-//! rolled back and reusable on the next checkout (3b).
+//! Part 3 - recycle proof: autocommit disabled on one connection is back on
+//! after it is returned and reacquired (3a), and a connection left
+//! mid-transaction is rolled back and reusable on the next checkout (3b).
 //!
 //! Part 4 — concurrent use: run several `connect_with_profile` calls at once on
 //! the shared profile; all succeed against the one shared pool.
@@ -106,39 +106,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "Part 2 (sequential reuse): {CYCLES} pooled connect/drop cycles reused the shared pool"
     );
 
-    // ── Part 3: recycle proof — session reset and tx rollback across reconnects. ──
+    // Part 3: recycle proof, autocommit reset and tx rollback across reconnects.
     // Sequential connect/drop cycles reacquire the same pooled physical
-    // connection, so recycle (RESET CONNECTION / ROLLBACK) is observable.
+    // connection, so recycle (ROLLBACK / SET autocommit = 1) is observable.
+    // Other session settings changed with raw SQL are owned by the application
+    // and persist across checkouts.
     println!("Part 3 (recycle proof) for host {host}:{port}");
 
-    // 3a. Session state set on conn A must be gone on conn B.
+    // 3a. Autocommit disabled on conn A must be back on for conn B.
     let mut conn_a = AwsMySqlConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
-    sqlx::query("SET @pool_probe = 42")
+    sqlx::query("SET autocommit = 0")
         .execute(&mut conn_a)
         .await?;
-    let set_value: Option<i64> = sqlx::query_scalar("SELECT @pool_probe")
+    let set_value: i64 = sqlx::query_scalar("SELECT @@autocommit")
         .fetch_one(&mut conn_a)
         .await?;
-    if set_value != Some(42) {
-        return Err("Part 3a: failed to set session user variable".into());
+    if set_value != 0 {
+        return Err("Part 3a: failed to disable autocommit".into());
     }
     drop(conn_a); // recycle runs on return
 
     let mut conn_b = AwsMySqlConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
-    let after_reset: Option<i64> = sqlx::query_scalar("SELECT @pool_probe")
+    let after_reset: i64 = sqlx::query_scalar("SELECT @@autocommit")
         .fetch_one(&mut conn_b)
         .await?;
-    let reset_ok = after_reset.is_none();
+    let reset_ok = after_reset == 1;
     println!(
-        "Part 3a session reset: {}",
+        "Part 3a autocommit reset: {}",
         if reset_ok {
-            "PASS - session state cleared on recycle"
+            "PASS - autocommit restored on recycle"
         } else {
-            "FAIL - session state leaked across reconnect"
+            "FAIL - autocommit = 0 leaked across reconnect"
         }
     );
     if !reset_ok {
-        return Err("Part 3a: session state leaked across pooled reconnect".into());
+        return Err("Part 3a: autocommit = 0 leaked across pooled reconnect".into());
     }
     drop(conn_b);
 

@@ -59,6 +59,9 @@ aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
 ] }
 deadpool-aws-sqlx-postgres = { path = "../../../deadpool-aws-sqlx-postgres" }
 deadpool-aws-sqlx-mysql = { path = "../../../deadpool-aws-sqlx-mysql" }
+# For matching `PoolError` variants in the external-pool tests. Same version and
+# features the pool crates already pull in, so no new packages are added.
+deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
     "iam",
     "aws-secrets-manager",

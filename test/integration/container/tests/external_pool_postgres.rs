@@ -20,6 +20,10 @@
 //! returning it so the manager's recycle step runs, and checking out several
 //! connections from the one shared `App`.
 //!
+//! Recycle tests identify the physical connection by `pg_backend_pid()`, since a
+//! failed recycle silently replaces the connection with a fresh one that would
+//! still answer queries.
+//!
 //! Host/container-driven: these require `TEST_ENV_INFO_JSON` from the Java host.
 //! Its absence (or a malformed value) is a HARD failure (`common::env_info()`
 //! panics) because these tests only ever run under the Java host, so a missing
@@ -32,12 +36,20 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aws_rust_integration_tests::{
     Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver, sqlx_pg_url,
 };
 use aws_sqlx_postgres::{App, AwsPgConnection};
-use deadpool_aws_sqlx_postgres::AwsSqlxPgPoolConfig;
+use deadpool::managed::PoolError;
+use deadpool_aws_sqlx_postgres::{AwsSqlxPgPool, AwsSqlxPgPoolConfig};
+use sqlx::{Connection, Executor, PgConnection};
+
+/// How long to wait for a terminated backend to disappear from
+/// `pg_stat_activity`.
+const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
+const TERMINATE_POLL: Duration = Duration::from_millis(200);
 
 /// Run the deployment-appropriate connectivity query on a pooled connection and
 /// assert it reaches a real instance. Falls back to `SELECT 1` for deployments
@@ -64,6 +76,83 @@ async fn assert_pooled_query(info: &TestEnvironmentInfo, conn: &mut AwsPgConnect
     }
 }
 
+/// Build a pool over the deployment's default endpoint with the given size.
+fn build_pool(target: &Target, max_size: usize) -> AwsSqlxPgPool {
+    AwsSqlxPgPoolConfig::new(sqlx_pg_url(target), Arc::new(App::new()))
+        .max_size(max_size)
+        .build()
+        .expect("build pool")
+}
+
+/// The server backend PID, which identifies the physical connection.
+async fn backend_pid(conn: &mut AwsPgConnection) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("backend pid query")
+}
+
+/// Whether the session is inside an explicit transaction. `now()` is fixed for
+/// the life of a transaction, so two reads separated by a pause are equal
+/// inside one and differ when each statement runs in its own implicit
+/// transaction.
+async fn in_open_transaction(conn: &mut AwsPgConnection) -> bool {
+    async fn read_now(conn: &mut AwsPgConnection) -> String {
+        sqlx::query_scalar("SELECT now()::text")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("now() query")
+    }
+    let before = read_now(conn).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    before == read_now(conn).await
+}
+
+async fn application_name(conn: &mut AwsPgConnection) -> String {
+    sqlx::query_scalar("SELECT current_setting('application_name')")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("application_name query")
+}
+
+/// Terminate backend `pid` from a separate, unpooled connection and wait until
+/// it is gone, so the pooled connection is definitely broken when it is next
+/// recycled.
+async fn terminate_backend(target: &Target, pid: i32) {
+    let url = format!(
+        "postgres://{}:{}@{}:{}/{}?sslmode=require",
+        target.user, target.password, target.host, target.port, target.dbname
+    );
+    let mut admin = PgConnection::connect(&url)
+        .await
+        .expect("direct admin connection");
+
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&mut admin)
+        .await
+        .expect("pg_terminate_backend");
+    assert!(terminated, "pg_terminate_backend({pid}) returned false");
+
+    let deadline = tokio::time::Instant::now() + TERMINATE_TIMEOUT;
+    loop {
+        let alive: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
+                .bind(pid)
+                .fetch_one(&mut admin)
+                .await
+                .expect("pg_stat_activity query");
+        if !alive {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "backend {pid} still alive after termination"
+        );
+        tokio::time::sleep(TERMINATE_POLL).await;
+    }
+}
+
 /// Building the pool and checking a connection out opens a real connection
 /// through the wrapper plugin chain, and the pooled object is immediately
 /// usable for queries. No profile is set, so this takes the default path.
@@ -74,12 +163,7 @@ async fn external_pool_postgres_create_and_query() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-
-    let app = Arc::new(App::new());
-    let pool = AwsSqlxPgPoolConfig::new(sqlx_pg_url(&target), app)
-        .max_size(4)
-        .build()
-        .expect("build pool");
+    let pool = build_pool(&target, 4);
 
     // The pooled `Object` derefs to `AwsPgConnection`, so `&mut obj` coerces to
     // the `&mut AwsPgConnection` the helper expects.
@@ -87,52 +171,161 @@ async fn external_pool_postgres_create_and_query() {
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// A connection returned to the pool is health-checked and session-reset by the
+/// A connection returned to the pool is health-checked and rolled back by the
 /// manager's recycle step, so a later checkout of the same physical slot hands
-/// back a clean, reusable connection. With `max_size(1)` the second checkout
-/// must reuse the single recycled connection.
+/// back a reusable connection. A failed recycle makes deadpool discard
+/// the connection and open a new one, which would still answer queries, so the
+/// test compares the server backend PID across both checkouts to prove the
+/// second checkout got the same physical connection.
 #[tokio::test]
 async fn external_pool_postgres_recycle_reuse() {
-    use sqlx::Row;
     let info = common::env_info();
     if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
 
-    let app = Arc::new(App::new());
-    let pool = AwsSqlxPgPoolConfig::new(sqlx_pg_url(&target), app)
-        .max_size(1)
-        .build()
-        .expect("build pool");
-
-    // First checkout: use the connection, then drop it so it returns to the
-    // pool and recycle (health check + session reset) runs.
-    {
+    let first_pid = {
         let mut obj = pool.get().await.expect("first checkout");
-        let row = sqlx::query("SELECT 1")
-            .fetch_one(&mut *obj)
-            .await
-            .expect("first query");
-        let value: i32 = row.get(0);
-        assert_eq!(value, 1);
-    }
+        backend_pid(&mut obj).await
+    };
 
-    // Second checkout: the single slot forces reuse of the recycled connection.
-    // A successful query proves recycle made it reusable.
     let mut obj = pool.get().await.expect("second checkout");
-    let row = sqlx::query("SELECT 1")
-        .fetch_one(&mut *obj)
+    assert_eq!(
+        first_pid,
+        backend_pid(&mut obj).await,
+        "second checkout should reuse the recycled connection"
+    );
+}
+
+/// Session settings changed with raw SQL are owned by the application, so
+/// recycle leaves them in place and the next borrower of the same physical
+/// connection sees them.
+#[tokio::test]
+async fn external_pool_postgres_recycle_preserves_session_settings() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
+
+    let first_pid = {
+        let mut obj = pool.get().await.expect("first checkout");
+        (&mut *obj)
+            .execute("SET application_name = 'external_pool_kept'")
+            .await
+            .expect("SET application_name");
+        assert_eq!(application_name(&mut obj).await, "external_pool_kept");
+        backend_pid(&mut obj).await
+    };
+
+    let mut obj = pool.get().await.expect("second checkout");
+    assert_eq!(
+        first_pid,
+        backend_pid(&mut obj).await,
+        "second checkout should reuse the recycled connection"
+    );
+    assert_eq!(
+        application_name(&mut obj).await,
+        "external_pool_kept",
+        "recycle should leave application session settings in place"
+    );
+}
+
+/// A transaction left open by one borrower is rolled back by recycle before the
+/// next borrower sees the connection. The transaction is opened with a raw
+/// `BEGIN` rather than `begin()`, because sqlx's transaction guard would roll
+/// back on drop by itself and leave recycle's `ROLLBACK` untested.
+#[tokio::test]
+async fn external_pool_postgres_recycle_rolls_back_open_transaction() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
+
+    let first_pid = {
+        let mut obj = pool.get().await.expect("first checkout");
+        (&mut *obj).execute("BEGIN").await.expect("BEGIN");
+        assert!(
+            in_open_transaction(&mut obj).await,
+            "transaction probe should detect the open transaction"
+        );
+        backend_pid(&mut obj).await
+    };
+
+    let mut obj = pool.get().await.expect("second checkout");
+    assert_eq!(
+        first_pid,
+        backend_pid(&mut obj).await,
+        "second checkout should reuse the recycled connection"
+    );
+    assert!(
+        !in_open_transaction(&mut obj).await,
+        "recycle should roll back the open transaction"
+    );
+}
+
+/// A pooled connection whose backend was killed fails recycle's health check,
+/// so deadpool discards it and the next checkout gets a new, working
+/// connection with a different backend PID.
+#[tokio::test]
+async fn external_pool_postgres_broken_connection_is_replaced() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
+
+    let first_pid = {
+        let mut obj = pool.get().await.expect("first checkout");
+        backend_pid(&mut obj).await
+    };
+
+    terminate_backend(&target, first_pid).await;
+
+    let mut obj = pool
+        .get()
         .await
-        .expect("query after recycle");
-    let value: i32 = row.get(0);
-    assert_eq!(value, 1);
+        .expect("checkout after the pooled backend was terminated");
+    let second_pid = backend_pid(&mut obj).await;
+    assert_ne!(
+        first_pid, second_pid,
+        "the broken connection should have been replaced"
+    );
+    assert_pooled_query(&info, &mut obj).await;
+}
+
+/// Wrong credentials surface from `get()` as `PoolError::Backend` carrying the
+/// wrapper's connect error, and the checkout fails rather than hanging.
+#[tokio::test]
+async fn external_pool_postgres_bad_credentials_fail_checkout() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let mut target = Target::from_env_info(&info).expect("resolve target");
+    target.password = format!("{}-wrong", target.password);
+    let pool = build_pool(&target, 1);
+
+    let result = tokio::time::timeout(Duration::from_secs(60), pool.get())
+        .await
+        .expect("checkout with bad credentials should fail, not hang");
+    assert!(
+        matches!(result, Err(PoolError::Backend(_))),
+        "expected PoolError::Backend, got: {:?}",
+        result.err()
+    );
 }
 
 /// Every connection the pool opens borrows the one shared `App` passed to the
 /// builder. The single shared `App` is guaranteed by construction; this checks
-/// out two connections concurrently and queries both to exercise that shared
-/// topology end to end.
+/// out two connections concurrently, queries both to exercise that shared
+/// topology end to end, and asserts they are distinct physical connections.
 #[tokio::test]
 async fn external_pool_postgres_shared_app_topology() {
     let info = common::env_info();
@@ -140,12 +333,7 @@ async fn external_pool_postgres_shared_app_topology() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-
-    let app = Arc::new(App::new());
-    let pool = AwsSqlxPgPoolConfig::new(sqlx_pg_url(&target), app)
-        .max_size(2)
-        .build()
-        .expect("build pool");
+    let pool = build_pool(&target, 2);
 
     let (a, b) = tokio::join!(pool.get(), pool.get());
     let mut obj_a = a.expect("checkout a");
@@ -153,6 +341,11 @@ async fn external_pool_postgres_shared_app_topology() {
 
     assert_pooled_query(&info, &mut obj_a).await;
     assert_pooled_query(&info, &mut obj_b).await;
+    assert_ne!(
+        backend_pid(&mut obj_a).await,
+        backend_pid(&mut obj_b).await,
+        "concurrent checkouts should be distinct connections"
+    );
 }
 
 /// With no registered profile, building the pool without `profile_name` takes
@@ -168,12 +361,7 @@ async fn external_pool_postgres_default_profile_connects() {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
-
-    let app = Arc::new(App::new());
-    let pool = AwsSqlxPgPoolConfig::new(sqlx_pg_url(&target), app)
-        .max_size(4)
-        .build()
-        .expect("build pool");
+    let pool = build_pool(&target, 4);
 
     let mut obj = pool.get().await.expect("checkout");
     let row = sqlx::query("SELECT 1")

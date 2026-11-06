@@ -16,9 +16,6 @@ const HEALTH_CHECK_SQL: &str = "SELECT 1";
 /// Ends any transaction left open by the previous borrower.
 const ROLLBACK_SQL: &str = "ROLLBACK";
 
-/// Clears session settings, cursors, temp tables, and prepared statements.
-const SESSION_RESET_SQL: &str = "DISCARD ALL";
-
 /// Shorthand for the full TLS connector bound set that [`AwsClient`] requires.
 ///
 /// Expressed as a sealed-style marker trait with a blanket impl so the long
@@ -45,7 +42,9 @@ pub type AwsPostgresPool<Tls> = deadpool::managed::Pool<AwsPostgresManager<Tls>>
 ///
 /// Each [`create`](Manager::create) opens a connection through the wrapper
 /// plugin chain; each [`recycle`](Manager::recycle) health-checks the
-/// connection and resets its session state before reuse.
+/// connection and rolls back any open transaction before reuse. Session
+/// settings changed with raw SQL (`SET ...`) are owned by the application and
+/// persist across checkouts.
 pub struct AwsPostgresManager<Tls> {
     conn_str: String,
     tls: Tls,
@@ -114,14 +113,12 @@ where
             .batch_execute(HEALTH_CHECK_SQL)
             .await
             .map_err(RecycleError::Backend)?;
-        // Then reset session state so the next checkout starts clean. A reset
-        // that fails also discards the connection.
+        // Then end any open transaction. A rollback that fails also discards
+        // the connection.
+        // TODO: restore wrapper-tracked session state (read-only, isolation,
+        // schema) once the session state service applies it to the server.
         client
             .batch_execute(ROLLBACK_SQL)
-            .await
-            .map_err(RecycleError::Backend)?;
-        client
-            .batch_execute(SESSION_RESET_SQL)
             .await
             .map_err(RecycleError::Backend)?;
         Ok(())

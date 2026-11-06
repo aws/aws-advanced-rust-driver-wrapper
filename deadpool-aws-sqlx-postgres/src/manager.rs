@@ -77,14 +77,13 @@ impl Manager for AwsSqlxPgManager {
             .await
             .map_err(RecycleError::Backend)?;
 
-        // Session reset: end any open transaction, then restore session
-        // settings to their defaults.
+        // End any transaction left open by the previous borrower. Session
+        // settings changed with raw SQL (`SET ...`) are owned by the
+        // application and intentionally persist across checkouts.
+        // TODO: restore wrapper-tracked session state (read-only, isolation,
+        // schema) once the session state service applies it to the server.
         (&mut *conn)
             .execute("ROLLBACK")
-            .await
-            .map_err(RecycleError::Backend)?;
-        (&mut *conn)
-            .execute("RESET ALL")
             .await
             .map_err(RecycleError::Backend)?;
 
