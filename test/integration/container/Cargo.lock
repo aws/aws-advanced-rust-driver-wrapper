@@ -321,6 +321,7 @@ dependencies = [
  "aws-sqlx-postgres",
  "aws-tokio-postgres",
  "base64 0.22.1",
+ "deadpool",
  "deadpool-aws-sqlx-mysql",
  "deadpool-aws-sqlx-postgres",
  "env_logger",
