@@ -20,8 +20,8 @@
 //!
 //! Part 1 - checkout and query: get a connection from the pool and run a query.
 //! Part 2 - sequential reuse: get/query/drop several times; dropped connections
-//!          return to the pool and are recycled (`SELECT 1` then `ROLLBACK`)
-//!          before reuse.
+//!          return to the pool and are recycled at the next checkout
+//!          (`SELECT 1`, plus `ROLLBACK` if a transaction was left open).
 //! Part 3 - concurrent use: share the pool across tasks and check out several
 //!          connections at once, bounded by `max_size`.
 //!

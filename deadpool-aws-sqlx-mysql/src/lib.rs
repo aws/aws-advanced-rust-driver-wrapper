@@ -29,6 +29,44 @@
 //! through the connection URL, so the manager, pool alias, and builder are all
 //! plain, non-generic types.
 //!
+//! # Recycling
+//!
+//! deadpool recycles a connection when it is next checked out with `get()`,
+//! not when it is dropped. Recycle runs `SELECT 1` as a health check (a
+//! failure discards the connection and opens a new one) and, if the wrapper
+//! tracks an open transaction, `ROLLBACK`. A transaction opened with raw
+//! `BEGIN` therefore stays open while the connection sits idle in the pool.
+//!
+//! Session state changed with raw SQL (`SET autocommit = 0`, `SET sql_mode`,
+//! user variables, and so on) is owned by the application and persists across
+//! checkouts, as with sqlx and deadpool. To reset it, attach a `post_recycle`
+//! hook by building the pool from the manager directly:
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # fn run(url: String, app: Arc<aws_sqlx_mysql::App<aws_sqlx_mysql::SqlxMySqlDriverDialect>>) {
+//! use deadpool::managed::Hook;
+//! use deadpool_aws_sqlx_mysql::{AwsSqlxMySqlManager, AwsSqlxMySqlPool};
+//!
+//! let manager = AwsSqlxMySqlManager::new(url, app, None);
+//! let pool = AwsSqlxMySqlPool::builder(manager)
+//!     .runtime(deadpool::Runtime::Tokio1)
+//!     .post_recycle(Hook::async_fn(|conn, _metrics| {
+//!         Box::pin(async move {
+//!             let _ = sqlx::query("SET @my_var = NULL").execute(&mut *conn).await;
+//!             Ok(())
+//!         })
+//!     }))
+//!     .build();
+//! # }
+//! ```
+//!
+//! Unlike sqlx's own pool, connections have no maximum lifetime or idle
+//! timeout, and checkout has no wait timeout by default. The builder bounds
+//! recycle at 5 seconds; set the others with
+//! [`AwsSqlxMySqlPoolConfig::timeouts`], and retire old connections with
+//! `Pool::retain` or a `pre_recycle` hook that inspects `Metrics`.
+//!
 //! [`AwsMySqlConnection`]: aws_sqlx_mysql::AwsMySqlConnection
 
 mod config;

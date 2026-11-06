@@ -178,7 +178,8 @@ mod tests {
     fn pooled_set_transaction_state_round_trips() {
         // A pooled connection tracks its own transaction state for the lifetime of
         // the checkout, so the pipeline can gate in-transaction statements. Recycle
-        // rollback cleans up on return; it does not replace this per-checkout state.
+        // rollback cleans up before the next checkout; it does not replace this
+        // per-checkout state.
         let mut wrapper = pooled_wrapper();
         wrapper.set_transaction_state(TransactionState::Active);
         assert_eq!(wrapper.transaction_state(), TransactionState::Active);

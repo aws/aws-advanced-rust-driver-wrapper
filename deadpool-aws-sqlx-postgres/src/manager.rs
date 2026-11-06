@@ -77,15 +77,19 @@ impl Manager for AwsSqlxPgManager {
             .await
             .map_err(RecycleError::Backend)?;
 
-        // End any transaction left open by the previous borrower. Session
-        // settings changed with raw SQL (`SET ...`) are owned by the
-        // application and intentionally persist across checkouts.
+        // End a transaction the previous borrower left open. Skipped when none
+        // is tracked: Postgres answers a bare ROLLBACK with a warning, and the
+        // check saves a round trip. Session settings changed with raw SQL
+        // (`SET ...`) are owned by the application and persist across
+        // checkouts.
         // TODO: restore wrapper-tracked session state (read-only, isolation,
         // schema) once the session state service applies it to the server.
-        (&mut *conn)
-            .execute("ROLLBACK")
-            .await
-            .map_err(RecycleError::Backend)?;
+        if conn.in_transaction() {
+            (&mut *conn)
+                .execute("ROLLBACK")
+                .await
+                .map_err(RecycleError::Backend)?;
+        }
 
         Ok(())
     }

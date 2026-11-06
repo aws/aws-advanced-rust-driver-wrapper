@@ -5,6 +5,7 @@
 //! configuration into an [`AwsPostgresPool`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aws_tokio_postgres::{App, PluginError, TokioDriverDialect};
 use deadpool::Runtime;
@@ -16,6 +17,20 @@ use crate::manager::{AwsPostgresManager, AwsPostgresPool, TlsConnector};
 
 /// The default maximum pool size when the caller does not set one.
 const DEFAULT_MAX_SIZE: usize = 10;
+
+/// The default bound on recycling a connection at checkout, so a hung socket
+/// cannot block `get()` indefinitely. A recycle that times out discards the
+/// connection.
+const DEFAULT_RECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default timeouts: no wait or create bound (deadpool's defaults) and a
+/// bounded recycle.
+fn default_timeouts() -> Timeouts {
+    Timeouts {
+        recycle: Some(DEFAULT_RECYCLE_TIMEOUT),
+        ..Timeouts::default()
+    }
+}
 
 /// A builder for an [`AwsPostgresPool`].
 ///
@@ -42,8 +57,9 @@ where
 {
     /// Start a configuration from the required inputs: the wrapper connection
     /// string, the TLS connector, and the shared [`App`]. All other settings
-    /// take their defaults (`max_size` 10, default timeouts, the Tokio
-    /// runtime, and no configuration profile).
+    /// take their defaults (`max_size` 10, a 5 second recycle timeout with no
+    /// wait or create timeout, the Tokio runtime, and no configuration
+    /// profile).
     pub fn new(
         conn_str: impl Into<String>,
         tls: Tls,
@@ -54,7 +70,7 @@ where
             tls,
             app,
             max_size: DEFAULT_MAX_SIZE,
-            timeouts: Timeouts::default(),
+            timeouts: default_timeouts(),
             runtime: Runtime::Tokio1,
             profile_name: None,
         }

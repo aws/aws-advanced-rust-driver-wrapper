@@ -152,7 +152,7 @@ async fn main() -> Result<(), PluginError> {
     // A connection left mid-transaction is rolled back and reusable.
     let mut client_c = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
     client_c.batch_execute("BEGIN").await?;
-    drop(client_c); // recycle runs ROLLBACK
+    drop(client_c); // the next checkout's recycle runs ROLLBACK
 
     let mut client_d = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
     let one: i32 = client_d.query_one("SELECT 1", &[]).await?.get(0);

@@ -230,10 +230,13 @@ async fn external_pool_mysql_recycle_preserves_session_state() {
     );
 }
 
-/// Autocommit is tracked by the wrapper and assumed on for every new borrower,
-/// so recycle restores it after a borrower disables it with raw SQL.
+/// Autocommit changed with raw SQL is application-owned session state, so
+/// recycle leaves it in place. The pooled object is the whole wrapper
+/// connection, so the wrapper's tracked autocommit carries over with the
+/// session; a transaction-sensitive statement on the second checkout confirms
+/// the wrapper still treats autocommit as off.
 #[tokio::test]
-async fn external_pool_mysql_recycle_restores_autocommit() {
+async fn external_pool_mysql_recycle_preserves_autocommit() {
     let info = common::env_info();
     if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
         return;
@@ -265,7 +268,14 @@ async fn external_pool_mysql_recycle_restores_autocommit() {
         .fetch_one(&mut *obj)
         .await
         .expect("autocommit query");
-    assert_eq!(autocommit, 1, "recycle should restore autocommit");
+    assert_eq!(autocommit, 0, "recycle should leave autocommit off");
+
+    // With autocommit off in the wrapper as well as on the server, any query
+    // opens an implicit transaction the wrapper tracks.
+    assert!(
+        obj.in_transaction(),
+        "wrapper should still track autocommit = 0 and see the implicit transaction"
+    );
 }
 
 /// A transaction left open by one borrower is rolled back by recycle before the

@@ -11,6 +11,25 @@
 //! Callers get deadpool's checkout/return ergonomics with full wrapper
 //! behavior.
 //!
+//! # Recycling
+//!
+//! deadpool recycles a connection when it is next checked out with `get()`,
+//! not when it is dropped. Recycle runs `SELECT 1` as a health check (a
+//! failure discards the connection and opens a new one) and, if the wrapper
+//! tracks an open transaction, `ROLLBACK`. A transaction opened with raw
+//! `BEGIN` therefore stays open while the connection sits idle in the pool.
+//!
+//! Session settings changed with raw SQL (`SET application_name`,
+//! `SET search_path`, and so on) are owned by the application and persist
+//! across checkouts, as with deadpool-postgres's default recycling. To reset
+//! them, attach a `post_recycle` hook by building the pool from
+//! [`AwsPostgresManager`] with `AwsPostgresPool::builder`.
+//!
+//! Connections have no maximum lifetime or idle timeout, and checkout has no
+//! wait timeout by default. The builder bounds recycle at 5 seconds; set the
+//! others with [`AwsPostgresPoolConfig::timeouts`], and retire old connections
+//! with `Pool::retain` or a `pre_recycle` hook that inspects `Metrics`.
+//!
 //! [`AwsClient`]: aws_tokio_postgres::AwsClient
 //!
 //! # Example

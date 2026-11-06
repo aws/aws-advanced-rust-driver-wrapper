@@ -16,6 +16,7 @@
 //! configuration into an [`AwsSqlxMySqlPool`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aws_sqlx_mysql::{App, SqlxMySqlDriverDialect};
 use deadpool::Runtime;
@@ -25,6 +26,20 @@ use crate::manager::{AwsSqlxMySqlManager, AwsSqlxMySqlPool};
 
 /// The default maximum pool size when the caller does not set one.
 const DEFAULT_MAX_SIZE: usize = 10;
+
+/// The default bound on recycling a connection at checkout, so a hung socket
+/// cannot block `get()` indefinitely. A recycle that times out discards the
+/// connection.
+const DEFAULT_RECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default timeouts: no wait or create bound (deadpool's defaults) and a
+/// bounded recycle.
+fn default_timeouts() -> Timeouts {
+    Timeouts {
+        recycle: Some(DEFAULT_RECYCLE_TIMEOUT),
+        ..Timeouts::default()
+    }
+}
 
 /// A builder for an [`AwsSqlxMySqlPool`].
 ///
@@ -45,14 +60,14 @@ pub struct AwsSqlxMySqlPoolConfig {
 impl AwsSqlxMySqlPoolConfig {
     /// Start a configuration from the required inputs: the wrapper connection
     /// URL and the shared [`App`]. All other settings take their defaults
-    /// (`max_size` 10, default timeouts, the Tokio runtime, and no
-    /// configuration profile).
+    /// (`max_size` 10, a 5 second recycle timeout with no wait or create
+    /// timeout, the Tokio runtime, and no configuration profile).
     pub fn new(url: impl Into<String>, app: Arc<App<SqlxMySqlDriverDialect>>) -> Self {
         Self {
             url: url.into(),
             app,
             max_size: DEFAULT_MAX_SIZE,
-            timeouts: Timeouts::default(),
+            timeouts: default_timeouts(),
             runtime: Runtime::Tokio1,
             profile_name: None,
         }
@@ -181,5 +196,16 @@ mod tests {
         assert_eq!(applied.wait, t.wait);
         assert_eq!(applied.create, t.create);
         assert_eq!(applied.recycle, t.recycle);
+    }
+
+    #[test]
+    fn default_timeouts_bound_recycle_only() {
+        let pool = AwsSqlxMySqlPoolConfig::new("mysql://u:p@localhost/db", test_app())
+            .build()
+            .expect("build should succeed for default config");
+        let applied = pool.timeouts();
+        assert_eq!(applied.wait, None);
+        assert_eq!(applied.create, None);
+        assert_eq!(applied.recycle, Some(super::DEFAULT_RECYCLE_TIMEOUT));
     }
 }

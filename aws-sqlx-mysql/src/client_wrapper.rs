@@ -40,9 +40,9 @@ pub enum SqlxMySqlConnectionWrapper {
     /// `&mut MySqlConnection` and returns the connection on drop.
     ///
     /// `tx_state` is per-checkout transaction bookkeeping the pipeline reads to
-    /// gate in-transaction statements. Recycle-on-checkout rolls back any leftover
-    /// transaction when the connection returns to the pool; this field tracks the
-    /// state only for the lifetime of the current checkout.
+    /// gate in-transaction statements. Recycle rolls back any leftover
+    /// transaction before the connection is handed out again; this field tracks
+    /// the state only for the lifetime of the current checkout.
     Pooled {
         guard: Box<dyn PooledConn<MySqlConnection>>,
         tx_state: TransactionState,
@@ -197,7 +197,8 @@ mod tests {
     fn pooled_set_transaction_state_round_trips() {
         // A pooled connection tracks its own transaction state for the lifetime of
         // the checkout, so the pipeline can gate in-transaction statements. Recycle
-        // rollback cleans up on return; it does not replace this per-checkout state.
+        // rollback cleans up before the next checkout; it does not replace this
+        // per-checkout state.
         let mut wrapper = pooled_wrapper();
         wrapper.set_transaction_state(TransactionState::Active);
         assert_eq!(wrapper.transaction_state(), TransactionState::Active);

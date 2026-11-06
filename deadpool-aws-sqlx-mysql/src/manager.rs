@@ -76,25 +76,22 @@ impl Manager for AwsSqlxMySqlManager {
             .await
             .map_err(RecycleError::Backend)?;
 
-        // End any transaction left open by the previous borrower. ROLLBACK is
-        // harmless when no transaction is open, and it must run before the
-        // autocommit reset, which would otherwise commit the open work.
-        sqlx::query("ROLLBACK")
-            .execute(&mut *conn)
-            .await
-            .map_err(RecycleError::Backend)?;
-
-        // Restore autocommit, which the wrapper tracks and expects to be on
-        // for the next borrower. Other session settings changed with raw SQL
-        // (`SET ...`) are owned by the application and persist across
-        // checkouts.
-        // TODO: restore other wrapper-tracked session state (read-only,
-        // isolation, schema) once the session state service applies it to
-        // the server.
-        sqlx::query("SET autocommit = 1")
-            .execute(&mut *conn)
-            .await
-            .map_err(RecycleError::Backend)?;
+        // End a transaction the previous borrower left open; skipped when none
+        // is tracked, which saves a round trip.
+        //
+        // Session settings changed with raw SQL (`SET ...`), including
+        // autocommit, are owned by the application and persist across
+        // checkouts. The pooled object is the whole wrapper connection, so its
+        // tracked autocommit flag carries over with the session and stays in
+        // sync without a reset.
+        // TODO: restore wrapper-tracked session state (read-only, isolation,
+        // schema) once the session state service applies it to the server.
+        if conn.in_transaction() {
+            sqlx::query("ROLLBACK")
+                .execute(&mut *conn)
+                .await
+                .map_err(RecycleError::Backend)?;
+        }
 
         Ok(())
     }

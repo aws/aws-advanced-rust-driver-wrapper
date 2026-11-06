@@ -124,7 +124,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if set_value != 0 {
         return Err("Part 3a: failed to disable autocommit".into());
     }
-    drop(conn_a); // recycle runs on return
+    drop(conn_a); // recycle runs on the next checkout
 
     let mut conn_b = AwsMySqlConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     let after_reset: i64 = sqlx::query_scalar("SELECT @@autocommit")
@@ -147,7 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // 3b. A connection left mid-transaction is rolled back and reusable.
     let mut conn_c = AwsMySqlConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     sqlx::query("BEGIN").execute(&mut conn_c).await?;
-    drop(conn_c); // recycle runs ROLLBACK
+    drop(conn_c); // the next checkout's recycle runs ROLLBACK
 
     let mut conn_d = AwsMySqlConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     let one: i64 = sqlx::query_scalar("SELECT 1")

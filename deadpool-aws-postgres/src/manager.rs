@@ -113,14 +113,18 @@ where
             .batch_execute(HEALTH_CHECK_SQL)
             .await
             .map_err(RecycleError::Backend)?;
-        // Then end any open transaction. A rollback that fails also discards
-        // the connection.
+        // Then end a transaction the previous borrower left open; a rollback
+        // that fails also discards the connection. Skipped when none is
+        // tracked: Postgres answers a bare ROLLBACK with a warning, and the
+        // check saves a round trip.
         // TODO: restore wrapper-tracked session state (read-only, isolation,
         // schema) once the session state service applies it to the server.
-        client
-            .batch_execute(ROLLBACK_SQL)
-            .await
-            .map_err(RecycleError::Backend)?;
+        if client.in_transaction() {
+            client
+                .batch_execute(ROLLBACK_SQL)
+                .await
+                .map_err(RecycleError::Backend)?;
+        }
         Ok(())
     }
 }

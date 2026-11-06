@@ -25,7 +25,8 @@ use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_u
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, run_execute, service_utility,
+    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
+    service_utility,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -167,6 +168,16 @@ impl AwsPgConnection {
         &self,
     ) -> &FullServiceContainer<SqlxPgDriverDialect, SqlxPgConnectionStringParser> {
         &self.container
+    }
+
+    /// Whether a transaction may be open on this connection: the wrapper tracks
+    /// one as active (including one opened with raw `BEGIN` /
+    /// `START TRANSACTION` SQL) or its outcome is unknown after a failover.
+    pub fn in_transaction(&self) -> bool {
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| w.transaction_state() != TransactionState::None)
+            .unwrap_or(false)
     }
 
     pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {

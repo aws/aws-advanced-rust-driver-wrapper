@@ -115,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // A connection left mid-transaction is rolled back and reusable.
     let mut conn_c = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     sqlx::query("BEGIN").execute(&mut conn_c).await?;
-    drop(conn_c); // recycle runs ROLLBACK
+    drop(conn_c); // the next checkout's recycle runs ROLLBACK
 
     let mut conn_d = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     let one: i32 = sqlx::query_scalar("SELECT 1")

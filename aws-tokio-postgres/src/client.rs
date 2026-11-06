@@ -112,6 +112,16 @@ where
         }
     }
 
+    /// Whether a transaction may be open on this client: the wrapper tracks one
+    /// as active (including one opened with raw `BEGIN` / `START TRANSACTION`
+    /// SQL) or its outcome is unknown after a failover.
+    pub fn in_transaction(&self) -> bool {
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| w.transaction_state() != TransactionState::None)
+            .unwrap_or(false)
+    }
+
     pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {
         let ctx = self.container.pipeline_context();
         run_execute(

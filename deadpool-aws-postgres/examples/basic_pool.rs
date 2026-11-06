@@ -22,7 +22,8 @@
 //!
 //! Part 2 - return + reuse: drop the checked-out object (it returns to the
 //! pool), then check out again. The second checkout reuses the pooled
-//! connection and recycle runs `SELECT 1` + `ROLLBACK` on it.
+//! connection, and recycle runs `SELECT 1` on it at checkout (plus `ROLLBACK`
+//! if a transaction was left open).
 //!
 //! Part 3 - concurrent checkouts: borrow several connections at once up to
 //! `max_size` and query on each.
@@ -124,8 +125,8 @@ async fn main() -> Result<(), PluginError> {
         println!("Part 1 (checkout + query): SELECT 1 -> {one}");
     } // client dropped here -> returned to the pool
 
-    // The connection returned above is health-checked and reset on recycle,
-    // then handed back out on this checkout.
+    // The connection returned above is health-checked by recycle on this
+    // checkout, then handed back out.
     {
         let mut client = pool.get().await.map_err(pool_err)?;
         let msgs = client.simple_query("SELECT 1").await?;
