@@ -813,7 +813,7 @@ dependencies = [
  "aws-config",
  "aws-deadpool",
  "aws-sdk-kms",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "dotenvy",
  "env_logger",
