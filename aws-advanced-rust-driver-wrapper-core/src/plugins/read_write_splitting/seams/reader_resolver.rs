@@ -43,8 +43,8 @@ pub(crate) trait ReaderResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
 
-    // TODO(Stage 6): add `close_stale_reader_if_necessary` for the sticky-cache
-    // lifecycle (close the cached reader when its host leaves the allowed host list).
+    // A parked reader whose host leaves the allowed host list is dropped at reuse time
+    // by `RwSplitEngine::take_valid_cached`, so the resolver needs no cleanup hook.
 
     /// Whether a fresh reader is picked on every read (query-level load balancing)
     /// rather than reusing one sticky reader.

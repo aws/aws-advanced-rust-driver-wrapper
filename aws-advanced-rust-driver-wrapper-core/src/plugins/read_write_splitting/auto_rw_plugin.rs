@@ -1045,6 +1045,71 @@ mod tests {
         );
     }
 
+    /// A reader parked in the Reader slot whose host has left the topology entirely is not
+    /// reused: the reuse path looks the parked host up in the live topology, finds no
+    /// entry, and drops the parked connection. A fresh reader is then opened from the
+    /// hosts that remain.
+    #[tokio::test]
+    async fn a_cached_reader_whose_host_left_the_topology_is_dropped() {
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Reader),
+        ]);
+        env.seed_old_connection().await;
+
+        // Read: open reader-1 and park the writer; tag the reader.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "reader-1.example.com"
+        );
+        retag_current(&env, TAG_READER);
+
+        // Write: reuse the writer; reader-1 is now parked in the Reader slot.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Reader)
+                .unwrap()
+                .host,
+            "reader-1.example.com"
+        );
+
+        // Topology changes: reader-1 is gone and reader-2 takes its place.
+        env.holder.set_hosts(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-2.example.com", HostRole::Reader),
+        ]);
+
+        // Read again: the parked reader-1 is no longer in the topology, so it must not be
+        // reused; a fresh connection to reader-2 is opened instead.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "reader-2.example.com",
+            "a reader missing from the topology must be replaced by one that is present"
+        );
+        assert_ne!(
+            env.current_tag(),
+            TAG_READER,
+            "a parked reader whose host left the topology must not be reused"
+        );
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Reader)
+                .is_none(),
+            "the departed reader's entry is dropped from the slot"
+        );
+    }
+
     /// Reuse rate: with multiple readers, the parked reader is reused on every read↔write
     /// flip, not re-selected. Reuse restores the parked reader's own host regardless of
     /// what the strategy would pick, so flipping back lands on the same reader (recognized
