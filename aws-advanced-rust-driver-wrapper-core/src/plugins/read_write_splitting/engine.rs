@@ -49,10 +49,9 @@ use super::connection_cache::{CacheSlot, ConnectionCache};
 use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
-    ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
-    InitialConnectionHandlerSeam, ReaderResolution, ReaderResolverSeam, RefreshOutcome,
-    RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchContext,
-    SwitchGateSeam, TargetRole, TopologyReaderResolver, TopologyRefresherImpl,
+    ConnectionCachePolicySeam, DefaultCachePolicy, InitialConnectionHandlerSeam, ReaderResolution,
+    ReaderResolverSeam, RefreshOutcome, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal,
+    SwitchContext, SwitchGateSeam, TargetRole, TopologyReaderResolver, TopologyRefresherImpl,
     TopologyRefresherSeam, TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate,
     VerifyRoleOnConnect, WriterResolverSeam,
 };
@@ -138,7 +137,6 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
         initial_connection_handler: InitialConnectionHandlerSeam::VerifyRole(
             VerifyRoleOnConnect::new(reader_strategy, verify_role),
         ),
-        connection_update_policy: ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy),
     }
 }
 

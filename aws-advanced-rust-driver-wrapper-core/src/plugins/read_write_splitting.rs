@@ -41,8 +41,10 @@
 //! - **Stage 5** — live connection switch (engine `perform_switch`, `SwitchGate`,
 //!   `TopologyRefresher::refresh`).
 //! - **Stage 6** — connection-reuse cache + sticky-cache lifecycle: role-keyed parking
-//!   and reuse of reader/writer connections (the [`connection_cache`] module), plus
-//!   `notify_connection_changed` invalidation driven by `ConnectionUpdatePolicy`.
+//!   and reuse of reader/writer connections (the [`connection_cache`] module). A parked
+//!   connection is re-validated against the live topology at reuse time (its host must
+//!   still carry the slot's role), and `notify_connection_changed` conservatively drops
+//!   the cache on a role-changing event.
 //! - **Stage 7** — initial-connection role verification
 //!   (`InitialConnectionHandler::on_connect`).
 //!

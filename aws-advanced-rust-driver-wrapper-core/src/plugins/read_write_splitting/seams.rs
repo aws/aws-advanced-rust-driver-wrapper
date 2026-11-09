@@ -29,14 +29,12 @@
 //! | [`ReaderResolver`]        | selecting/opening a reader                           |
 //! | [`ConnectionCachePolicy`] | how long a cached reader connection is kept         |
 //! | [`InitialConnectionHandler`] | verifying the initial connection's role          |
-//! | [`ConnectionUpdatePolicy`]   | which cached slot a connection switch updates     |
 //!
 //! Stage 1 defines the trait surface and the topology implementations as stubs; the
 //! behavior is filled in by later stages. The signatures take `&RwSplitContext` (and
 //! `&mut` where they mutate engine state) so each seam is unit-testable in isolation.
 
 pub mod cache_policy;
-pub mod connection_update_policy;
 pub mod initial_connection_handler;
 pub mod reader_resolver;
 pub mod role_classifier;
@@ -50,9 +48,6 @@ pub mod writer_resolver;
 // their defining module, so they are intentionally not re-exported here — mirroring the
 // private `Strategy` trait behind `HostSelector`, which is likewise never re-exported.
 pub use cache_policy::{ConnectionCachePolicySeam, DefaultCachePolicy};
-pub use connection_update_policy::{
-    ConnectionUpdatePolicySeam, RoleBasedUpdatePolicy, UpdateTarget,
-};
 pub use initial_connection_handler::{InitialConnectionHandlerSeam, VerifyRoleOnConnect};
 pub use reader_resolver::{ReaderResolution, ReaderResolverSeam, TopologyReaderResolver};
 pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};
