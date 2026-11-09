@@ -133,6 +133,11 @@ impl ConnectionCache {
     /// `keep_alive`. An expired entry is dropped (closing it / returning it to its pool)
     /// and `None` is returned so the caller opens a fresh connection.
     ///
+    /// The keep-alive deadline applies to the **reader** slot only. The writer slot never
+    /// expires, matching JDBC: there the reader is held in a `CacheItem` with a keep-alive
+    /// deadline while the writer is a plain `Connection` with none. A `keep_alive` passed
+    /// for the writer slot is therefore ignored.
+    ///
     /// On success the erased wrapper is downcast back to `W` (the concrete `D::Wrapper`)
     /// and returned with its host.
     pub(super) fn take_for_reuse<W: Any + Send + 'static>(
@@ -141,7 +146,8 @@ impl ConnectionCache {
         keep_alive: Option<Duration>,
     ) -> Option<(W, HostSpec)> {
         let entry = self.slot_mut(slot).take()?;
-        if entry.is_expired(keep_alive) {
+        // Only the reader slot honors the keep-alive deadline; the writer never expires.
+        if slot == CacheSlot::Reader && entry.is_expired(keep_alive) {
             // Dropping `entry` here closes the connection (or returns it to its pool).
             return None;
         }
@@ -221,32 +227,47 @@ mod tests {
         );
     }
 
-    /// An entry older than the keep-alive is evicted (dropped) and not reused.
+    /// A reader entry older than the keep-alive is evicted (dropped) and not reused.
     #[test]
-    fn an_expired_entry_is_not_reused() {
+    fn an_expired_reader_entry_is_not_reused() {
         let mut cache = ConnectionCache::default();
-        cache.park(CacheSlot::Writer, 7u32, host("w", HostRole::Writer));
+        cache.park(CacheSlot::Reader, 7u32, host("r", HostRole::Reader));
         // Zero-length keep-alive: any elapsed time counts as expired.
         std::thread::sleep(Duration::from_millis(5));
         assert!(
             cache
-                .take_for_reuse::<u32>(CacheSlot::Writer, Some(Duration::from_millis(1)))
+                .take_for_reuse::<u32>(CacheSlot::Reader, Some(Duration::from_millis(1)))
                 .is_none(),
-            "an expired entry must not be reused"
+            "an expired reader entry must not be reused"
         );
         // And it was removed, not left behind.
-        assert!(cache.host_in(CacheSlot::Writer).is_none());
+        assert!(cache.host_in(CacheSlot::Reader).is_none());
     }
 
-    /// A keep-alive of `None` means keep indefinitely.
+    /// The writer slot never expires: a keep-alive passed for it is ignored, matching
+    /// JDBC where only the reader is held with a keep-alive deadline.
     #[test]
-    fn none_keep_alive_never_expires() {
+    fn the_writer_entry_never_expires() {
         let mut cache = ConnectionCache::default();
         cache.park(CacheSlot::Writer, 7u32, host("w", HostRole::Writer));
         std::thread::sleep(Duration::from_millis(5));
         assert!(
             cache
-                .take_for_reuse::<u32>(CacheSlot::Writer, None)
+                .take_for_reuse::<u32>(CacheSlot::Writer, Some(Duration::from_millis(1)))
+                .is_some(),
+            "the writer entry must be reusable regardless of keep-alive"
+        );
+    }
+
+    /// A keep-alive of `None` means keep indefinitely (reader slot).
+    #[test]
+    fn none_keep_alive_never_expires() {
+        let mut cache = ConnectionCache::default();
+        cache.park(CacheSlot::Reader, 7u32, host("r", HostRole::Reader));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            cache
+                .take_for_reuse::<u32>(CacheSlot::Reader, None)
                 .is_some()
         );
     }
