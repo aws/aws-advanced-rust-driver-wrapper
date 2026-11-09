@@ -78,7 +78,7 @@ aes-gcm = { version = "0.10", optional = true, features = ["zeroize"] }
 # enable this itself, so the expanded key would otherwise outlive the data key.
 aes = { version = "0.8", optional = true, features = ["zeroize"] }
 hmac = { version = "0.12", optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 zeroize = { version = "1", optional = true }
 aws-sdk-kms = { version = "1", features = ["behavior-version-latest"], optional = true }
 aws-smithy-types = { version = "1", optional = true }
