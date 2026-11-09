@@ -73,7 +73,7 @@ aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-la
 # Client-side KMS column encryption (`kms` feature). The crypto crates are the
 # stable RustCrypto generation that shares `digest` 0.10, so aes-gcm, hmac, and
 # sha2 resolve to one trait set.
-aes-gcm = { version = "0.10", optional = true, features = ["zeroize"] }
+aes-gcm = { version = "0.11", optional = true, features = ["zeroize"] }
 # Wipes the AES round-key schedule when a cipher is dropped; aes-gcm does not
 # enable this itself, so the expanded key would otherwise outlive the data key.
 aes = { version = "0.8", optional = true, features = ["zeroize"] }
