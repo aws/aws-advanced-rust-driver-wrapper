@@ -56,6 +56,10 @@ use super::aurora_topology_utils::AuroraTopologyUtils;
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const HIGH_REFRESH_PERIOD_AFTER_PANIC_NS: u64 = 30_000_000_000;
+/// How long stored topology stays usable without a refresh. Kept well above the refresh
+/// rate so a monitor that is replaced, or idle between refreshes, does not leave the next
+/// failover with nothing but the initial host to probe.
+pub(crate) const TOPOLOGY_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// How long reader-reported topologies must agree before the monitor accepts one without
 /// ever having seen a writer.
 const STABLE_TOPOLOGIES_DURATION_NS: u64 = 15_000_000_000;
@@ -268,20 +272,6 @@ impl ClusterTopologyMonitorImpl {
             .storage_service
             .get_cluster_topology(&self.cluster_id, false)
             .map(|t| t.hosts)
-    }
-
-    #[allow(dead_code)]
-    fn update_topology_cache(&self, hosts: &[HostSpec]) {
-        let ttl = Duration::from_nanos(self.refresh_rate_ns);
-        self.core_services.storage_service.set_cluster_topology(
-            self.cluster_id.clone(),
-            ClusterTopology {
-                hosts: hosts.to_vec(),
-            },
-            ttl,
-        );
-        self.request_to_update.store(false, Ordering::SeqCst);
-        self.topology_watch_tx.send_modify(|g| *g += 1);
     }
 
     fn clear_topology_cache(&self) {
@@ -497,7 +487,6 @@ struct TopologyRefreshContext<'a> {
     instance_template: &'a HostSpec,
     core_services: &'a CoreServicesContainer,
     cluster_id: &'a str,
-    refresh_rate_ns: u64,
     dialect: DatabaseDialect,
     request_to_update: &'a AtomicBool,
     topology_watch_tx: &'a watch::Sender<u64>,
@@ -544,7 +533,6 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
         instance_template: &ctx.instance_template,
         core_services: &ctx.core_services,
         cluster_id: &ctx.cluster_id,
-        refresh_rate_ns: ctx.refresh_rate_ns,
         dialect: ctx.dialect,
         request_to_update: &ctx.request_to_update,
         topology_watch_tx: &ctx.topology_watch_tx,
@@ -669,7 +657,6 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         topology_utils: Arc::clone(&topology_utils),
                         core_services: Arc::clone(&ctx.core_services),
                         cluster_id: ctx.cluster_id.clone(),
-                        refresh_rate_ns: ctx.refresh_rate_ns,
                         topology_watch_tx: Arc::clone(&ctx.topology_watch_tx),
                         request_to_update: Arc::clone(&ctx.request_to_update),
                     };
@@ -748,7 +735,6 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                             topology_utils: Arc::clone(&topology_utils),
                             core_services: Arc::clone(&ctx.core_services),
                             cluster_id: ctx.cluster_id.clone(),
-                            refresh_rate_ns: ctx.refresh_rate_ns,
                             topology_watch_tx: Arc::clone(&ctx.topology_watch_tx),
                             request_to_update: Arc::clone(&ctx.request_to_update),
                         };
@@ -939,10 +925,31 @@ fn get_stored_hosts_static(
         .map(|t| t.hosts)
 }
 
+/// Store `hosts` as the cluster's topology and wake every caller waiting for a refresh.
+fn update_topology_cache_static(
+    core_services: &CoreServicesContainer,
+    cluster_id: &str,
+    hosts: &[HostSpec],
+    request_to_update: &AtomicBool,
+    topology_watch_tx: &watch::Sender<u64>,
+) {
+    core_services.storage_service.set_cluster_topology(
+        cluster_id.to_string(),
+        ClusterTopology {
+            hosts: hosts.to_vec(),
+        },
+        TOPOLOGY_CACHE_TTL,
+    );
+    request_to_update.store(false, Ordering::SeqCst);
+    topology_watch_tx.send_modify(|g| *g += 1);
+}
+
 /// Attempt to open a connection to the initial host and fetch topology.
-/// If the initial host is the writer, sets writer state and returns the
-/// connection for use as the monitoring connection. Otherwise returns None
-/// and lets the caller fall through to node-worker-based discovery.
+///
+/// Returns the connection, whatever the role of the host it reached, for use as the
+/// monitoring connection, together with the topology it read. Writer state is set only
+/// when the connection itself verifies as the writer. Returns `None` when the host
+/// cannot be reached, so the caller falls through to node-worker-based discovery.
 async fn open_any_connection_and_update_topology(
     connect_fn: &MonitoringConnectFn,
     props: &Properties,
@@ -1030,25 +1037,17 @@ async fn open_any_connection_and_update_topology(
     {
         Ok(Some(hosts)) if !hosts.is_empty() => {
             log::debug!("[{label}] topology query returned {} hosts", hosts.len());
-            // If we haven't identified the writer yet (connected via cluster/custom endpoint), derive it from topology.
-            if shared.writer_host_spec.lock().is_none()
-                && let Some(writer) = hosts.iter().find(|h| h.role == HostRole::Writer)
-            {
-                *shared.writer_host_spec.lock() = Some(writer.clone());
-                *shared.last_known_writer.lock() = Some(writer.clone());
-                log::debug!("[{label}] writer derived from topology: {}", writer.host);
-            }
+            // Writer state is not taken from this topology: during a failover a reader can
+            // still list the old writer. Regular mode records the topology's writer as the last
+            // known writer on its next refresh.
 
-            let ttl = Duration::from_nanos(topo_ctx.refresh_rate_ns);
-            topo_ctx.core_services.storage_service.set_cluster_topology(
-                topo_ctx.cluster_id.to_string(),
-                ClusterTopology {
-                    hosts: hosts.clone(),
-                },
-                ttl,
+            update_topology_cache_static(
+                topo_ctx.core_services,
+                topo_ctx.cluster_id,
+                &hosts,
+                topo_ctx.request_to_update,
+                topo_ctx.topology_watch_tx,
             );
-            topo_ctx.request_to_update.store(false, Ordering::SeqCst);
-            topo_ctx.topology_watch_tx.send_modify(|g| *g += 1);
             Some(hosts)
         }
         Ok(Some(_hosts)) => {
@@ -1159,16 +1158,13 @@ async fn fetch_topology_and_update_cache(
         .await
     {
         Ok(Some(hosts)) if !hosts.is_empty() => {
-            let ttl = Duration::from_nanos(topo_ctx.refresh_rate_ns);
-            topo_ctx.core_services.storage_service.set_cluster_topology(
-                topo_ctx.cluster_id.to_string(),
-                ClusterTopology {
-                    hosts: hosts.clone(),
-                },
-                ttl,
+            update_topology_cache_static(
+                topo_ctx.core_services,
+                topo_ctx.cluster_id,
+                &hosts,
+                topo_ctx.request_to_update,
+                topo_ctx.topology_watch_tx,
             );
-            topo_ctx.request_to_update.store(false, Ordering::SeqCst);
-            topo_ctx.topology_watch_tx.send_modify(|g| *g += 1);
             Some(hosts)
         }
         Ok(_) => {
@@ -1201,7 +1197,6 @@ fn check_stable_reader_topologies(
 ) -> bool {
     let core_services = &ctx.core_services;
     let cluster_id = &ctx.cluster_id;
-    let refresh_rate_ns = ctx.refresh_rate_ns;
     let shared = &ctx.shared;
     let topology_watch_tx = &ctx.topology_watch_tx;
     let request_to_update = &ctx.request_to_update;
@@ -1301,16 +1296,13 @@ fn check_stable_reader_topologies(
 
             update_hosts_availability(&hosts, shared);
 
-            let ttl = Duration::from_nanos(refresh_rate_ns);
-            core_services.storage_service.set_cluster_topology(
-                cluster_id.to_string(),
-                ClusterTopology {
-                    hosts: hosts.clone(),
-                },
-                ttl,
+            update_topology_cache_static(
+                core_services,
+                cluster_id,
+                &hosts,
+                request_to_update,
+                topology_watch_tx,
             );
-            topology_watch_tx.send_modify(|g| *g += 1);
-            request_to_update.store(false, Ordering::SeqCst);
 
             return true;
         }
@@ -1371,7 +1363,6 @@ struct NodeMonitoringWorker {
     topology_utils: Arc<dyn TopologyUtils>,
     core_services: Arc<CoreServicesContainer>,
     cluster_id: String,
-    refresh_rate_ns: u64,
     topology_watch_tx: Arc<watch::Sender<u64>>,
     request_to_update: Arc<AtomicBool>,
 }
@@ -1598,16 +1589,13 @@ impl NodeMonitoringWorker {
         if *writer_changed {
             update_hosts_availability(&hosts, &self.shared);
 
-            let ttl = Duration::from_nanos(self.refresh_rate_ns);
-            self.core_services.storage_service.set_cluster_topology(
-                self.cluster_id.clone(),
-                ClusterTopology {
-                    hosts: hosts.clone(),
-                },
-                ttl,
+            update_topology_cache_static(
+                &self.core_services,
+                &self.cluster_id,
+                &hosts,
+                &self.request_to_update,
+                &self.topology_watch_tx,
             );
-            self.request_to_update.store(false, Ordering::SeqCst);
-            self.topology_watch_tx.send_modify(|g| *g += 1);
             return;
         }
 
@@ -1626,16 +1614,13 @@ impl NodeMonitoringWorker {
             update_hosts_availability(&hosts, &self.shared);
 
             // Update the topology cache so waiting callers see the change immediately.
-            let ttl = Duration::from_nanos(self.refresh_rate_ns);
-            self.core_services.storage_service.set_cluster_topology(
-                self.cluster_id.clone(),
-                ClusterTopology {
-                    hosts: hosts.clone(),
-                },
-                ttl,
+            update_topology_cache_static(
+                &self.core_services,
+                &self.cluster_id,
+                &hosts,
+                &self.request_to_update,
+                &self.topology_watch_tx,
             );
-            self.request_to_update.store(false, Ordering::SeqCst);
-            self.topology_watch_tx.send_modify(|g| *g += 1);
 
             // Signal the main loop that the writer has changed so it can exit
             // panic mode. Only do this when some regions are inaccessible — in
@@ -1851,6 +1836,16 @@ mod tests {
         })
     }
 
+    fn store_topology(monitor: &ClusterTopologyMonitorImpl, hosts: &[HostSpec]) {
+        update_topology_cache_static(
+            &monitor.core_services,
+            &monitor.cluster_id,
+            hosts,
+            &monitor.request_to_update,
+            &monitor.topology_watch_tx,
+        );
+    }
+
     fn make_monitor() -> ClusterTopologyMonitorImpl {
         ClusterTopologyMonitorImpl::new(ClusterTopologyMonitorConfig {
             core_services: Arc::new(CoreServicesContainer::new()),
@@ -1865,6 +1860,107 @@ mod tests {
             topology_utils: None,
             accessible_regions: None,
         })
+    }
+
+    // ─── open_any_connection_and_update_topology tests ──────────────────────────
+
+    /// A connection to a reader: it fails the writer check and returns the topology the
+    /// reader currently sees.
+    struct ReaderConnection {
+        topology: Vec<HostSpec>,
+    }
+
+    #[async_trait]
+    impl MonitoringConnection for ReaderConnection {
+        async fn query_for_topology(
+            &mut self,
+            _topology_utils: &dyn TopologyUtils,
+            _initial_host_spec: &HostSpec,
+            _instance_template: &HostSpec,
+        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+            Ok(Some(self.topology.clone()))
+        }
+
+        async fn is_writer_instance(
+            &mut self,
+            _topology_utils: &dyn TopologyUtils,
+        ) -> Result<bool, PluginError> {
+            Ok(false)
+        }
+
+        async fn host_role(&mut self, _dialect: DatabaseDialect) -> Result<HostRole, PluginError> {
+            Ok(HostRole::Reader)
+        }
+
+        async fn host_id(
+            &mut self,
+            _dialect: DatabaseDialect,
+        ) -> Result<Option<(String, String)>, PluginError> {
+            Ok(None)
+        }
+    }
+
+    /// During a failover a reader can still list the old writer, so a reader's topology
+    /// must not set writer state. A verified writer would also suppress the move of the
+    /// monitoring connection to the writer.
+    #[tokio::test]
+    async fn open_any_does_not_verify_a_writer_named_by_a_reader() {
+        let reader_view = vec![
+            HostSpec::new(
+                "old-writer".into(),
+                "old-writer.com".into(),
+                5432,
+                HostRole::Writer,
+                0,
+            ),
+            HostSpec::new(
+                "reader".into(),
+                "reader.com".into(),
+                5432,
+                HostRole::Reader,
+                0,
+            ),
+        ];
+        let topology = reader_view.clone();
+        let connect_fn: MonitoringConnectFn = Arc::new(move |_host, _props| {
+            let topology = topology.clone();
+            Box::pin(async move {
+                Ok(Box::new(ReaderConnection { topology }) as Box<dyn MonitoringConnection>)
+            })
+        });
+
+        let core_services = CoreServicesContainer::new();
+        let cluster_id = unique_cluster_id();
+        let initial_host_spec = test_host_spec();
+        let instance_template = test_instance_template();
+        let topology_utils = AuroraTopologyUtils::new(test_dialect().topology_info().unwrap());
+        let request_to_update = AtomicBool::new(false);
+        let (topology_watch_tx, _rx) = watch::channel(0u64);
+        let topo_ctx = TopologyRefreshContext {
+            topology_utils: &topology_utils,
+            initial_host_spec: &initial_host_spec,
+            instance_template: &instance_template,
+            core_services: &core_services,
+            cluster_id: &cluster_id,
+            dialect: test_dialect(),
+            request_to_update: &request_to_update,
+            topology_watch_tx: &topology_watch_tx,
+        };
+        let shared = MonitorSharedState::new();
+
+        let (_conn, hosts) = open_any_connection_and_update_topology(
+            &connect_fn,
+            &test_props(),
+            &topo_ctx,
+            &shared,
+            None,
+        )
+        .await
+        .expect("a reachable reader is still used as the monitoring connection");
+
+        assert_eq!(hosts, Some(reader_view));
+        assert!(shared.writer_host_spec.lock().is_none());
+        assert!(shared.last_known_writer.lock().is_none());
     }
 
     // ─── build_monitoring_properties tests ──────────────────────────────────────
@@ -2302,7 +2398,7 @@ mod tests {
     }
 
     #[test]
-    fn update_topology_cache_stores_and_retrieves_hosts() {
+    fn update_topology_cache_static_stores_and_retrieves_hosts() {
         let monitor = make_monitor();
         let hosts = vec![
             HostSpec::new(
@@ -2320,7 +2416,7 @@ mod tests {
                 0,
             ),
         ];
-        monitor.update_topology_cache(&hosts);
+        store_topology(&monitor, &hosts);
 
         let stored = monitor.get_stored_hosts().unwrap();
         assert_eq!(stored.len(), 2);
@@ -2329,10 +2425,10 @@ mod tests {
     }
 
     #[test]
-    fn update_topology_cache_increments_generation() {
+    fn update_topology_cache_static_increments_generation() {
         let monitor = make_monitor();
         let gen_before = *monitor.topology_watch_rx.borrow();
-        monitor.update_topology_cache(&[test_host_spec()]);
+        store_topology(&monitor, &[test_host_spec()]);
         let gen_after = *monitor.topology_watch_rx.borrow();
         assert_eq!(gen_after, gen_before + 1);
     }
@@ -2340,7 +2436,7 @@ mod tests {
     #[test]
     fn clear_topology_cache_removes_stored_hosts() {
         let monitor = make_monitor();
-        monitor.update_topology_cache(&[test_host_spec()]);
+        store_topology(&monitor, &[test_host_spec()]);
         assert!(monitor.get_stored_hosts().is_some());
 
         monitor.clear_topology_cache();
@@ -2350,7 +2446,7 @@ mod tests {
     #[test]
     fn reset_clears_topology_and_sets_request_to_update() {
         let monitor = make_monitor();
-        monitor.update_topology_cache(&[test_host_spec()]);
+        store_topology(&monitor, &[test_host_spec()]);
         *monitor.shared.writer_host_spec.lock() = Some(test_host_spec());
 
         monitor.reset();
@@ -2380,7 +2476,7 @@ mod tests {
         let monitor = Arc::new(make_monitor());
         // A stored topology makes the failure mode visible: without the post-wake
         // check the wait returns these hosts instead of surfacing the error.
-        monitor.update_topology_cache(&[test_host_spec()]);
+        store_topology(&monitor, &[test_host_spec()]);
 
         let waiter = {
             let m = Arc::clone(&monitor);
@@ -2402,7 +2498,7 @@ mod tests {
     #[tokio::test]
     async fn force_refresh_with_zero_timeout_returns_stored_hosts() {
         let monitor = make_monitor();
-        monitor.update_topology_cache(&[test_host_spec()]);
+        store_topology(&monitor, &[test_host_spec()]);
 
         let result = monitor.force_refresh(false, 0).await;
         assert!(result.is_ok());

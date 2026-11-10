@@ -940,8 +940,9 @@ impl InitialConnectionPlugin {
             Ok(true) => true,
             Ok(false) => {
                 log::debug!(
-                    "[InitialConnectionPlugin] no host list provider is set; keeping the \
-                     connection opened through the requested endpoint"
+                    "[InitialConnectionPlugin] no cluster topology within {} ms; keeping the \
+                     connection opened through the requested endpoint",
+                    wait_ms
                 );
                 false
             }
@@ -1942,12 +1943,17 @@ mod tests {
             _props: &Properties,
             verify_writer: bool,
             timeout_ms: u64,
-        ) -> Result<Vec<HostSpec>, PluginError> {
+        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
             self.wait_calls
                 .lock()
                 .unwrap()
                 .push((verify_writer, timeout_ms));
-            self.outcome()
+            // An expired wait is reported as no topology, as the real providers do.
+            match self.outcome() {
+                Ok(hosts) => Ok(Some(hosts)),
+                Err(PluginError::Timeout(_)) => Ok(None),
+                Err(e) => Err(e),
+            }
         }
 
         fn cluster_id(&self) -> &str {

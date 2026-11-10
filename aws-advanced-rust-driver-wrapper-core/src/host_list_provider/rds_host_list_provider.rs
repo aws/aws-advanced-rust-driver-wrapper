@@ -42,11 +42,20 @@ use crate::rds_utils::{self, RdsUrlType};
 #[cfg(test)]
 use super::cluster_topology_monitor::ClusterTopology;
 use super::cluster_topology_monitor::ClusterTopologyMonitor;
+#[cfg(test)]
+use super::cluster_topology_monitor_impl::TOPOLOGY_CACHE_TTL;
 use super::cluster_topology_monitor_impl::{
     ClusterTopologyMonitorConfig, ClusterTopologyMonitorImpl, MonitoringConnectFn,
 };
 
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
+/// How long a topology monitor survives without its topology being read. It must outlast
+/// any ordinary gap between host list refreshes: a monitor retired in that gap takes the
+/// cached topology with it, and the next failover can then only probe the initial host.
+const TOPOLOGY_MONITOR_EXPIRATION: Duration = Duration::from_secs(15 * 60);
+/// How long a running topology monitor may go without a loop heartbeat before it is
+/// treated as stuck and recreated.
+const TOPOLOGY_MONITOR_INACTIVE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 
 pub struct RdsHostListProvider {
     props: Properties,
@@ -244,10 +253,12 @@ impl RdsHostListProvider {
         Ok(self.initial_host_list.clone())
     }
 
+    /// Read the stored topology. The read counts as use of the topology monitor that
+    /// produces it, which keeps that monitor from expiring while connections rely on it.
     pub fn get_stored_topology(&self) -> Option<Vec<HostSpec>> {
         self.core_services
             .storage_service
-            .get_cluster_topology(&self.cluster_id, false)
+            .get_cluster_topology(&self.cluster_id, true)
             .map(|topology| topology.hosts)
     }
 
@@ -278,8 +289,8 @@ impl RdsHostListProvider {
         core.monitor_service.register_monitor_type_if_absent(
             MonitorClass::ClusterTopologyMonitor,
             MonitorTypeConfig {
-                expiration_timeout: Duration::from_nanos(self.refresh_rate_ns),
-                inactive_timeout: Duration::from_secs(5 * 60),
+                expiration_timeout: TOPOLOGY_MONITOR_EXPIRATION,
+                inactive_timeout: TOPOLOGY_MONITOR_INACTIVE_TIMEOUT,
                 error_responses: vec![MonitorErrorResponse::Recreate],
                 produced_data_class: Some(DataClass::ClusterTopology),
             },
@@ -379,7 +390,7 @@ impl RdsHostListProvider {
 
     #[cfg(test)]
     fn store_topology(&self, hosts: &[HostSpec]) {
-        let ttl = Duration::from_nanos(self.refresh_rate_ns);
+        let ttl = TOPOLOGY_CACHE_TTL;
         self.core_services.storage_service.set_cluster_topology(
             self.cluster_id.clone(),
             ClusterTopology {
@@ -422,22 +433,28 @@ impl HostListProvider for RdsHostListProvider {
         _props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
         if !self.dialect_confirmed.load(Ordering::Acquire) {
-            return Ok(self.initial_host_list.clone());
+            return Ok(Some(self.initial_host_list.clone()));
         }
 
-        if let Some(hosts) = self.force_refresh_monitor(verify_writer, timeout_ms).await
-            && !hosts.is_empty()
-        {
-            return Ok(hosts);
+        // No fallback to stored topology: writer failover relies on this call returning hosts
+        // only once the monitor has re-verified the writer, and topology stored before the
+        // failure would send it straight back to the old writer. A monitor that cannot run
+        // reports its error.
+        let monitor = self.get_or_create_monitor().await?;
+        match monitor.force_refresh(verify_writer, timeout_ms).await {
+            Ok(hosts) => Ok(hosts),
+            Err(PluginError::Timeout(msg)) => {
+                log::debug!(
+                    "[RdsHostListProvider] force_refresh timed out for cluster '{}': {}",
+                    self.cluster_id,
+                    msg
+                );
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
-
-        if let Some(cached) = self.get_stored_topology() {
-            return Ok(cached);
-        }
-
-        Ok(self.initial_host_list.clone())
     }
 
     fn cluster_id(&self) -> &str {
@@ -916,5 +933,145 @@ mod tests {
 
         let result = provider.force_refresh_monitor(false, 5000).await;
         assert_eq!(result, None);
+    }
+
+    // ─── force_refresh_with_timeout tests ───────────────────────────────────────
+
+    fn writer_and_reader(writer: &str, reader: &str) -> Vec<HostSpec> {
+        vec![
+            HostSpec::new(
+                writer.into(),
+                format!("{writer}.com"),
+                3306,
+                HostRole::Writer,
+                0,
+            ),
+            HostSpec::new(
+                reader.into(),
+                format!("{reader}.com"),
+                3306,
+                HostRole::Reader,
+                0,
+            ),
+        ]
+    }
+
+    /// An expired wait reports no topology rather than the topology held before the
+    /// failure: that topology still names the old writer.
+    #[tokio::test]
+    async fn test_force_refresh_with_timeout_reports_no_topology_when_the_wait_expires() {
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh()
+            .withf(|verify, timeout| *verify && *timeout == 1_000)
+            .returning(|_, _| Err(PluginError::timeout("topology not updated within 1000ms")));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
+        provider.store_topology(&writer_and_reader("old-writer", "reader"));
+
+        let result = provider
+            .force_refresh_with_timeout(&Properties::new(), true, 1_000)
+            .await
+            .unwrap();
+        assert_eq!(result, None);
+    }
+
+    /// No stored topology is substituted when the monitor has none to return.
+    #[tokio::test]
+    async fn test_force_refresh_with_timeout_returns_none_when_the_monitor_has_none() {
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh().returning(|_, _| Ok(None));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
+
+        let result = provider
+            .force_refresh_with_timeout(&Properties::new(), false, 0)
+            .await
+            .unwrap();
+        assert_eq!(result, None);
+    }
+
+    /// A monitor error other than an expired wait is reported, not swallowed.
+    #[tokio::test]
+    async fn test_force_refresh_with_timeout_reports_monitor_errors() {
+        let mut mock = MockClusterTopologyMonitor::new();
+        mock.expect_force_refresh()
+            .returning(|_, _| Err(PluginError::configuration("fatal")));
+        mock.expect_can_dispose().return_const(true);
+        mock.expect_stop().return_const(());
+
+        let provider = make_provider_with_mock_monitor(CLUSTER_HOST, CLUSTER_PORT, mock);
+
+        let result = provider
+            .force_refresh_with_timeout(&Properties::new(), true, 1_000)
+            .await;
+        assert!(
+            matches!(result, Err(PluginError::Configuration(_))),
+            "got {result:?}"
+        );
+    }
+
+    // ─── Monitor lifetime tests ─────────────────────────────────────────────────
+
+    struct EventRecorder {
+        events: Arc<Mutex<Vec<crate::events::EventEnvelope>>>,
+    }
+
+    impl crate::events::EventSubscriber for EventRecorder {
+        fn subscriber_id(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn process_event(&self, event: &crate::events::EventEnvelope) {
+            self.events.lock().push(event.clone());
+        }
+    }
+
+    /// Reading stored topology must renew the monitor that produces it. Otherwise a
+    /// connection that only reads the cache lets the monitor expire, and the next
+    /// failover starts from a monitor with no topology and only the initial host.
+    #[test]
+    fn test_get_stored_topology_registers_data_access() {
+        let provider = make_provider();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let publisher = provider.core_services.storage_service.publisher();
+        publisher.subscribe(
+            EventRecorder {
+                events: Arc::clone(&events),
+            },
+            [crate::events::EventType::DataAccess].into_iter().collect(),
+        );
+        provider.store_topology(&writer_and_reader("w1", "r1"));
+
+        assert!(provider.get_stored_topology().is_some());
+        // Data-access events are batched; releasing the publisher flushes the batch.
+        publisher.release_resources();
+
+        let expected = crate::events::EventEnvelope::DataAccess(
+            crate::events::DataAccessEvent::new(DataClass::ClusterTopology, &provider.cluster_id),
+        );
+        assert!(
+            events.lock().contains(&expected),
+            "no data-access event for the cluster topology"
+        );
+    }
+
+    /// The monitor and its cached topology must outlive the refresh interval by a wide
+    /// margin; tying them to it retired the monitor between two topology reads.
+    #[test]
+    fn test_monitor_and_topology_lifetimes_exceed_the_refresh_rate() {
+        let refresh_rate = Duration::from_millis(
+            property_definition::CLUSTER_TOPOLOGY_REFRESH_RATE_MS
+                .default_value
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(TOPOLOGY_MONITOR_EXPIRATION, Duration::from_secs(15 * 60));
+        assert_eq!(TOPOLOGY_CACHE_TTL, Duration::from_secs(5 * 60));
+        assert!(TOPOLOGY_CACHE_TTL > refresh_rate * 2);
     }
 }
