@@ -342,8 +342,10 @@ async fn tokio_postgres_build_transaction_refuses_an_open_transaction() {
         .expect("cleanup ROLLBACK");
 }
 
-/// Dropping a transaction guard without commit or rollback ends the server-side
-/// transaction, so later calls on the client do not run inside it.
+/// A transaction guard dropped without commit or rollback on a direct client is
+/// rolled back without waiting for another call on that client. Its insert is
+/// gone, no transaction is left open on the server, and a later transaction's
+/// commit does not pick up the dropped writes.
 #[tokio::test]
 async fn tokio_postgres_dropped_transaction_rolls_back() {
     let info = common::env_info();
@@ -357,31 +359,73 @@ async fn tokio_postgres_dropped_transaction_rolls_back() {
         .await
         .expect("tokio-postgres connect");
 
-    {
-        let mut tx = client
-            .build_transaction()
-            .start()
-            .await
-            .expect("start transaction");
-        // A SET LOCAL lasts only until the transaction ends.
-        tx.batch_execute("SET LOCAL application_name = 'dropped_tx_probe'")
-            .await
-            .expect("SET LOCAL");
-    }
+    client
+        .batch_execute("CREATE TEMP TABLE dropped_tx (id INT)")
+        .await
+        .expect("create temp table");
 
+    let backend_pid: i32 = {
+        let mut tx = client.transaction().await.expect("begin");
+        tx.batch_execute("INSERT INTO dropped_tx (id) VALUES (1)")
+            .await
+            .expect("insert");
+        let pid = tx
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .expect("backend pid")
+            .get(0);
+        drop(tx);
+        pid
+    };
     assert!(
         !client.in_transaction(),
-        "dropping the guard must clear the in-transaction flag"
+        "a dropped guard should not leave a tracked transaction"
     );
-    let app_name: String = client
-        .query_one("SHOW application_name", &[])
+
+    // The ROLLBACK queued by the drop reaches the server without any further
+    // call on this client. Watch the backend from a second session.
+    let observer_tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let mut observer = connect(&app, &tokio_conn_str(&target), observer_tls)
         .await
-        .expect("read application_name")
-        .get(0);
-    assert_ne!(
-        app_name, "dropped_tx_probe",
-        "the dropped transaction must be rolled back on the server"
-    );
+        .expect("observer connect");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let row = observer
+            .query_one(
+                "SELECT state FROM pg_stat_activity WHERE pid = $1",
+                &[&backend_pid],
+            )
+            .await
+            .expect("pg_stat_activity query");
+        let state: Option<String> = row.get(0);
+        if state.as_deref() != Some("idle in transaction") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the dropped transaction is still open on the server"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // An xid is only assigned inside a transaction that has written; outside one
+    // this is NULL, so a non-NULL value means the dropped transaction is still open.
+    let row = client
+        .query_one("SELECT txid_current_if_assigned()::text", &[])
+        .await
+        .expect("xid query");
+    let xid: Option<String> = row.get(0);
+    assert_eq!(xid, None, "the dropped transaction should be rolled back");
+
+    let tx = client.transaction().await.expect("second begin");
+    tx.commit().await.expect("second commit");
+
+    let row = client
+        .query_one("SELECT COUNT(*) FROM dropped_tx", &[])
+        .await
+        .expect("row count");
+    let count: i64 = row.get(0);
+    assert_eq!(count, 0, "the dropped insert must not be committed");
 }
 
 /// A closure passed to `execute_with` can borrow the driver client and await

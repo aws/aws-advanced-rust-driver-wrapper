@@ -57,7 +57,6 @@ pub(crate) struct FailoverCore {
     rds_url_type: Mutex<Option<RdsUrlType>>,
     stale_dns_helper: AuroraStaleDnsHelper,
     closed_explicitly: Mutex<bool>,
-    is_in_transaction: Mutex<bool>,
 }
 
 impl std::fmt::Debug for FailoverCore {
@@ -68,7 +67,6 @@ impl std::fmt::Debug for FailoverCore {
         f.debug_struct("FailoverCore")
             .field("rds_url_type", &self.rds_url_type)
             .field("closed_explicitly", &self.closed_explicitly)
-            .field("is_in_transaction", &self.is_in_transaction)
             .finish()
     }
 }
@@ -85,7 +83,6 @@ impl FailoverCore {
             rds_url_type: None.into(),
             stale_dns_helper: AuroraStaleDnsHelper::default(),
             closed_explicitly: false.into(),
-            is_in_transaction: false.into(),
         }
     }
 
@@ -95,20 +92,6 @@ impl FailoverCore {
 
     pub(crate) fn is_closed_explicitly(&self) -> bool {
         *self.closed_explicitly.lock().unwrap()
-    }
-
-    pub(crate) fn is_in_transaction(&self) -> bool {
-        *self.is_in_transaction.lock().unwrap()
-    }
-
-    /// Record that a transaction was open when the connection failed, so the
-    /// outcome is reported as unknown rather than as a clean switch.
-    ///
-    /// Production code sets this from the state of the connection the execute
-    /// pipeline carries; this is the way a test can reach the same state.
-    #[cfg(test)]
-    pub(crate) fn mark_in_transaction(&self) {
-        *self.is_in_transaction.lock().unwrap() = true;
     }
 
     /// Whether `method_name` can be executed directly, bypassing failover.
@@ -200,17 +183,19 @@ impl FailoverCore {
         trigger
     }
 
-    /// Report the outcome of a completed failover.
+    /// Report the outcome of a completed failover. `was_in_transaction` is the
+    /// state of the failed connection, captured by the caller before the switch;
+    /// it is passed in rather than stored so an earlier error cannot leak into a
+    /// later failover.
     pub(crate) fn return_failover_success<D>(
-        &self,
         plugin_service: &PluginServiceHolder<D>,
+        was_in_transaction: bool,
     ) -> FailoverError
     where
         D: DriverDialect + 'static,
     {
-        if self.is_in_transaction() || plugin_service.is_in_transaction() {
+        if was_in_transaction || plugin_service.is_in_transaction() {
             plugin_service.set_in_transaction(false);
-            *self.is_in_transaction.lock().unwrap() = false;
             log::info!(
                 "[FailoverPlugin] Transaction resolution unknown. Please re-configure session state if \
                  required and try restarting the transaction."
@@ -229,26 +214,30 @@ impl FailoverCore {
         }
     }
 
-    /// Abandon the failed connection: record and roll back an open transaction.
-    /// The connection itself is closed when it is swapped out and dropped. A
-    /// call that already closed its connection leaves nothing to roll back.
+    /// Abandon the failed connection, rolling back an open transaction when
+    /// `rollbackOnSwitch` is set. Returns whether that connection was in a
+    /// transaction. The connection itself is closed when it is swapped out and
+    /// dropped. A call that already closed its connection leaves nothing to roll
+    /// back.
     async fn invalidate_current_connection<D>(
-        &self,
         plugin_service: &PluginServiceHolder<D>,
         conn: &mut Option<D::Wrapper>,
-    ) where
+    ) -> bool
+    where
         D: DriverDialect + 'static,
     {
-        if let Some(conn) = conn.as_mut()
-            && conn.transaction_state() == TransactionState::Active
-        {
-            *self.is_in_transaction.lock().unwrap() = true;
-            // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
-            // which rolls it back when the old connection closes.
-            if property_definition::ROLLBACK_ON_SWITCH.get_bool(&plugin_service.props()) {
-                let _ = conn.rollback().await;
-            }
+        let Some(conn) = conn.as_mut() else {
+            return false;
+        };
+        if conn.transaction_state() != TransactionState::Active {
+            return false;
         }
+        // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
+        // which rolls it back when the old connection closes.
+        if property_definition::ROLLBACK_ON_SWITCH.get_bool(&plugin_service.props()) {
+            let _ = conn.rollback().await;
+        }
+        true
     }
 
     /// Fail over unless the user closed the connection. `None` means no failover
@@ -278,6 +267,10 @@ impl FailoverCore {
             .map(Some)
     }
 
+    /// Fails over when `err` warrants a connection switch, otherwise returns
+    /// `err` unchanged. `was_in_transaction` is the state of the failed
+    /// connection before the call and decides whether a successful failover is
+    /// reported as `TransactionStateUnknown`.
     // Each parameter is a distinct piece of the failing call's context; bundling
     // them into a struct would only move the argument list elsewhere.
     #[allow(clippy::too_many_arguments)]
@@ -290,14 +283,15 @@ impl FailoverCore {
         ctx: &PipelineContext<'_, D, P>,
         wrapper: &mut Option<D::Wrapper>,
         err: PluginError,
+        was_in_transaction: bool,
     ) -> PluginError
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         if self.should_err_trigger_connection_switch(scope, &err, plugin_service, props) {
-            self.invalidate_current_connection(plugin_service, wrapper)
-                .await;
+            let invalidated_in_transaction =
+                Self::invalidate_current_connection(plugin_service, wrapper).await;
             plugin_service.set_availability(
                 plugins,
                 &plugin_service.current_host().unwrap(),
@@ -313,7 +307,10 @@ impl FailoverCore {
                     let _ = plugin_service
                         .set_current_connection(plugins, wrapper, conn, host_spec, None)
                         .await;
-                    return PluginError::Failover(self.return_failover_success(plugin_service));
+                    return PluginError::Failover(Self::return_failover_success(
+                        plugin_service,
+                        was_in_transaction || invalidated_in_transaction,
+                    ));
                 }
                 Ok(None) => {}
                 Err(e) => return e,
@@ -339,9 +336,9 @@ impl FailoverCore {
     {
         let (conn, host_spec) = scope.failover(plugins, plugin_service, props, ctx).await?;
         plugin_service.set_routed_host_spec(Some(host_spec));
-        // Consumes the in-transaction flag and logs the switch; the open call
-        // itself succeeds with the new connection.
-        let _ = self.return_failover_success(plugin_service);
+        // Clears the service's in-transaction flag and logs the switch; the open
+        // call itself succeeds with the new connection.
+        let _ = Self::return_failover_success(plugin_service, false);
         Ok(conn)
     }
 
@@ -486,16 +483,13 @@ impl FailoverCore {
         }
 
         // Capture whether the connection is mid-transaction before the call can
-        // change it, so a mid-transaction failover is reported as
-        // TransactionStateUnknown.
+        // change it. The value is only used if this error triggers a failover, so
+        // an error that does not switch connections leaves no trace.
         let in_transaction = wrapper.transaction_state() == TransactionState::Active;
 
         match execute_func(wrapper).await {
             (w, Ok(out)) => (w, Ok(out)),
             (mut w, Err(err)) => {
-                if in_transaction {
-                    *self.is_in_transaction.lock().unwrap() = true;
-                }
                 // On a successful failover `w` is replaced by the new connection,
                 // which the pipeline then stores as the current one. `w` is `None`
                 // when the call already closed its connection (e.g. a socket
@@ -509,6 +503,7 @@ impl FailoverCore {
                         ctx,
                         &mut w,
                         err,
+                        in_transaction,
                     )
                     .await;
                 (w, Err(err))
