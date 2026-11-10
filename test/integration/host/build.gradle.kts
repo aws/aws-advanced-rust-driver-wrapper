@@ -29,7 +29,7 @@ repositories {
 }
 
 dependencies {
-    testImplementation("org.checkerframework:checker-qual:3.26.0")
+    testImplementation("org.checkerframework:checker-qual:4.4.0")
     testImplementation("org.junit.platform:junit-platform-commons:1.9.0")
     testImplementation("org.junit.platform:junit-platform-engine:1.9.0")
     testImplementation("org.junit.platform:junit-platform-launcher:1.9.0")
