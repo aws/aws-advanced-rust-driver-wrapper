@@ -458,6 +458,105 @@ async fn tokio_postgres_execute_with_runs_driver_calls() {
     assert_eq!(value, 7);
 }
 
+/// A guard whose transaction was ended by a raw `ROLLBACK` run through it must
+/// not report a later `commit()` as successful, because nothing was committed.
+#[tokio::test]
+async fn tokio_postgres_commit_after_raw_rollback_fails() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+    client
+        .batch_execute("CREATE TEMP TABLE raw_rollback_tx (id INT)")
+        .await
+        .expect("create temp table");
+
+    let mut tx = client.transaction().await.expect("begin");
+    tx.batch_execute("INSERT INTO raw_rollback_tx (id) VALUES (1)")
+        .await
+        .expect("insert");
+    tx.batch_execute("ROLLBACK").await.expect("raw ROLLBACK");
+    assert!(
+        tx.commit().await.is_err(),
+        "commit after a raw ROLLBACK must not report success"
+    );
+
+    let count: i64 = client
+        .query_one("SELECT COUNT(*) FROM raw_rollback_tx", &[])
+        .await
+        .expect("row count")
+        .get(0);
+    assert_eq!(count, 0, "the rolled-back insert must not be committed");
+}
+
+/// A sqlx guard whose transaction was ended by raw SQL run through it:
+/// - after a raw `ROLLBACK`, `commit()` fails and the insert is gone;
+/// - after a raw `COMMIT`, `commit()` fails but the insert stays committed;
+/// - the next `begin()` opens a real transaction. sqlx's own transaction depth
+///   is reset when the guard drops; otherwise `begin()` would issue a SAVEPOINT
+///   outside any transaction and fail.
+#[tokio::test]
+async fn sqlx_postgres_guard_ended_by_raw_sql() {
+    use sqlx::{Executor, Row};
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = SqlxApp::new();
+    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(&target))
+        .await
+        .expect("sqlx-postgres connect");
+    conn.execute("CREATE TEMP TABLE raw_end_tx (id INT)")
+        .await
+        .expect("create temp table");
+
+    let mut tx = conn.begin().await.expect("begin");
+    (&mut tx)
+        .execute("INSERT INTO raw_end_tx (id) VALUES (1)")
+        .await
+        .expect("insert");
+    (&mut tx).execute("ROLLBACK").await.expect("raw ROLLBACK");
+    assert!(
+        tx.commit().await.is_err(),
+        "commit after a raw ROLLBACK must not report success"
+    );
+
+    let mut tx = conn.begin().await.expect("begin after raw ROLLBACK");
+    (&mut tx)
+        .execute("INSERT INTO raw_end_tx (id) VALUES (2)")
+        .await
+        .expect("insert");
+    (&mut tx).execute("COMMIT").await.expect("raw COMMIT");
+    assert!(
+        tx.commit().await.is_err(),
+        "commit after a raw COMMIT has nothing left to commit"
+    );
+
+    let mut tx = conn.begin().await.expect("begin after raw COMMIT");
+    (&mut tx)
+        .execute("INSERT INTO raw_end_tx (id) VALUES (3)")
+        .await
+        .expect("insert");
+    tx.commit().await.expect("commit");
+
+    let ids: Vec<i32> = sqlx::query("SELECT id FROM raw_end_tx ORDER BY id")
+        .fetch_all(&mut conn)
+        .await
+        .expect("read rows")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(ids, vec![2, 3]);
+    assert!(!conn.in_transaction(), "no transaction should be tracked");
+}
+
 /// Parameterized query via sqlx-postgres.
 #[tokio::test]
 async fn sqlx_postgres_parameterized_query() {

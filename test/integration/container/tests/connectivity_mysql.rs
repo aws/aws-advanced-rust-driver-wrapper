@@ -136,3 +136,65 @@ async fn sqlx_mysql_parameterized_query() {
     let value: i64 = row.get(0);
     assert_eq!(value, 42);
 }
+
+/// A sqlx guard whose transaction was ended by raw SQL run through it:
+/// - after a raw `ROLLBACK`, `commit()` fails and the insert is gone;
+/// - after a raw `COMMIT`, `commit()` fails but the insert stays committed;
+/// - the next `begin()` opens a real transaction. sqlx's own transaction depth
+///   is reset when the guard drops; otherwise `begin()` would issue a SAVEPOINT
+///   outside any transaction.
+#[tokio::test]
+async fn sqlx_mysql_guard_ended_by_raw_sql() {
+    use sqlx::{Executor, Row};
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
+        .await
+        .expect("sqlx-mysql connect");
+    conn.execute("CREATE TEMPORARY TABLE raw_end_tx (id INT)")
+        .await
+        .expect("create temp table");
+
+    let mut tx = conn.begin().await.expect("begin");
+    (&mut tx)
+        .execute("INSERT INTO raw_end_tx (id) VALUES (1)")
+        .await
+        .expect("insert");
+    (&mut tx).execute("ROLLBACK").await.expect("raw ROLLBACK");
+    assert!(
+        tx.commit().await.is_err(),
+        "commit after a raw ROLLBACK must not report success"
+    );
+
+    let mut tx = conn.begin().await.expect("begin after raw ROLLBACK");
+    (&mut tx)
+        .execute("INSERT INTO raw_end_tx (id) VALUES (2)")
+        .await
+        .expect("insert");
+    (&mut tx).execute("COMMIT").await.expect("raw COMMIT");
+    assert!(
+        tx.commit().await.is_err(),
+        "commit after a raw COMMIT has nothing left to commit"
+    );
+
+    let mut tx = conn.begin().await.expect("begin after raw COMMIT");
+    (&mut tx)
+        .execute("INSERT INTO raw_end_tx (id) VALUES (3)")
+        .await
+        .expect("insert");
+    tx.commit().await.expect("commit");
+
+    let ids: Vec<i32> = sqlx::query("SELECT id FROM raw_end_tx ORDER BY id")
+        .fetch_all(&mut conn)
+        .await
+        .expect("read rows")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(ids, vec![2, 3]);
+    assert!(!conn.in_transaction(), "no transaction should be tracked");
+}

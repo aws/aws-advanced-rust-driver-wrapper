@@ -62,6 +62,11 @@ async fn fail_from_writer_in_transaction() {
 }
 
 #[tokio::test]
+async fn guard_commit_after_failover_fails() {
+    suite::guard_commit_after_failover_fails(VARIANT, "fo_tx_guard_commit").await;
+}
+
+#[tokio::test]
 async fn writer_failover_writer_reelected() {
     suite::writer_failover_writer_reelected(VARIANT).await;
 }

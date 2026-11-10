@@ -36,14 +36,19 @@ use std::marker::PhantomData;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{SimpleQueryMessage, Socket};
 
+fn tx_unknown_error() -> PluginError {
+    PluginError::Failover(
+        aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
+            cause: "transaction state unknown due to failover/disconnect".into(),
+        },
+    )
+}
+
+/// Why a statement cannot run in the transaction, or `None` if it can.
 fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
     match state {
         TransactionState::Active => None,
-        TransactionState::Unknown => Some(PluginError::Failover(
-            aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
-                cause: "transaction state unknown due to failover/disconnect".into(),
-            },
-        )),
+        TransactionState::Unknown => Some(tx_unknown_error()),
         TransactionState::None => Some(PluginError::configuration("transaction is not active")),
     }
 }
@@ -79,6 +84,10 @@ where
         }
     }
 
+    /// Commits the transaction. Fails with "transaction is not active" instead
+    /// of reporting success when there is no open transaction to commit, for
+    /// example after a raw `ROLLBACK` run through the guard or after failover
+    /// replaced the connection.
     pub async fn commit(self) -> Result<(), PluginError> {
         let ctx = self.container.pipeline_context();
         run_execute(
@@ -86,16 +95,8 @@ where
             &ctx,
             &DBMethod::new(db_method::COMMIT, false, false, false, false),
             |mut w| async move {
-                let state = w.transaction_state();
-                if state == TransactionState::Unknown {
-                    return (w, Err(PluginError::Failover(
-                        aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
-                            cause: "transaction state unknown due to failover/disconnect".into(),
-                        },
-                    )));
-                }
-                if state != TransactionState::Active {
-                    return (w, Ok(()));
+                if let Some(e) = transaction_state_error(w.transaction_state()) {
+                    return (w, Err(e));
                 }
                 let r = w
                     .inner_mut()
@@ -117,20 +118,12 @@ where
             |mut w| async move {
                 let state = w.transaction_state();
                 if state == TransactionState::Unknown {
-                    return (w, Err(PluginError::Failover(
-                        aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
-                            cause: "transaction state unknown due to failover/disconnect".into(),
-                        },
-                    )));
+                    return (w, Err(tx_unknown_error()));
                 }
                 if state != TransactionState::Active {
                     return (w, Ok(()));
                 }
-                let r = w
-                    .inner_mut()
-                    .batch_execute("ROLLBACK")
-                    .await
-                    .map_err(pg_plugin_error);
+                let r = w.rollback().await;
                 (w, r)
             },
         )
@@ -490,91 +483,31 @@ mod tests {
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
     use rstest::*;
 
-    // =========================================================================
-    // transaction_state_error — Active state (no error)
-    // =========================================================================
-
-    #[rstest]
-    fn active_state_returns_none() {
-        let result = transaction_state_error(TransactionState::Active);
-        assert!(result.is_none());
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        Allowed,
+        TransactionStateUnknown,
+        NotActive,
     }
 
-    // =========================================================================
-    // transaction_state_error — Unknown state (failover error)
-    // =========================================================================
-
-    #[rstest]
-    fn unknown_state_returns_some() {
-        let result = transaction_state_error(TransactionState::Unknown);
-        assert!(result.is_some());
-    }
-
-    #[rstest]
-    fn unknown_state_returns_failover_variant() {
-        let err = transaction_state_error(TransactionState::Unknown).unwrap();
-        assert!(matches!(err, PluginError::Failover(_)));
-    }
-
-    #[rstest]
-    fn unknown_state_returns_transaction_state_unknown() {
-        let err = transaction_state_error(TransactionState::Unknown).unwrap();
+    fn outcome(err: Option<PluginError>) -> Outcome {
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause }) => {
-                assert!(
-                    cause.to_string().contains("unknown"),
-                    "expected cause to mention 'unknown', got: {}",
-                    cause
-                );
+            None => Outcome::Allowed,
+            Some(PluginError::Failover(FailoverError::TransactionStateUnknown { .. })) => {
+                Outcome::TransactionStateUnknown
             }
-            other => panic!("expected TransactionStateUnknown, got: {:?}", other),
+            Some(PluginError::Configuration(msg)) if msg.contains("not active") => {
+                Outcome::NotActive
+            }
+            Some(other) => panic!("unexpected error: {other:?}"),
         }
     }
 
-    // =========================================================================
-    // transaction_state_error — None state (not active error)
-    // =========================================================================
-
     #[rstest]
-    fn none_state_returns_some() {
-        let result = transaction_state_error(TransactionState::None);
-        assert!(result.is_some());
-    }
-
-    #[rstest]
-    fn none_state_returns_configuration_variant() {
-        let err = transaction_state_error(TransactionState::None).unwrap();
-        assert!(matches!(err, PluginError::Configuration(_)));
-    }
-
-    #[rstest]
-    fn none_state_message_mentions_not_active() {
-        let err = transaction_state_error(TransactionState::None).unwrap();
-        match err {
-            PluginError::Configuration(msg) => {
-                assert!(
-                    msg.contains("not active"),
-                    "expected message to mention 'not active', got: {}",
-                    msg
-                );
-            }
-            other => panic!("expected Configuration, got: {:?}", other),
-        }
-    }
-
-    // =========================================================================
-    // Verify error types are distinct per state
-    // =========================================================================
-
-    #[rstest]
-    fn unknown_and_none_produce_different_error_variants() {
-        let unknown_err = transaction_state_error(TransactionState::Unknown).unwrap();
-        let none_err = transaction_state_error(TransactionState::None).unwrap();
-
-        let unknown_is_failover = matches!(unknown_err, PluginError::Failover(_));
-        let none_is_configuration = matches!(none_err, PluginError::Configuration(_));
-
-        assert!(unknown_is_failover);
-        assert!(none_is_configuration);
+    #[case::active(TransactionState::Active, Outcome::Allowed)]
+    #[case::unknown(TransactionState::Unknown, Outcome::TransactionStateUnknown)]
+    #[case::not_active(TransactionState::None, Outcome::NotActive)]
+    fn transaction_state_error_outcome(#[case] state: TransactionState, #[case] expected: Outcome) {
+        assert_eq!(outcome(transaction_state_error(state)), expected);
     }
 }

@@ -532,6 +532,52 @@ pub async fn in_transaction_failover(
         .expect("drop table cleanup");
 }
 
+/// A transaction run through the driver's guard API loses its connection to a
+/// writer failover. The statement that hits the failover reports
+/// `TransactionStateUnknown`, and a later `commit()` on the same guard fails
+/// instead of reporting a commit that never reached the server.
+pub async fn guard_commit_after_failover_fails(variant: Variant, table: &str) {
+    let info = super::env_info();
+    let Some(ctx) = setup(variant, &info).await else {
+        return;
+    };
+
+    let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table");
+    conn.execute(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+        .await
+        .expect("create table");
+
+    let crash = async {
+        ctx.util
+            .crash_instance(&ctx.registry, &writer)
+            .await
+            .expect("crash writer");
+    };
+    let (statement, commit) = conn
+        .guard_transaction_across(table, FAILOVER_QUERY_TIMEOUT, crash)
+        .await;
+    ctx.registry.enable_all_connectivity().await;
+
+    assert_outcome(statement, FailoverKind::TransactionStateUnknown);
+    assert!(
+        commit.is_err(),
+        "commit after failover must not report success"
+    );
+
+    let count = conn
+        .fetch_i64(&format!("SELECT COUNT(*) FROM {table}"))
+        .await
+        .expect("count rows after failover");
+    assert_eq!(count, 0, "the transaction should have rolled back");
+
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table cleanup");
+}
+
 pub async fn writer_failover_writer_reelected(variant: Variant) {
     let info = super::env_info();
     let Some(ctx) = setup(variant, &info).await else {
