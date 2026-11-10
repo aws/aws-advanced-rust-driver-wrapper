@@ -137,6 +137,57 @@ async fn sqlx_mysql_parameterized_query() {
     assert_eq!(value, 42);
 }
 
+/// A row committed through a sqlx guard is visible to another session, and a
+/// row rolled back through one is not. The guard used to be dropped before its
+/// commit ran, so the commit reported success and the row was discarded.
+#[tokio::test]
+async fn sqlx_mysql_guard_commit_persists() {
+    use sqlx::Executor;
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
+        .await
+        .expect("sqlx-mysql connect");
+    let mut observer = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
+        .await
+        .expect("observer connect");
+    let table = "guard_commit_persists_mysql";
+    conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
+        .await
+        .expect("drop table");
+    conn.execute(format!("CREATE TABLE {table} (id INT)").as_str())
+        .await
+        .expect("create table");
+
+    let mut tx = conn.begin().await.expect("begin");
+    (&mut tx)
+        .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+        .await
+        .expect("insert");
+    tx.commit().await.expect("commit");
+
+    let mut tx = conn.begin().await.expect("second begin");
+    (&mut tx)
+        .execute(format!("INSERT INTO {table} (id) VALUES (2)").as_str())
+        .await
+        .expect("insert");
+    tx.rollback().await.expect("rollback");
+
+    let ids: Vec<i32> = sqlx::query_scalar(&format!("SELECT id FROM {table} ORDER BY id"))
+        .fetch_all(&mut observer)
+        .await
+        .expect("read rows from another session");
+    assert_eq!(ids, vec![1], "only the committed row should be visible");
+
+    conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
+        .await
+        .expect("drop table cleanup");
+}
+
 /// A sqlx guard whose transaction was ended by raw SQL run through it:
 /// - after a raw `ROLLBACK`, `commit()` fails and the insert is gone;
 /// - after a raw `COMMIT`, `commit()` fails but the insert stays committed;

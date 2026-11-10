@@ -78,9 +78,13 @@ impl<'a> AwsMySqlTransaction<'a> {
     /// replaced the connection.
     pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let ctx = self.container.pipeline_context();
+            // Move the guard into the future. Capturing only `self.container`
+            // would drop the guard when this function returns, and its `Drop`
+            // would roll the transaction back before COMMIT runs.
+            let this = self;
+            let ctx = this.container.pipeline_context();
             run_execute(
-                self.container.plugins(),
+                this.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::COMMIT, false, false, false, false),
                 |mut w| async move {
@@ -100,9 +104,11 @@ impl<'a> AwsMySqlTransaction<'a> {
 
     pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let ctx = self.container.pipeline_context();
+            // Move the guard into the future (see `commit`).
+            let this = self;
+            let ctx = this.container.pipeline_context();
             run_execute(
-                self.container.plugins(),
+                this.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::ROLLBACK, false, false, false, false),
                 |mut w| async move {
