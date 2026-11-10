@@ -117,6 +117,13 @@ impl ConnectionPlugin for FailoverPlugin {
     {
         let props = &ctx.props();
         self.init_failover_mode(ctx.plugin_service, props)?;
+        // Reject negative failover timeout values on connect.
+        if FAILOVER_TIMEOUT_MS.get_u64(props).is_none() {
+            return Err(PluginError::configuration(format!(
+                "Parameter '{}' must be a non-negative number of milliseconds.",
+                FAILOVER_TIMEOUT_MS.name
+            )));
+        }
 
         if !ENABLE_CONNECT_FAILOVER.get_bool(props) {
             let conn = self
@@ -1218,5 +1225,30 @@ mod tests {
         let error = result.expect_err("expected stale DNS to be reported");
         assert!(matches!(error, PluginError::HostSelection(_)));
         assert!(error.to_string().contains("stale DNS"));
+    }
+
+    /// A timeout that is negative or not a number fails the connect, rather than the first
+    /// failover.
+    #[rstest]
+    #[case::negative("-1")]
+    #[case::not_a_number("abc")]
+    #[tokio::test]
+    async fn invalid_failover_timeout_fails_the_connect(#[case] timeout: &str) {
+        let env = Env::new(WRITER_INSTANCE, [true]).prop(FAILOVER_TIMEOUT_MS.name, timeout);
+        let ctx = env.ctx();
+
+        let result = FailoverPlugin::new()
+            .open(
+                &env.plugins,
+                &host(WRITER_INSTANCE, HostRole::Writer),
+                &ctx,
+                true,
+                &*terminal(),
+            )
+            .await;
+
+        let error = result.expect_err("expected the timeout to be rejected");
+        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(error.to_string().contains("failoverTimeoutMs"));
     }
 }
