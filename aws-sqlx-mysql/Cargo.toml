@@ -54,7 +54,7 @@ futures-core = "0.3"
 futures-util = "0.3"
 jiff = "1.0"
 log = "0.4"
-sqlx = { version = "0.8", features = ["runtime-tokio", "mysql", "tls-rustls", "time"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "mysql", "tls-rustls", "time"] }
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
