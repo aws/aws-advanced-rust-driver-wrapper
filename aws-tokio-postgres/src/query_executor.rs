@@ -19,12 +19,16 @@
 //! Converts `tokio_postgres::Error` to `DriverError` internally via `pg_driver_error`.
 
 use async_trait::async_trait;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::TopologyInfo;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::errors::sql_state;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{
+    DriverError, ErrorInfo, HostAvailability, PluginError,
+};
 use jiff::Timestamp;
 use tokio_postgres::Row;
 
@@ -227,40 +231,79 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
 
     async fn query_topology(
         &mut self,
-        sql: &str,
+        topology_info: TopologyInfo,
         instance_host_pattern: &str,
         default_port: u16,
+        dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
-        let rows = self.client.query(sql, &[]).await.map_err(pg_driver_error)?;
+        let rows = self
+            .client
+            .query(topology_info.topology_query, &[])
+            .await
+            .map_err(pg_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let server_id: String = row.try_get(0).map_err(pg_driver_error)?;
-            let is_writer: bool = row.try_get(1).map_err(pg_driver_error)?;
-            let cpu_utilization: f32 = row.try_get(2).map_err(pg_driver_error)?;
-            let replica_lag: f32 = row.try_get(3).map_err(pg_driver_error)?;
-            let last_update_time: Timestamp = row
-                .try_get::<_, Timestamp>(4)
-                .unwrap_or_else(|_| Timestamp::now());
+        match dialect_type {
+            DatabaseDialectType::MultiAzClusterPg => {
+                let writer_id = self.query_string(topology_info.writer_id_query).await?;
 
-            let host = instance_host_pattern.replace('?', &server_id);
-            let role = if is_writer {
-                HostRole::Writer
-            } else {
-                HostRole::Reader
-            };
-            let weight = (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+                for row in &rows {
+                    let endpoint: String = row.try_get(1).map_err(pg_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
+                    let instance_name: &str = &endpoint[0..endpoint.find(".").unwrap_or_else(|| panic!("Endpoint malformed: could not extract instance name from {}",
+                        endpoint))]; // "instance-name"
+                    let host_id: String = row.try_get(0).map_err(pg_driver_error)?; // "1034958454"
+                    let is_writer = Some(host_id.clone()) == writer_id;
+                    let host = instance_host_pattern.replace('?', instance_name);
 
-            let host_spec = HostSpecBuilder::new()
-                .host(host)
-                .host_id(server_id)
-                .port(default_port)
-                .role(role)
-                .weight(weight)
-                .last_update_time(last_update_time)
-                .build()
-                .expect("host is always set");
+                    let host_spec: HostSpec = HostSpecBuilder::new()
+                        .host_id(host_id)
+                        .host(host)
+                        .port(default_port)
+                        .role(if is_writer {
+                            HostRole::Writer
+                        } else {
+                            HostRole::Reader
+                        })
+                        .availability(HostAvailability::Available)
+                        .weight(0)
+                        .last_update_time(Timestamp::now())
+                        .build()
+                        .expect("host is always set");
 
-            hosts.push(host_spec);
+                    hosts.push(host_spec);
+                }
+            }
+            _ => {
+                for row in &rows {
+                    let server_id: String = row.try_get(0).map_err(pg_driver_error)?;
+                    let is_writer: bool = row.try_get(1).map_err(pg_driver_error)?;
+                    let cpu_utilization: f32 = row.try_get(2).map_err(pg_driver_error)?;
+                    let replica_lag: f32 = row.try_get(3).map_err(pg_driver_error)?;
+                    let last_update_time: Timestamp = row
+                        .try_get::<_, Timestamp>(4)
+                        .unwrap_or_else(|_| Timestamp::now());
+
+                    let host = instance_host_pattern.replace('?', &server_id);
+                    let role = if is_writer {
+                        HostRole::Writer
+                    } else {
+                        HostRole::Reader
+                    };
+                    let weight =
+                        (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+
+                    let host_spec = HostSpecBuilder::new()
+                        .host(host)
+                        .host_id(server_id)
+                        .port(default_port)
+                        .role(role)
+                        .weight(weight)
+                        .last_update_time(last_update_time)
+                        .build()
+                        .expect("host is always set");
+
+                    hosts.push(host_spec);
+                }
+            }
         }
         Ok(hosts)
     }

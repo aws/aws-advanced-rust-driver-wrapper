@@ -22,6 +22,7 @@
 
 use async_trait::async_trait;
 
+use crate::database_dialect::dialect::DatabaseDialectType;
 use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 
@@ -154,14 +155,16 @@ pub trait QueryExecutor: Send {
     /// Execute a topology query and parse results into HostSpec entries.
     ///
     /// # Arguments
-    /// * `sql` — the topology SQL query (from `TopologyDialect::topology_query()`)
+    /// * `topology_info` — topology info containing the topology SQL query and writer ID SQL query
     /// * `instance_host_pattern` — pattern for constructing hostnames (e.g., `?.cluster-xyz.us-east-1.rds.amazonaws.com`)
     /// * `default_port` — default port to use if not specified in the topology result
+    /// * `dialect_type` — database dialect type used to create hosts
     async fn query_topology(
         &mut self,
-        sql: &str,
+        topology_info: crate::database_dialect::TopologyInfo,
         instance_host_pattern: &str,
         default_port: u16,
+        dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError>;
 }
 

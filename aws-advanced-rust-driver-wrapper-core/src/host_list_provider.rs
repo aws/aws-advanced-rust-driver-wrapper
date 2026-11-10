@@ -184,6 +184,22 @@ pub fn create_host_list_provider(
                 host, port,
             )))
         }
+        HostListProviderType::MultiAzCluster => {
+            let provider =
+                RdsHostListProvider::new(props.clone(), dialect_confirmed, dialect, core_services)?;
+
+            let topology_utils: Arc<dyn TopologyUtils> = Arc::new(AuroraTopologyUtils::new(
+                dialect.topology_info().unwrap(),
+                dialect.dialect_type(),
+            ));
+            provider.set_topology_utils(topology_utils);
+
+            if let Some(connect_fn) = connect_fn {
+                provider.set_connect_fn(connect_fn);
+            }
+
+            Ok(Arc::new(provider))
+        }
     }
 }
 

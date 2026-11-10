@@ -26,10 +26,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 
-use crate::PluginError;
 use crate::database_dialect::TopologyInfo;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
+use crate::{PluginError, database_dialect::dialect::DatabaseDialectType};
 
 use super::topology_utils::{TopologyUtils, verify_writer};
 
@@ -40,12 +40,16 @@ use super::topology_utils::{TopologyUtils, verify_writer};
 /// to QueryExecutor implementations in driver crates.
 pub struct AuroraTopologyUtils {
     topology_info: TopologyInfo,
+    dialect_type: DatabaseDialectType,
 }
 
 impl AuroraTopologyUtils {
     /// Create a new `AuroraTopologyUtils` with the given topology SQL queries.
-    pub fn new(topology_info: TopologyInfo) -> Self {
-        Self { topology_info }
+    pub fn new(topology_info: TopologyInfo, dialect_type: DatabaseDialectType) -> Self {
+        Self {
+            topology_info,
+            dialect_type,
+        }
     }
 }
 
@@ -57,7 +61,6 @@ impl TopologyUtils for AuroraTopologyUtils {
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
     ) -> Result<Option<Vec<HostSpec>>, PluginError> {
-        let topology_sql = self.topology_info.topology_query;
         let instance_host_pattern = &instance_template.host;
 
         let default_port = if instance_template.is_port_specified() {
@@ -67,7 +70,12 @@ impl TopologyUtils for AuroraTopologyUtils {
         };
 
         let hosts = executor
-            .query_topology(topology_sql, instance_host_pattern, default_port)
+            .query_topology(
+                self.topology_info,
+                instance_host_pattern,
+                default_port,
+                self.dialect_type,
+            )
             .await?;
 
         // Deduplicate by host endpoint, keeping the entry with the most recent last_update_time.

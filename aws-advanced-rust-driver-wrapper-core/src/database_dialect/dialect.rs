@@ -87,6 +87,21 @@ macro_rules! delegate_async {
 
 // ─── DatabaseDialect Enum ────────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatabaseDialectType {
+    Pg,
+    AuroraPg,
+    GlobalAuroraPg,
+    RdsPg,
+    MultiAzClusterPg,
+    Mysql,
+    AuroraMysql,
+    GlobalAuroraMysql,
+    RdsMysql,
+    MultiAzClusterMysql,
+    Unknown,
+}
+
 /// Database dialect — provides engine-specific queries, probing logic, and configuration.
 ///
 /// Each variant wraps a zero-sized dialect struct that implements the `Dialect` trait.
@@ -151,6 +166,21 @@ impl DatabaseDialect {
     }
 
     // ─── Pure methods (no I/O) ───
+    pub fn dialect_type(&self) -> DatabaseDialectType {
+        match self {
+            DatabaseDialect::Pg(_) => DatabaseDialectType::Pg,
+            DatabaseDialect::AuroraPg(_) => DatabaseDialectType::AuroraPg,
+            DatabaseDialect::GlobalAuroraPg(_) => DatabaseDialectType::GlobalAuroraPg,
+            DatabaseDialect::RdsPg(_) => DatabaseDialectType::RdsPg,
+            DatabaseDialect::MultiAzClusterPg(_) => DatabaseDialectType::MultiAzClusterPg,
+            DatabaseDialect::Mysql(_) => DatabaseDialectType::Mysql,
+            DatabaseDialect::AuroraMysql(_) => DatabaseDialectType::AuroraMysql,
+            DatabaseDialect::GlobalAuroraMysql(_) => DatabaseDialectType::GlobalAuroraMysql,
+            DatabaseDialect::RdsMysql(_) => DatabaseDialectType::RdsMysql,
+            DatabaseDialect::MultiAzClusterMysql(_) => DatabaseDialectType::MultiAzClusterMysql,
+            DatabaseDialect::Unknown => DatabaseDialectType::Unknown,
+        }
+    }
 
     /// Default port for this database engine.
     pub fn default_port(&self) -> u16 {

@@ -30,14 +30,10 @@
 //!   DB_NAME     – defaults to "postgres"
 
 use aws_sqlx_postgres::{App, AwsPgConnection};
-use sqlx::Row;
+use sqlx::{Connection, PgConnection, Row};
 
 const TOPOLOGY_QUERY: &str = r#"
-    SELECT SERVER_ID
-    FROM pg_catalog.aurora_replica_status()
-    WHERE EXTRACT(EPOCH FROM (pg_catalog.NOW() - LAST_UPDATE_TIMESTAMP)) <= 300
-       OR SESSION_ID = 'MASTER_SESSION_ID'
-       OR LAST_UPDATE_TIMESTAMP IS NULL
+    SELECT id, endpoint, port FROM rds_tools.show_topology('aws_rust_driver')
 "#;
 
 #[tokio::main]
@@ -60,6 +56,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = App::new();
     let mut conn = AwsPgConnection::connect(&app, &url).await?;
 
+    /*
+    let _ = sqlx::query("CREATE EXTENSION rds_tools")
+        .fetch_all(&mut conn)
+        .await?;
+    let _ = sqlx::query("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA rds_tools TO postgres")
+        .fetch_all(&mut conn)
+        .await?;
+    */
+
     // Query Aurora topology (replica status) — no transaction
     let rows = sqlx::query(TOPOLOGY_QUERY).fetch_all(&mut conn).await?;
 
@@ -71,12 +76,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     println!("SERVER_ID (outside transaction):");
     for row in &rows {
-        let server_id: String = row.get("server_id");
+        let server_id: String = row.get("id");
         println!("  {}", server_id);
     }
     println!("SERVER_ID (inside transaction, {} rows):", tx_row_count);
     for row in &tx_rows {
-        let server_id: String = row.get("server_id");
+        let server_id: String = row.get("id");
         println!("  {}", server_id);
     }
 

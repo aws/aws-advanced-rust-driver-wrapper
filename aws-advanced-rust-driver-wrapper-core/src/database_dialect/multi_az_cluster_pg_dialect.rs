@@ -15,8 +15,10 @@
 use crate::{
     DatabaseDialect, HostRole, PluginError, QueryExecutor,
     database_dialect::{
+        HostListProviderType, TopologyInfo,
         constants::{
-            MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY, PG_HOST_ALIAS_QUERY, PG_HOST_ROLE_QUERY,
+            MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY, MULTI_AZ_CLUSTER_PG_TOPOLOGY_QUERY,
+            MULTI_AZ_CLUSTER_PG_WRITER_ID, PG_HOST_ALIAS_QUERY, PG_HOST_ROLE_QUERY,
             PG_SERVER_VERSION_QUERY, RDS_PG_HOST_ID_QUERY,
         },
         dialect_trait::Dialect,
@@ -32,7 +34,10 @@ impl Dialect for MultiAzClusterPgDialect {
             .query_string(MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY)
             .await?
         {
-            Some(_) => Ok(true),
+            Some(_) => {
+                log::debug!("[MultiAzClusterPgDialect] dialect confirmed");
+                Ok(true)
+            }
             None => Ok(false),
         }
     }
@@ -66,5 +71,20 @@ impl Dialect for MultiAzClusterPgDialect {
 
     fn server_version_query(&self) -> &'static str {
         PG_SERVER_VERSION_QUERY
+    }
+
+    fn supports_topology(&self) -> bool {
+        true
+    }
+
+    fn topology_info(&self) -> Option<TopologyInfo> {
+        Some(TopologyInfo {
+            topology_query: MULTI_AZ_CLUSTER_PG_TOPOLOGY_QUERY,
+            writer_id_query: MULTI_AZ_CLUSTER_PG_WRITER_ID,
+        })
+    }
+
+    fn host_list_provider_type(&self) -> HostListProviderType {
+        HostListProviderType::MultiAzCluster
     }
 }

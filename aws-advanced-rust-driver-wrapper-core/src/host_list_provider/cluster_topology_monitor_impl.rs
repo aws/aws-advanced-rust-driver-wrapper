@@ -526,7 +526,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
             return;
         }
         None => match ctx.dialect.topology_info() {
-            Some(info) => Arc::new(AuroraTopologyUtils::new(info)),
+            Some(info) => Arc::new(AuroraTopologyUtils::new(info, ctx.dialect.dialect_type())),
             None => {
                 log::error!(
                     "[{label}] no topology info available for cluster '{}'; \

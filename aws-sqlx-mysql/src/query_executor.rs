@@ -19,12 +19,16 @@
 //! Converts `sqlx::Error` to `DriverError` internally via `sqlx_driver_error`.
 
 use async_trait::async_trait;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::TopologyInfo;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::errors::sql_state;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{
+    DriverError, ErrorInfo, HostAvailability, HostSpecBuilder, PluginError,
+};
 use jiff::Timestamp;
 use sqlx::Row;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
@@ -211,60 +215,95 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
 
     async fn query_topology(
         &mut self,
-        sql: &str,
+        topology_info: TopologyInfo,
         instance_host_pattern: &str,
         default_port: u16,
+        dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(topology_info.topology_query)
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
-            let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
-            let cpu_utilization: f32 = row
-                .try_get::<Option<f32>, _>(2)
-                .map_err(sqlx_driver_error)?
-                .unwrap_or(0.0);
-            let replica_lag: f32 = row
-                .try_get::<Option<f32>, _>(3)
-                .map_err(sqlx_driver_error)?
-                .unwrap_or(0.0);
-            let last_update_time: Timestamp = row
-                .try_get::<Option<PrimitiveDateTime>, _>(4)
-                .ok()
-                .flatten()
-                .and_then(|dt| {
-                    // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
-                    Timestamp::from_nanosecond(dt.assume_utc().unix_timestamp_nanos()).ok()
-                })
-                .unwrap_or_else(|| {
-                    log::warn!(
-                        "Failed to parse last_update_time for server_id='{}'; using Timestamp::now()",
-                        server_id
-                    );
-                    Timestamp::now()
-                });
-            let host = instance_host_pattern.replace('?', &server_id);
-            let role = if is_writer {
-                HostRole::Writer
-            } else {
-                HostRole::Reader
-            };
-            let weight = (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+        match dialect_type {
+            DatabaseDialectType::MultiAzClusterMysql => {
+                let writer_id = self.query_string(topology_info.writer_id_query).await?;
 
-            let host_spec = HostSpecBuilder::new()
-                .host(host)
-                .host_id(server_id)
-                .port(default_port)
-                .role(role)
-                .weight(weight)
-                .last_update_time(last_update_time)
-                .build()
-                .expect("host is always set");
+                for row in &rows {
+                    let endpoint: String = row.try_get(1).map_err(sqlx_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
+                    let instance_name: &str = &endpoint[0..endpoint.find(".").unwrap_or_else(|| panic!("Endpoint malformed: could not extract instance name from {}",
+                        endpoint))]; // "instance-name"
+                    let host_id: String = row.try_get(0).map_err(sqlx_driver_error)?; // "1034958454"
+                    let is_writer = Some(host_id.clone()) == writer_id;
+                    let host = instance_host_pattern.replace('?', instance_name);
 
-            hosts.push(host_spec);
+                    let host_spec: HostSpec = HostSpecBuilder::new()
+                        .host_id(host_id)
+                        .host(host)
+                        .port(default_port)
+                        .role(if is_writer {
+                            HostRole::Writer
+                        } else {
+                            HostRole::Reader
+                        })
+                        .availability(HostAvailability::Available)
+                        .weight(0)
+                        .last_update_time(Timestamp::now())
+                        .build()
+                        .expect("host is always set");
+
+                    hosts.push(host_spec);
+                }
+            }
+            _ => {
+                for row in &rows {
+                    let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
+                    let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
+                    let cpu_utilization: f32 = row
+                        .try_get::<Option<f32>, _>(2)
+                        .map_err(sqlx_driver_error)?
+                        .unwrap_or(0.0);
+                    let replica_lag: f32 = row
+                        .try_get::<Option<f32>, _>(3)
+                        .map_err(sqlx_driver_error)?
+                        .unwrap_or(0.0);
+                    let last_update_time: Timestamp = row
+                        .try_get::<Option<PrimitiveDateTime>, _>(4)
+                        .ok()
+                        .flatten()
+                        .and_then(|dt| {
+                            // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
+                            Timestamp::from_nanosecond(dt.assume_utc().unix_timestamp_nanos()).ok()
+                        })
+                        .unwrap_or_else(|| {
+                            log::warn!(
+                                "Failed to parse last_update_time for server_id='{}'; using Timestamp::now()",
+                                server_id
+                            );
+                            Timestamp::now()
+                        });
+                    let host = instance_host_pattern.replace('?', &server_id);
+                    let role = if is_writer {
+                        HostRole::Writer
+                    } else {
+                        HostRole::Reader
+                    };
+                    let weight =
+                        (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+
+                    let host_spec = HostSpecBuilder::new()
+                        .host(host)
+                        .host_id(server_id)
+                        .port(default_port)
+                        .role(role)
+                        .weight(weight)
+                        .last_update_time(last_update_time)
+                        .build()
+                        .expect("host is always set");
+
+                    hosts.push(host_spec);
+                }
+            }
         }
         Ok(hosts)
     }
