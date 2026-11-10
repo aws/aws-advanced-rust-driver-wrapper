@@ -118,6 +118,7 @@ impl RegionalFailover {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
+        log::info!("[FailoverPlugin] Starting writer failover procedure.");
         let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
             .get_u64(props)
             .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
@@ -131,6 +132,9 @@ impl RegionalFailover {
             .force_refresh_host_list_with_timeout(plugins, props, true, failover_timeout_ms_setting)
             .await?
         {
+            log::error!(
+                "[FailoverPlugin] The request to discover the new topology timed out or was unsuccessful."
+            );
             return Err(PluginError::Failover(FailoverError::Failed {
                 cause: "unable to refresh host list".into(),
             }));
@@ -147,7 +151,9 @@ impl RegionalFailover {
         )
         .await?;
 
+        let connected_to = host_spec.url();
         let _ = plugin_service.set_current_connection(plugins, conn, host_spec, None);
+        log::debug!("[FailoverPlugin] Connected to: {connected_to}");
 
         Err(PluginError::Failover(
             core.return_failover_success(plugin_service),
@@ -192,6 +198,7 @@ impl RegionalFailover {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
+        log::debug!("[FailoverPlugin] Starting reader failover procedure.");
         let start = Instant::now();
         let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
             .get_u64(props)
@@ -204,6 +211,9 @@ impl RegionalFailover {
             .force_refresh_host_list_with_timeout(plugins, props, false, 0)
             .await?
         {
+            log::error!(
+                "[FailoverPlugin] The request to discover the new topology was unsuccessful."
+            );
             return Err(PluginError::Failover(FailoverError::Failed {
                 cause: Box::new(PluginError::from(
                     "Failover reader unable to refresh host list",
@@ -380,6 +390,13 @@ impl RegionalFailover {
 
             match reader_candidate {
                 None => {
+                    log::debug!(
+                        "[FailoverPlugin] Unable to find reader in updated host list: {:?}",
+                        remaining_readers
+                            .iter()
+                            .map(HostSpec::url)
+                            .collect::<Vec<_>>()
+                    );
                     break;
                 }
                 Some(reader_candidate) => {
@@ -472,6 +489,15 @@ impl RegionalFailover {
 
         if role == HostRole::Writer {
             *is_original_writer_still_writer = true;
+        } else {
+            log::debug!(
+                "[FailoverPlugin] Unable to determine host role for '{}'. Since failover mode is set to \
+                 STRICT_READER and the host may be a writer, it will not be selected for reader failover.",
+                original_writer
+                    .as_ref()
+                    .map(HostSpec::url)
+                    .unwrap_or_default()
+            );
         }
         Ok(None)
     }
@@ -518,6 +544,12 @@ impl RegionalFailover {
             // The reader candidate is actually a writer, which is not valid when failoverMode is STRICT_READER.
             // We will remove it from the list of reader candidates to avoid retrying it in future iterations.
             reader_candidates.remove(reader_candidate);
+        } else {
+            log::debug!(
+                "[FailoverPlugin] Unable to determine host role for '{}'. Since failover mode is set to \
+                 STRICT_READER and the host may be a writer, it will not be selected for reader failover.",
+                reader_candidate.url()
+            );
         }
         Ok(None)
     }

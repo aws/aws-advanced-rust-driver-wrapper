@@ -168,6 +168,7 @@ impl FailoverCore {
         props: &Properties,
     ) -> bool {
         if !self.is_failover_enabled(plugin_service) {
+            log::debug!("[FailoverPlugin] Cluster-aware failover is disabled.");
             return false;
         }
 
@@ -175,6 +176,9 @@ impl FailoverCore {
             SKIP_FAILOVER_ON_INTERRUPTED_THREAD.get_bool(props);
 
         if skip_failover_on_interrupted_thread {
+            log::debug!(
+                "[FailoverPlugin] Not starting failover because 'skipFailoverOnInterruptedThread' is set."
+            );
             return false;
         }
 
@@ -210,14 +214,18 @@ impl FailoverCore {
         if self.is_in_transaction() || plugin_service.is_in_transaction() {
             plugin_service.set_in_transaction(false);
             *self.is_in_transaction.lock().unwrap() = false;
-            // "Transaction resolution unknown. Please re-configure session state if required and try
-            // restarting transaction."
+            log::info!(
+                "[FailoverPlugin] Transaction resolution unknown. Please re-configure session state if \
+                 required and try restarting the transaction."
+            );
             FailoverError::TransactionStateUnknown {
                 cause: "transaction resolution unknown".into(),
             }
         } else {
-            // "The active SQL connection has changed due to a connection failure. Please re-configure
-            // session state if required. "
+            log::info!(
+                "[FailoverPlugin] The active SQL connection has changed due to a connection failure. \
+                 Please re-configure session state if required."
+            );
             FailoverError::Success {
                 cause: "connection changed".into(),
             }
@@ -256,6 +264,9 @@ impl FailoverCore {
         P: ConnectionStringParser + 'static,
     {
         if self.is_closed_explicitly() {
+            log::debug!(
+                "[FailoverPlugin] Unable to failover, the connection has been explicitly closed."
+            );
             return Ok(());
         }
 
