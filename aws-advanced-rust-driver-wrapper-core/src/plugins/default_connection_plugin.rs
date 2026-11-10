@@ -24,7 +24,9 @@
 use std::collections::HashSet;
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
-use crate::client_wrapper::{ClientWrapper as ClientWrapperTrait, TransactionState};
+use crate::client_wrapper::{
+    ClientWrapper as ClientWrapperTrait, SessionStateMutable, TransactionState,
+};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;

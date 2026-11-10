@@ -22,7 +22,9 @@
 
 use crate::query_executor::pg_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, PooledConn, SessionStateMutable, TransactionState,
+};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
 
@@ -76,6 +78,22 @@ impl TokioPgClientWrapper {
     }
 }
 
+impl SessionStateMutable for TokioPgClientWrapper {
+    fn get_auto_commit(&self) -> bool {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+        }
+    }
+
+    fn set_auto_commit(&mut self, value: bool) {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
+                *auto_commit = value
+            }
+        }
+    }
+}
+
 impl ClientWrapper for TokioPgClientWrapper {
     type Inner = tokio_postgres::Client;
 
@@ -95,20 +113,6 @@ impl ClientWrapper for TokioPgClientWrapper {
     fn set_transaction_state(&mut self, state: TransactionState) {
         match self {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
-        }
-    }
-
-    fn get_auto_commit(&self) -> bool {
-        match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
-        }
-    }
-
-    fn set_auto_commit(&mut self, value: bool) {
-        match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
-                *auto_commit = value
-            }
         }
     }
 

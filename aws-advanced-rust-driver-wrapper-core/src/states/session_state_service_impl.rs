@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use crate::{
-    PluginError, Properties, property_definition,
+    PluginError, Properties, SessionStateMutable, property_definition,
     states::{
         session_state::{SessionState, SessionStateField},
-        session_state_service::{BoxedClientWrapper, SessionStateFn, SessionStateService},
+        session_state_service::{SessionStateFn, SessionStateService},
     },
 };
 
@@ -58,7 +58,10 @@ impl SessionStateServiceImpl {
         property_definition::RESET_SESSION_STATE_ON_CLOSE.get_bool(&self.props)
     }
 
-    pub(crate) fn setup_pristine_auto_commit(&mut self, new_connection: &mut BoxedClientWrapper) {
+    pub(crate) fn setup_pristine_auto_commit(
+        &mut self,
+        new_connection: &mut dyn SessionStateMutable,
+    ) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.auto_commit,
@@ -67,7 +70,10 @@ impl SessionStateServiceImpl {
         self.log_current_state();
     }
 
-    pub(crate) fn setup_pristine_read_only(&mut self, new_connection: &mut BoxedClientWrapper) {
+    pub(crate) fn setup_pristine_read_only(
+        &mut self,
+        new_connection: &mut dyn SessionStateMutable,
+    ) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.read_only,
@@ -76,7 +82,7 @@ impl SessionStateServiceImpl {
         self.log_current_state();
     }
 
-    pub(crate) fn setup_pristine_catalog(&mut self, new_connection: &mut BoxedClientWrapper) {
+    pub(crate) fn setup_pristine_catalog(&mut self, new_connection: &mut dyn SessionStateMutable) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.catalog,
@@ -85,7 +91,7 @@ impl SessionStateServiceImpl {
         self.log_current_state();
     }
 
-    pub(crate) fn setup_pristine_schema(&mut self, new_connection: &mut BoxedClientWrapper) {
+    pub(crate) fn setup_pristine_schema(&mut self, new_connection: &mut dyn SessionStateMutable) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.schema,
@@ -96,7 +102,7 @@ impl SessionStateServiceImpl {
 
     pub(crate) fn setup_pristine_transaction_isolation(
         &mut self,
-        new_connection: &mut BoxedClientWrapper,
+        new_connection: &mut dyn SessionStateMutable,
     ) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
@@ -148,7 +154,7 @@ impl SessionStateService for SessionStateServiceImpl {
     // Apply current session state (of the current connection) to a new connection.
     fn apply_current_session_state(
         &mut self,
-        new_connection: &mut BoxedClientWrapper,
+        new_connection: &mut dyn SessionStateMutable,
         transfer_session_state_on_switch: Option<SessionStateFn>,
     ) {
         if !self.transfer_state_enabled_setting() {
@@ -208,7 +214,7 @@ impl SessionStateService for SessionStateServiceImpl {
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
     fn apply_pristine_session_state(
         &self,
-        connection: &mut BoxedClientWrapper,
+        connection: &mut dyn SessionStateMutable,
         reset_session_state_on_close: Option<SessionStateFn>,
     ) {
         if !self.reset_state_enabled_setting() {
