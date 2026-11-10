@@ -57,6 +57,7 @@ aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
     "aws-secrets-manager",
     "kms",
 ] }
+deadpool-aws-postgres = { path = "../../../deadpool-aws-postgres" }
 deadpool-aws-sqlx-postgres = { path = "../../../deadpool-aws-sqlx-postgres" }
 deadpool-aws-sqlx-mysql = { path = "../../../deadpool-aws-sqlx-mysql" }
 # For matching `PoolError` variants in the external-pool tests. Same version and
@@ -126,3 +127,7 @@ parking_lot = "0.12"
 # Native TLS (used by the blue_green test for direct non-wrapper connections).
 native-tls = "0.2"
 postgres-native-tls = "0.5"
+
+[dev-dependencies]
+# Parameterized cases for the external-pool transaction tests.
+rstest = "0.28"

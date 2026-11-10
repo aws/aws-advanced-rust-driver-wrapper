@@ -48,7 +48,8 @@ use aws_rust_integration_tests::{
 use aws_sqlx_mysql::{App, AwsMySqlConnection};
 use deadpool::managed::PoolError;
 use deadpool_aws_sqlx_mysql::{AwsSqlxMySqlPool, AwsSqlxMySqlPoolConfig};
-use sqlx::{Connection, Executor, MySqlConnection};
+use rstest::rstest;
+use sqlx::{Connection, Executor, MySql, MySqlConnection};
 
 /// How long to wait for a killed session to disappear from the process list.
 const KILL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -108,17 +109,55 @@ async fn in_open_transaction(conn: &mut AwsMySqlConnection) -> bool {
     count > 0
 }
 
-/// Kill session `id` from a separate, unpooled connection and wait until it is
-/// gone, so the pooled connection is definitely broken when it is next
-/// recycled.
-async fn kill_session(target: &Target, id: u64) {
+/// A direct, unpooled connection for setup, inspection, and cleanup from
+/// outside the pool.
+async fn direct_connection(target: &Target) -> MySqlConnection {
     let url = format!(
         "mysql://{}:{}@{}:{}/{}",
         target.user, target.password, target.host, target.port, target.dbname
     );
-    let mut admin = MySqlConnection::connect(&url)
+    MySqlConnection::connect(&url)
         .await
-        .expect("direct admin connection");
+        .expect("direct admin connection")
+}
+
+/// A table name unique to this run, so parallel tests and reruns never share a
+/// table.
+fn unique_table() -> String {
+    format!("external_pool_tx_{}", uuid::Uuid::new_v4().simple())
+}
+
+async fn row_count<'c>(conn: impl Executor<'c, Database = MySql>, table: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+        .fetch_one(conn)
+        .await
+        .expect("row count query")
+}
+
+/// How a test ends the transaction it opens on a pooled connection.
+#[derive(Debug, Clone, Copy)]
+enum Finish {
+    Commit,
+    Rollback,
+    /// Drop the transaction guard without committing.
+    Drop,
+}
+
+impl Finish {
+    /// Rows left in the table once the transaction that inserted one has ended.
+    fn expected_rows(self) -> i64 {
+        match self {
+            Finish::Commit => 1,
+            Finish::Rollback | Finish::Drop => 0,
+        }
+    }
+}
+
+/// Kill session `id` from a separate, unpooled connection and wait until it is
+/// gone, so the pooled connection is definitely broken when it is next
+/// recycled.
+async fn kill_session(target: &Target, id: u64) {
+    let mut admin = direct_connection(target).await;
 
     // `id` is a server-issued integer, so formatting it into the statement is
     // safe; KILL does not accept a bound parameter.
@@ -419,4 +458,78 @@ async fn external_pool_mysql_default_profile_connects() {
         .expect("SELECT 1 query");
     let value: i64 = row.get(0);
     assert_eq!(value, 1);
+}
+
+/// A transaction opened with `begin()` on a pooled connection behaves as it
+/// would on a direct one: a commit persists the row for other sessions, and a
+/// rollback or a dropped guard discards it. The next checkout reuses the same
+/// physical connection with no InnoDB transaction open and none tracked by the
+/// wrapper, so the pool hands out a clean connection whichever way the
+/// transaction ended.
+#[rstest]
+#[case::commit(Finish::Commit)]
+#[case::rollback(Finish::Rollback)]
+#[case::drop(Finish::Drop)]
+#[tokio::test]
+async fn external_pool_mysql_transaction_outcome(#[case] finish: Finish) {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
+    let table = unique_table();
+
+    let first_id = {
+        let mut obj = pool.get().await.expect("first checkout");
+        (&mut *obj)
+            .execute(format!("CREATE TABLE {table} (id INT PRIMARY KEY)").as_str())
+            .await
+            .expect("create table");
+
+        let mut tx = obj.begin().await.expect("begin");
+        (&mut tx)
+            .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+            .await
+            .expect("insert");
+        match finish {
+            Finish::Commit => tx.commit().await.expect("commit"),
+            Finish::Rollback => tx.rollback().await.expect("rollback"),
+            Finish::Drop => drop(tx),
+        }
+        connection_id(&mut obj).await
+    };
+
+    let mut obj = pool.get().await.expect("second checkout");
+    assert_eq!(
+        first_id,
+        connection_id(&mut obj).await,
+        "second checkout should reuse the recycled connection"
+    );
+    assert!(
+        !obj.in_transaction(),
+        "wrapper should not track a transaction after {finish:?}"
+    );
+    assert!(
+        !in_open_transaction(&mut obj).await,
+        "no transaction should be open after {finish:?}"
+    );
+    assert_eq!(
+        row_count(&mut *obj, &table).await,
+        finish.expected_rows(),
+        "rows on the pooled connection after {finish:?}"
+    );
+    drop(obj);
+
+    // Another session sees the row only if it was committed.
+    let mut admin = direct_connection(&target).await;
+    assert_eq!(
+        row_count(&mut admin, &table).await,
+        finish.expected_rows(),
+        "rows seen by another session after {finish:?}"
+    );
+    (&mut admin)
+        .execute(format!("DROP TABLE {table}").as_str())
+        .await
+        .expect("drop table");
 }

@@ -113,18 +113,18 @@ where
             .batch_execute(HEALTH_CHECK_SQL)
             .await
             .map_err(RecycleError::Backend)?;
-        // Then end a transaction the previous borrower left open; a rollback
-        // that fails also discards the connection. Skipped when none is
-        // tracked: Postgres answers a bare ROLLBACK with a warning, and the
-        // check saves a round trip.
+        // Then end any transaction the previous borrower left open; a rollback
+        // that fails also discards the connection. This runs unconditionally:
+        // dropping an `AwsTransaction` cannot send ROLLBACK and clears the
+        // tracked state, so tracked state cannot gate it. With no transaction
+        // open, Postgres answers with a notice that tokio-postgres logs at
+        // info level.
         // TODO: restore wrapper-tracked session state (read-only, isolation,
         // schema) once the session state service applies it to the server.
-        if client.in_transaction() {
-            client
-                .batch_execute(ROLLBACK_SQL)
-                .await
-                .map_err(RecycleError::Backend)?;
-        }
+        client
+            .batch_execute(ROLLBACK_SQL)
+            .await
+            .map_err(RecycleError::Backend)?;
         Ok(())
     }
 }

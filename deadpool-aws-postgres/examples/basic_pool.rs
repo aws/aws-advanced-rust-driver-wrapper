@@ -22,8 +22,8 @@
 //!
 //! Part 2 - return + reuse: drop the checked-out object (it returns to the
 //! pool), then check out again. The second checkout reuses the pooled
-//! connection, and recycle runs `SELECT 1` on it at checkout (plus `ROLLBACK`
-//! if a transaction was left open).
+//! connection, and recycle runs `SELECT 1` and then `ROLLBACK` on it at
+//! checkout.
 //!
 //! Part 3 - concurrent checkouts: borrow several connections at once up to
 //! `max_size` and query on each.

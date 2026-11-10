@@ -15,9 +15,10 @@
 //!
 //! deadpool recycles a connection when it is next checked out with `get()`,
 //! not when it is dropped. Recycle runs `SELECT 1` as a health check (a
-//! failure discards the connection and opens a new one) and, if the wrapper
-//! tracks an open transaction, `ROLLBACK`. A transaction opened with raw
-//! `BEGIN` therefore stays open while the connection sits idle in the pool.
+//! failure discards the connection and opens a new one) and then `ROLLBACK`,
+//! which ends any transaction the previous borrower left open (including one
+//! from a dropped `AwsTransaction` or a raw `BEGIN`). Such a transaction stays
+//! open while the connection sits idle in the pool, until the next checkout.
 //!
 //! Session settings changed with raw SQL (`SET application_name`,
 //! `SET search_path`, and so on) are owned by the application and persist
