@@ -495,6 +495,49 @@ async fn tokio_postgres_commit_after_raw_rollback_fails() {
     assert_eq!(count, 0, "the rolled-back insert must not be committed");
 }
 
+/// A batch that opens a transaction and then fails reports an error, but its
+/// `BEGIN` ran and left the session in an aborted transaction. The wrapper
+/// tracks that transaction, so a `ROLLBACK` clears it and the client recovers
+/// with the batch's insert undone.
+#[tokio::test]
+async fn tokio_postgres_failed_begin_batch_is_tracked() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+    client
+        .batch_execute("CREATE TEMP TABLE failed_begin_batch (id INT)")
+        .await
+        .expect("create temp table");
+
+    let result = client
+        .batch_execute("BEGIN; INSERT INTO failed_begin_batch (id) VALUES (1); SELECT 1 / 0")
+        .await;
+    assert!(result.is_err(), "the batch should fail on division by zero");
+    assert!(
+        client.container().plugin_service().is_in_transaction(),
+        "the aborted transaction left by the batch should be tracked"
+    );
+
+    client.batch_execute("ROLLBACK").await.expect("ROLLBACK");
+    assert!(
+        !client.container().plugin_service().is_in_transaction(),
+        "ROLLBACK should clear the tracked transaction"
+    );
+    let count: i64 = client
+        .query_one("SELECT COUNT(*) FROM failed_begin_batch", &[])
+        .await
+        .expect("row count")
+        .get(0);
+    assert_eq!(count, 0, "the batch's insert should be rolled back");
+}
+
 /// A row committed through a sqlx guard is visible to another session, and a
 /// row rolled back through one is not. The guard used to be dropped before its
 /// commit ran, so the commit reported success and the row was discarded.
