@@ -67,6 +67,11 @@ async fn guard_commit_after_failover_fails() {
 }
 
 #[tokio::test]
+async fn guard_dropped_after_failover_leaves_client_usable() {
+    suite::guard_dropped_after_failover_leaves_client_usable(VARIANT, "fo_tx_guard_dropped").await;
+}
+
+#[tokio::test]
 async fn writer_failover_writer_reelected() {
     suite::writer_failover_writer_reelected(VARIANT).await;
 }

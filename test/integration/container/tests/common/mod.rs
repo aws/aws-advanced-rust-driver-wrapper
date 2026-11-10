@@ -368,6 +368,54 @@ where
             }
         }
     }
+
+    /// Runs a transaction through the driver's guard API: begin, insert, then
+    /// `interrupt` (for example a writer crash), then a second insert bounded by
+    /// `timeout`, and then drops the guard without commit or rollback. Returns
+    /// the second insert's outcome.
+    pub async fn guard_dropped_across(
+        &mut self,
+        table: &str,
+        timeout: Duration,
+        interrupt: impl std::future::Future<Output = ()>,
+    ) -> Result<Result<(), TestError>, tokio::time::error::Elapsed> {
+        let first = format!("INSERT INTO {table} VALUES (1)");
+        let second = format!("INSERT INTO {table} VALUES (2)");
+        match self {
+            TestConn::SqlxPg(c) => {
+                let mut tx = c.begin().await.expect("begin");
+                sqlx::query(&first)
+                    .execute(&mut tx)
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
+            }
+            TestConn::SqlxMysql(c) => {
+                let mut tx = c.begin().await.expect("begin");
+                sqlx::query(&first)
+                    .execute(&mut tx)
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
+            }
+            TestConn::TokioPg(c) => {
+                let mut tx = c.transaction().await.expect("begin");
+                tx.execute(first.as_str(), &[])
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                tokio::time::timeout(timeout, tx.execute(second.as_str(), &[]))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Plugin))
+            }
+        }
+    }
 }
 
 impl<T> TestConn<T>

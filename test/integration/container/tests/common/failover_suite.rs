@@ -578,6 +578,59 @@ pub async fn guard_commit_after_failover_fails(variant: Variant, table: &str) {
         .expect("drop table cleanup");
 }
 
+/// A guard is dropped without commit or rollback after its connection failed
+/// over mid-transaction. The drop must leave the replacement connection alone:
+/// no transaction is tracked on it, the client keeps working, and none of the
+/// abandoned transaction's rows were committed.
+pub async fn guard_dropped_after_failover_leaves_client_usable(variant: Variant, table: &str) {
+    let info = super::env_info();
+    let Some(ctx) = setup(variant, &info).await else {
+        return;
+    };
+    let sql = liveness_sql(&info);
+
+    let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table");
+    conn.execute(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+        .await
+        .expect("create table");
+
+    let crash = async {
+        ctx.util
+            .crash_instance(&ctx.registry, &writer)
+            .await
+            .expect("crash writer");
+    };
+    let statement = conn
+        .guard_dropped_across(table, FAILOVER_QUERY_TIMEOUT, crash)
+        .await;
+    ctx.registry.enable_all_connectivity().await;
+
+    assert_outcome(statement, FailoverKind::TransactionStateUnknown);
+    assert!(
+        !conn.is_in_transaction(),
+        "the dropped guard left a transaction tracked on the new connection"
+    );
+    conn.execute(sql)
+        .await
+        .expect("query on the new connection after the guard was dropped");
+
+    let count = conn
+        .fetch_i64(&format!("SELECT COUNT(*) FROM {table}"))
+        .await
+        .expect("count rows after failover");
+    assert_eq!(
+        count, 0,
+        "the abandoned transaction should have rolled back"
+    );
+
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table cleanup");
+}
+
 pub async fn writer_failover_writer_reelected(variant: Variant) {
     let info = super::env_info();
     let Some(ctx) = setup(variant, &info).await else {
