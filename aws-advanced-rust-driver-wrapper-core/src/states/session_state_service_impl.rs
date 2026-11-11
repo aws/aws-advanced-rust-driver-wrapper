@@ -117,6 +117,7 @@ impl SessionStateServiceImpl {
     }
 }
 
+#[async_trait::async_trait]
 impl SessionStateService for SessionStateServiceImpl {
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError> {
@@ -152,20 +153,20 @@ impl SessionStateService for SessionStateServiceImpl {
     }
 
     // Apply current session state (of the current connection) to a new connection.
-    fn apply_current_session_state(
+    async fn apply_current_session_state(
         &mut self,
         new_connection: &mut dyn SessionStateMutable,
         transfer_session_state_on_switch: Option<SessionStateFn>,
-    ) {
+    ) -> Result<(), PluginError> {
         if !self.transfer_state_enabled_setting() {
-            return;
+            return Ok(());
         }
 
         if let Some(session_state_fn) = transfer_session_state_on_switch {
-            let is_handled = session_state_fn(&self.session_state, new_connection);
+            let is_handled = session_state_fn(&self.session_state, new_connection).await;
             if is_handled {
                 // Custom function has handled session transfer
-                return;
+                return Ok(());
             }
         }
 
@@ -173,14 +174,18 @@ impl SessionStateService for SessionStateServiceImpl {
             self.session_state.auto_commit.reset_pristine_value();
             self.setup_pristine_auto_commit(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_auto_commit(self.session_state.auto_commit.value.unwrap());
+            new_connection
+                .set_auto_commit(self.session_state.auto_commit.value.unwrap())
+                .await?;
         }
 
         if self.session_state.read_only.value.is_some() {
             self.session_state.read_only.reset_pristine_value();
             self.setup_pristine_read_only(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_read_only(self.session_state.read_only.value.unwrap());
+            new_connection
+                .set_read_only(self.session_state.read_only.value.unwrap())
+                .await?;
         }
 
         if self.session_state.catalog.value.is_some() {
@@ -189,7 +194,7 @@ impl SessionStateService for SessionStateServiceImpl {
             // unwrap is safe because we just checked if the value is_some()
             let current_catalog: String = self.session_state.catalog.value.clone().unwrap();
             if !current_catalog.is_empty() {
-                new_connection.set_catalog(&current_catalog);
+                new_connection.set_catalog(&current_catalog).await?;
             }
         }
 
@@ -197,7 +202,8 @@ impl SessionStateService for SessionStateServiceImpl {
             self.session_state.schema.reset_pristine_value();
             self.setup_pristine_schema(new_connection);
             // unwrap is safe because we just checked if the value is_some()
-            new_connection.set_schema(&self.session_state.schema.value.clone().unwrap());
+            let schema = self.session_state.schema.value.clone().unwrap();
+            new_connection.set_schema(&schema).await?;
         }
 
         if self.session_state.transaction_isolation.value.is_some() {
@@ -207,51 +213,57 @@ impl SessionStateService for SessionStateServiceImpl {
             self.setup_pristine_transaction_isolation(new_connection);
             // unwrap is safe because we just checked if the value is_some()
             new_connection
-                .set_transaction_isolation(self.session_state.transaction_isolation.value.unwrap());
+                .set_transaction_isolation(self.session_state.transaction_isolation.value.unwrap())
+                .await?;
         }
+        Ok(())
     }
 
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
-    fn apply_pristine_session_state(
+    async fn apply_pristine_session_state(
         &self,
         connection: &mut dyn SessionStateMutable,
         reset_session_state_on_close: Option<SessionStateFn>,
-    ) {
+    ) -> Result<(), PluginError> {
         if !self.reset_state_enabled_setting() {
-            return;
+            return Ok(());
         }
 
         if let Some(session_state_fn) = reset_session_state_on_close {
-            let is_handled = session_state_fn(&self.session_state, connection);
+            let is_handled = session_state_fn(&self.session_state, connection).await;
             if is_handled {
                 // Custom function has handled session transfer
-                return;
+                return Ok(());
             }
         }
 
         if let Some(copy_session_state) = &self.copy_session_state {
             if copy_session_state.auto_commit.can_restore_pristine() {
                 // unwrap is safe because we just checked can_restore_pristine
-                connection.set_auto_commit(copy_session_state.auto_commit.pristine_value.unwrap());
+                connection
+                    .set_auto_commit(copy_session_state.auto_commit.pristine_value.unwrap())
+                    .await?;
             }
 
             if copy_session_state.read_only.can_restore_pristine() {
                 // unwrap is safe because we just checked can_restore_pristine
-                connection.set_read_only(copy_session_state.read_only.pristine_value.unwrap());
+                connection
+                    .set_read_only(copy_session_state.read_only.pristine_value.unwrap())
+                    .await?;
             }
 
             if copy_session_state.catalog.can_restore_pristine() {
                 // unwrap is safe because we just checked can_restore_pristine
                 let catalog = copy_session_state.catalog.pristine_value.clone().unwrap();
                 if !catalog.is_empty() {
-                    connection.set_catalog(&catalog);
+                    connection.set_catalog(&catalog).await?;
                 }
             }
 
             if copy_session_state.schema.can_restore_pristine() {
                 // unwrap is safe because we just checked can_restore_pristine
                 let schema = copy_session_state.schema.pristine_value.clone().unwrap();
-                connection.set_schema(&schema);
+                connection.set_schema(&schema).await?;
             }
 
             if copy_session_state
@@ -259,13 +271,128 @@ impl SessionStateService for SessionStateServiceImpl {
                 .can_restore_pristine()
             {
                 // unwrap is safe because we just checked can_restore_pristine
-                connection.set_transaction_isolation(
-                    copy_session_state
-                        .transaction_isolation
-                        .pristine_value
-                        .unwrap(),
-                );
+                connection
+                    .set_transaction_isolation(
+                        copy_session_state
+                            .transaction_isolation
+                            .pristine_value
+                            .unwrap(),
+                    )
+                    .await?;
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use crate::client_wrapper::{SessionStateFuture, session_state_ready};
+
+    /// A connection that records the session settings applied to it, and can be told to
+    /// reject a schema change.
+    #[derive(Default)]
+    struct RecordingConn {
+        calls: Arc<Mutex<Vec<String>>>,
+        fail_schema: bool,
+    }
+
+    impl SessionStateMutable for RecordingConn {
+        fn set_auto_commit(&mut self, value: bool) -> SessionStateFuture<'_> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("auto_commit={value}"));
+            session_state_ready()
+        }
+
+        fn set_schema<'a>(&'a mut self, schema: &'a str) -> SessionStateFuture<'a> {
+            self.calls.lock().unwrap().push(format!("schema={schema}"));
+            if self.fail_schema {
+                return Box::pin(std::future::ready(Err(PluginError::from(
+                    "schema rejected",
+                ))));
+            }
+            session_state_ready()
+        }
+    }
+
+    /// A setter failure surfaces from `apply_current_session_state` instead of being
+    /// swallowed, so the caller can decide what to do with a half-applied transfer.
+    #[tokio::test]
+    async fn a_failing_setter_propagates_out_of_apply() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.auto_commit.value = Some(false);
+        service.session_state.schema.value = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn {
+            fail_schema: true,
+            ..RecordingConn::default()
+        };
+        let calls = Arc::clone(&conn.calls);
+        let result = service.apply_current_session_state(&mut conn, None).await;
+
+        let error = result.expect_err("a rejected schema change must be reported");
+        assert!(
+            error.to_string().contains("schema rejected"),
+            "unexpected error: {error}"
+        );
+        // Fields before the failing one were applied, and the failing one was attempted.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "auto_commit=false".to_string(),
+                "schema=tenant_a".to_string()
+            ]
+        );
+    }
+
+    /// Tracked values reach the new connection through the async path, via
+    /// `&mut dyn SessionStateMutable`.
+    #[tokio::test]
+    async fn apply_current_session_state_transfers_tracked_values() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.auto_commit.value = Some(false);
+        service.session_state.schema.value = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn::default();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect("apply succeeds");
+
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "auto_commit=false".to_string(),
+                "schema=tenant_a".to_string()
+            ]
+        );
+    }
+
+    /// A hook that returns a future and reports "handled" short-circuits the default
+    /// transfer.
+    #[tokio::test]
+    async fn async_hook_that_handles_the_transfer_skips_the_default() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.auto_commit.value = Some(false);
+
+        let hook: SessionStateFn = Box::new(|_state, _conn| Box::pin(async { true }));
+
+        let mut conn = RecordingConn::default();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_current_session_state(&mut conn, Some(hook))
+            .await
+            .expect("apply succeeds");
+
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "a handled transfer must not fall through to the defaults"
+        );
     }
 }

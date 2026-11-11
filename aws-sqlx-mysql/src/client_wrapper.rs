@@ -21,7 +21,9 @@
 //! pool by RAII through the guard.
 
 use crate::query_executor::sqlx_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
+    RollbackFuture, SessionStateFuture, session_state_ready,
+};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
@@ -118,12 +120,15 @@ impl SessionStateMutable for SqlxMySqlConnectionWrapper {
         }
     }
 
-    fn set_auto_commit(&mut self, value: bool) {
+    // `auto_commit` is a locally tracked flag with no server-side effect, so there is no
+    // I/O to await.
+    fn set_auto_commit(&mut self, value: bool) -> SessionStateFuture<'_> {
         match self {
             Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
                 *auto_commit = value
             }
         }
+        session_state_ready()
     }
 }
 
