@@ -308,7 +308,8 @@ impl FailoverCore {
                     // The failed connection is of no further use to failover, so a
                     // preserved old connection is dropped (closed) here.
                     let _ = plugin_service
-                        .set_current_connection(plugins, wrapper, conn, host_spec, None);
+                        .set_current_connection(plugins, wrapper, conn, host_spec, None)
+                        .await;
                     return PluginError::Failover(self.return_failover_success(plugin_service));
                 }
                 Ok(None) => {}

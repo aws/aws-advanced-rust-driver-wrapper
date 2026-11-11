@@ -314,7 +314,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         self.force_connect(plugins, host_spec, ctx, skip).await
     }
 
-    fn set_current_connection(
+    async fn set_current_connection(
         &self,
         _plugins: &[ConnectionPlugin],
         _current: &mut D::Wrapper,

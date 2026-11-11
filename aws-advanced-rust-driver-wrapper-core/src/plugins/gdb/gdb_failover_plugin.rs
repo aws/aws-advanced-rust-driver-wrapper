@@ -454,7 +454,8 @@ mod tests {
     #[case::home_host_reader_mode(EAST_WRITER, "strict-home-reader", "strict-writer", false)]
     #[case::away_host_strict_writer(WEST_WRITER, "strict-home-reader", "strict-writer", true)]
     #[case::away_host_reader_mode(WEST_WRITER, "strict-writer", "strict-home-reader", false)]
-    fn a_read_only_error_moves_only_under_a_writer_only_mode(
+    #[tokio::test]
+    async fn a_read_only_error_moves_only_under_a_writer_only_mode(
         #[case] current_host: &str,
         #[case] active: &str,
         #[case] inactive: &str,
@@ -463,17 +464,20 @@ mod tests {
         let env = global_env(GLOBAL_CLUSTER)
             .prop(ACTIVE_HOME_FAILOVER_MODE.name, active)
             .prop(INACTIVE_HOME_FAILOVER_MODE.name, inactive)
-            .connected(current_host, HostRole::Writer, false);
+            .connected(current_host, HostRole::Writer, false)
+            .await;
         let plugin = initialized(&env);
 
         assert_eq!(plugin.scope.is_strict_writer_mode(&env.holder), expected);
     }
 
-    #[test]
-    fn a_read_only_error_does_not_move_before_configuration_is_resolved() {
+    #[tokio::test]
+    async fn a_read_only_error_does_not_move_before_configuration_is_resolved() {
         // Reporting true here would start a failover the plugin cannot yet reason
         // about; the error surfaces to the caller instead.
-        let env = global_env(GLOBAL_CLUSTER).connected(EAST_WRITER, HostRole::Writer, false);
+        let env = global_env(GLOBAL_CLUSTER)
+            .connected(EAST_WRITER, HostRole::Writer, false)
+            .await;
         let plugin = GdbFailoverPlugin::new();
 
         assert!(!plugin.scope.is_strict_writer_mode(&env.holder));
