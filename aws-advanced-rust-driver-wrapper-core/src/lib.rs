@@ -46,6 +46,7 @@ pub use errors::error_handler;
 pub use errors::error_manager;
 pub mod connection_plugin_service;
 pub mod failover_error;
+pub(crate) mod gdb;
 pub mod host_availability_cache;
 pub mod host_info;
 pub mod host_list_provider;

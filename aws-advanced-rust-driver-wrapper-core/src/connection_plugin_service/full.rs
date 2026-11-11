@@ -513,7 +513,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         plugins: &[ConnectionPlugin],
         props: &Properties,
     ) -> Result<(), PluginError> {
-        log::debug!("[PluginService] refresh_host_list() called");
+        // This and the unchanged-topology line below are per-call: a failover polls
+        // here ten times a second, so at debug they bury everything else.
+        log::trace!("[PluginService] refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!("[PluginService] refresh_host_list() - no provider set, skipping");
@@ -523,7 +525,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         let current_hosts = self.state.lock().unwrap().hosts.clone();
         if updated_hosts == current_hosts {
-            log::debug!(
+            log::trace!(
                 "[PluginService] refresh_host_list() - topology unchanged ({} hosts)",
                 current_hosts.len()
             );

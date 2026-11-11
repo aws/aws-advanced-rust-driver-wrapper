@@ -88,7 +88,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
             method_name
         );
@@ -142,7 +142,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             }
         }
 
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] execute() method=\"{}\" done",
             method_name
         );
@@ -250,7 +250,7 @@ impl DefaultConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] open() called for host={}, port={}",
             host_spec.host,
             host_spec.port
@@ -259,7 +259,7 @@ impl DefaultConnectionPlugin {
         let url = ctx
             .parser
             .build_url(&ctx.props(), &host_spec.host, host_spec.port);
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
         );
         let connect_props = ctx.parser.parse(&url).map_err(|e| {
@@ -289,12 +289,12 @@ impl DefaultConnectionPlugin {
         );
 
         if !ctx.plugin_service.is_dialect_confirmed() {
-            log::debug!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
+            log::trace!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
             let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
             ctx.plugin_service
                 .update_dialect(plugins, &mut executor, ctx.core_services.clone())
                 .await?;
-            log::debug!(
+            log::trace!(
                 "[DefaultConnectionPlugin] open() - dialect confirmed: {}",
                 ctx.plugin_service.dialect().code()
             );

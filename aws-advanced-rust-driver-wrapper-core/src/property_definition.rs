@@ -42,6 +42,9 @@ use crate::plugins::federated_auth::properties::{
     IAM_ROLE_ARN, IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
     IDP_PORT, IDP_REQUIRE_HTTPS, IDP_USERNAME, RELAYING_PARTY_ID, SSL_INSECURE,
 };
+use crate::plugins::gdb::gdb_failover_plugin::{
+    ACTIVE_HOME_FAILOVER_MODE, FAILOVER_HOME_REGION, INACTIVE_HOME_FAILOVER_MODE,
+};
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
@@ -287,6 +290,11 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     FAILOVER_READER_HOST_SELECTOR_STRATEGY.name,
     ENABLE_CONNECT_FAILOVER.name,
     SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
+    // Global database failover plugin config. Shares the failover plugin's timeout
+    // and reader-selection strategy, declared above.
+    FAILOVER_HOME_REGION.name,
+    ACTIVE_HOME_FAILOVER_MODE.name,
+    INACTIVE_HOME_FAILOVER_MODE.name,
     // Aurora stale-DNS helper, reached through the failover plugin.
     SKIP_INACTIVE_WRITER_CLUSTER_CHECK.name,
     // Client-side KMS column encryption config. Listed unconditionally: a build
@@ -395,6 +403,7 @@ mod tests {
     #[test]
     fn failover_properties_are_wrapper_only() {
         use crate::plugins::failover::failover_plugin as fo;
+        use crate::plugins::gdb::gdb_failover_plugin as gdb;
         use crate::plugins::stale_dns::aurora_stale_dns_helper as dns;
 
         let props: Vec<&WrapperProperty> = vec![
@@ -404,6 +413,9 @@ mod tests {
             &fo::ENABLE_CONNECT_FAILOVER,
             &fo::SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
             &dns::SKIP_INACTIVE_WRITER_CLUSTER_CHECK,
+            &gdb::FAILOVER_HOME_REGION,
+            &gdb::ACTIVE_HOME_FAILOVER_MODE,
+            &gdb::INACTIVE_HOME_FAILOVER_MODE,
         ];
 
         for p in props {
