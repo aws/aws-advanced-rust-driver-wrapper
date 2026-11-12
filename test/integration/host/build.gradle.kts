@@ -162,26 +162,50 @@ tasks.register<Test>("test-all-aurora-sqlx-postgres") {
     }
 }
 
-tasks.register<Test>("test-all-pg-multi-az-cluster") {
+tasks.register<Test>("test-all-multi-az-cluster-tokio-postgres") {
     group = "verification"
     filter.includeTestsMatching("integration.host.TestRunner.runTests")
     doFirst {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-performance", "true")
-        systemProperty("test-no-sqlx-mysql-driver", "true")
         systemProperty("test-no-mysql-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
 
-        // Basic-connectivity scope (mirrors test-all-aurora-tokio-postgres): Toxiproxy network
-        // outages stay ENABLED (default) so the proxied test runs. A multi-az cluster is
-        // provisioned with 3 instances (the deployment's fixed instance count).
-        // TEMPORARY not-yet-supported features are disabled below — remove each once the
+        systemProperty("test-no-sqlx-postgres-driver", "true")
+        systemProperty("test-no-sqlx-mysql-driver", "true")
+
+        // A multi-az cluster is always provisioned with 3 instances (the deployment's fixed
+        // instance count), so no instance-count filter is needed. Toxiproxy network outages
+        // and failover stay ENABLED (default) so the proxied, failover, initial connection
+        // and multi-az topology tests all run.
+        // TEMPORARY not-yet-supported features are disabled below; remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
-        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
+    }
+}
+
+tasks.register<Test>("test-all-multi-az-cluster-sqlx-postgres") {
+    group = "verification"
+    filter.includeTestsMatching("integration.host.TestRunner.runTests")
+    doFirst {
+        systemProperty("test-no-docker", "true")
+        systemProperty("test-no-performance", "true")
+        systemProperty("test-no-mysql-engine", "true")
+        systemProperty("test-no-aurora", "true")
+        systemProperty("test-no-multi-az-instance", "true")
+        systemProperty("test-no-bg", "true")
+
+        systemProperty("test-no-tokio-postgres-driver", "true")
+        systemProperty("test-no-sqlx-mysql-driver", "true")
+
+        // Same 3-instance multi-az PG cell as test-all-multi-az-cluster-tokio-postgres.
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -262,24 +286,26 @@ tasks.register<Test>("test-all-aurora-sqlx-mysql") {
     }
 }
 
-tasks.register<Test>("test-all-mysql-multi-az-cluster") {
+tasks.register<Test>("test-all-multi-az-cluster-sqlx-mysql") {
     group = "verification"
     filter.includeTestsMatching("integration.host.TestRunner.runTests")
     doFirst {
         systemProperty("test-no-docker", "true")
         systemProperty("test-no-performance", "true")
-        systemProperty("test-no-tokio-postgres-driver", "true")
-        systemProperty("test-no-sqlx-postgres-driver", "true")
         systemProperty("test-no-pg-engine", "true")
         systemProperty("test-no-aurora", "true")
         systemProperty("test-no-multi-az-instance", "true")
         systemProperty("test-no-bg", "true")
 
-        // Basic-connectivity scope (mirrors test-all-pg-multi-az-cluster): network outages
-        // stay ENABLED (default). 3-instance multi-az cluster.
-        // TEMPORARY not-yet-supported features are disabled below — remove each once the
+        systemProperty("test-no-tokio-postgres-driver", "true")
+        systemProperty("test-no-sqlx-postgres-driver", "true")
+
+        // 3-instance multi-az MySQL cell (mirrors test-all-multi-az-cluster-tokio-postgres):
+        // network outages and failover stay ENABLED (default).
+        // TEMPORARY not-yet-supported features are disabled below; remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-iam", "true")
+        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
