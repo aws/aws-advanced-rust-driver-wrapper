@@ -38,6 +38,10 @@ aws-secrets-manager = ["aws-advanced-rust-driver-wrapper-core/aws-secrets-manage
 # these features, and this crate's `#[cfg(feature = "iam")]` has to agree with it.
 federated-auth = ["iam", "aws-advanced-rust-driver-wrapper-core/federated-auth"]
 okta = ["iam", "aws-advanced-rust-driver-wrapper-core/okta"]
+# Forwards to the core crate's `kms` feature. This driver does not encrypt
+# parameters, but the forward keeps feature unification consistent so the
+# dialect's `NoParamEncoder` associated type is present when core's `kms` is on.
+kms = ["aws-advanced-rust-driver-wrapper-core/kms"]
 
 [dependencies]
 async-stream = "0.3"
@@ -55,7 +59,7 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 env_logger = "0.11"
 dotenvy = "0.15"
-rstest = "0.26"
+rstest = "0.28"
 # Used by the aws_secrets_manager example to install a default rustls crypto
 # provider; see the matching note in aws-sqlx-mysql/Cargo.toml.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

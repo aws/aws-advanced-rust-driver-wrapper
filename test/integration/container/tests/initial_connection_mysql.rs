@@ -21,14 +21,20 @@
 //! substituted, and the URL endpoint when it did not.
 //!
 //! Covered:
-//! - Writer cluster endpoint substitutes the writer instance endpoint.
+//! - Writer cluster endpoint substitutes the writer instance endpoint once the
+//!   topology names the writer.
+//! - Writer cluster endpoint is kept on a cold start, while the writer is still
+//!   unknown, and the connection is verified to be on the writer.
 //! - Reader cluster endpoint substitutes a reader instance endpoint.
 //! - `roundRobin` spreads reader connections across more than one reader.
 //! - `endpointSubstitutionRole=none` keeps the cluster endpoint.
 //! - An instance endpoint is never substituted.
 //!
-//! Every substitution case sets `waitForInitialTopologyMs`, so the first
-//! connection substitutes even when the topology cache is still empty.
+//! Every substitution case sets `waitForInitialTopologyMs`, so a reader cluster
+//! endpoint substitutes even when the topology cache is still empty. A writer
+//! cluster endpoint is only substituted once the topology shows its writer is in
+//! the same region, so the writer cases first warm the topology cache through a
+//! connection on the same `App`.
 //!
 //! Gating: these require `TEST_ENV_INFO_JSON` (host-driven; `common::env_info`
 //! hard-fails without it) and self-gate to Aurora MySQL. Cases needing readers
@@ -87,9 +93,27 @@ fn substituting_opts() -> WrapperOpts {
     WrapperOpts::with_plugins(PLUGIN).prop("waitForInitialTopologyMs", TOPOLOGY_WAIT_MS)
 }
 
-async fn landing(target: &Target, opts: &WrapperOpts) -> Landing {
+/// Whether the measured connection starts with an empty topology cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Topology {
+    /// A fresh `App`, so the topology is unknown on the measured connection.
+    Cold,
+    /// A connection is opened and closed on the same `App` first, so the topology
+    /// cache is populated before the measured connection.
+    Warm,
+}
+
+async fn landing(target: &Target, opts: &WrapperOpts, topology: Topology) -> Landing {
     let app = App::new();
-    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url_with_opts(target, opts))
+    let url = sqlx_mysql_url_with_opts(target, opts);
+    if topology == Topology::Warm {
+        drop(
+            AwsMySqlConnection::connect(&app, &url)
+                .await
+                .expect("sqlx-mysql warm-up connect through the wrapper"),
+        );
+    }
+    let mut conn = AwsMySqlConnection::connect(&app, &url)
         .await
         .expect("sqlx-mysql connect through the wrapper");
     let row = sqlx::query(LANDING_SQL)
@@ -111,32 +135,48 @@ fn connected_host(host: Option<HostSpec>) -> String {
         .to_ascii_lowercase()
 }
 
-/// The writer's instance id. The host lists instances writer-first.
-fn writer_instance_id(info: &TestEnvironmentInfo) -> &str {
-    &info
-        .database_info
-        .instances
-        .first()
-        .expect("at least one instance")
-        .instance_id
+/// The current writer's instance id, resolved live from the cluster.
+///
+/// Which cluster member is the writer is not fixed (Aurora elects it and it can
+/// move), so the provisioning order in `database_info` cannot be trusted.
+/// Connect to the cluster (writer) endpoint, which routes to the writer, and
+/// read its instance id.
+async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
+    let target = Target::from_env_info(info).expect("cluster endpoint target");
+    let app = App::new();
+    let mut conn =
+        AwsMySqlConnection::connect(&app, &sqlx_mysql_url_with_opts(&target, &no_plugins()))
+            .await
+            .expect("connect to resolve the writer id");
+    let row = sqlx::query("SELECT @@aurora_server_id")
+        .fetch_one(&mut conn)
+        .await
+        .expect("writer-id query");
+    row.get(0)
 }
 
-/// The writer's instance endpoint.
-fn writer_instance_host(info: &TestEnvironmentInfo) -> String {
+/// Options with no wrapper plugins - a direct connection for probing topology.
+fn no_plugins() -> WrapperOpts {
+    WrapperOpts::with_plugins("")
+}
+
+/// The writer's instance endpoint, matched to the live writer id.
+fn host_for_instance_id(info: &TestEnvironmentInfo, instance_id: &str) -> String {
     info.database_info
         .instances
-        .first()
-        .expect("at least one instance")
+        .iter()
+        .find(|i| i.instance_id.eq_ignore_ascii_case(instance_id))
+        .unwrap_or_else(|| panic!("instance '{instance_id}' not in database info"))
         .host
         .to_ascii_lowercase()
 }
 
-/// The readers' instance endpoints.
-fn reader_instance_hosts(info: &TestEnvironmentInfo) -> HashSet<String> {
+/// The readers' instance endpoints: every instance that is not the writer.
+fn reader_instance_hosts(info: &TestEnvironmentInfo, writer_id: &str) -> HashSet<String> {
     info.database_info
         .instances
         .iter()
-        .skip(1)
+        .filter(|i| !i.instance_id.eq_ignore_ascii_case(writer_id))
         .map(|instance| instance.host.to_ascii_lowercase())
         .collect()
 }
@@ -157,8 +197,8 @@ fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
     }
 }
 
-/// The writer cluster endpoint is replaced with the writer's instance endpoint,
-/// and the connection is on the writer.
+/// Once the topology names the writer, the writer cluster endpoint is replaced
+/// with the writer's instance endpoint, and the connection is on the writer.
 #[tokio::test]
 async fn writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
@@ -166,14 +206,37 @@ async fn writer_cluster_substitutes_writer_instance() {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
+    let writer_id = writer_instance_id(&info).await;
 
-    let landing = landing(&target, &substituting_opts()).await;
+    let landing = landing(&target, &substituting_opts(), Topology::Warm).await;
     assert!(!landing.is_reader, "should be on the writer");
-    assert_eq!(landing.instance_id, writer_instance_id(&info));
+    assert_eq!(landing.instance_id, writer_id);
     assert_eq!(
         landing.connected_host,
-        writer_instance_host(&info),
+        host_for_instance_id(&info, &writer_id),
         "the writer cluster endpoint should be replaced with the writer instance endpoint"
+    );
+}
+
+/// While the writer is still unknown, the writer cluster endpoint cannot be shown
+/// to front the writer, so it is kept. The connection is still verified to be on
+/// the writer.
+#[tokio::test]
+async fn writer_cluster_cold_start_keeps_cluster_endpoint() {
+    let info = common::env_info();
+    if !require_aurora_mysql(&info) {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("cluster endpoint target");
+    let writer_id = writer_instance_id(&info).await;
+
+    let landing = landing(&target, &substituting_opts(), Topology::Cold).await;
+    assert!(!landing.is_reader, "should be on the writer");
+    assert_eq!(landing.instance_id, writer_id);
+    assert_eq!(
+        landing.connected_host,
+        target.host.to_ascii_lowercase(),
+        "the writer is unknown on a cold start, so the cluster endpoint should be kept"
     );
 }
 
@@ -188,12 +251,13 @@ async fn reader_cluster_substitutes_reader_instance() {
     let Some(target) = reader_target(&info) else {
         return;
     };
+    let writer_id = writer_instance_id(&info).await;
 
-    let landing = landing(&target, &substituting_opts()).await;
+    let landing = landing(&target, &substituting_opts(), Topology::Cold).await;
     assert!(landing.is_reader, "should be on a reader");
-    assert_ne!(landing.instance_id, writer_instance_id(&info));
+    assert_ne!(landing.instance_id, writer_id);
     assert!(
-        reader_instance_hosts(&info).contains(&landing.connected_host),
+        reader_instance_hosts(&info, &writer_id).contains(&landing.connected_host),
         "the reader cluster endpoint should be replaced with a reader instance endpoint, \
          got {}",
         landing.connected_host
@@ -209,7 +273,8 @@ async fn reader_round_robin_spreads_across_readers() {
     if !require_aurora_mysql(&info) {
         return;
     }
-    let readers = reader_instance_hosts(&info);
+    let writer_id = writer_instance_id(&info).await;
+    let readers = reader_instance_hosts(&info, &writer_id);
     if readers.len() < 2 {
         eprintln!("[skip] cluster has fewer than 2 readers; round-robin has nothing to spread");
         return;
@@ -222,7 +287,7 @@ async fn reader_round_robin_spreads_across_readers() {
     let attempts = readers.len() * 2;
     let mut seen = HashSet::new();
     for _ in 0..attempts {
-        let landing = landing(&target, &opts).await;
+        let landing = landing(&target, &opts, Topology::Cold).await;
         assert!(landing.is_reader, "round-robin should only select readers");
         assert!(
             readers.contains(&landing.connected_host),
@@ -248,7 +313,7 @@ async fn no_substitution_keeps_cluster_endpoint() {
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
 
-    let landing = landing(&target, &opts).await;
+    let landing = landing(&target, &opts, Topology::Cold).await;
     assert_eq!(
         landing.connected_host,
         target.host.to_ascii_lowercase(),
@@ -272,7 +337,7 @@ async fn instance_endpoint_is_not_substituted() {
     target.host = instance.host.clone();
     target.port = instance.port;
 
-    let landing = landing(&target, &substituting_opts()).await;
+    let landing = landing(&target, &substituting_opts(), Topology::Cold).await;
     assert_eq!(landing.instance_id, instance.instance_id);
     assert_eq!(landing.connected_host, instance.host.to_ascii_lowercase());
 }

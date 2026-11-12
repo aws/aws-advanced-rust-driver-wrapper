@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Known wrapper property definitions — mirrors Java's `PropertyDefinition`.
+//! Known wrapper property definitions.
 //!
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
 
+use crate::encryption_properties as enc;
 use crate::host_info::host_availability::{
     DEFAULT_HOST_AVAILABILITY_STRATEGY, HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME,
     HOST_AVAILABILITY_STRATEGY_MAX_RETRIES,
@@ -41,12 +42,16 @@ use crate::plugins::federated_auth::properties::{
     IAM_ROLE_ARN, IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
     IDP_PORT, IDP_REQUIRE_HTTPS, IDP_USERNAME, RELAYING_PARTY_ID, SSL_INSECURE,
 };
+use crate::plugins::gdb::gdb_failover_plugin::{
+    ACTIVE_HOME_FAILOVER_MODE, FAILOVER_HOME_REGION, INACTIVE_HOME_FAILOVER_MODE,
+};
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
 };
 use crate::plugins::initial_connection_plugin::{
-    ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY,
-    OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
+    ENDPOINT_SUBSTITUTION_ROLE, INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE,
+    INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, OPEN_CONNECTION_RETRY_INTERVAL_MS,
+    OPEN_CONNECTION_RETRY_TIMEOUT_MS, VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE,
     VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
 use crate::plugins::secrets_manager::property_definitions::{
@@ -277,14 +282,37 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     OPEN_CONNECTION_RETRY_TIMEOUT_MS.name,
     OPEN_CONNECTION_RETRY_INTERVAL_MS.name,
     WAIT_FOR_INITIAL_TOPOLOGY_MS.name,
+    INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.name,
+    VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.name,
     // Failover plugin config.
     FAILOVER_TIMEOUT_MS.name,
     FAILOVER_MODE.name,
     FAILOVER_READER_HOST_SELECTOR_STRATEGY.name,
     ENABLE_CONNECT_FAILOVER.name,
     SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
+    // Global database failover plugin config. Shares the failover plugin's timeout
+    // and reader-selection strategy, declared above.
+    FAILOVER_HOME_REGION.name,
+    ACTIVE_HOME_FAILOVER_MODE.name,
+    INACTIVE_HOME_FAILOVER_MODE.name,
     // Aurora stale-DNS helper, reached through the failover plugin.
     SKIP_INACTIVE_WRITER_CLUSTER_CHECK.name,
+    // Client-side KMS column encryption config. Listed unconditionally: a build
+    // without `kms` must still strip these rather than forward them.
+    enc::KMS_REGION.name,
+    enc::KMS_ENDPOINT.name,
+    enc::METADATA_SCHEMA.name,
+    enc::METADATA_CACHE_ENABLED.name,
+    enc::METADATA_CACHE_EXPIRATION.name,
+    enc::METADATA_CACHE_REFRESH_INTERVAL.name,
+    enc::DATA_KEY_CACHE_ENABLED.name,
+    enc::DATA_KEY_CACHE_MAX_SIZE.name,
+    enc::DATA_KEY_CACHE_EXPIRATION.name,
+    enc::KEY_MANAGEMENT_MAX_RETRIES.name,
+    enc::KEY_MANAGEMENT_RETRY_BACKOFF_BASE.name,
+    enc::AUDIT_LOGGING_ENABLED.name,
+    enc::WRITE_MAPPING.name,
+    enc::RETURN_UNVERIFIED_DATA.name,
 ];
 
 /// Prefix applied to a topology-monitoring connection's property overrides.
@@ -375,6 +403,7 @@ mod tests {
     #[test]
     fn failover_properties_are_wrapper_only() {
         use crate::plugins::failover::failover_plugin as fo;
+        use crate::plugins::gdb::gdb_failover_plugin as gdb;
         use crate::plugins::stale_dns::aurora_stale_dns_helper as dns;
 
         let props: Vec<&WrapperProperty> = vec![
@@ -384,6 +413,9 @@ mod tests {
             &fo::ENABLE_CONNECT_FAILOVER,
             &fo::SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
             &dns::SKIP_INACTIVE_WRITER_CLUSTER_CHECK,
+            &gdb::FAILOVER_HOME_REGION,
+            &gdb::ACTIVE_HOME_FAILOVER_MODE,
+            &gdb::INACTIVE_HOME_FAILOVER_MODE,
         ];
 
         for p in props {

@@ -15,7 +15,7 @@
 //! Retrieval of the raw secret payload from AWS Secrets Manager.
 //!
 //! [`SecretFetcher`] is the seam that decouples the shared plugin core from the
-//! AWS SDK, mirroring the Java plugin's injectable `secretsManagerClientFunc`.
+//! AWS SDK.
 //! Tests supply a fake fetcher so they never touch the network; production uses
 //! [`AwsSdkSecretFetcher`].
 

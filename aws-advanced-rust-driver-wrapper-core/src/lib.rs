@@ -32,7 +32,13 @@ pub mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
 pub mod db_method;
+pub mod decryption_context;
 pub mod driver_dialect;
+#[cfg(feature = "kms")]
+pub mod encryption;
+pub mod encryption_properties;
+#[cfg(feature = "kms")]
+pub mod encryption_services;
 pub mod errors;
 pub mod events;
 pub mod profile;
@@ -40,6 +46,7 @@ pub use errors::error_handler;
 pub use errors::error_manager;
 pub mod connection_plugin_service;
 pub mod failover_error;
+pub(crate) mod gdb;
 pub mod host_availability_cache;
 pub mod host_info;
 pub mod host_list_provider;
@@ -48,6 +55,7 @@ pub mod monitoring;
 pub mod node_change_options;
 pub mod node_list_diff;
 pub mod old_connection_suggested_action;
+pub mod parameter_substitution;
 pub mod parser;
 pub mod pipeline_context;
 pub mod plugin_manager;
@@ -74,7 +82,7 @@ pub use authentication::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
     SharedCredentialsProvider,
 };
-pub use client_wrapper::{ClientWrapper, TransactionState};
+pub use client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
 };
@@ -82,9 +90,30 @@ pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
+pub use decryption_context::{DecryptionContext, EncryptedColumn};
 pub use driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
     QueryExecutor, RecyclePooledFuture, WrapperInner,
+};
+#[cfg(feature = "kms")]
+pub use encryption::{
+    AuditLogger, AuditOp, CacheStats, ColumnEncryptionConfig, DataKeyCache, EncodedParam,
+    EncryptionAlgorithm, EncryptionConfig, EncryptionError, GeneratedKey, GeneratedKms,
+    InMemoryMetadataSource, KeyManagementError, KeyManager, KeyMetadata, KeyStorage,
+    KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource,
+    MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, NoParamEncoder,
+    ParamEncoder, RefreshHandle, ResultKeyCache, SchemaName, SchemaValidator, SdkKmsClient,
+    TypeMarker, UnsupportedAlgorithm, UnverifiedAction, backoff, build_result_keys,
+    columns_using_key, create_master_key, data_key_cache_key, decrypt, encrypt,
+    generate_and_store_data_key, generate_key_id, initialize_encryption_for_column,
+    install_column_trigger, install_enforcement_function, is_retryable, looks_encrypted,
+    peek_key_id, peek_value_key_id, remove_encryption_for_column, rotate_data_key, spawn_refresh,
+    unverified_action, validate_master_key,
+};
+#[cfg(feature = "kms")]
+pub use encryption_services::{
+    DataKeyFuture, DataKeyPair, DataKeySource, EncryptionServices, InMemoryDataKeySource,
+    KeyManagerDataKeySource,
 };
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
@@ -97,11 +126,14 @@ pub use monitoring::blue_green::{
     StatusProvider, TokioDnsResolver,
 };
 pub use monitoring::{MonitorService, MonitorServiceError};
+pub use parameter_substitution::ParameterSubstitution;
 pub use parser::{
-    RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements, has_lock_clause,
-    parse_routing_hint,
+    AnalysisLimitation, RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements,
+    has_lock_clause, parse_routing_hint,
 };
 pub use pipeline_context::PipelineContext;
+#[cfg(feature = "kms")]
+pub use plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use plugins::{
     AnyResult, ConnectionPlugin, DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE,
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,

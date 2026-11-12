@@ -45,6 +45,9 @@ fn decode_column(row: &Row, i: usize) -> SqlValue {
     if let Ok(v) = row.try_get::<_, Option<i32>>(i) {
         return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
     }
+    if let Ok(v) = row.try_get::<_, Option<i16>>(i) {
+        return v.map_or(SqlValue::Null, |n| SqlValue::Int(n as i64));
+    }
     if let Ok(v) = row.try_get::<_, Option<String>>(i) {
         return v.map_or(SqlValue::Null, SqlValue::Text);
     }
@@ -175,7 +178,8 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
                     );
                     Ok(false)
                 }
-                ProbeOutcome::Failure => Err(pg_driver_error(e)),
+                // Any other outcome is a real failure rather than a "no".
+                _ => Err(pg_driver_error(e)),
             },
         }
     }

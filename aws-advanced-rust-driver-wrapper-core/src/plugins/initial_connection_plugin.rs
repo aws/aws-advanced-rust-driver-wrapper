@@ -96,6 +96,29 @@ pub const WAIT_FOR_INITIAL_TOPOLOGY_MS: WrapperProperty = WrapperProperty::new(
      'openConnectionRetryTimeoutMs'. When 0, no wait is performed.",
 );
 
+pub const INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty =
+    WrapperProperty::with_choices(
+        "inactiveClusterWriterEndpointSubstitutionRole",
+        Some("writer"),
+        "Whether a writer cluster endpoint that does not front the writer should be \
+         replaced with the writer instance endpoint. Applies when the writer is in a \
+         different region than the endpoint from the connection URL, which happens on a \
+         secondary region member cluster of an Aurora Global Database. 'none' keeps the \
+         endpoint, so the connection stays in its own region and is read-only.",
+        &["writer", "none"],
+    );
+
+pub const VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE: WrapperProperty =
+    WrapperProperty::with_choices(
+        "verifyInactiveClusterWriterEndpointConnectionType",
+        Some("writer"),
+        "Whether a connection opened through a writer cluster endpoint that does not front \
+         the writer should be verified to be a writer. Also applies before the topology is \
+         known, when whether the endpoint fronts the writer cannot be determined. 'none' \
+         accepts the connection whatever its role.",
+        &["writer", "none"],
+    );
+
 // ─── Endpoint substitution ───────────────────────────────────────────────────
 
 /// Whether the host from the connection URL should be replaced with a host from the
@@ -166,12 +189,48 @@ impl RoleVerificationSetting {
     }
 }
 
+/// What the topology says about a regional writer cluster endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriterClusterEndpointState {
+    /// A writer instance is known and shares this endpoint's region.
+    Active,
+    /// A writer instance is known in a different region, so this endpoint belongs to a
+    /// secondary region of an Aurora Global Database and fronts no writer.
+    Inactive,
+    /// No writer instance is known, so the endpoint cannot be classified yet.
+    Unknown,
+}
+
+/// Classify a writer cluster endpoint against the writer the topology currently names.
+///
+/// Every member cluster of an Aurora Global Database keeps a writer cluster endpoint, but
+/// only the one in the region holding the writer fronts it. The endpoints are
+/// indistinguishable by name, so the writer's region is the only way to tell them apart. A
+/// writer still named by a cluster endpoint means the topology has not been fetched, so the
+/// question is not yet answerable.
+fn writer_cluster_endpoint_state(
+    connect_host: &str,
+    writer_host: Option<&str>,
+) -> WriterClusterEndpointState {
+    match writer_host {
+        Some(writer) if rds_utils::is_rds_instance(writer) => {
+            if rds_utils::is_same_region(writer, connect_host) {
+                WriterClusterEndpointState::Active
+            } else {
+                WriterClusterEndpointState::Inactive
+            }
+        }
+        _ => WriterClusterEndpointState::Unknown,
+    }
+}
+
 /// The substitution applied when no override is configured.
 fn default_substitution_strategy(url_type: RdsUrlType) -> InstanceSubstitutionStrategy {
     match url_type {
-        RdsUrlType::RdsWriterCluster => InstanceSubstitutionStrategy::SubstituteWithWriter,
+        // A global writer cluster endpoint always resolves to the region currently holding
+        // the writer, so it needs no region check of its own.
+        RdsUrlType::RdsGlobalWriterCluster => InstanceSubstitutionStrategy::SubstituteWithWriter,
         RdsUrlType::RdsReaderCluster => InstanceSubstitutionStrategy::SubstituteWithReader,
-        // TODO: substitute with the writer for Aurora Global Database writer cluster endpoints.
         // Instance, proxy, proxy endpoint, custom cluster, limitless shard group, IP
         // address, and unrecognized endpoints are used as given.
         _ => InstanceSubstitutionStrategy::DoNotSubstitute,
@@ -181,9 +240,9 @@ fn default_substitution_strategy(url_type: RdsUrlType) -> InstanceSubstitutionSt
 /// The role verification applied when no override is configured.
 fn default_role_verification(url_type: RdsUrlType) -> RoleVerificationSetting {
     match url_type {
-        RdsUrlType::RdsWriterCluster => RoleVerificationSetting::Writer,
+        // A global endpoint has no region of its own, so no region check applies.
+        RdsUrlType::RdsGlobalWriterCluster => RoleVerificationSetting::Writer,
         RdsUrlType::RdsReaderCluster => RoleVerificationSetting::Reader,
-        // TODO: verify the writer role for Aurora Global Database writer cluster endpoints.
         _ => RoleVerificationSetting::None,
     }
 }
@@ -249,7 +308,6 @@ fn validate_substitution_strategy(
         return Ok(());
     }
 
-    // TODO: reject "reader" for Aurora Global Database writer cluster endpoints.
     match (strategy, url_type) {
         (SubstituteWithWriter, RdsUrlType::RdsReaderCluster | RdsUrlType::RdsCustomCluster) => {
             Err(invalid_setting_for_endpoint(
@@ -258,10 +316,13 @@ fn validate_substitution_strategy(
                 "reader cluster or custom cluster",
             ))
         }
-        (SubstituteWithReader, RdsUrlType::RdsWriterCluster) => Err(invalid_setting_for_endpoint(
+        (
+            SubstituteWithReader,
+            RdsUrlType::RdsWriterCluster | RdsUrlType::RdsGlobalWriterCluster,
+        ) => Err(invalid_setting_for_endpoint(
             &ENDPOINT_SUBSTITUTION_ROLE,
             "reader",
-            "writer cluster",
+            "writer cluster or global cluster",
         )),
         // A custom cluster is the only cluster endpoint that can select any instance; every
         // other cluster endpoint has a fixed role.
@@ -282,15 +343,15 @@ fn validate_verification_setting(
     setting: RoleVerificationSetting,
     url_type: RdsUrlType,
 ) -> Result<(), PluginError> {
-    // TODO: reject "reader" for Aurora Global Database writer cluster endpoints.
     match (setting, url_type) {
-        (RoleVerificationSetting::Reader, RdsUrlType::RdsWriterCluster) => {
-            Err(invalid_setting_for_endpoint(
-                &VERIFY_OPENED_CONNECTION_ROLE,
-                "reader",
-                "writer cluster",
-            ))
-        }
+        (
+            RoleVerificationSetting::Reader,
+            RdsUrlType::RdsWriterCluster | RdsUrlType::RdsGlobalWriterCluster,
+        ) => Err(invalid_setting_for_endpoint(
+            &VERIFY_OPENED_CONNECTION_ROLE,
+            "reader",
+            "writer cluster or global cluster",
+        )),
         (
             RoleVerificationSetting::Writer,
             RdsUrlType::RdsReaderCluster | RdsUrlType::RdsCustomCluster,
@@ -312,21 +373,36 @@ fn resolve_substitution_strategy(
     props: &Properties,
     url_type: RdsUrlType,
     is_initial_connection: bool,
+    connect_host: &str,
+    writer_host: Option<&str>,
 ) -> Result<InstanceSubstitutionStrategy, PluginError> {
     if !is_initial_connection {
         return Ok(InstanceSubstitutionStrategy::DoNotSubstitute);
     }
 
-    let Some(value) = ENDPOINT_SUBSTITUTION_ROLE.get_string(props) else {
-        return Ok(default_substitution_strategy(url_type));
-    };
+    if let Some(value) = ENDPOINT_SUBSTITUTION_ROLE.get_string(props) {
+        let strategy = InstanceSubstitutionStrategy::from_property_value(value)
+            .ok_or_else(|| invalid_property_value(&ENDPOINT_SUBSTITUTION_ROLE, value))?;
 
-    let strategy = InstanceSubstitutionStrategy::from_property_value(value)
-        .ok_or_else(|| invalid_property_value(&ENDPOINT_SUBSTITUTION_ROLE, value))?;
+        validate_substitution_strategy(strategy, url_type)?;
 
-    validate_substitution_strategy(strategy, url_type)?;
+        return Ok(strategy);
+    }
 
-    Ok(strategy)
+    if url_type == RdsUrlType::RdsWriterCluster {
+        return match writer_cluster_endpoint_state(connect_host, writer_host) {
+            WriterClusterEndpointState::Active => {
+                Ok(InstanceSubstitutionStrategy::SubstituteWithWriter)
+            }
+            WriterClusterEndpointState::Inactive => inactive_cluster_writer_substitution(props),
+            // Without a known writer there is nothing to substitute with.
+            WriterClusterEndpointState::Unknown => {
+                Ok(InstanceSubstitutionStrategy::DoNotSubstitute)
+            }
+        };
+    }
+
+    Ok(default_substitution_strategy(url_type))
 }
 
 /// Resolve the role to verify for this connection attempt, or `None` for no verification.
@@ -338,21 +414,34 @@ fn resolve_role_to_verify(
     props: &Properties,
     url_type: RdsUrlType,
     is_initial_connection: bool,
+    connect_host: &str,
+    writer_host: Option<&str>,
 ) -> Result<Option<HostRole>, PluginError> {
     if !is_initial_connection {
         return Ok(None);
     }
 
-    let Some(value) = VERIFY_OPENED_CONNECTION_ROLE.get_string(props) else {
-        return Ok(default_role_verification(url_type).target_role());
-    };
+    if let Some(value) = VERIFY_OPENED_CONNECTION_ROLE.get_string(props) {
+        let setting = RoleVerificationSetting::from_property_value(value)
+            .ok_or_else(|| invalid_property_value(&VERIFY_OPENED_CONNECTION_ROLE, value))?;
 
-    let setting = RoleVerificationSetting::from_property_value(value)
-        .ok_or_else(|| invalid_property_value(&VERIFY_OPENED_CONNECTION_ROLE, value))?;
+        validate_verification_setting(setting, url_type)?;
 
-    validate_verification_setting(setting, url_type)?;
+        return Ok(setting.target_role());
+    }
 
-    Ok(setting.target_role())
+    if url_type == RdsUrlType::RdsWriterCluster {
+        return match writer_cluster_endpoint_state(connect_host, writer_host) {
+            WriterClusterEndpointState::Active => Ok(Some(HostRole::Writer)),
+            // An endpoint that cannot be shown to front the writer is treated the same as
+            // one known not to, so the setting governs both.
+            WriterClusterEndpointState::Inactive | WriterClusterEndpointState::Unknown => {
+                inactive_cluster_writer_verification(props)
+            }
+        };
+    }
+
+    Ok(default_role_verification(url_type).target_role())
 }
 
 /// Whether the topology contains any host that is not the writer.
@@ -367,6 +456,53 @@ fn resolve_selection_strategy(props: &Properties) -> &str {
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY
         .get_string(props)
         .unwrap_or(host_selector::STRATEGY_RANDOM)
+}
+
+/// The substitution to apply to a writer cluster endpoint that does not front the writer.
+///
+/// Only 'writer' and 'none' are accepted; the endpoint has no reader to select. The absent
+/// case is unreachable while the property declares a default, and keeps the default out of
+/// this function as a literal.
+fn inactive_cluster_writer_substitution(
+    props: &Properties,
+) -> Result<InstanceSubstitutionStrategy, PluginError> {
+    let Some(value) = INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.get_string(props) else {
+        return Ok(InstanceSubstitutionStrategy::SubstituteWithWriter);
+    };
+
+    match InstanceSubstitutionStrategy::from_property_value(value) {
+        Some(
+            strategy @ (InstanceSubstitutionStrategy::SubstituteWithWriter
+            | InstanceSubstitutionStrategy::DoNotSubstitute),
+        ) => Ok(strategy),
+        _ => Err(invalid_property_value(
+            &INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE,
+            value,
+        )),
+    }
+}
+
+/// The role to verify for a writer cluster endpoint that does not front the writer.
+///
+/// Only 'writer' and 'none' are accepted, so a 'reader' value is rejected even though the
+/// setting can represent it.
+fn inactive_cluster_writer_verification(
+    props: &Properties,
+) -> Result<Option<HostRole>, PluginError> {
+    let Some(value) = VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.get_string(props)
+    else {
+        return Ok(Some(HostRole::Writer));
+    };
+
+    match RoleVerificationSetting::from_property_value(value) {
+        Some(setting @ (RoleVerificationSetting::Writer | RoleVerificationSetting::None)) => {
+            Ok(setting.target_role())
+        }
+        _ => Err(invalid_property_value(
+            &VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE,
+            value,
+        )),
+    }
 }
 
 /// Restrict candidate hosts to those the connection should consider before applying a host
@@ -465,15 +601,28 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
     {
         let url_type = rds_utils::identify_rds_type(&host_spec.host);
         let props = ctx.props();
-        // The current host is registered only after the open pipeline returns, so an
-        // absent current host means this is the first connection. This inference breaks
-        // once a reconnect can occur with no current host registered.
-        // TODO: read an explicit initial-connection flag from the pipeline context once
-        // the caller sets one, instead of inferring it from connection state.
+        // The current host is registered together with the connection, and only after the
+        // open pipeline returns, so an absent current host means no connection exists yet.
+        // A reconnect that left no current host registered would read as initial.
         let is_initial_connection = ctx.plugin_service.current_host().is_none();
 
-        let substitution = resolve_substitution_strategy(&props, url_type, is_initial_connection)?;
-        let role_to_verify = resolve_role_to_verify(&props, url_type, is_initial_connection)?;
+        let writer = ctx.plugin_service.writer();
+        let writer_host = writer.as_ref().map(|host| host.host.as_str());
+
+        let substitution = resolve_substitution_strategy(
+            &props,
+            url_type,
+            is_initial_connection,
+            &host_spec.host,
+            writer_host,
+        )?;
+        let role_to_verify = resolve_role_to_verify(
+            &props,
+            url_type,
+            is_initial_connection,
+            &host_spec.host,
+            writer_host,
+        )?;
 
         log::debug!(
             "[InitialConnectionPlugin] open() host={} type={:?} initial={} \
@@ -863,6 +1012,7 @@ mod tests {
     use crate::host_list_provider::topology_utils::TopologyUtils;
     use crate::host_list_provider::traits::HostListProvider;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::property_definition;
     use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
     use rstest::rstest;
     use std::collections::VecDeque;
@@ -873,6 +1023,10 @@ mod tests {
     const WRITER_CLUSTER: &str = "db.cluster-xyz.us-east-1.rds.amazonaws.com";
     const READER_CLUSTER: &str = "db.cluster-ro-xyz.us-east-1.rds.amazonaws.com";
     const CUSTOM_CLUSTER: &str = "db.cluster-custom-xyz.us-east-1.rds.amazonaws.com";
+    const GLOBAL_WRITER_CLUSTER: &str = "db.global-xyz.global.rds.amazonaws.com";
+    // A writer instance in a different region than every other host here, which is what a
+    // secondary region member cluster of an Aurora Global Database sees.
+    const REMOTE_INSTANCE: &str = "instance-9.xyz.eu-west-1.rds.amazonaws.com";
     const INSTANCE_1: &str = "instance-1.xyz.us-east-1.rds.amazonaws.com";
     const INSTANCE_2: &str = "instance-2.xyz.us-east-1.rds.amazonaws.com";
     const PROXY: &str = "db.proxy-xyz.us-east-1.rds.amazonaws.com";
@@ -910,26 +1064,47 @@ mod tests {
     #[rstest]
     #[case::writer_cluster(WRITER_CLUSTER, InstanceSubstitutionStrategy::SubstituteWithWriter)]
     #[case::reader_cluster(READER_CLUSTER, InstanceSubstitutionStrategy::SubstituteWithReader)]
+    #[case::global_writer_cluster(
+        GLOBAL_WRITER_CLUSTER,
+        InstanceSubstitutionStrategy::SubstituteWithWriter
+    )]
     #[case::instance(INSTANCE_1, InstanceSubstitutionStrategy::DoNotSubstitute)]
     #[case::proxy(PROXY, InstanceSubstitutionStrategy::DoNotSubstitute)]
     #[case::custom_cluster(CUSTOM_CLUSTER, InstanceSubstitutionStrategy::DoNotSubstitute)]
     #[case::plain_host("localhost", InstanceSubstitutionStrategy::DoNotSubstitute)]
     #[case::ip("10.0.0.1", InstanceSubstitutionStrategy::DoNotSubstitute)]
+    /// The known writer is an instance in the same region as every cluster constant here,
+    /// so a writer cluster endpoint is active and the endpoint type alone decides.
     fn substitution_is_derived_from_endpoint_type(
         #[case] host_name: &str,
         #[case] expected: InstanceSubstitutionStrategy,
     ) {
         let url_type = rds_utils::identify_rds_type(host_name);
-        let resolved = resolve_substitution_strategy(&Properties::new(), url_type, true).unwrap();
+        let resolved = resolve_substitution_strategy(
+            &Properties::new(),
+            url_type,
+            true,
+            host_name,
+            Some(INSTANCE_1),
+        )
+        .unwrap();
         assert_eq!(resolved, expected);
     }
 
     #[rstest]
     #[case::writer_cluster(WRITER_CLUSTER)]
     #[case::reader_cluster(READER_CLUSTER)]
+    #[case::global_writer_cluster(GLOBAL_WRITER_CLUSTER)]
     fn substitution_is_skipped_for_non_initial_connections(#[case] host_name: &str) {
         let url_type = rds_utils::identify_rds_type(host_name);
-        let resolved = resolve_substitution_strategy(&Properties::new(), url_type, false).unwrap();
+        let resolved = resolve_substitution_strategy(
+            &Properties::new(),
+            url_type,
+            false,
+            host_name,
+            Some(INSTANCE_1),
+        )
+        .unwrap();
         assert_eq!(resolved, InstanceSubstitutionStrategy::DoNotSubstitute);
     }
 
@@ -948,7 +1123,7 @@ mod tests {
         // precedence without tripping endpoint validation.
         let url_type = rds_utils::identify_rds_type(PROXY);
         assert_eq!(
-            resolve_substitution_strategy(&props, url_type, true).unwrap(),
+            resolve_substitution_strategy(&props, url_type, true, PROXY, Some(INSTANCE_1)).unwrap(),
             expected
         );
     }
@@ -958,7 +1133,9 @@ mod tests {
         let mut props = Properties::new();
         props.set(ENDPOINT_SUBSTITUTION_ROLE.name, "reader");
         let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
-        let error = resolve_substitution_strategy(&props, url_type, true).unwrap_err();
+        let error =
+            resolve_substitution_strategy(&props, url_type, true, WRITER_CLUSTER, Some(INSTANCE_1))
+                .unwrap_err();
         assert!(matches!(error, PluginError::Configuration(_)));
         assert!(error.to_string().contains(ENDPOINT_SUBSTITUTION_ROLE.name));
     }
@@ -976,11 +1153,19 @@ mod tests {
         InstanceSubstitutionStrategy::SubstituteWithReader,
         WRITER_CLUSTER
     )]
+    #[case::reader_on_global_writer_cluster(
+        InstanceSubstitutionStrategy::SubstituteWithReader,
+        GLOBAL_WRITER_CLUSTER
+    )]
     #[case::writer_on_instance(InstanceSubstitutionStrategy::SubstituteWithWriter, INSTANCE_1)]
     #[case::reader_on_instance(InstanceSubstitutionStrategy::SubstituteWithReader, INSTANCE_1)]
     // "any" is valid only for a custom cluster endpoint.
     #[case::any_on_writer_cluster(InstanceSubstitutionStrategy::SubstituteWithAny, WRITER_CLUSTER)]
     #[case::any_on_reader_cluster(InstanceSubstitutionStrategy::SubstituteWithAny, READER_CLUSTER)]
+    #[case::any_on_global_writer_cluster(
+        InstanceSubstitutionStrategy::SubstituteWithAny,
+        GLOBAL_WRITER_CLUSTER
+    )]
     #[case::any_on_instance(InstanceSubstitutionStrategy::SubstituteWithAny, INSTANCE_1)]
     fn unsupported_substitution_for_endpoint_is_rejected(
         #[case] strategy: InstanceSubstitutionStrategy,
@@ -994,6 +1179,10 @@ mod tests {
     #[case::writer_on_writer_cluster(
         InstanceSubstitutionStrategy::SubstituteWithWriter,
         WRITER_CLUSTER
+    )]
+    #[case::writer_on_global_writer_cluster(
+        InstanceSubstitutionStrategy::SubstituteWithWriter,
+        GLOBAL_WRITER_CLUSTER
     )]
     #[case::reader_on_reader_cluster(
         InstanceSubstitutionStrategy::SubstituteWithReader,
@@ -1022,9 +1211,128 @@ mod tests {
         let mut props = Properties::new();
         props.set(ENDPOINT_SUBSTITUTION_ROLE.name, "bogus");
         let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
-        let error = resolve_substitution_strategy(&props, url_type, true).unwrap_err();
+        let error =
+            resolve_substitution_strategy(&props, url_type, true, WRITER_CLUSTER, Some(INSTANCE_1))
+                .unwrap_err();
         assert!(matches!(error, PluginError::Configuration(_)));
         assert!(error.to_string().contains(ENDPOINT_SUBSTITUTION_ROLE.name));
+    }
+
+    // ─── Pure resolution: inactive writer cluster endpoint ───────────────────
+
+    /// The writer sits in another region, so the endpoint fronts no writer. Substituting
+    /// it with the writer instance is the default, which crosses regions to stay writable.
+    #[test]
+    fn an_inactive_writer_cluster_endpoint_is_substituted_by_default() {
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let resolved = resolve_substitution_strategy(
+            &Properties::new(),
+            url_type,
+            true,
+            WRITER_CLUSTER,
+            Some(REMOTE_INSTANCE),
+        )
+        .unwrap();
+        assert_eq!(resolved, InstanceSubstitutionStrategy::SubstituteWithWriter);
+    }
+
+    /// Opting out keeps the endpoint, so the connection stays in its own region.
+    #[test]
+    fn an_inactive_writer_cluster_endpoint_can_be_left_alone() {
+        let mut props = Properties::new();
+        props.set(
+            INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.name,
+            "none",
+        );
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let resolved = resolve_substitution_strategy(
+            &props,
+            url_type,
+            true,
+            WRITER_CLUSTER,
+            Some(REMOTE_INSTANCE),
+        )
+        .unwrap();
+        assert_eq!(resolved, InstanceSubstitutionStrategy::DoNotSubstitute);
+    }
+
+    /// With no writer instance to substitute with there is nothing to do. The second case
+    /// is what the topology holds before its first fetch: the endpoint from the connection
+    /// URL, labelled writer.
+    #[rstest]
+    #[case::no_writer(None)]
+    #[case::writer_is_still_a_cluster_endpoint(Some(WRITER_CLUSTER))]
+    fn a_writer_cluster_endpoint_is_not_substituted_while_the_writer_is_unknown(
+        #[case] writer_host: Option<&str>,
+    ) {
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let resolved = resolve_substitution_strategy(
+            &Properties::new(),
+            url_type,
+            true,
+            WRITER_CLUSTER,
+            writer_host,
+        )
+        .unwrap();
+        assert_eq!(resolved, InstanceSubstitutionStrategy::DoNotSubstitute);
+    }
+
+    /// A global endpoint resolves to the region holding the writer, so a writer elsewhere
+    /// says nothing about it and the inactive-endpoint handling must not apply.
+    #[test]
+    fn a_global_writer_cluster_endpoint_ignores_the_writer_region() {
+        let url_type = rds_utils::identify_rds_type(GLOBAL_WRITER_CLUSTER);
+        let substitution = resolve_substitution_strategy(
+            &Properties::new(),
+            url_type,
+            true,
+            GLOBAL_WRITER_CLUSTER,
+            Some(REMOTE_INSTANCE),
+        )
+        .unwrap();
+        let role = resolve_role_to_verify(
+            &Properties::new(),
+            url_type,
+            true,
+            GLOBAL_WRITER_CLUSTER,
+            Some(REMOTE_INSTANCE),
+        )
+        .unwrap();
+
+        assert_eq!(
+            substitution,
+            InstanceSubstitutionStrategy::SubstituteWithWriter
+        );
+        assert_eq!(role, Some(HostRole::Writer));
+    }
+
+    /// The endpoint has no reader to select, so only 'writer' and 'none' are accepted.
+    #[rstest]
+    #[case::reader("reader")]
+    #[case::any("any")]
+    #[case::bogus("bogus")]
+    fn an_invalid_inactive_substitution_value_is_rejected(#[case] value: &str) {
+        let mut props = Properties::new();
+        props.set(
+            INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.name,
+            value,
+        );
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let error = resolve_substitution_strategy(
+            &props,
+            url_type,
+            true,
+            WRITER_CLUSTER,
+            Some(REMOTE_INSTANCE),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(
+            error
+                .to_string()
+                .contains(INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.name)
+        );
     }
 
     // ─── Pure resolution: role verification ──────────────────────────────────
@@ -1032,17 +1340,27 @@ mod tests {
     #[rstest]
     #[case::writer_cluster(WRITER_CLUSTER, Some(HostRole::Writer))]
     #[case::reader_cluster(READER_CLUSTER, Some(HostRole::Reader))]
+    #[case::global_writer_cluster(GLOBAL_WRITER_CLUSTER, Some(HostRole::Writer))]
     #[case::instance(INSTANCE_1, None)]
     #[case::proxy(PROXY, None)]
     #[case::custom_cluster(CUSTOM_CLUSTER, None)]
     #[case::plain_host("localhost", None)]
+    /// The known writer is an instance in the same region as every cluster constant here,
+    /// so a writer cluster endpoint is active and the endpoint type alone decides.
     fn verification_is_derived_from_endpoint_type(
         #[case] host_name: &str,
         #[case] expected: Option<HostRole>,
     ) {
         let url_type = rds_utils::identify_rds_type(host_name);
         assert_eq!(
-            resolve_role_to_verify(&Properties::new(), url_type, true).unwrap(),
+            resolve_role_to_verify(
+                &Properties::new(),
+                url_type,
+                true,
+                host_name,
+                Some(INSTANCE_1)
+            )
+            .unwrap(),
             expected
         );
     }
@@ -1051,7 +1369,14 @@ mod tests {
     fn verification_is_skipped_for_non_initial_connections() {
         let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
         assert_eq!(
-            resolve_role_to_verify(&Properties::new(), url_type, false).unwrap(),
+            resolve_role_to_verify(
+                &Properties::new(),
+                url_type,
+                false,
+                WRITER_CLUSTER,
+                Some(INSTANCE_1)
+            )
+            .unwrap(),
             None
         );
     }
@@ -1068,7 +1393,7 @@ mod tests {
         // precedence without tripping endpoint validation.
         let url_type = rds_utils::identify_rds_type(INSTANCE_1);
         assert_eq!(
-            resolve_role_to_verify(&props, url_type, true).unwrap(),
+            resolve_role_to_verify(&props, url_type, true, INSTANCE_1, Some(INSTANCE_1)).unwrap(),
             expected
         );
     }
@@ -1078,7 +1403,9 @@ mod tests {
         let mut props = Properties::new();
         props.set(VERIFY_OPENED_CONNECTION_ROLE.name, "writer");
         let url_type = rds_utils::identify_rds_type(READER_CLUSTER);
-        let error = resolve_role_to_verify(&props, url_type, true).unwrap_err();
+        let error =
+            resolve_role_to_verify(&props, url_type, true, READER_CLUSTER, Some(INSTANCE_1))
+                .unwrap_err();
         assert!(matches!(error, PluginError::Configuration(_)));
         assert!(
             error
@@ -1091,6 +1418,7 @@ mod tests {
     #[case::writer_on_reader_cluster(RoleVerificationSetting::Writer, READER_CLUSTER)]
     #[case::writer_on_custom_cluster(RoleVerificationSetting::Writer, CUSTOM_CLUSTER)]
     #[case::reader_on_writer_cluster(RoleVerificationSetting::Reader, WRITER_CLUSTER)]
+    #[case::reader_on_global_writer_cluster(RoleVerificationSetting::Reader, GLOBAL_WRITER_CLUSTER)]
     fn unsupported_verification_for_endpoint_is_rejected(
         #[case] setting: RoleVerificationSetting,
         #[case] host_name: &str,
@@ -1101,6 +1429,7 @@ mod tests {
 
     #[rstest]
     #[case::writer_on_writer_cluster(RoleVerificationSetting::Writer, WRITER_CLUSTER)]
+    #[case::writer_on_global_writer_cluster(RoleVerificationSetting::Writer, GLOBAL_WRITER_CLUSTER)]
     #[case::reader_on_reader_cluster(RoleVerificationSetting::Reader, READER_CLUSTER)]
     #[case::reader_on_custom_cluster(RoleVerificationSetting::Reader, CUSTOM_CLUSTER)]
     // Endpoints outside the cluster groups accept either role.
@@ -1119,12 +1448,84 @@ mod tests {
         let mut props = Properties::new();
         props.set(VERIFY_OPENED_CONNECTION_ROLE.name, "any");
         let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
-        let error = resolve_role_to_verify(&props, url_type, true).unwrap_err();
+        let error =
+            resolve_role_to_verify(&props, url_type, true, WRITER_CLUSTER, Some(INSTANCE_1))
+                .unwrap_err();
         assert!(matches!(error, PluginError::Configuration(_)));
         assert!(
             error
                 .to_string()
                 .contains(VERIFY_OPENED_CONNECTION_ROLE.name)
+        );
+    }
+
+    /// Verification of an endpoint that cannot be shown to front the writer is governed by
+    /// its own setting, which defaults to requiring the writer. Both an inactive endpoint
+    /// and one whose writer is not yet known take this path.
+    #[rstest]
+    #[case::inactive(Some(REMOTE_INSTANCE))]
+    #[case::writer_unknown(None)]
+    #[case::writer_is_still_a_cluster_endpoint(Some(WRITER_CLUSTER))]
+    fn a_writer_cluster_endpoint_that_may_not_front_the_writer_verifies_the_writer_by_default(
+        #[case] writer_host: Option<&str>,
+    ) {
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let role = resolve_role_to_verify(
+            &Properties::new(),
+            url_type,
+            true,
+            WRITER_CLUSTER,
+            writer_host,
+        )
+        .unwrap();
+        assert_eq!(role, Some(HostRole::Writer));
+    }
+
+    /// Opting out is what lets a connection through a read-only secondary region endpoint
+    /// succeed instead of failing verification until the retry timeout expires.
+    #[rstest]
+    #[case::inactive(Some(REMOTE_INSTANCE))]
+    #[case::writer_unknown(None)]
+    fn verification_of_a_writer_cluster_endpoint_can_be_disabled(
+        #[case] writer_host: Option<&str>,
+    ) {
+        let mut props = Properties::new();
+        props.set(
+            VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.name,
+            "none",
+        );
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let role =
+            resolve_role_to_verify(&props, url_type, true, WRITER_CLUSTER, writer_host).unwrap();
+        assert_eq!(role, None);
+    }
+
+    /// Only 'writer' and 'none' are accepted, so 'reader' is rejected even though the
+    /// setting it parses into can represent it.
+    #[rstest]
+    #[case::reader("reader")]
+    #[case::bogus("bogus")]
+    fn an_invalid_inactive_verification_value_is_rejected(#[case] value: &str) {
+        let mut props = Properties::new();
+        props.set(
+            VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.name,
+            value,
+        );
+        let url_type = rds_utils::identify_rds_type(WRITER_CLUSTER);
+        let error = resolve_role_to_verify(
+            &props,
+            url_type,
+            true,
+            WRITER_CLUSTER,
+            Some(REMOTE_INSTANCE),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(
+            error
+                .to_string()
+                .contains(VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.name)
         );
     }
 
@@ -1190,6 +1591,35 @@ mod tests {
         #[case] expected: Option<HostRole>,
     ) {
         assert_eq!(setting.target_role(), expected);
+    }
+
+    /// A writer that is not an RDS instance endpoint leaves the endpoint unclassified
+    /// rather than counting as a different region, which is what keeps the pre-fetch host
+    /// list from being read as evidence either way. Because that guard runs first, a
+    /// region comparison only happens between two hostnames whose regions are readable.
+    #[rstest]
+    #[case::same_region(Some(INSTANCE_1), WriterClusterEndpointState::Active)]
+    #[case::different_region(Some(REMOTE_INSTANCE), WriterClusterEndpointState::Inactive)]
+    #[case::no_writer(None, WriterClusterEndpointState::Unknown)]
+    #[case::writer_is_a_cluster_endpoint(Some(WRITER_CLUSTER), WriterClusterEndpointState::Unknown)]
+    #[case::writer_is_a_reader_cluster_endpoint(
+        Some(READER_CLUSTER),
+        WriterClusterEndpointState::Unknown
+    )]
+    // A non-RDS hostname is rejected before any region is compared, so a custom domain
+    // cannot be mistaken for a writer in another region.
+    #[case::writer_is_not_an_rds_host(
+        Some("instance-1.custom-domain.example.com"),
+        WriterClusterEndpointState::Unknown
+    )]
+    fn writer_cluster_endpoint_state_is_read_from_the_known_writer(
+        #[case] writer_host: Option<&str>,
+        #[case] expected: WriterClusterEndpointState,
+    ) {
+        assert_eq!(
+            writer_cluster_endpoint_state(WRITER_CLUSTER, writer_host),
+            expected
+        );
     }
 
     #[test]
@@ -1361,7 +1791,7 @@ mod tests {
             props.set("host", url_host);
             props.set("port", "5432");
             // Pin the dialect so resolution never depends on the shared endpoint cache.
-            props.set("wrapper_dialect", "aurora-pg");
+            props.set(property_definition::DIALECT.name, "aurora-pg");
             // The retry window only has to be long enough that a test expecting a second
             // pass reliably gets one on a loaded machine; the loop returns as soon as it
             // succeeds, so a generous window costs nothing. Tests that assert on the

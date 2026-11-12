@@ -77,7 +77,7 @@ pub fn build_plugin_chain<D>(
     configuration_profile: Option<&ConfigurationProfile<D>>,
     network_bound_methods: &[&'static str],
 ) -> Result<PluginChain, PluginError> {
-    log::debug!("[plugin_manager] build_plugin_chain() called");
+    log::trace!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
     let plugins = if let Some(profile) = configuration_profile
         && let Some(factories) = &profile.plugin_factories
@@ -97,12 +97,12 @@ pub fn build_plugin_chain<D>(
         builder.get_plugins(props, network_bound_methods)?
     };
 
-    log::debug!(
+    log::trace!(
         "[plugin_manager] plugin chain built with {} plugin(s)",
         plugins.len()
     );
     for (i, p) in plugins.iter().enumerate() {
-        log::debug!(
+        log::trace!(
             "[plugin_manager] plugin[{}] subscribed_methods={:?}",
             i,
             p.subscribed_methods()
@@ -130,7 +130,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
-    log::debug!(
+    log::trace!(
         "[pipeline] run_open() for {}:{} role={:?}",
         host_spec.host,
         host_spec.port,
@@ -138,7 +138,9 @@ where
     );
     let result = run_open_chain::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await;
     match &result {
-        Ok(_) => log::debug!("[pipeline] run_open() - connection established"),
+        // Success is reported with the host by the terminal plugin; a failure is
+        // reported nowhere else, so it stays at debug.
+        Ok(_) => log::trace!("[pipeline] run_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_open() - failed: {}", e),
     }
     result
@@ -165,7 +167,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
-    log::debug!(
+    log::trace!(
         "[pipeline] run_force_open() for {}:{} role={:?}",
         host_spec.host,
         host_spec.port,
@@ -174,7 +176,7 @@ where
     let result =
         run_force_open_chain::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await;
     match &result {
-        Ok(_) => log::debug!("[pipeline] run_force_open() - connection established"),
+        Ok(_) => log::trace!("[pipeline] run_force_open() - connection established"),
         Err(e) => log::debug!("[pipeline] run_force_open() - failed: {}", e),
     }
     result
@@ -197,8 +199,8 @@ where
     Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
-    log::debug!("[pipeline] run_execute() called for method=\"{}\"", method);
-    log::debug!(
+    log::trace!("[pipeline] run_execute() called for method=\"{}\"", method);
+    log::trace!(
         "[pipeline] run_execute() - borrowing client wrapper for {} plugin(s)",
         plugins.len()
     );
@@ -227,11 +229,12 @@ where
     };
 
     match &result {
-        Ok(_) => log::debug!(
+        Ok(_) => log::trace!(
             "[pipeline] run_execute() method=\"{}\" completed OK",
             method
         ),
-        Err(e) => log::debug!(
+        // The error reaches the caller, and failover logs it with its classification.
+        Err(e) => log::trace!(
             "[pipeline] run_execute() method=\"{}\" failed: {}",
             method,
             e
@@ -358,14 +361,14 @@ where
         .map(|(i, _)| i)
         .collect();
 
-    log::debug!(
+    log::trace!(
         "[pipeline] execute_inner: {} plugin(s) subscribed to \"{}\"",
         subscribed.len(),
         method.name()
     );
 
     if subscribed.is_empty() {
-        log::debug!(
+        log::trace!(
             "[pipeline] execute_inner: no subscribed plugins, calling user closure directly"
         );
         let (wrapper, result) = f(wrapper).await;
@@ -383,19 +386,17 @@ where
     let (wrapper, chain_result) =
         call_execute_at::<D, P>(plugins, &subscribed, 0, wrapper, method, ctx, terminal).await;
 
-    let any_result = match chain_result {
-        Ok(any) => any,
-        Err(e) => return (wrapper, Err(e)),
-    };
-
-    match any_result.downcast::<R>() {
-        Ok(b) => (wrapper, Ok(*b)),
-        Err(_) => (
-            wrapper,
-            Err(PluginError::configuration(
-                "execute chain: failed to downcast result to expected type",
-            )),
-        ),
+    match chain_result {
+        Ok(any) => match any.downcast::<R>() {
+            Ok(b) => (wrapper, Ok(*b)),
+            Err(_) => (
+                wrapper,
+                Err(PluginError::configuration(
+                    "execute chain: failed to downcast result to expected type",
+                )),
+            ),
+        },
+        Err(e) => (wrapper, Err(e)),
     }
 }
 
@@ -414,14 +415,14 @@ where
 {
     Box::pin(async move {
         if pos >= subscribed.len() {
-            log::debug!("[PluginManager] execute chain: reached terminal, invoking user closure");
+            log::trace!("[PluginManager] execute chain: reached terminal, invoking user closure");
             return terminal(wrapper).await;
         }
 
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
 
-        log::debug!(
+        log::trace!(
             "[PluginManager] execute chain step {}: plugin[{}] handling method=\"{}\"",
             pos,
             plugin_idx,
@@ -493,14 +494,14 @@ where
 {
     Box::pin(async move {
         if pos >= subscribed.len() {
-            log::debug!("[PluginManager] open chain: exhausted without terminal plugin");
+            log::trace!("[PluginManager] open chain: exhausted without terminal plugin");
             return Err("open chain exhausted without terminal plugin".into());
         }
 
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
 
-        log::debug!(
+        log::trace!(
             "[PluginManager] open chain step {}: plugin[{}] handling open for {}:{}",
             pos,
             plugin_idx,
@@ -585,14 +586,14 @@ where
 {
     Box::pin(async move {
         if pos >= subscribed.len() {
-            log::debug!("[PluginManager] force_open chain: exhausted without terminal plugin");
+            log::trace!("[PluginManager] force_open chain: exhausted without terminal plugin");
             return Err("force_open chain exhausted without terminal plugin".into());
         }
 
         let plugin_idx = subscribed[pos];
         let plugin = &plugins[plugin_idx];
 
-        log::debug!(
+        log::trace!(
             "[PluginManager] force_open chain step {}: plugin[{}] handling force_open for {}:{}",
             pos,
             plugin_idx,

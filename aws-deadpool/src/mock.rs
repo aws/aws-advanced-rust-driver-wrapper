@@ -24,9 +24,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::ClientWrapper;
 use aws_advanced_rust_driver_wrapper_core::database_dialect::TopologyInfo;
 use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{ClientWrapper, SessionStateMutable};
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
@@ -65,6 +65,8 @@ impl std::fmt::Debug for MockWrapper {
         f.write_str("MockWrapper::Pooled")
     }
 }
+
+impl SessionStateMutable for MockWrapper {}
 
 impl ClientWrapper for MockWrapper {
     type Inner = MockUnit;
@@ -166,6 +168,8 @@ impl MockDialect {
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = MockExecutor;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = aws_advanced_rust_driver_wrapper_core::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres

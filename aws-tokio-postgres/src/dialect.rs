@@ -74,6 +74,8 @@ where
 {
     type Wrapper = TokioPgClientWrapper;
     type Executor<'a> = TokioPgQueryExecutor<'a>;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = crate::encode_probe::TokioParamEncoder<'p>;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres

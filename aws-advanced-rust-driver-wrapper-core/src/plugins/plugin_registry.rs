@@ -24,9 +24,12 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
 use crate::plugins::federated_auth::SamlAuthPlugin;
+use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
+#[cfg(feature = "kms")]
+use crate::plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
@@ -82,6 +85,10 @@ impl PluginRegistry {
             Box::new(|_| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
         );
         registry.register(
+            ConnectionPlugin::GDB_FAILOVER_CODE,
+            Box::new(|_| Ok(ConnectionPlugin::GdbFailoverPlugin(GdbFailoverPlugin::new()))),
+        );
+        registry.register(
             ConnectionPlugin::BLUE_GREEN_CODE,
             Box::new(|network_bound_methods| {
                 Ok(ConnectionPlugin::BlueGreenPlugin(
@@ -100,9 +107,25 @@ impl PluginRegistry {
             SQL_PARSER_PLUGIN_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
         );
-        // The SWR Secrets Manager plugin is registered under `awsSecretsManager`,
-        // matching the Java reference. The `awsSecretsManager` code is reserved
-        // for the future synchronous base plugin.
+        // The factory signature carries no connection properties, so the plugin
+        // is registered with a placeholder config resolved from empty properties
+        // and a fixed region. The real configuration is injected from the actual
+        // connection properties when the plugin owns its services.
+        #[cfg(feature = "kms")]
+        registry.register(
+            KMS_ENCRYPTION_PLUGIN_CODE,
+            Box::new(|_| {
+                let config = crate::encryption::config::EncryptionConfig::from_properties(
+                    &crate::properties::Properties::new(),
+                    |_| Some("us-east-1".to_string()),
+                )?;
+                Ok(ConnectionPlugin::KmsEncryptionPlugin(Box::new(
+                    KmsEncryptionPlugin::new(config),
+                )))
+            }),
+        );
+        // Only the stale-while-revalidate variant is registered; the
+        // synchronous base plugin is future work and has no code of its own yet.
         #[cfg(feature = "aws-secrets-manager")]
         registry.register(
             ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
@@ -166,14 +189,28 @@ mod tests {
         let registry = PluginRegistry::new();
         assert!(registry.get("initialConnection").is_some());
         assert!(registry.get("failover").is_some());
+        assert!(registry.get("gdbFailover").is_some());
         assert!(registry.get("bg").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sqlParser").is_some());
+        #[cfg(feature = "kms")]
+        assert!(registry.get("kmsEncryption").is_some());
         #[cfg(feature = "aws-secrets-manager")]
         assert!(registry.get("awsSecretsManager").is_some());
         assert!(registry.get("federatedAuth").is_some());
         assert!(registry.get("okta").is_some());
+    }
+
+    #[cfg(feature = "kms")]
+    #[test]
+    fn test_kms_factory_builds_plugin() {
+        let registry = PluginRegistry::new();
+        let factory = registry
+            .get("kmsEncryption")
+            .expect("kmsEncryption registered");
+        let plugin = factory(&[]).expect("factory builds plugin");
+        assert!(matches!(plugin, ConnectionPlugin::KmsEncryptionPlugin(_)));
     }
 
     #[test]
@@ -237,10 +274,14 @@ mod tests {
             "bg",
             "failover",
             "federatedAuth",
+            "gdbFailover",
             "initialConnection",
             "okta",
             "sqlParser",
         ];
+
+        #[cfg(feature = "kms")]
+        expected.push("kmsEncryption");
         #[cfg(feature = "iam")]
         expected.push("iam");
         #[cfg(feature = "aws-secrets-manager")]

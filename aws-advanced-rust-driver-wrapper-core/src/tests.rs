@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Shared test utilities (mock types).
+//! Shared test utilities (mock types and a plugin pipeline environment).
 
 pub mod mock;
+pub mod plugin_env;

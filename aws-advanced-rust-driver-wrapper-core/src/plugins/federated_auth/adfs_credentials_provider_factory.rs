@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(assertion, expected);
     }
 
-    /// The reference implementation reads the raw capture, so entities survive.
+    /// The raw capture is returned, so HTML entities in the assertion survive.
     #[rstest]
     fn saml_response_is_not_entity_unescaped() {
         let body = r#"<input name="SAMLResponse" value="a&amp;b" />"#;
@@ -518,8 +518,8 @@ mod tests {
         LazyLock::force(&VALUE_ATTRIBUTE_PATTERN);
     }
 
-    /// The reference implementation's `\W` is ASCII-only, so a non-ASCII separator
-    /// between the name and the value still matches.
+    /// The pattern's `\W` is ASCII-only, so a non-ASCII separator between the
+    /// name and the value still matches.
     #[rstest]
     fn saml_response_pattern_matches_a_non_ascii_separator() {
         let body = "SAMLResponse\u{e9}value=\"abc\"";

@@ -106,6 +106,7 @@ pub enum DatabaseDialectType {
 ///
 /// Each variant wraps a zero-sized dialect struct that implements the `Dialect` trait.
 /// Methods are delegated via macro to the inner struct.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DatabaseDialect {
     Pg(PgDialect),

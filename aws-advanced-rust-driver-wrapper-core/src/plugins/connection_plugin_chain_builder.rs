@@ -14,8 +14,8 @@
 
 //! Plugin chain builder — resolves plugin codes to plugin instances and sorts by weight.
 //!
-//! Mirrors Java's `ConnectionPluginChainBuilder`. Reads `wrapperPlugins` from Properties,
-//! resolves plugin codes to factories via the [`PluginRegistry`], optionally sorts by
+//! Reads `wrapperPlugins` from Properties, resolves plugin codes to factories
+//! via the [`PluginRegistry`], optionally sorts by
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
@@ -62,6 +62,7 @@ impl ConnectionPluginChainBuilder {
         network_bound_methods: &[&'static str],
     ) -> Result<Vec<ConnectionPlugin>, PluginError> {
         let mut codes = Self::get_plugin_codes(props);
+        Self::reject_conflicting_codes(&codes)?;
 
         if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             codes = self.sort_plugin_codes(codes);
@@ -85,7 +86,33 @@ impl ConnectionPluginChainBuilder {
             DefaultConnectionPlugin::new(),
         ));
 
+        #[cfg(feature = "kms")]
+        enforce_kms_ordering(&plugins)?;
+
         Ok(plugins)
+    }
+
+    /// Reject combinations of plugins that cannot work together.
+    ///
+    /// The two failover plugins are mutually exclusive: both subscribe to every
+    /// method and both react to a connection failure, so a chain holding both
+    /// would have two plugins racing to replace the same connection.
+    fn reject_conflicting_codes(codes: &[String]) -> Result<(), PluginError> {
+        let has = |code: &str| codes.iter().any(|c| c == code);
+
+        if has(ConnectionPlugin::FAILOVER_CODE) && has(ConnectionPlugin::GDB_FAILOVER_CODE) {
+            return Err(PluginError::configuration(format!(
+                "The '{}' and '{}' plugins cannot be used together: both react to a connection \
+                 failure, so they would compete to replace the connection. Use '{}' for an \
+                 Aurora Global Database and '{}' for a single-region cluster.",
+                ConnectionPlugin::FAILOVER_CODE,
+                ConnectionPlugin::GDB_FAILOVER_CODE,
+                ConnectionPlugin::GDB_FAILOVER_CODE,
+                ConnectionPlugin::FAILOVER_CODE,
+            )));
+        }
+
+        Ok(())
     }
 
     /// Parse plugin codes from the `wrapperPlugins` property.
@@ -164,6 +191,39 @@ impl ConnectionPluginChainBuilder {
 
         weighted.sort_by_key(|(_, w)| *w);
         weighted.into_iter().map(|(plugin, _)| plugin).collect()
+    }
+}
+
+/// Verify the KMS encryption plugin runs after the SQL parser.
+///
+/// The KMS plugin consumes the parser's analysis, so when the chain contains it
+/// the parser must be present and positioned ahead of it. Auto-sort already
+/// orders them this way via the weight map; this guards the cases where
+/// auto-sort is off or the parser was never configured. The parser is not added
+/// automatically — a misconfiguration fails with a configuration error naming
+/// both plugin codes.
+#[cfg(feature = "kms")]
+fn enforce_kms_ordering(plugins: &[ConnectionPlugin]) -> Result<(), PluginError> {
+    use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+    use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
+
+    let kms_pos = plugins
+        .iter()
+        .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE));
+    let Some(kms_pos) = kms_pos else {
+        return Ok(());
+    };
+
+    let parser_pos = plugins
+        .iter()
+        .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE));
+
+    match parser_pos {
+        Some(parser_pos) if parser_pos < kms_pos => Ok(()),
+        _ => Err(PluginError::configuration(format!(
+            "{KMS_ENCRYPTION_PLUGIN_CODE} requires {SQL_PARSER_PLUGIN_CODE} to be present and \
+             ordered ahead of it in the plugin chain"
+        ))),
     }
 }
 
@@ -258,6 +318,48 @@ mod tests {
     }
 
     #[test]
+    fn test_the_two_failover_plugins_cannot_be_combined() {
+        // Both subscribe to every method and both react to a failure, so a chain
+        // holding both would have two plugins replacing the same connection.
+        let mut props = Properties::new();
+        props.set("wrapperPlugins", "initialConnection,failover,gdbFailover");
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let err = builder
+            .get_plugins(&props, &[])
+            .expect_err("the combination is rejected")
+            .to_string();
+
+        assert!(err.contains("failover"), "{err}");
+        assert!(err.contains("gdbFailover"), "{err}");
+    }
+
+    #[test]
+    fn test_either_failover_plugin_alone_is_accepted() {
+        let builder = ConnectionPluginChainBuilder::new();
+
+        for code in ["failover", "gdbFailover"] {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", format!("initialConnection,{code}"));
+            assert!(builder.get_plugins(&props, &[]).is_ok(), "{code}");
+        }
+    }
+
+    #[test]
+    fn test_gdb_failover_sorts_after_single_region_failover() {
+        // gdbFailover replaces failover rather than joining it, but its weight
+        // still has to place it correctly relative to the rest of the chain.
+        let codes = vec!["sqlParser".to_string(), "gdbFailover".to_string()];
+        let builder = ConnectionPluginChainBuilder::new();
+
+        // gdbFailover=1000, sqlParser=1050
+        assert_eq!(
+            builder.sort_plugin_codes(codes),
+            vec!["gdbFailover", "sqlParser"]
+        );
+    }
+
+    #[test]
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "nonexistent");
@@ -318,5 +420,86 @@ mod tests {
             "Second plugin should be InitialConnectionPlugin, got: {}",
             debug_str
         );
+    }
+
+    #[cfg(feature = "kms")]
+    mod kms_ordering {
+        use super::*;
+        use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+        use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
+
+        fn error_message(result: Result<Vec<ConnectionPlugin>, PluginError>) -> String {
+            let err = result.expect_err("chain build should fail");
+            assert!(
+                matches!(err, PluginError::Configuration(_)),
+                "expected a configuration error, got: {err:?}"
+            );
+            err.to_string()
+        }
+
+        #[test]
+        fn fails_when_sql_parser_is_absent() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "kmsEncryption");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let message = error_message(builder.get_plugins(&props, &[]));
+            assert!(message.contains(KMS_ENCRYPTION_PLUGIN_CODE));
+            assert!(message.contains(SQL_PARSER_PLUGIN_CODE));
+        }
+
+        #[test]
+        fn fails_when_kms_is_ordered_before_sql_parser_with_auto_sort_off() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "kmsEncryption,sqlParser");
+            props.set("autoSortWrapperPluginOrder", "false");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let message = error_message(builder.get_plugins(&props, &[]));
+            assert!(message.contains(KMS_ENCRYPTION_PLUGIN_CODE));
+            assert!(message.contains(SQL_PARSER_PLUGIN_CODE));
+        }
+
+        #[test]
+        fn succeeds_when_sql_parser_is_ahead_with_auto_sort_off() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "sqlParser,kmsEncryption");
+            props.set("autoSortWrapperPluginOrder", "false");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let plugins = builder
+                .get_plugins(&props, &[])
+                .expect("chain builds with the parser ahead");
+            let parser_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE))
+                .expect("parser present");
+            let kms_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
+                .expect("kms present");
+            assert!(parser_pos < kms_pos);
+        }
+
+        #[test]
+        fn auto_sort_places_sql_parser_ahead_of_kms() {
+            let mut props = Properties::new();
+            // Declared KMS-first, but auto-sort (parser 1050 < kms 1100) reorders.
+            props.set("wrapperPlugins", "kmsEncryption,sqlParser");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let plugins = builder
+                .get_plugins(&props, &[])
+                .expect("auto-sort orders the parser ahead");
+            let parser_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE))
+                .expect("parser present");
+            let kms_pos = plugins
+                .iter()
+                .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
+                .expect("kms present");
+            assert!(parser_pos < kms_pos);
+        }
     }
 }

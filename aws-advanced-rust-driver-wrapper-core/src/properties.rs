@@ -24,8 +24,8 @@ use std::fmt;
 
 /// Driver-agnostic property bag parsed from a connection string.
 ///
-/// Mirrors Java's `Properties` usage: a flat `HashMap<String, String>` that
-/// `WrapperProperty` constants read from with typed accessors.
+/// A flat `HashMap<String, String>` that `WrapperProperty` constants read from
+/// with typed accessors.
 #[derive(Clone, Default)]
 pub struct Properties {
     inner: HashMap<String, String>,
@@ -88,7 +88,7 @@ impl Properties {
 
 /// A known wrapper property definition with name, default, description, and optional choices.
 ///
-/// Mirrors Java's `AwsWrapperProperty`. Use the typed accessors (`get_string`, `get_bool`, etc.)
+/// Use the typed accessors (`get_string`, `get_bool`, etc.)
 /// to read values from a `Properties` bag with fallback to the default.
 #[derive(Debug, Clone)]
 pub struct WrapperProperty {

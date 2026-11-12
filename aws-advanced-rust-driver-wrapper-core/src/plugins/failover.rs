@@ -15,4 +15,7 @@
 pub mod failover_mode;
 pub mod failover_plugin;
 
+pub(crate) mod failover_core;
+pub(crate) mod failover_scope;
 pub(crate) mod loop_result;
+pub(crate) mod regional_failover;

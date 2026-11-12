@@ -23,7 +23,7 @@
 //! - For service stubs (`StorageService`, `MonitorService`, `EventPublisher`),
 //!   the concrete no-op implementations can be used directly in tests — no mocking needed.
 
-use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::TopologyInfo;
 use crate::database_dialect::dialect::DatabaseDialectType;
@@ -40,13 +40,28 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 pub struct MockWrapper {
     inner: Vec<u8>,
+    transaction_state: TransactionState,
 }
 
 impl MockWrapper {
     pub fn new() -> Self {
-        Self { inner: Vec::new() }
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::None,
+        }
+    }
+
+    /// A wrapper that reports an open transaction, so tests can drive the
+    /// mid-transaction paths through the plugin service.
+    pub fn in_transaction() -> Self {
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::Active,
+        }
     }
 }
+
+impl SessionStateMutable for MockWrapper {}
 
 impl ClientWrapper for MockWrapper {
     type Inner = Vec<u8>;
@@ -54,10 +69,14 @@ impl ClientWrapper for MockWrapper {
         &mut self.inner
     }
     fn transaction_state(&self) -> TransactionState {
-        TransactionState::None
+        self.transaction_state
+    }
+    fn set_transaction_state(&mut self, state: TransactionState) {
+        self.transaction_state = state;
     }
     fn rollback(&mut self) -> crate::client_wrapper::RollbackFuture<'_> {
-        unimplemented!("MockWrapper::rollback")
+        self.transaction_state = TransactionState::None;
+        Box::pin(async { Ok(()) })
     }
 }
 #[derive(Debug, Clone)]
@@ -102,6 +121,8 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = MockExecutor;
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = crate::encryption::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres
@@ -215,6 +236,9 @@ impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
 impl DriverDialect for ScriptedDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = ScriptedExecutor;
+
+    #[cfg(feature = "kms")]
+    type ParamEncoder<'p> = crate::encryption::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres

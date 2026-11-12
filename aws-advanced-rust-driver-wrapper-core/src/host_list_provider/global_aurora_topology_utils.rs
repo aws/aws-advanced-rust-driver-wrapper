@@ -141,26 +141,53 @@ impl GlobalAuroraTopologyUtils {
         Ok(parsed)
     }
 
+    /// Reject a written-out region prefix that names no AWS region.
+    fn check_region(region: &str, entry: &str) -> Result<(), PluginError> {
+        if rds_utils::is_valid_region(region) {
+            return Ok(());
+        }
+        Err(PluginError::configuration(format!(
+            "'globalClusterInstanceHostPatterns': '{region}' in entry '{entry}' is not an AWS \
+             region this build recognizes. Check the spelling, or update the wrapper if the \
+             region launched recently."
+        )))
+    }
+
     /// Parse a single entry into its region and template.
     fn parse_instance_template(entry: &str) -> Result<(String, HostSpec), PluginError> {
         match Self::split_region_prefix(entry) {
             // A `region:template` entry. The split keeps everything after the first colon,
             // so a port in the template survives.
-            Some((region, template)) if !entry.starts_with('[') => Ok((
-                region.trim().to_lowercase(),
-                connection_url_parser::parse_host_port_pair(template.trim()),
-            )),
+            Some((region, template)) if !entry.starts_with('[') => {
+                let region = region.trim().to_lowercase();
+                Self::check_region(&region, entry)?;
+                Ok((
+                    region,
+                    connection_url_parser::parse_host_port_pair(template.trim()),
+                ))
+            }
             // A bracketed prefix, or no prefix at all, is handled by the shared
             // region-prefix parser, which falls back to reading the region off an RDS
             // hostname.
-            _ => connection_url_parser::parse_host_port_pair_with_region_prefix(entry)
-                .map(|(region, template)| (region.to_lowercase(), template))
-                .map_err(|e| {
-                    PluginError::configuration(format!(
-                        "Cannot determine the AWS region for instance host pattern '{entry}'. \
-                         Prefix it with the region, as in '[us-east-1]{entry}': {e}"
-                    ))
-                }),
+            _ => {
+                let (region, template) =
+                    connection_url_parser::parse_host_port_pair_with_region_prefix(entry).map_err(
+                        |e| {
+                            PluginError::configuration(format!(
+                                "Cannot determine the AWS region for instance host pattern \
+                                 '{entry}'. Prefix it with the region, as in \
+                                 '[us-east-1]{entry}': {e}"
+                            ))
+                        },
+                    )?;
+                let region = region.to_lowercase();
+                // Only a written-out prefix can be misspelled; a region read off an RDS
+                // hostname exists by construction.
+                if entry.starts_with('[') {
+                    Self::check_region(&region, entry)?;
+                }
+                Ok((region, template))
+            }
         }
     }
 
@@ -467,6 +494,31 @@ mod tests {
         let result =
             GlobalAuroraTopologyUtils::parse_instance_templates("?.custom-host.example.com");
         assert!(result.is_err());
+    }
+
+    /// A misspelled prefix matches no node's region, which would otherwise surface only as
+    /// every instance in that template being treated as unreachable.
+    #[rstest]
+    #[case::colon_form("us-esat-1:?.custom-host.example.com")]
+    #[case::bracket_form("[us-esat-1]?.custom-host.example.com")]
+    fn rejects_an_unrecognized_region_prefix(#[case] entry: &str) {
+        let err = GlobalAuroraTopologyUtils::parse_instance_templates(entry)
+            .expect_err("a typo cannot be honoured")
+            .to_string();
+
+        assert!(err.contains("us-esat-1"), "{err}");
+    }
+
+    /// A region read off an RDS hostname exists by construction, so it is taken as given
+    /// and a region newer than this build still works.
+    #[test]
+    fn accepts_an_unrecognized_region_read_from_a_hostname() {
+        let templates = GlobalAuroraTopologyUtils::parse_instance_templates(
+            "?.xyz1.us-fake-9.rds.amazonaws.com",
+        )
+        .unwrap();
+
+        assert!(templates.contains_key("us-fake-9"));
     }
 
     // ─── Template lookup ────────────────────────────────────────────────────────

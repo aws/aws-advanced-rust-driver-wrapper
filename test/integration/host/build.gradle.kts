@@ -29,7 +29,7 @@ repositories {
 }
 
 dependencies {
-    testImplementation("org.checkerframework:checker-qual:3.26.0")
+    testImplementation("org.checkerframework:checker-qual:4.4.0")
     testImplementation("org.junit.platform:junit-platform-commons:1.9.0")
     testImplementation("org.junit.platform:junit-platform-engine:1.9.0")
     testImplementation("org.junit.platform:junit-platform-launcher:1.9.0")
@@ -38,27 +38,27 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter-params:5.9.1")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
 
-    testImplementation("org.apache.commons:commons-dbcp2:2.9.0")
-    testImplementation("org.apache.commons:commons-lang3:3.18.0")
-    testImplementation("org.postgresql:postgresql:42.5.0")
+    testImplementation("org.apache.commons:commons-dbcp2:2.14.0")
+    testImplementation("org.apache.commons:commons-lang3:3.21.0")
+    testImplementation("org.postgresql:postgresql:42.7.14")
     testImplementation("mysql:mysql-connector-java:8.0.30")
     testImplementation("org.mockito:mockito-inline:4.8.0")
     testImplementation("software.amazon.awssdk:rds:2.31.64")
     testImplementation("software.amazon.awssdk:ec2:2.31.64")
     testImplementation("software.amazon.awssdk:secretsmanager:2.31.64")
-    testImplementation("org.apache.poi:poi-ooxml:5.2.2")
-    testImplementation("org.slf4j:slf4j-simple:2.0.3")
+    testImplementation("org.apache.poi:poi-ooxml:6.0.0")
+    testImplementation("org.slf4j:slf4j-simple:2.0.20")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.14.2")
-    testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.14.0")
-    testImplementation("io.opentelemetry:opentelemetry-sdk:1.29.0")
-    testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.29.0")
-    testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.29.0")
+    testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.21.1")
+    testImplementation("io.opentelemetry:opentelemetry-sdk:1.67.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.67.0")
+    testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.67.0")
     // Note: all org.testcontainers dependencies should have the same version
-    testImplementation("org.testcontainers:testcontainers:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-mysql:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-postgresql:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.3")
-    testImplementation("org.testcontainers:testcontainers-toxiproxy:2.0.3")
+    testImplementation("org.testcontainers:testcontainers:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-mysql:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.5")
+    testImplementation("org.testcontainers:testcontainers-toxiproxy:2.0.5")
 }
 
 tasks.test {
@@ -87,16 +87,11 @@ tasks.withType<Test> {
 // TestEnvironmentProvider provisions (engine, deployment, instance count, enabled
 // features). The Rust container then runs its whole `cargo test` suite against
 // each provisioned cell, and each test self-gates at runtime from
-// TEST_ENV_INFO_JSON. This mirrors the AWS JDBC / Go host runners.
+// TEST_ENV_INFO_JSON.
 //
 // Which wrapper driver a cell exercises is part of that shape: `test-no-<driver>-driver`
 // becomes a SKIP_*_DRIVER_TESTS feature, and tests for the other drivers self-skip.
 // Tasks therefore name one driver, e.g. test-all-aurora-sqlx-postgres.
-//
-// (This host was forked from the .NET wrapper, which used per-engine/per-deployment
-// TestRunner methods to build a `dotnet test --filter` string. That model does not
-// apply to Rust's self-gating `cargo test`, so those methods were collapsed into a
-// single `runTests` and the tasks repointed here.)
 // ─────────────────────────────────────────────────────────────────────────────
 
 // ===== Basic connectivity: PostgreSQL =====
@@ -122,15 +117,19 @@ tasks.register<Test>("test-all-aurora-tokio-postgres") {
         //   - a single-instance cell (basic connectivity), and
         //   - a 5-instance cell so tests that need multiple readers actually run instead of
         //     self-skipping (e.g. the initial connection strategy plugin's reader routing and
-        //     roundRobin distribution).
+        //     roundRobin distribution, and the cluster failover preflight).
+        // Tests needing more than one instance gate on the provisioned count themselves, so
+        // they self-skip on the single-instance cell rather than failing there.
         systemProperty("test-no-instances-2", "true")
 
         // TEMPORARY: these features have no Rust wrapper support / tests yet, so they
         // are disabled to save provisioning time/cost. REMOVE each line below once the
         // corresponding capability lands in the wrapper (and its self-gating tests exist):
-        //   test-no-failover        -> remove when the failover plugin is implemented
         //   test-no-*-telemetry     -> remove when telemetry (traces/metrics) is supported
-        systemProperty("test-no-failover", "true")
+        //
+        // Failover is ENABLED in this cell: FAILOVER_SUPPORTED is a request feature rather
+        // than an instance count, so it costs no extra provisioning, and it lets the cluster
+        // preflight and the failover suite run here.
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -150,14 +149,12 @@ tasks.register<Test>("test-all-aurora-sqlx-postgres") {
         systemProperty("test-no-tokio-postgres-driver", "true")
         systemProperty("test-no-sqlx-mysql-driver", "true")
 
-        // Basic-connectivity scope, same single-instance PG/Aurora cell as
-        // test-all-aurora-tokio-postgres.
+        // Provision two PG/Aurora cells (single-instance + 5-instance) so failover and the
+        // reader-to-reader test (which needs 2+ readers) actually run on sqlx-postgres.
         systemProperty("test-no-instances-2", "true")
-        systemProperty("test-no-instances-5", "true")
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -252,14 +249,12 @@ tasks.register<Test>("test-all-aurora-sqlx-mysql") {
         systemProperty("test-no-tokio-postgres-driver", "true")
         systemProperty("test-no-sqlx-postgres-driver", "true")
 
-        // Basic-connectivity scope (mirrors test-all-aurora-tokio-postgres): single-instance
-        // Aurora MySQL cell with Toxiproxy network outages ENABLED (proxied test runs).
+        // Provision two Aurora MySQL cells (single-instance + 5-instance) so failover and the
+        // reader-to-reader test (which needs 2+ readers) actually run on sqlx-mysql.
         systemProperty("test-no-instances-2", "true")
-        systemProperty("test-no-instances-5", "true")
 
         // TEMPORARY not-yet-supported features are disabled below — remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-failover", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }

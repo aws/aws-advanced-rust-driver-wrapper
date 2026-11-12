@@ -140,7 +140,8 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
                         );
                         Ok(false)
                     }
-                    ProbeOutcome::Failure => Err(sqlx_driver_error(e)),
+                    // Any other outcome is a real failure rather than a "no".
+                    _ => Err(sqlx_driver_error(e)),
                 }
             }
         }

@@ -21,17 +21,25 @@
 //!
 //! Query methods on `AwsClient` return `Result<T, PluginError>`.
 
+mod bound_params;
 mod client;
 mod client_wrapper;
 mod connection_props;
+#[cfg(feature = "kms")]
+mod decrypt_read;
 mod dialect;
+#[cfg(feature = "kms")]
+mod encode_probe;
 mod generic_client;
 #[cfg(feature = "aws-deadpool")]
 mod pooled;
 #[cfg(feature = "aws-deadpool")]
 mod pooled_profile;
 pub mod query_executor;
+mod row;
 mod statement;
+#[cfg(test)]
+mod test_support;
 mod transaction;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
@@ -48,12 +56,15 @@ pub use client::AwsClient;
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
+#[cfg(feature = "kms")]
+pub use encode_probe::{TokioParamEncoder, encode_param, wire_type};
 pub use generic_client::AwsGenericClient;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled::TokioPooledConn;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled_profile::pooled_profile;
 pub use query_executor::TokioPgQueryExecutor;
+pub use row::{AwsRowIndex, Row, RowError};
 pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
 

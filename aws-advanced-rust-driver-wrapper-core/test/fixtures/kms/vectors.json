@@ -1,0 +1,92 @@
+[
+  {
+    "marker": 1,
+    "plaintext_hex": "3132332d34352d36373839",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "ae1e072b3ff19cb033a294781524f4d975d2ee7077a4e1d51a26126c8e6d07be0000000701a0a1a2a3a4a5a6a7a8a9aaabd72a4f0071fe2f89555dbe9f4c9531aab2c4248e8e1257ea0442dc"
+  },
+  {
+    "marker": 1,
+    "plaintext_hex": "",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "2239647f6e54bc7811545dd5a84187a2190bbc7711f926bc4500a10f9bc9fa780000000701a0a1a2a3a4a5a6a7a8a9aaab5c699625af4b93a0f8220a2a6119c5d0"
+  },
+  {
+    "marker": 1,
+    "plaintext_hex": "68c3a96c6c6f",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "793821c41aaf2c836a8a9692cbadd7e32287129291df4090d76c049cb6b9d7250000000701a0a1a2a3a4a5a6a7a8a9aaab8edbd54129a43aa8d9e4095f001c5b29b55b0ead67e5"
+  },
+  {
+    "marker": 2,
+    "plaintext_hex": "0000002a",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "1b0384c305787a5128ff92a4dbb8f7cfdafbae1cff69de8235b3a39f9531f6d10000000702a0a1a2a3a4a5a6a7a8a9aaabe6187c0787050f21c2478a3631e0a0afda8fa820"
+  },
+  {
+    "marker": 3,
+    "plaintext_hex": "0000010000000000",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "99b1f19b32c53086a22deea3b5af3262974d4a282dbc121920531f7cd13e760c0000000703a0a1a2a3a4a5a6a7a8a9aaabe6187d2d45cb02bfbeebc1bc3e52d2bcd04d40fd7b5ae68a"
+  },
+  {
+    "marker": 4,
+    "plaintext_hex": "3ff8000000000000",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "693e417251d10abf6d25f613a621b6672092c96885482b23a553a864a2c3aad40000000704a0a1a2a3a4a5a6a7a8a9aaabd9e07c2d45cb02bfd5400f7746690fff1f06a4bc642707ac"
+  },
+  {
+    "marker": 5,
+    "plaintext_hex": "3fc00000",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "dc1f5c9870924f7eaf0cd6b7f588fe33b3d5480d6dd8f1b7b3421e38c8aabca50000000705a0a1a2a3a4a5a6a7a8a9aaabd9d87c2d502e47eeb9cf04127279ebb1133211d6"
+  },
+  {
+    "marker": 6,
+    "plaintext_hex": "01",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "e1d7eeb9e8781d421653c2fc01ed6fae11c1ebcc49ec4f34c38021aa63ddb70d0000000706a0a1a2a3a4a5a6a7a8a9aaabe71e315d43b9b369e1879481eeabc44da5"
+  },
+  {
+    "marker": 14,
+    "plaintext_hex": "0001feff",
+    "key_id": 7,
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "data_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "hmac_key_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "algorithm": "AES-256-GCM",
+    "payload_hex": "b2580540d884ce5f43c1130d02616868e55c8e742e05a52f302641c1219fc619000000070ea0a1a2a3a4a5a6a7a8a9aaabe61982d202f32e74be9f3c7e093ee0d56a3d78bd"
+  }
+]
