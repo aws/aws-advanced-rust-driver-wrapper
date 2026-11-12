@@ -252,8 +252,13 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
 
                 for row in &rows {
                     let endpoint: String = row.try_get(1).map_err(pg_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
-                    let instance_name: &str = &endpoint[0..endpoint.find(".").unwrap_or_else(|| panic!("Endpoint malformed: could not extract instance name from {}",
-                        endpoint))]; // "instance-name"
+                    let instance_name: &str =
+                        &endpoint[0..endpoint.find(".").unwrap_or_else(|| {
+                            panic!(
+                                "Endpoint malformed: could not extract instance name from {}",
+                                endpoint
+                            )
+                        })]; // "instance-name"
                     let host_id: String = row.try_get(0).map_err(pg_driver_error)?; // "1034958454"
                     let is_writer = Some(host_id.clone()) == writer_id;
                     let host = instance_host_pattern.replace('?', instance_name);
