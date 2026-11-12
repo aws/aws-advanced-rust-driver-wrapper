@@ -1116,6 +1116,7 @@ mod tests {
         // RdsPg reads (rds_tools, aurora_stat_utils); aurora_stat_utils present rules it out.
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
     }
@@ -1144,6 +1145,7 @@ mod tests {
         mock.expect_query_int().returning(|_| Ok(Some(1)));
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
     }
@@ -1156,6 +1158,7 @@ mod tests {
         mock.expect_query_bool().returning(|_| Ok(Some(false)));
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(false)]]));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::RdsPg(RdsPgDialect));
     }
@@ -1165,6 +1168,7 @@ mod tests {
         let dialect = DatabaseDialect::Pg(PgDialect);
         let mut mock = mock_for_pg_objects(false, false, false);
         mock.expect_query_bool().returning(|_| Ok(Some(false)));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::Pg(PgDialect));
     }
@@ -1202,6 +1206,7 @@ mod tests {
         mock.expect_check_exists().returning(|_| Ok(true));
         // The global tables exist but span one region, so the global dialect does not match.
         mock.expect_query_int().returning(|_| Ok(Some(1)));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
     }
