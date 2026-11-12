@@ -25,6 +25,8 @@
 use std::sync::{Arc, Mutex};
 
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::ClientWrapper;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::TopologyInfo;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, QueryExecutor,
@@ -106,9 +108,10 @@ impl QueryExecutor for MockExecutor {
     }
     async fn query_topology(
         &mut self,
-        _sql: &str,
+        _topology_info: TopologyInfo,
         _pattern: &str,
         _port: u16,
+        _dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
         unimplemented!("MockExecutor::query_topology is not needed for the pooling tests")
     }
