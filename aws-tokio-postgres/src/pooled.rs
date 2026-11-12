@@ -82,20 +82,16 @@ where
                 return Err(PluginError::configuration("pooled connection is closed"));
             }
 
-            // Roll back any active transaction. Harmless when none is active
-            // (Postgres emits a warning, not an error), so any error here that
-            // is not a connection failure is logged and recycle continues.
+            // Roll back any active transaction. With none active Postgres emits
+            // a warning, not an error, so a failure means the transaction state
+            // is unknown and the connection is discarded.
             //
             // Session settings changed with raw SQL (`SET ...`) are owned by the
             // application and intentionally persist across checkouts.
-            if let Err(err) = conn.client.batch_execute("ROLLBACK").await {
-                if conn.client.is_closed() {
-                    return Err(pg_plugin_error(err));
-                }
+            conn.client.batch_execute("ROLLBACK").await.map_err(|err| {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
-            }
-
-            Ok(())
+                pg_plugin_error(err)
+            })
         })
     }
 
