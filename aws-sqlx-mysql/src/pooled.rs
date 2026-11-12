@@ -71,12 +71,15 @@ impl PooledDialect for SqlxMySqlDriverDialect {
                 return Err(PluginError::configuration("pooled connection is closed"));
             }
 
-            // Roll back any active transaction. Harmless when none is active, so
-            // an error here is logged and recycle continues. The liveness check
-            // below discards the connection if it died. This must run before
-            // the autocommit reset, which would otherwise commit the open work.
+            // Roll back any active transaction (a no-op when none is active).
+            // This must succeed before the autocommit reset: switching
+            // autocommit from 0 to 1 implicitly commits an open transaction, so
+            // a failed rollback discards the connection instead of continuing.
             if let Err(err) = conn.execute("ROLLBACK").await {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
+                return Err(PluginError::configuration(
+                    "pooled connection rollback failed",
+                ));
             }
 
             // Restore autocommit: each checkout builds a wrapper that assumes
