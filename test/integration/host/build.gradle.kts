@@ -177,13 +177,12 @@ tasks.register<Test>("test-all-multi-az-cluster-tokio-postgres") {
         systemProperty("test-no-sqlx-mysql-driver", "true")
 
         // A multi-az cluster is always provisioned with 3 instances (the deployment's fixed
-        // instance count), so no instance-count filter is needed. Toxiproxy network outages
-        // and failover stay ENABLED (default) so the proxied, failover, initial connection
-        // and multi-az topology tests all run.
+        // instance count), so no instance-count filter is needed. Toxiproxy network outages,
+        // failover, IAM and Secrets Manager stay ENABLED (default), so the same suite that
+        // runs on the multi-az instance cells runs here, plus the failover, initial connection
+        // and multi-az topology tests that need a cluster.
         // TEMPORARY not-yet-supported features are disabled below; remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -204,8 +203,6 @@ tasks.register<Test>("test-all-multi-az-cluster-sqlx-postgres") {
         systemProperty("test-no-sqlx-mysql-driver", "true")
 
         // Same 3-instance multi-az PG cell as test-all-multi-az-cluster-tokio-postgres.
-        systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -301,11 +298,9 @@ tasks.register<Test>("test-all-multi-az-cluster-sqlx-mysql") {
         systemProperty("test-no-sqlx-postgres-driver", "true")
 
         // 3-instance multi-az MySQL cell (mirrors test-all-multi-az-cluster-tokio-postgres):
-        // network outages and failover stay ENABLED (default).
+        // network outages, failover, IAM and Secrets Manager stay ENABLED (default).
         // TEMPORARY not-yet-supported features are disabled below; remove each once the
         // corresponding wrapper capability lands (see test-all-aurora-tokio-postgres for details).
-        systemProperty("test-no-iam", "true")
-        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
