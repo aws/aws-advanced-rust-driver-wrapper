@@ -14,24 +14,34 @@
 
 [package]
 name = "deadpool-aws-postgres"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Deadpool-managed external connection pool for the AWS Advanced Rust Wrapper tokio-postgres client"
 
+[features]
+default = []
+# Forward to the wrapper crate's plugin features.
+iam = ["aws-tokio-postgres/iam"]
+aws-secrets-manager = ["aws-tokio-postgres/aws-secrets-manager"]
+federated-auth = ["aws-tokio-postgres/federated-auth"]
+okta = ["aws-tokio-postgres/okta"]
+kms = ["aws-tokio-postgres/kms"]
+
 [dependencies]
-aws-tokio-postgres = { path = "../aws-tokio-postgres" }
+aws-tokio-postgres = { version = "1.0.0", path = "../aws-tokio-postgres" }
 deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
+log = "0.4"
 tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
 
 [dev-dependencies]
-proptest = "1"
 rstest = "0.28"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
-# Dependencies used only by the runnable `basic_pool` example (live cluster).
+# Used by the `basic_pool` example.
 dotenvy = "0.15"
 env_logger = "0.11"
-log = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 tokio-postgres-rustls = "0.14"

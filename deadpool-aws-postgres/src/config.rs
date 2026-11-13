@@ -114,3 +114,76 @@ where
             .map_err(|e| PluginError::configuration(e.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use aws_tokio_postgres::{App, NoTls};
+    use deadpool::managed::Timeouts;
+    use rstest::rstest;
+
+    use super::{AwsPostgresPoolConfig, DEFAULT_RECYCLE_TIMEOUT};
+    use crate::manager::AwsPostgresPool;
+
+    const CONN_STR: &str = "host=localhost user=postgres";
+
+    /// `App::new` performs no I/O, so building a pool stays offline.
+    fn test_app() -> Arc<App<aws_tokio_postgres::TokioDriverDialect<NoTls>>> {
+        Arc::new(App::new())
+    }
+
+    fn timeouts(wait_ms: Option<u64>, create_ms: Option<u64>, recycle_ms: Option<u64>) -> Timeouts {
+        Timeouts {
+            wait: wait_ms.map(Duration::from_millis),
+            create: create_ms.map(Duration::from_millis),
+            recycle: recycle_ms.map(Duration::from_millis),
+        }
+    }
+
+    /// Build a pool from an optional `max_size` and the given timeouts. Building
+    /// a pool opens no connection.
+    fn build_pool(max_size: Option<usize>, timeouts: Timeouts) -> AwsPostgresPool<NoTls> {
+        let mut config = AwsPostgresPoolConfig::new(CONN_STR, NoTls, test_app()).timeouts(timeouts);
+        if let Some(n) = max_size {
+            config = config.max_size(n);
+        }
+        config
+            .build()
+            .expect("build should succeed for valid config")
+    }
+
+    #[rstest]
+    #[case(None, 10)]
+    #[case(Some(1), 1)]
+    #[case(Some(8), 8)]
+    #[case(Some(64), 64)]
+    fn builder_applies_max_size(#[case] max_size: Option<usize>, #[case] expected: usize) {
+        let pool = build_pool(max_size, Timeouts::default());
+        assert_eq!(pool.status().max_size, expected);
+    }
+
+    #[rstest]
+    #[case(timeouts(Some(100), None, None))]
+    #[case(timeouts(None, Some(250), Some(500)))]
+    #[case(timeouts(Some(1), Some(2), Some(3)))]
+    fn builder_applies_timeouts(#[case] t: Timeouts) {
+        let pool = build_pool(Some(4), t);
+        let applied = pool.timeouts();
+        assert_eq!(applied.wait, t.wait);
+        assert_eq!(applied.create, t.create);
+        assert_eq!(applied.recycle, t.recycle);
+    }
+
+    #[rstest]
+    fn default_timeouts_bound_recycle_only() {
+        let pool = AwsPostgresPoolConfig::new(CONN_STR, NoTls, test_app())
+            .build()
+            .expect("build should succeed for default config");
+        let applied = pool.timeouts();
+        assert_eq!(applied.wait, None);
+        assert_eq!(applied.create, None);
+        assert_eq!(applied.recycle, Some(DEFAULT_RECYCLE_TIMEOUT));
+    }
+}

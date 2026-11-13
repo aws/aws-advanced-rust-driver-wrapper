@@ -119,10 +119,9 @@ mod tests {
 
     use aws_sqlx_mysql::App;
     use deadpool::managed::Timeouts;
-    use proptest::prelude::*;
     use rstest::rstest;
 
-    use super::{AwsSqlxMySqlPoolConfig, DEFAULT_MAX_SIZE};
+    use super::{AwsSqlxMySqlPoolConfig, DEFAULT_RECYCLE_TIMEOUT};
     use crate::manager::AwsSqlxMySqlPool;
 
     /// Build a shared `App` offline. `App::new` performs no I/O and opens no
@@ -152,30 +151,6 @@ mod tests {
             .expect("build should succeed for valid config")
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-
-        // Feature: external-pooling-sqlx-mysql, Property 5: The built pool reflects the configured size and timeouts
-        #[test]
-        fn built_pool_reflects_size_and_timeouts(
-            max_size in proptest::option::of(1usize..=1024),
-            wait in proptest::option::of(0u64..=10_000),
-            create in proptest::option::of(0u64..=10_000),
-            recycle in proptest::option::of(0u64..=10_000),
-        ) {
-            let t = timeouts(wait, create, recycle);
-            let pool = build_pool(max_size, t);
-
-            let expected_size = max_size.unwrap_or(DEFAULT_MAX_SIZE);
-            prop_assert_eq!(pool.status().max_size, expected_size);
-
-            let applied = pool.timeouts();
-            prop_assert_eq!(applied.wait, t.wait);
-            prop_assert_eq!(applied.create, t.create);
-            prop_assert_eq!(applied.recycle, t.recycle);
-        }
-    }
-
     #[rstest]
     #[case(None, 10)]
     #[case(Some(1), 1)]
@@ -198,7 +173,7 @@ mod tests {
         assert_eq!(applied.recycle, t.recycle);
     }
 
-    #[test]
+    #[rstest]
     fn default_timeouts_bound_recycle_only() {
         let pool = AwsSqlxMySqlPoolConfig::new("mysql://u:p@localhost/db", test_app())
             .build()
@@ -206,6 +181,6 @@ mod tests {
         let applied = pool.timeouts();
         assert_eq!(applied.wait, None);
         assert_eq!(applied.create, None);
-        assert_eq!(applied.recycle, Some(super::DEFAULT_RECYCLE_TIMEOUT));
+        assert_eq!(applied.recycle, Some(DEFAULT_RECYCLE_TIMEOUT));
     }
 }

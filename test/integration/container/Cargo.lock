@@ -1145,28 +1145,31 @@ dependencies = [
 
 [[package]]
 name = "deadpool-aws-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-tokio-postgres",
  "deadpool",
+ "log",
  "tokio-postgres",
 ]
 
 [[package]]
 name = "deadpool-aws-sqlx-mysql"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-sqlx-mysql",
  "deadpool",
+ "log",
  "sqlx",
 ]
 
 [[package]]
 name = "deadpool-aws-sqlx-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-sqlx-postgres",
  "deadpool",
+ "log",
  "sqlx",
 ]
 
