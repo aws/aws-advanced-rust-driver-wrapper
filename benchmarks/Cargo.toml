@@ -1,0 +1,103 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License").
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "aws-wrapper-benchmarks"
+version = "0.0.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Criterion benchmarks for the AWS Advanced Rust Driver Wrapper"
+publish = false
+autobenches = false
+
+[features]
+default = []
+iam = [
+    "aws-advanced-rust-driver-wrapper-core/iam",
+    "aws-tokio-postgres/iam",
+    "aws-sqlx-postgres/iam",
+    "aws-sqlx-mysql/iam",
+]
+kms = [
+    "aws-advanced-rust-driver-wrapper-core/kms",
+    "aws-tokio-postgres/kms",
+    "aws-sqlx-postgres/kms",
+    "aws-sqlx-mysql/kms",
+]
+
+[dependencies]
+async-trait = "0.1"
+aws-advanced-rust-driver-wrapper-core = { path = "../aws-advanced-rust-driver-wrapper-core" }
+aws-sqlx-mysql = { path = "../aws-sqlx-mysql" }
+aws-sqlx-postgres = { path = "../aws-sqlx-postgres" }
+aws-tokio-postgres = { path = "../aws-tokio-postgres", features = ["aws-deadpool"] }
+# `plotters` renders the HTML report charts without a gnuplot install.
+criterion = { version = "0.8", default-features = false, features = [
+    "async_tokio",
+    "cargo_bench_support",
+    "html_reports",
+    "plotters",
+] }
+deadpool-aws-postgres = { path = "../deadpool-aws-postgres" }
+deadpool-aws-sqlx-postgres = { path = "../deadpool-aws-sqlx-postgres" }
+deadpool-postgres = "0.14"
+jiff = "1"
+rand = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "mysql"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
+tokio-postgres = "0.7"
+
+[[bench]]
+name = "pipeline"
+harness = false
+
+[[bench]]
+name = "sql"
+harness = false
+
+[[bench]]
+name = "rds_utils"
+harness = false
+
+[[bench]]
+name = "url"
+harness = false
+
+[[bench]]
+name = "host_selector"
+harness = false
+
+[[bench]]
+name = "storage"
+harness = false
+
+[[bench]]
+name = "auth"
+harness = false
+required-features = ["iam"]
+
+[[bench]]
+name = "kms"
+harness = false
+required-features = ["kms"]
+
+[[bench]]
+name = "driver_overhead"
+harness = false
+
+[[bench]]
+name = "pool"
+harness = false
