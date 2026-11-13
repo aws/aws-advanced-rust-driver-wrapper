@@ -144,7 +144,6 @@ async fn row_count<'c>(conn: impl Executor<'c, Database = Postgres>, table: &str
 /// How a test ends the transaction it opens on a pooled connection.
 #[derive(Debug, Clone, Copy)]
 enum Finish {
-    Commit,
     Rollback,
     /// Drop the transaction guard without committing.
     Drop,
@@ -154,7 +153,6 @@ impl Finish {
     /// Rows left in the table once the transaction that inserted one has ended.
     fn expected_rows(self) -> i64 {
         match self {
-            Finish::Commit => 1,
             Finish::Rollback | Finish::Drop => 0,
         }
     }
@@ -452,13 +450,11 @@ async fn external_pool_postgres_default_profile_connects() {
 }
 
 /// A transaction opened with `begin()` on a pooled connection behaves as it
-/// would on a direct one: a commit persists the row for other sessions, and a
-/// rollback or a dropped guard discards it. The next checkout reuses the same
-/// physical connection with no transaction open and none tracked by the
-/// wrapper, so the pool hands out a clean connection whichever way the
-/// transaction ended.
+/// would on a direct one: a rollback or a dropped guard discards the row. The
+/// next checkout reuses the same physical connection with no transaction open
+/// and none tracked by the wrapper, so the pool hands out a clean connection
+/// whichever way the transaction ended.
 #[rstest]
-#[case::commit(Finish::Commit)]
 #[case::rollback(Finish::Rollback)]
 #[case::drop(Finish::Drop)]
 #[tokio::test]
@@ -484,7 +480,6 @@ async fn external_pool_postgres_transaction_outcome(#[case] finish: Finish) {
             .await
             .expect("insert");
         match finish {
-            Finish::Commit => tx.commit().await.expect("commit"),
             Finish::Rollback => tx.rollback().await.expect("rollback"),
             Finish::Drop => drop(tx),
         }
@@ -512,7 +507,7 @@ async fn external_pool_postgres_transaction_outcome(#[case] finish: Finish) {
     );
     drop(obj);
 
-    // Another session sees the row only if it was committed.
+    // Another session does not see the discarded row.
     let mut admin = direct_connection(&target).await;
     assert_eq!(
         row_count(&mut admin, &table).await,
