@@ -227,19 +227,37 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
             .map_err(sqlx_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
         match dialect_type {
-            DatabaseDialectType::MultiAzClusterMysql => {
-                let writer_id = self.query_string(topology_info.writer_id_query).await?;
+            DatabaseDialectType::MultiAzClusterMysql(host_id_query) => {
+                let row = sqlx::query(topology_info.writer_id_query)
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(sqlx_driver_error)?;
+                let writer_id = row
+                    .map(|r| r.try_get::<u64, _>("Source_Server_Id"))
+                    .transpose()
+                    .map_err(sqlx_driver_error)?
+                    .map(|id| id.to_string());
+                let writer_id = match writer_id {
+                    Some(id) if !id.is_empty() => Some(id),
+                    _ => self
+                        .query_string_pair(host_id_query)
+                        .await?
+                        .map(|(id, _)| id),
+                };
 
                 for row in &rows {
                     let endpoint: String = row.try_get(1).map_err(sqlx_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
                     let instance_name: &str =
-                        &endpoint[0..endpoint.find(".").unwrap_or_else(|| {
-                            panic!(
+                        &endpoint[0..endpoint.find(".").ok_or_else(|| {
+                            DriverError::without_info(PluginError::from(format!(
                                 "Endpoint malformed: could not extract instance name from {}",
                                 endpoint
-                            )
-                        })]; // "instance-name"
-                    let host_id: String = row.try_get(0).map_err(sqlx_driver_error)?; // "1034958454"
+                            )))
+                        })?]; // "instance-name"
+                    let host_id: String = row
+                        .try_get::<u64, _>(0)
+                        .map_err(sqlx_driver_error)?
+                        .to_string(); // "1034958454"
                     let is_writer = Some(host_id.clone()) == writer_id;
                     let host = instance_host_pattern.replace('?', instance_name);
 

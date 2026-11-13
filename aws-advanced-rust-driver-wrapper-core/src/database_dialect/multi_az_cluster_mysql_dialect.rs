@@ -18,9 +18,9 @@ use crate::{
         HostListProviderType, TopologyInfo,
         constants::{
             MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_QUERY,
-            MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_TABLE_EXISTS_QUERY, MULTI_AZ_CLUSTER_MYSQL_WRITER_ID,
-            MYSQL_HOST_ALIAS_QUERY, MYSQL_IS_READER_QUERY, MYSQL_VERSION_QUERY,
-            RDS_MYSQL_HOST_ID_QUERY, RDS_MYSQL_REPORT_HOST_QUERY,
+            MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_TABLE_EXISTS_QUERY,
+            MULTI_AZ_CLUSTER_MYSQL_WRITER_ID_QUERY, MYSQL_HOST_ALIAS_QUERY, MYSQL_IS_READER_QUERY,
+            MYSQL_VERSION_QUERY, RDS_MYSQL_HOST_ID_QUERY, RDS_MYSQL_REPORT_HOST_QUERY,
         },
         dialect_trait::Dialect,
     },
@@ -85,7 +85,7 @@ impl Dialect for MultiAzClusterMysqlDialect {
     fn topology_info(&self) -> Option<TopologyInfo> {
         Some(TopologyInfo {
             topology_query: MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_QUERY,
-            writer_id_query: MULTI_AZ_CLUSTER_MYSQL_WRITER_ID,
+            writer_id_query: MULTI_AZ_CLUSTER_MYSQL_WRITER_ID_QUERY,
         })
     }
 

@@ -247,18 +247,24 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
             .map_err(pg_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
         match dialect_type {
-            DatabaseDialectType::MultiAzClusterPg => {
-                let writer_id = self.query_string(topology_info.writer_id_query).await?;
+            DatabaseDialectType::MultiAzClusterPg(host_id_query) => {
+                let writer_id = match self.query_string(topology_info.writer_id_query).await? {
+                    Some(id) if !id.is_empty() => Some(id),
+                    _ => self
+                        .query_string_pair(host_id_query)
+                        .await?
+                        .map(|(id, _)| id),
+                };
 
                 for row in &rows {
                     let endpoint: String = row.try_get(1).map_err(pg_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
                     let instance_name: &str =
-                        &endpoint[0..endpoint.find(".").unwrap_or_else(|| {
-                            panic!(
+                        &endpoint[0..endpoint.find(".").ok_or_else(|| {
+                            DriverError::without_info(PluginError::from(format!(
                                 "Endpoint malformed: could not extract instance name from {}",
                                 endpoint
-                            )
-                        })]; // "instance-name"
+                            )))
+                        })?]; // "instance-name"
                     let host_id: String = row.try_get(0).map_err(pg_driver_error)?; // "1034958454"
                     let is_writer = Some(host_id.clone()) == writer_id;
                     let host = instance_host_pattern.replace('?', instance_name);

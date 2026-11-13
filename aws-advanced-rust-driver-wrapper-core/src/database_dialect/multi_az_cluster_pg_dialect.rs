@@ -18,7 +18,7 @@ use crate::{
         HostListProviderType, TopologyInfo,
         constants::{
             MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY, MULTI_AZ_CLUSTER_PG_TOPOLOGY_QUERY,
-            MULTI_AZ_CLUSTER_PG_WRITER_ID, PG_HOST_ALIAS_QUERY, PG_HOST_ROLE_QUERY,
+            MULTI_AZ_CLUSTER_PG_WRITER_ID_QUERY, PG_HOST_ALIAS_QUERY, PG_HOST_ROLE_QUERY,
             PG_SERVER_VERSION_QUERY, RDS_PG_HOST_ID_QUERY,
         },
         dialect_trait::Dialect,
@@ -80,7 +80,7 @@ impl Dialect for MultiAzClusterPgDialect {
     fn topology_info(&self) -> Option<TopologyInfo> {
         Some(TopologyInfo {
             topology_query: MULTI_AZ_CLUSTER_PG_TOPOLOGY_QUERY,
-            writer_id_query: MULTI_AZ_CLUSTER_PG_WRITER_ID,
+            writer_id_query: MULTI_AZ_CLUSTER_PG_WRITER_ID_QUERY,
         })
     }
 

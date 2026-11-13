@@ -23,6 +23,9 @@
 
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+use crate::database_dialect::constants::{
+    MULTI_AZ_CLUSTER_MYSQL_INSTANCE_ID_QUERY, MULTI_AZ_CLUSTER_PG_INSTANCE_ID_QUERY,
+};
 use crate::database_dialect::dialect_trait::{
     BlueGreenInfo, Dialect, GlobalTopologyInfo, HostListProviderType, TopologyInfo,
 };
@@ -89,17 +92,9 @@ macro_rules! delegate_async {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DatabaseDialectType {
-    Pg,
-    AuroraPg,
-    GlobalAuroraPg,
-    RdsPg,
-    MultiAzClusterPg,
-    Mysql,
-    AuroraMysql,
-    GlobalAuroraMysql,
-    RdsMysql,
-    MultiAzClusterMysql,
-    Unknown,
+    MultiAzClusterPg(&'static str),
+    MultiAzClusterMysql(&'static str),
+    NonMultiAzCluster,
 }
 
 /// Database dialect — provides engine-specific queries, probing logic, and configuration.
@@ -169,17 +164,13 @@ impl DatabaseDialect {
     // ─── Pure methods (no I/O) ───
     pub fn dialect_type(&self) -> DatabaseDialectType {
         match self {
-            DatabaseDialect::Pg(_) => DatabaseDialectType::Pg,
-            DatabaseDialect::AuroraPg(_) => DatabaseDialectType::AuroraPg,
-            DatabaseDialect::GlobalAuroraPg(_) => DatabaseDialectType::GlobalAuroraPg,
-            DatabaseDialect::RdsPg(_) => DatabaseDialectType::RdsPg,
-            DatabaseDialect::MultiAzClusterPg(_) => DatabaseDialectType::MultiAzClusterPg,
-            DatabaseDialect::Mysql(_) => DatabaseDialectType::Mysql,
-            DatabaseDialect::AuroraMysql(_) => DatabaseDialectType::AuroraMysql,
-            DatabaseDialect::GlobalAuroraMysql(_) => DatabaseDialectType::GlobalAuroraMysql,
-            DatabaseDialect::RdsMysql(_) => DatabaseDialectType::RdsMysql,
-            DatabaseDialect::MultiAzClusterMysql(_) => DatabaseDialectType::MultiAzClusterMysql,
-            DatabaseDialect::Unknown => DatabaseDialectType::Unknown,
+            DatabaseDialect::MultiAzClusterPg(_) => {
+                DatabaseDialectType::MultiAzClusterPg(MULTI_AZ_CLUSTER_PG_INSTANCE_ID_QUERY)
+            }
+            DatabaseDialect::MultiAzClusterMysql(_) => {
+                DatabaseDialectType::MultiAzClusterMysql(MULTI_AZ_CLUSTER_MYSQL_INSTANCE_ID_QUERY)
+            }
+            _ => DatabaseDialectType::NonMultiAzCluster,
         }
     }
 
