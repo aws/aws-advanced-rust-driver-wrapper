@@ -39,13 +39,13 @@ use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
-#[cfg(test)]
+#[cfg(any(test, feature = "__bench-internals"))]
 use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use crate::states::session_state_service::SessionStateService;
-#[cfg(test)]
+#[cfg(any(test, feature = "__bench-internals"))]
 use enumset::EnumSet;
 use std::future::Future;
 use std::sync::Arc;
@@ -210,7 +210,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
 
     /// Register the first connection for this service, notifying plugins with
     /// `NodeChangeOptions::InitialConnection`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "__bench-internals"))]
     pub(crate) async fn set_initial_connection(
         &self,
         plugins: &[ConnectionPlugin],
