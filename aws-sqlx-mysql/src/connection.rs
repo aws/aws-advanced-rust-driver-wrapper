@@ -171,14 +171,21 @@ impl AwsMySqlConnection {
         &self.container
     }
 
-    /// Whether a transaction may be open on this connection: the wrapper tracks
-    /// one as active (including one opened with raw `BEGIN` /
-    /// `START TRANSACTION` SQL) or its outcome is unknown after a failover.
+    /// Whether a transaction may be open on this connection. True when the
+    /// wrapper tracks one as active, when its outcome is unknown after a
+    /// failover, or when the state cannot be read (a cancelled query dropped
+    /// the underlying connection).
+    ///
+    /// Raw-SQL tracking only inspects the first statement of each call and
+    /// only recognizes autocommit changes written as `SET autocommit = ...`.
+    /// Forms such as `SET SESSION autocommit = 0` or `SET @@autocommit = 0`
+    /// disable autocommit on the server without the wrapper noticing, so later
+    /// statements open a transaction this method does not report.
     pub fn in_transaction(&self) -> bool {
         self.container
             .plugin_service()
             .with_client_wrapper_mut(|w| w.transaction_state() != TransactionState::None)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsMySqlTransaction<'a>, Error>> {

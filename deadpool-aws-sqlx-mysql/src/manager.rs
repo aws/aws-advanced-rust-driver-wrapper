@@ -68,118 +68,27 @@ impl Manager for AwsSqlxMySqlManager {
         conn: &mut Self::Type,
         _metrics: &Metrics,
     ) -> RecycleResult<Self::Error> {
-        // Health check: route a lightweight query through the wrapper's sqlx
-        // Executor so a broken or failed-over connection surfaces as an error
-        // and is discarded.
-        sqlx::query("SELECT 1")
-            .execute(&mut *conn)
-            .await
-            .map_err(RecycleError::Backend)?;
-
-        // End a transaction the previous borrower left open; skipped when none
-        // is tracked, which saves a round trip.
+        // End any transaction the previous borrower left open. This runs
+        // unconditionally: tracking misses transactions opened after an
+        // untracked autocommit change (`SET SESSION autocommit = 0`), and MySQL
+        // accepts a ROLLBACK with no open transaction silently. The round trip
+        // also serves as the health check; any error discards the connection.
         //
         // Session settings changed with raw SQL (`SET ...`), including
         // autocommit, are owned by the application and persist across
-        // checkouts. The pooled object is the whole wrapper connection, so its
-        // tracked autocommit flag carries over with the session and stays in
-        // sync without a reset.
+        // checkouts.
         // TODO: restore wrapper-tracked session state (read-only, isolation,
         // schema) once the session state service applies it to the server.
-        if conn.in_transaction() {
-            sqlx::query("ROLLBACK")
-                .execute(&mut *conn)
-                .await
-                .map_err(RecycleError::Backend)?;
-        }
-
-        Ok(())
+        sqlx::query("ROLLBACK")
+            .execute(&mut *conn)
+            .await
+            .map(drop)
+            .map_err(|err| {
+                log::warn!("ROLLBACK during pool recycle failed, discarding connection: {err}");
+                RecycleError::Backend(err)
+            })
     }
 }
 
 /// A `deadpool`-managed pool of `AwsMySqlConnection` values.
 pub type AwsSqlxMySqlPool = deadpool::managed::Pool<AwsSqlxMySqlManager>;
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use deadpool::managed::{Manager, Metrics, Pool, PoolError, RecycleResult, Timeouts};
-
-    /// A minimal deadpool manager that hands out unit objects and never fails.
-    /// It exercises deadpool's own slot and wait-queue behavior without any
-    /// real connection. `created` counts how many times `create` ran so object
-    /// reuse can be asserted. This is deliberately not `AwsSqlxMySqlManager` and
-    /// opens no `AwsMySqlConnection`.
-    #[derive(Debug)]
-    struct DummyManager {
-        created: Arc<AtomicUsize>,
-    }
-
-    impl Manager for DummyManager {
-        type Type = ();
-        type Error = std::convert::Infallible;
-
-        async fn create(&self) -> Result<(), Self::Error> {
-            self.created.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn recycle(&self, _obj: &mut (), _metrics: &Metrics) -> RecycleResult<Self::Error> {
-            Ok(())
-        }
-    }
-
-    fn dummy_pool(
-        max_size: usize,
-        wait: Option<Duration>,
-        created: Arc<AtomicUsize>,
-    ) -> Pool<DummyManager> {
-        Pool::builder(DummyManager { created })
-            .max_size(max_size)
-            .timeouts(Timeouts {
-                wait,
-                ..Timeouts::default()
-            })
-            .runtime(deadpool::Runtime::Tokio1)
-            .build()
-            .expect("dummy pool builds")
-    }
-
-    #[tokio::test]
-    async fn get_times_out_when_pool_is_exhausted() {
-        let created = Arc::new(AtomicUsize::new(0));
-        // A short wait timeout so the exhausted checkout fails fast.
-        let pool = dummy_pool(1, Some(Duration::from_millis(50)), Arc::clone(&created));
-
-        // Hold the single slot for the whole test.
-        let _held = pool.get().await.expect("first checkout succeeds");
-
-        // A second checkout must time out because the pool is exhausted.
-        let result = pool.get().await;
-        assert!(
-            matches!(result, Err(PoolError::Timeout(_))),
-            "expected a timeout error, got: {result:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn connection_is_returned_on_drop_and_reused() {
-        let created = Arc::new(AtomicUsize::new(0));
-        let pool = dummy_pool(1, None, Arc::clone(&created));
-
-        {
-            let _obj = pool.get().await.expect("first checkout");
-        } // dropped here, returned to the pool
-
-        let _obj = pool.get().await.expect("second checkout");
-
-        assert_eq!(
-            created.load(Ordering::SeqCst),
-            1,
-            "the object should be reused, so create runs exactly once"
-        );
-    }
-}

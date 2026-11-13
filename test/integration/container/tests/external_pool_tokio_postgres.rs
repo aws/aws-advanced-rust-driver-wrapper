@@ -307,6 +307,59 @@ async fn external_pool_tokio_postgres_recycle_rolls_back_open_transaction() {
     );
 }
 
+/// The session's state as reported by `pg_stat_activity`, read from a separate
+/// connection (for example `idle` or `idle in transaction (aborted)`).
+async fn backend_state(admin: &mut PgConnection, pid: i32) -> String {
+    sqlx::query_scalar("SELECT state FROM pg_stat_activity WHERE pid = $1")
+        .bind(pid)
+        .fetch_one(admin)
+        .await
+        .expect("pg_stat_activity state query")
+}
+
+/// A transaction aborted by a failed statement and then dropped is rolled back
+/// by recycle, and the connection is reused rather than discarded. Dropping an
+/// `AwsTransaction` sends nothing, so the session stays aborted and rejects
+/// every statement except ROLLBACK until the next checkout.
+#[tokio::test]
+async fn external_pool_tokio_postgres_recycle_reuses_aborted_transaction() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
+    let mut admin = direct_connection(&target).await;
+
+    let first_pid = {
+        let mut obj = pool.get().await.expect("first checkout");
+        let pid = backend_pid(&mut obj).await;
+        let mut tx = obj.transaction().await.expect("begin");
+        tx.batch_execute("SELECT 1/0")
+            .await
+            .expect_err("division by zero should fail");
+        drop(tx);
+        pid
+    };
+    assert_eq!(
+        backend_state(&mut admin, first_pid).await,
+        "idle in transaction (aborted)",
+        "the dropped transaction should leave the session aborted"
+    );
+
+    let mut obj = pool.get().await.expect("second checkout");
+    assert_eq!(
+        first_pid,
+        backend_pid(&mut obj).await,
+        "second checkout should reuse the connection, not replace it"
+    );
+    assert_eq!(
+        backend_state(&mut admin, first_pid).await,
+        "idle",
+        "recycle should roll back the aborted transaction"
+    );
+}
+
 /// A transaction opened with `transaction()` on a pooled client behaves as it
 /// would on a direct one: a commit persists the row for other sessions, and a
 /// rollback or a dropped guard discards it. The next checkout reuses the same

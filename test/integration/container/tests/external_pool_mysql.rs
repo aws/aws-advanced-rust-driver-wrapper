@@ -357,6 +357,78 @@ async fn external_pool_mysql_recycle_rolls_back_open_transaction() {
     );
 }
 
+/// A transaction the wrapper does not track is still rolled back by recycle.
+/// `SET SESSION autocommit = 0` turns autocommit off on the server without the
+/// wrapper noticing, so the following INSERT opens a transaction that
+/// `in_transaction()` does not report. Recycle must still roll it back:
+/// otherwise the next borrower inherits the uncommitted row and its locks, and
+/// its own COMMIT would commit them.
+#[tokio::test]
+async fn external_pool_mysql_recycle_rolls_back_untracked_transaction() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = build_pool(&target, 1);
+    let table = unique_table();
+
+    let first_id = {
+        let mut obj = pool.get().await.expect("first checkout");
+        (&mut *obj)
+            .execute(format!("CREATE TABLE {table} (id INT PRIMARY KEY)").as_str())
+            .await
+            .expect("create table");
+        (&mut *obj)
+            .execute("SET SESSION autocommit = 0")
+            .await
+            .expect("SET SESSION autocommit");
+        (&mut *obj)
+            .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+            .await
+            .expect("insert");
+        assert!(
+            in_open_transaction(&mut obj).await,
+            "the INSERT should have opened a transaction on the server"
+        );
+        assert!(
+            !obj.in_transaction(),
+            "this test needs a transaction the wrapper does not track; \
+             switch to an autocommit form the tracker still misses"
+        );
+        connection_id(&mut obj).await
+    };
+
+    let mut obj = pool.get().await.expect("second checkout");
+    assert_eq!(
+        first_id,
+        connection_id(&mut obj).await,
+        "second checkout should reuse the recycled connection"
+    );
+    assert!(
+        !in_open_transaction(&mut obj).await,
+        "recycle should roll back the untracked transaction"
+    );
+    // Restore autocommit so this session holds no metadata lock that would
+    // block the DROP TABLE below.
+    (&mut *obj)
+        .execute("SET autocommit = 1")
+        .await
+        .expect("restore autocommit");
+    drop(obj);
+
+    let mut admin = direct_connection(&target).await;
+    assert_eq!(
+        row_count(&mut admin, &table).await,
+        0,
+        "the uncommitted row should have been rolled back"
+    );
+    (&mut admin)
+        .execute(format!("DROP TABLE {table}").as_str())
+        .await
+        .expect("drop table");
+}
+
 /// A pooled connection whose session was killed fails recycle's health check,
 /// so deadpool discards it and the next checkout gets a new, working
 /// connection with a different connection ID.

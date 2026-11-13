@@ -14,11 +14,12 @@
 //! # Recycling
 //!
 //! deadpool recycles a connection when it is next checked out with `get()`,
-//! not when it is dropped. Recycle runs `SELECT 1` as a health check (a
-//! failure discards the connection and opens a new one) and then `ROLLBACK`,
-//! which ends any transaction the previous borrower left open (including one
-//! from a dropped `AwsTransaction` or a raw `BEGIN`). Such a transaction stays
-//! open while the connection sits idle in the pool, until the next checkout.
+//! not when it is dropped. Recycle runs `ROLLBACK`, which ends any transaction
+//! the previous borrower left open (including one from a dropped
+//! `AwsTransaction`, a raw `BEGIN`, or a transaction aborted by a failed
+//! statement) and doubles as the health check. Any error discards the
+//! connection and `get()` opens a new one. A transaction left open stays open
+//! while the connection sits idle in the pool, until the next checkout.
 //!
 //! Session settings changed with raw SQL (`SET application_name`,
 //! `SET search_path`, and so on) are owned by the application and persist
@@ -30,6 +31,12 @@
 //! wait timeout by default. The builder bounds recycle at 5 seconds; set the
 //! others with [`AwsPostgresPoolConfig::timeouts`], and retire old connections
 //! with `Pool::retain` or a `pre_recycle` hook that inspects `Metrics`.
+//!
+//! Recycle runs through the wrapper plugin chain, so with the failover plugin
+//! enabled a network error on an idle connection starts a failover inside
+//! recycle. The recycle timeout bounds that work, and the connection is
+//! discarded either way. Keep a recycle timeout set: without one, `get()` can
+//! wait for the full failover timeout (300 seconds by default).
 //!
 //! [`AwsClient`]: aws_tokio_postgres::AwsClient
 //!
@@ -63,6 +70,11 @@
 
 mod config;
 mod manager;
+
+/// The `deadpool` version this crate is built against, so callers can name
+/// `Timeouts`, `Runtime`, `PoolError`, and hooks without a matching direct
+/// dependency.
+pub use deadpool;
 
 pub use config::AwsPostgresPoolConfig;
 pub use manager::{AwsPostgresManager, AwsPostgresPool};

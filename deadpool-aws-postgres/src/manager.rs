@@ -10,10 +10,8 @@ use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 use tokio_postgres::Socket;
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 
-/// The health-check query issued at the start of recycle.
-const HEALTH_CHECK_SQL: &str = "SELECT 1";
-
-/// Ends any transaction left open by the previous borrower.
+/// Ends any transaction left open by the previous borrower; also the recycle
+/// health check.
 const ROLLBACK_SQL: &str = "ROLLBACK";
 
 /// Shorthand for the full TLS connector bound set that [`AwsClient`] requires.
@@ -108,23 +106,19 @@ where
         client: &mut AwsClient<Tls>,
         _metrics: &Metrics,
     ) -> RecycleResult<PluginError> {
-        // Probe first: any error (including a failover) discards the connection.
-        client
-            .batch_execute(HEALTH_CHECK_SQL)
-            .await
-            .map_err(RecycleError::Backend)?;
-        // Then end any transaction the previous borrower left open; a rollback
-        // that fails also discards the connection. This runs unconditionally:
-        // dropping an `AwsTransaction` cannot send ROLLBACK and clears the
-        // tracked state, so tracked state cannot gate it. With no transaction
-        // open, Postgres answers with a notice that tokio-postgres logs at
-        // info level.
+        // End any transaction the previous borrower left open. This runs
+        // unconditionally: dropping an `AwsTransaction` cannot send ROLLBACK
+        // and clears the tracked state, so tracked state cannot gate it. It
+        // also runs first, because a transaction aborted by a failed statement
+        // rejects every other statement until it is rolled back. The round trip
+        // doubles as the health check; any error (including a failover)
+        // discards the connection. With no transaction open, Postgres answers
+        // with a notice that tokio-postgres logs at info level.
         // TODO: restore wrapper-tracked session state (read-only, isolation,
         // schema) once the session state service applies it to the server.
-        client
-            .batch_execute(ROLLBACK_SQL)
-            .await
-            .map_err(RecycleError::Backend)?;
-        Ok(())
+        client.batch_execute(ROLLBACK_SQL).await.map_err(|err| {
+            log::warn!("ROLLBACK during pool recycle failed, discarding connection: {err}");
+            RecycleError::Backend(err)
+        })
     }
 }

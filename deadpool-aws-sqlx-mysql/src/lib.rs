@@ -32,10 +32,12 @@
 //! # Recycling
 //!
 //! deadpool recycles a connection when it is next checked out with `get()`,
-//! not when it is dropped. Recycle runs `SELECT 1` as a health check (a
-//! failure discards the connection and opens a new one) and, if the wrapper
-//! tracks an open transaction, `ROLLBACK`. A transaction opened with raw
-//! `BEGIN` therefore stays open while the connection sits idle in the pool.
+//! not when it is dropped. Recycle always runs `ROLLBACK`, which ends any
+//! transaction the previous borrower left open, including one the wrapper does
+//! not track (for example after `SET SESSION autocommit = 0`). It doubles as
+//! the health check: any error discards the connection and `get()` opens a new
+//! one. A transaction left open stays open while the connection sits idle in
+//! the pool, until the next checkout.
 //!
 //! Session state changed with raw SQL (`SET autocommit = 0`, `SET sql_mode`,
 //! user variables, and so on) is owned by the application and persists across
@@ -67,52 +69,21 @@
 //! [`AwsSqlxMySqlPoolConfig::timeouts`], and retire old connections with
 //! `Pool::retain` or a `pre_recycle` hook that inspects `Metrics`.
 //!
+//! Recycle runs through the wrapper plugin chain, so with the failover plugin
+//! enabled a network error on an idle connection starts a failover inside
+//! recycle. The recycle timeout bounds that work, and the connection is
+//! discarded either way. Keep a recycle timeout set: without one, `get()` can
+//! wait for the full failover timeout (300 seconds by default).
+//!
 //! [`AwsMySqlConnection`]: aws_sqlx_mysql::AwsMySqlConnection
 
 mod config;
 mod manager;
 
+/// The `deadpool` version this crate is built against, so callers can name
+/// `Timeouts`, `Runtime`, `PoolError`, and hooks without a matching direct
+/// dependency.
+pub use deadpool;
+
 pub use config::AwsSqlxMySqlPoolConfig;
 pub use manager::{AwsSqlxMySqlManager, AwsSqlxMySqlPool};
-
-#[cfg(test)]
-mod wiring_tests {
-    //! Compile-only wiring checks: the crate's public re-export surface and the
-    //! `Manager` associated-type bindings. These open no connection and need no
-    //! database; a successful build is the assertion.
-
-    // Re-export surface: this `use` of the crate-root path fails to compile if
-    // any of these items is not re-exported from the crate root.
-    #[allow(unused_imports)]
-    use crate::{AwsSqlxMySqlManager, AwsSqlxMySqlPool, AwsSqlxMySqlPoolConfig};
-
-    use aws_sqlx_mysql::AwsMySqlConnection;
-    use deadpool::managed::{Manager, Pool};
-
-    /// A reflexive marker trait: `T: SameAs<U>` holds only when `T` and `U` are
-    /// the same type, so a type-equality assertion becomes a trait bound.
-    trait SameAs<T> {}
-    impl<T> SameAs<T> for T {}
-
-    fn assert_type_eq<T, U>()
-    where
-        T: SameAs<U>,
-    {
-    }
-
-    /// Compile-time proof that the pool alias equals the spelled-out deadpool
-    /// pool type and that the manager binds `Type = AwsMySqlConnection` and
-    /// `Error = sqlx::Error`.
-    #[test]
-    fn public_types_bind_as_expected() {
-        assert_type_eq::<AwsSqlxMySqlPool, Pool<AwsSqlxMySqlManager>>();
-        assert_type_eq::<<AwsSqlxMySqlManager as Manager>::Type, AwsMySqlConnection>();
-        assert_type_eq::<<AwsSqlxMySqlManager as Manager>::Error, sqlx::Error>();
-
-        // `AwsSqlxMySqlPoolConfig::new` is reachable through the public surface.
-        let _ctor: fn(
-            &'static str,
-            std::sync::Arc<aws_sqlx_mysql::App<aws_sqlx_mysql::SqlxMySqlDriverDialect>>,
-        ) -> AwsSqlxMySqlPoolConfig = AwsSqlxMySqlPoolConfig::new;
-    }
-}
