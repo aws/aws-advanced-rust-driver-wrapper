@@ -35,6 +35,7 @@ use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::sql_method_analyzer;
+use crate::timeouts;
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
@@ -239,9 +240,11 @@ impl DefaultConnectionPlugin {
             host_spec.port
         );
 
+        let props = ctx.props();
+        let connect_timeout = timeouts::connect_timeout(&props);
         let url = ctx
             .parser
-            .build_url(&ctx.props(), &host_spec.host, host_spec.port);
+            .build_url(&props, &host_spec.host, host_spec.port);
         log::debug!(
             "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
         );
@@ -251,18 +254,22 @@ impl DefaultConnectionPlugin {
 
         let manager = ctx.connection_provider_manager;
         let mut wrapper = if force {
-            manager
-                .force_connect(ctx.driver_dialect, host_spec, &connect_props)
-                .await?
+            timeouts::with_connect_timeout(
+                connect_timeout,
+                manager.force_connect(ctx.driver_dialect, host_spec, &connect_props),
+            )
+            .await?
         } else {
-            manager
-                .connect(
+            timeouts::with_connect_timeout(
+                connect_timeout,
+                manager.connect(
                     ctx.driver_dialect,
                     ctx.plugin_service.protocol(),
                     host_spec,
                     &connect_props,
-                )
-                .await?
+                ),
+            )
+            .await?
         };
 
         log::debug!(

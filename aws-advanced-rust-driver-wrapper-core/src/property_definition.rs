@@ -110,8 +110,16 @@ pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
 pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
     "connectTimeout",
     None,
-    "Connect timeout in msec for topology monitor and blue/green status provider \
-     connections. Does not apply to the main connection.",
+    "Connect timeout in msec for every connection the wrapper opens. Unset or 0 \
+     disables the timeout. Topology monitors default to 5000 and blue/green status \
+     monitors to 10000.",
+);
+pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
+    "socketTimeout",
+    None,
+    "Socket timeout in msec for topology and blue/green monitor queries. Unset or 0 \
+     disables the timeout. Topology monitors default to 5000 and blue/green status \
+     monitors to 10000.",
 );
 
 pub const TRANSFER_SESSION_STATE_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
@@ -207,6 +215,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     PROFILE_NAME.name,
     DIALECT.name,
     CONNECT_TIMEOUT.name,
+    SOCKET_TIMEOUT.name,
     TRANSFER_SESSION_STATE_ON_SWITCH.name,
     RESET_SESSION_STATE_ON_CLOSE.name,
     ROLLBACK_ON_SWITCH.name,
@@ -336,6 +345,7 @@ mod tests {
         assert!(is_wrapper_only("wrapperPlugins"));
         assert!(is_wrapper_only("clusterId"));
         assert!(is_wrapper_only("connectTimeout"));
+        assert!(is_wrapper_only("socketTimeout"));
     }
 
     #[test]

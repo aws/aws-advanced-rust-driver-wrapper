@@ -112,8 +112,8 @@ pub fn get_configuration_profile_presets<D>() -> HashMap<String, Arc<Configurati
 
 /// Build a preset that installs no wrapper plugins.
 ///
-/// `connect_timeout_ms` only affects wrapper-internal connections (topology
-/// monitors and the blue/green status provider), not the main connection.
+/// `connect_timeout_ms` bounds every connection the wrapper opens, including the
+/// main connection.
 fn preset<D>(name: &str, connect_timeout_ms: &str) -> ConfigurationProfile<D> {
     let mut props = Properties::new();
     props.set(
