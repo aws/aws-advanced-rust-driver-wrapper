@@ -42,7 +42,7 @@ use aws_rust_integration_tests::{
     Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver, sqlx_pg_url,
 };
 use aws_sqlx_postgres::{App, AwsPgConnection};
-use deadpool::managed::PoolError;
+use deadpool::managed::{PoolError, TimeoutType, Timeouts};
 use deadpool_aws_sqlx_postgres::{AwsSqlxPgPool, AwsSqlxPgPoolConfig};
 use rstest::rstest;
 use sqlx::{Connection, Executor, PgConnection, Postgres};
@@ -336,6 +336,46 @@ async fn external_pool_postgres_broken_connection_is_replaced() {
         first_pid, second_pid,
         "the broken connection should have been replaced"
     );
+    assert_pooled_query(&info, &mut obj).await;
+}
+
+/// With every connection checked out, `get()` waits for the configured wait
+/// timeout and fails with a wait timeout instead of opening an extra
+/// connection. Releasing the held connection frees the slot again.
+#[tokio::test]
+async fn external_pool_postgres_exhausted_pool_times_out() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let pool = AwsSqlxPgPoolConfig::new(sqlx_pg_url(&target), Arc::new(App::new()))
+        .max_size(1)
+        .timeouts(Timeouts {
+            wait: Some(Duration::from_millis(500)),
+            ..Timeouts::default()
+        })
+        .build()
+        .expect("build pool");
+
+    let mut held = pool.get().await.expect("first checkout");
+    let result = tokio::time::timeout(Duration::from_secs(30), pool.get())
+        .await
+        .expect("checkout on an exhausted pool should time out, not hang");
+    assert!(
+        matches!(result, Err(PoolError::Timeout(TimeoutType::Wait))),
+        "expected a wait timeout, got: {:?}",
+        result.err()
+    );
+    assert_eq!(
+        pool.status().size,
+        1,
+        "the pool should not grow past max_size"
+    );
+    assert_pooled_query(&info, &mut held).await;
+
+    drop(held);
+    let mut obj = pool.get().await.expect("checkout after release");
     assert_pooled_query(&info, &mut obj).await;
 }
 
