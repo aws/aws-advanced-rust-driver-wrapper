@@ -556,7 +556,7 @@ mod tests {
 
         // Only mutated when a plugin feature is on.
         #[allow(unused_mut)]
-        let mut props = vec![&PASSWORD];
+        let mut props = vec![&PASSWORD, &SECRET_ID];
         #[cfg(any(feature = "federated-auth", feature = "okta"))]
         props.push(&crate::plugins::federated_auth::base_saml_auth_plugin::IDP_PASSWORD);
 

@@ -31,12 +31,13 @@ pub struct Properties {
     inner: HashMap<String, String>,
 }
 
-/// Property names whose values are secrets and must never be rendered.
+/// Property names whose values must never be rendered: a credential, or an
+/// identifier that locates one.
 ///
 /// Matched whole-key, not by substring: `iamTokenExpiration` and
 /// `iamAccessTokenPropertyName` both contain "token" but are not secrets, and
 /// masking the latter would hide where the auth token was routed.
-pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword"];
+pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword", "secretsManagerSecretId"];
 
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
