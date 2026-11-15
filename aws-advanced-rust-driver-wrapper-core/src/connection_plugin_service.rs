@@ -250,8 +250,8 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Force-refresh the host list, waiting up to `timeout_ms` for the topology monitor to
     /// publish a new topology.
     ///
-    /// Returns `true` when the topology was refreshed, `false` when no host list provider
-    /// has been set, and an error when the wait expired.
+    /// Returns `true` when the topology was refreshed, and `false` when no host list provider
+    /// has been set or the topology was not refreshed in time.
     pub async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],

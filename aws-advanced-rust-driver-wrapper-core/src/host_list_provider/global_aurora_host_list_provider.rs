@@ -238,12 +238,12 @@ impl HostListProvider for GlobalAuroraHostListProvider {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
         let hosts = self
             .inner
             .force_refresh_with_timeout(props, verify_writer, timeout_ms)
             .await?;
-        Ok(self.retain_reachable(hosts))
+        Ok(hosts.map(|hosts| self.retain_reachable(hosts)))
     }
 
     fn cluster_id(&self) -> &str {

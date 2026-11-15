@@ -234,18 +234,7 @@ impl MonitorService {
         let stop = Arc::new(AtomicBool::new(false));
 
         if let Some(pub_ref) = publisher {
-            let subscriber = MonitorServiceSubscriber {
-                id: SUBSCRIBER_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
-                monitor_caches: Arc::clone(&monitor_caches),
-            };
-            let event_types: HashSet<EventType> = [
-                EventType::DataAccess,
-                EventType::MonitorStop,
-                EventType::MonitorReset,
-            ]
-            .into_iter()
-            .collect();
-            pub_ref.subscribe(subscriber, event_types);
+            Self::subscribe_caches(&monitor_caches, pub_ref);
         }
 
         let cleanup_caches = monitor_caches.clone();
@@ -264,6 +253,32 @@ impl MonitorService {
             stop,
             cleanup_handle: Mutex::new(Some(handle)),
         }
+    }
+
+    /// Subscribe to the events of another publisher as well.
+    ///
+    /// The storage service publishes data-access events on its own publisher. Without
+    /// this subscription reading cached data never renews the monitor that produces it.
+    pub(crate) fn subscribe_to(&self, publisher: &EventPublisher) {
+        Self::subscribe_caches(&self.monitor_caches, publisher);
+    }
+
+    fn subscribe_caches(
+        monitor_caches: &Arc<DashMap<MonitorClass, CacheContainer>>,
+        publisher: &EventPublisher,
+    ) {
+        let subscriber = MonitorServiceSubscriber {
+            id: SUBSCRIBER_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
+            monitor_caches: Arc::clone(monitor_caches),
+        };
+        let event_types: HashSet<EventType> = [
+            EventType::DataAccess,
+            EventType::MonitorStop,
+            EventType::MonitorReset,
+        ]
+        .into_iter()
+        .collect();
+        publisher.subscribe(subscriber, event_types);
     }
 
     /// Register a new monitor type. Must be called before `run_if_absent` for that type
@@ -706,6 +721,50 @@ mod tests {
     }
 
     // ─── Tests ────────────────────────────────────────────────────────────────
+
+    /// A data-access event published on a second publisher, as the storage service does
+    /// when cached topology is read, must keep the producing monitor from expiring.
+    #[test]
+    fn test_data_access_on_subscribed_publisher_renews_monitor() {
+        let service = make_service();
+        let storage_publisher = EventPublisher::with_message_interval(Duration::from_millis(10));
+        service.subscribe_to(&storage_publisher);
+        service.register_monitor_type_if_absent(
+            MONITOR_TYPE,
+            MonitorTypeConfig {
+                produced_data_class: Some(DataClass::ClusterTopology),
+                ..make_config(
+                    Duration::from_millis(300),
+                    long_duration(),
+                    vec![MonitorErrorResponse::Recreate],
+                )
+            },
+        );
+        let handle = MonitorHandle::new();
+        service
+            .run_if_absent(
+                MONITOR_TYPE,
+                "cluster-a",
+                make_init_context(),
+                make_initializer_with_handle(handle.clone()),
+            )
+            .unwrap();
+
+        thread::sleep(Duration::from_millis(200));
+        storage_publisher.publish(crate::events::DataAccessEvent::new(
+            DataClass::ClusterTopology,
+            "cluster-a",
+        ));
+        // Flush the batched event before the original expiration passes.
+        storage_publisher.release_resources();
+        thread::sleep(Duration::from_millis(200));
+
+        MonitorService::check_monitors(&service.monitor_caches);
+        assert!(
+            !handle.is_stopped(),
+            "monitor expired although its data was read"
+        );
+    }
 
     #[test]
     fn test_monitor_error_recreated() {
