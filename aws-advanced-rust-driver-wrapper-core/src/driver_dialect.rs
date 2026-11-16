@@ -143,13 +143,10 @@ pub trait PooledDialect: DriverDialect {
     ///
     /// Performs a liveness check, rolls back any active transaction, and resets
     /// state the wrapper tracks (such as autocommit) to its as-opened value.
-    /// Session settings changed with raw SQL are owned by the application and
-    /// persist across checkouts.
-    // TODO: once the session state service applies tracked state to the server
-    // (read-only, transaction isolation, schema/catalog), restore each tracked
-    // value that differs from its pristine value here. Use targeted statements
-    // per attribute rather than a blanket `RESET ALL` / `DISCARD ALL`, so
-    // application-owned settings still persist.
+    /// Session settings changed with raw SQL persist across checkouts.
+    // TODO: restore tracked read-only, isolation, and schema state once the
+    // session state service applies it to the server. Use per-attribute
+    // statements, not `RESET ALL`, so application settings persist.
     fn recycle_pooled(conn: &mut Self::Pooled) -> RecyclePooledFuture<'_>;
 
     /// Project a pooled unit to a mutable reference to its inner connection.

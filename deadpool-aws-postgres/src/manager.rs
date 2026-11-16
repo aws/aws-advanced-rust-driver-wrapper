@@ -10,15 +10,9 @@ use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 use tokio_postgres::Socket;
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 
-/// Ends any transaction left open by the previous borrower; also the recycle
-/// health check.
 const ROLLBACK_SQL: &str = "ROLLBACK";
 
-/// Shorthand for the full TLS connector bound set that [`AwsClient`] requires.
-///
-/// Expressed as a sealed-style marker trait with a blanket impl so the long
-/// bound list is written once. It is an internal readability aid and is not
-/// part of the public API.
+/// Shorthand for the TLS connector bounds that [`AwsClient`] requires.
 pub trait TlsConnector: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static {}
 
 impl<T> TlsConnector for T
@@ -36,13 +30,11 @@ where
 /// [`AwsPostgresPoolConfig`](crate::AwsPostgresPoolConfig).
 pub type AwsPostgresPool<Tls> = deadpool::managed::Pool<AwsPostgresManager<Tls>>;
 
-/// A deadpool [`Manager`] that creates and recycles [`AwsClient`] connections.
+/// A deadpool [`Manager`] for [`AwsClient`] connections.
 ///
-/// Each [`create`](Manager::create) opens a connection through the wrapper
-/// plugin chain; each [`recycle`](Manager::recycle) health-checks the
-/// connection and rolls back any open transaction before reuse. Session
-/// settings changed with raw SQL (`SET ...`) are owned by the application and
-/// persist across checkouts.
+/// Recycle runs `ROLLBACK`; any error discards the connection. Recycle runs
+/// through the plugin chain and can trigger a failover, so keep a recycle
+/// timeout set.
 pub struct AwsPostgresManager<Tls> {
     conn_str: String,
     tls: Tls,
@@ -57,10 +49,8 @@ where
     Tls::TlsConnect: Send,
     <Tls::TlsConnect as TlsConnect<Socket>>::Future: Send,
 {
-    /// Create a manager that opens connections with `conn_str` and `tls`
-    /// against the shared `app`. When `profile_name` is `Some`, connections
-    /// are opened against that registered configuration profile; when `None`,
-    /// the default configuration is used.
+    /// Create a manager. `profile_name` selects a configuration profile; `None`
+    /// uses the default configuration.
     pub fn new(
         conn_str: String,
         tls: Tls,
@@ -106,16 +96,10 @@ where
         client: &mut AwsClient<Tls>,
         _metrics: &Metrics,
     ) -> RecycleResult<PluginError> {
-        // End any transaction the previous borrower left open. This runs
-        // unconditionally: dropping an `AwsTransaction` cannot send ROLLBACK
-        // and clears the tracked state, so tracked state cannot gate it. It
-        // also runs first, because a transaction aborted by a failed statement
-        // rejects every other statement until it is rolled back. The round trip
-        // doubles as the health check; any error (including a failover)
-        // discards the connection. With no transaction open, Postgres answers
-        // with a notice that tokio-postgres logs at info level.
-        // TODO: restore wrapper-tracked session state (read-only, isolation,
-        // schema) once the session state service applies it to the server.
+        // Unconditional: dropping an `AwsTransaction` clears the tracked state
+        // without sending ROLLBACK, so tracked state cannot gate this. It also
+        // replaces the health check, because an aborted transaction rejects
+        // every other statement until rolled back.
         client.batch_execute(ROLLBACK_SQL).await.map_err(|err| {
             log::warn!("ROLLBACK during pool recycle failed, discarding connection: {err}");
             RecycleError::Backend(err)

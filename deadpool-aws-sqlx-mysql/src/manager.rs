@@ -21,13 +21,9 @@ use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 
 /// A `deadpool::managed::Manager` for `AwsMySqlConnection`.
 ///
-/// Owns everything needed to open a wrapper connection: the connection URL
-/// (carrying any wrapper properties), a shared `App` service root borrowed per
-/// `create`, and an optional configuration profile name. It is plain and not
-/// generic; the pooled connection carries no TLS type parameter.
-///
-/// `Debug` is intentionally not derived: `App` does not implement `Debug`, so
-/// the `Arc<App<..>>` field would block the derive.
+/// Recycle runs `ROLLBACK`; any error discards the connection. Recycle runs
+/// through the plugin chain and can trigger a failover, so keep a recycle
+/// timeout set.
 pub struct AwsSqlxMySqlManager {
     url: String,
     app: Arc<App<SqlxMySqlDriverDialect>>,
@@ -35,8 +31,8 @@ pub struct AwsSqlxMySqlManager {
 }
 
 impl AwsSqlxMySqlManager {
-    /// Create a manager from a connection URL, a shared `App`, and an optional
-    /// configuration profile name.
+    /// Create a manager. `profile_name` selects a configuration profile; `None`
+    /// uses the default configuration.
     pub fn new(
         url: String,
         app: Arc<App<SqlxMySqlDriverDialect>>,
@@ -68,17 +64,9 @@ impl Manager for AwsSqlxMySqlManager {
         conn: &mut Self::Type,
         _metrics: &Metrics,
     ) -> RecycleResult<Self::Error> {
-        // End any transaction the previous borrower left open. This runs
-        // unconditionally: tracking misses transactions opened after an
-        // untracked autocommit change (`SET SESSION autocommit = 0`), and MySQL
-        // accepts a ROLLBACK with no open transaction silently. The round trip
-        // also serves as the health check; any error discards the connection.
-        //
-        // Session settings changed with raw SQL (`SET ...`), including
-        // autocommit, are owned by the application and persist across
-        // checkouts.
-        // TODO: restore wrapper-tracked session state (read-only, isolation,
-        // schema) once the session state service applies it to the server.
+        // Unconditional: tracking misses transactions opened after an untracked
+        // `SET SESSION autocommit = 0`, and MySQL accepts a bare ROLLBACK
+        // silently. The round trip doubles as the health check.
         sqlx::query("ROLLBACK")
             .execute(&mut *conn)
             .await

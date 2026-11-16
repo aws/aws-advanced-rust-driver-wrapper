@@ -85,9 +85,6 @@ where
             // Roll back any active transaction. With none active Postgres emits
             // a warning, not an error, so a failure means the transaction state
             // is unknown and the connection is discarded.
-            //
-            // Session settings changed with raw SQL (`SET ...`) are owned by the
-            // application and intentionally persist across checkouts.
             conn.client.batch_execute("ROLLBACK").await.map_err(|err| {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
                 pg_plugin_error(err)

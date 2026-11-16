@@ -144,9 +144,7 @@ async fn main() -> Result<(), PluginError> {
 
     // Part 3: recycle proof, tx rollback across reconnects.
     // Sequential connect/drop cycles reacquire the same pooled physical
-    // connection, so recycle's ROLLBACK is observable. Session settings changed
-    // with raw SQL (`SET ...`) are owned by the application and persist across
-    // checkouts, so they are not checked here.
+    // connection, so recycle's ROLLBACK is observable.
     println!("Part 3 (recycle proof) for host {host}:{port}");
 
     // A connection left mid-transaction is rolled back and reusable.

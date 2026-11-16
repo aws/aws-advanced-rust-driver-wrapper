@@ -14,24 +14,9 @@
 
 //! Live external-pool integration tests for `deadpool-aws-postgres`.
 //!
-//! Exercise the `deadpool`-backed pool over `aws-tokio-postgres` end to end
-//! against a real cluster: building a pool, checking a connection out through
-//! the full wrapper plugin chain, running queries and transactions on the
-//! pooled object, returning it so the manager's recycle step runs, and checking
-//! out several connections from the one shared `App`.
-//!
-//! Recycle tests identify the physical connection by `pg_backend_pid()`, since a
-//! failed recycle silently replaces the connection with a fresh one that would
-//! still answer queries.
-//!
-//! Host/container-driven: these require `TEST_ENV_INFO_JSON` from the Java host.
-//! Its absence (or a malformed value) is a HARD failure (`common::env_info()`
-//! panics) because these tests only ever run under the Java host, so a missing
-//! contract is always a real failure, never a skip. They RUN in the PG
-//! integration CI cells against a real cluster.
-//!
-//! Deployment-aware: one body serves AURORA / RDS_MULTI_AZ_CLUSTER /
-//! RDS_MULTI_AZ_INSTANCE; the harness resolves the right endpoint and query.
+//! Recycle tests compare `pg_backend_pid()` across checkouts, because a failed
+//! recycle silently replaces the connection with a new one that still answers
+//! queries.
 
 mod common;
 
@@ -51,14 +36,10 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 type Client = AwsClient<MakeRustlsConnect>;
 
-/// How long to wait for a terminated backend to disappear from
-/// `pg_stat_activity`.
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 const TERMINATE_POLL: Duration = Duration::from_millis(200);
 
-/// Run the deployment-appropriate connectivity query on a pooled client and
-/// assert it reaches a real instance. Falls back to `SELECT 1` for deployments
-/// without an instance-id query (RDS_MULTI_AZ_INSTANCE).
+/// Query the instance id, or `SELECT 1` on deployments without one.
 async fn assert_pooled_query(info: &TestEnvironmentInfo, client: &mut Client) {
     match instance_id_sql(info.request.engine, info.request.deployment) {
         Some(sql) => {
@@ -77,7 +58,6 @@ async fn assert_pooled_query(info: &TestEnvironmentInfo, client: &mut Client) {
     }
 }
 
-/// Build a pool over the deployment's default endpoint with the given size.
 fn build_pool(target: &Target, max_size: usize) -> AwsPostgresPool<MakeRustlsConnect> {
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
     AwsPostgresPoolConfig::new(tokio_conn_str(target), tls, Arc::new(App::new()))
@@ -86,7 +66,6 @@ fn build_pool(target: &Target, max_size: usize) -> AwsPostgresPool<MakeRustlsCon
         .expect("build pool")
 }
 
-/// The server backend PID, which identifies the physical connection.
 async fn backend_pid(client: &mut Client) -> i32 {
     client
         .query_one("SELECT pg_backend_pid()", &[])
@@ -95,10 +74,8 @@ async fn backend_pid(client: &mut Client) -> i32 {
         .get(0)
 }
 
-/// Whether the session is inside an explicit transaction. `now()` is fixed for
-/// the life of a transaction, so two reads separated by a pause are equal
-/// inside one and differ when each statement runs in its own implicit
-/// transaction.
+/// `now()` is fixed for the life of a transaction, so two reads separated by a
+/// pause are equal only inside an explicit transaction.
 async fn in_open_transaction(client: &mut Client) -> bool {
     async fn read_now(client: &mut Client) -> String {
         client
@@ -128,8 +105,7 @@ async fn row_count(client: &mut Client, table: &str) -> i64 {
         .get(0)
 }
 
-/// A direct, unpooled connection for setup, inspection, and cleanup from
-/// outside the pool.
+/// An unpooled connection for setup and cleanup.
 async fn direct_connection(target: &Target) -> PgConnection {
     let url = format!(
         "postgres://{}:{}@{}:{}/{}?sslmode=require",
@@ -140,8 +116,7 @@ async fn direct_connection(target: &Target) -> PgConnection {
         .expect("direct admin connection")
 }
 
-/// A table name unique to this run, so parallel tests and reruns never share a
-/// table.
+/// Unique per run, so parallel tests and reruns never share a table.
 fn unique_table() -> String {
     format!("external_pool_tx_{}", uuid::Uuid::new_v4().simple())
 }
@@ -156,7 +131,6 @@ enum Finish {
 }
 
 impl Finish {
-    /// Rows left in the table once the transaction that inserted one has ended.
     fn expected_rows(self) -> i64 {
         match self {
             Finish::Commit => 1,
@@ -165,9 +139,7 @@ impl Finish {
     }
 }
 
-/// Terminate backend `pid` from a separate, unpooled connection and wait until
-/// it is gone, so the pooled connection is definitely broken when it is next
-/// recycled.
+/// Terminate backend `pid` and wait until it is gone.
 async fn terminate_backend(target: &Target, pid: i32) {
     let mut admin = direct_connection(target).await;
 
@@ -197,9 +169,6 @@ async fn terminate_backend(target: &Target, pid: i32) {
     }
 }
 
-/// Building the pool and checking a client out opens a real connection through
-/// the wrapper plugin chain, and the pooled object is immediately usable for
-/// queries.
 #[tokio::test]
 async fn external_pool_tokio_postgres_create_and_query() {
     let info = common::env_info();
@@ -213,11 +182,6 @@ async fn external_pool_tokio_postgres_create_and_query() {
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// A client returned to the pool is health-checked by the manager's recycle
-/// step and handed back out on the next checkout. A failed recycle makes
-/// deadpool discard the connection and open a new one, which would still
-/// answer queries, so the test compares the server backend PID across both
-/// checkouts to prove the second checkout got the same physical connection.
 #[tokio::test]
 async fn external_pool_tokio_postgres_recycle_reuse() {
     let info = common::env_info();
@@ -240,9 +204,6 @@ async fn external_pool_tokio_postgres_recycle_reuse() {
     );
 }
 
-/// Session settings changed with raw SQL are owned by the application, so
-/// recycle leaves them in place and the next borrower of the same physical
-/// connection sees them.
 #[tokio::test]
 async fn external_pool_tokio_postgres_recycle_preserves_session_settings() {
     let info = common::env_info();
@@ -274,8 +235,6 @@ async fn external_pool_tokio_postgres_recycle_preserves_session_settings() {
     );
 }
 
-/// A transaction left open with raw `BEGIN` by one borrower is rolled back by
-/// recycle before the next borrower sees the connection.
 #[tokio::test]
 async fn external_pool_tokio_postgres_recycle_rolls_back_open_transaction() {
     let info = common::env_info();
@@ -317,10 +276,8 @@ async fn backend_state(admin: &mut PgConnection, pid: i32) -> String {
         .expect("pg_stat_activity state query")
 }
 
-/// A transaction aborted by a failed statement and then dropped is rolled back
-/// by recycle, and the connection is reused rather than discarded. Dropping an
-/// `AwsTransaction` sends nothing, so the session stays aborted and rejects
-/// every statement except ROLLBACK until the next checkout.
+/// Dropping an `AwsTransaction` sends nothing, so an aborted transaction stays
+/// aborted until recycle rolls it back; the connection is reused, not discarded.
 #[tokio::test]
 async fn external_pool_tokio_postgres_recycle_reuses_aborted_transaction() {
     let info = common::env_info();
@@ -360,12 +317,8 @@ async fn external_pool_tokio_postgres_recycle_reuses_aborted_transaction() {
     );
 }
 
-/// A transaction opened with `transaction()` on a pooled client behaves as it
-/// would on a direct one: a commit persists the row for other sessions, and a
-/// rollback or a dropped guard discards it. The next checkout reuses the same
-/// physical connection with no transaction open and none tracked by the
-/// wrapper, so the pool hands out a clean connection whichever way the
-/// transaction ended.
+/// However the transaction ends, the next checkout reuses the connection with
+/// no transaction open or tracked, and only a commit is visible to others.
 #[rstest]
 #[case::commit(Finish::Commit)]
 #[case::rollback(Finish::Rollback)]
@@ -436,9 +389,6 @@ async fn external_pool_tokio_postgres_transaction_outcome(#[case] finish: Finish
         .expect("drop table");
 }
 
-/// A pooled connection whose backend was killed fails recycle's health check,
-/// so deadpool discards it and the next checkout gets a new, working
-/// connection with a different backend PID.
 #[tokio::test]
 async fn external_pool_tokio_postgres_broken_connection_is_replaced() {
     let info = common::env_info();
@@ -467,9 +417,6 @@ async fn external_pool_tokio_postgres_broken_connection_is_replaced() {
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// With every connection checked out, `get()` waits for the configured wait
-/// timeout and fails with a wait timeout instead of opening an extra
-/// connection. Releasing the held connection frees the slot again.
 #[tokio::test]
 async fn external_pool_tokio_postgres_exhausted_pool_times_out() {
     let info = common::env_info();
@@ -508,8 +455,6 @@ async fn external_pool_tokio_postgres_exhausted_pool_times_out() {
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// Wrong credentials surface from `get()` as `PoolError::Backend` carrying the
-/// wrapper's connect error, and the checkout fails rather than hanging.
 #[tokio::test]
 async fn external_pool_tokio_postgres_bad_credentials_fail_checkout() {
     let info = common::env_info();
@@ -530,10 +475,6 @@ async fn external_pool_tokio_postgres_bad_credentials_fail_checkout() {
     );
 }
 
-/// Every connection the pool opens borrows the one shared `App` passed to the
-/// builder. This checks out two clients concurrently, queries both to exercise
-/// that shared topology end to end, and asserts they are distinct physical
-/// connections.
 #[tokio::test]
 async fn external_pool_tokio_postgres_shared_app_topology() {
     let info = common::env_info();

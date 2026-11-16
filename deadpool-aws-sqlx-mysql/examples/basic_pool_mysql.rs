@@ -12,17 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example: an external deadpool pool of `AwsMySqlConnection`.
-//!
-//! The pool manages wrapper connections, so every connection it opens runs the
-//! full plugin chain (topology, failover, auth, and so on). Checked-out objects
-//! deref to `AwsMySqlConnection`, so sqlx queries run directly on `&mut *obj`.
-//!
-//! Part 1 - checkout and query: get a connection from the pool and run a query.
-//! Part 2 - sequential reuse: get/query/drop several times; dropped connections
-//!          return to the pool and are recycled (`ROLLBACK`) before reuse.
-//! Part 3 - concurrent use: share the pool across tasks and check out several
-//!          connections at once, bounded by `max_size`.
+//! Example: checkout, sequential reuse, and concurrent use of a deadpool pool
+//! of `AwsMySqlConnection`.
 //!
 //! Run with: cargo run -p deadpool-aws-sqlx-mysql --example basic_pool_mysql
 //!
@@ -57,8 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let url = format!("mysql://{user}:{password}@{host}:{port}/{dbname}?");
 
-    // Build the pool. The shared `App` owns the cluster-scoped services every
-    // pooled connection reuses; `build` opens no connection itself.
+    // Every pooled connection shares the one `App`.
     let app = Arc::new(App::new());
     let pool = AwsSqlxMySqlPoolConfig::new(url, app).max_size(4).build()?;
 
@@ -68,8 +58,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("Part 1 (checkout): SELECT 1 -> {one}");
     } // dropped here, returned to the pool
 
-    // Each cycle checks out, queries, then drops before the next checkout, so
-    // the returned connection is recycled and reused.
     const CYCLES: usize = 3;
     for i in 1..=CYCLES {
         let mut conn = pool.get().await?;
@@ -80,8 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("Part 2 (sequential reuse): cycle {i}/{CYCLES} checkout+query+drop OK");
     }
 
-    // The pool is cheap to clone (an Arc internally) and shared across tasks.
-    // All checkouts succeed, bounded by `max_size`.
+    // Cloning the pool is cheap; clones share the same connections.
     const N: usize = 4;
     let mut tasks = JoinSet::new();
     for _ in 0..N {

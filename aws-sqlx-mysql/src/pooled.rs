@@ -80,12 +80,9 @@ impl PooledDialect for SqlxMySqlDriverDialect {
                 PluginError::from(sqlx_driver_error(err))
             })?;
 
-            // Restore autocommit: each checkout builds a wrapper that assumes
-            // autocommit is on, so a stale `autocommit = 0` would desync the
-            // wrapper's transaction tracking. Discard the connection if this
-            // fails; success also proves the connection is still alive. Other
-            // session settings changed with raw SQL (`SET ...`) are owned by
-            // the application and persist across checkouts.
+            // Each checkout builds a wrapper that assumes autocommit is on, so a
+            // stale `autocommit = 0` would desync its transaction tracking.
+            // Success also proves the connection is still alive.
             conn.execute("SET autocommit = 1")
                 .await
                 .map(drop)

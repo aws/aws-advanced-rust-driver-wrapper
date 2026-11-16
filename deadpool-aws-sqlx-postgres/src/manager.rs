@@ -22,13 +22,9 @@ use sqlx::Executor;
 
 /// A `deadpool::managed::Manager` for `AwsPgConnection`.
 ///
-/// Owns everything needed to open a wrapper connection: the connection URL
-/// (carrying any wrapper properties), a shared `App` service root borrowed per
-/// `create`, and an optional configuration profile name. It is plain and not
-/// generic; the pooled connection carries no TLS type parameter.
-///
-/// `Debug` is intentionally not derived: `App` does not implement `Debug`, so
-/// the `Arc<App<..>>` field would block the derive.
+/// Recycle runs `ROLLBACK` if a transaction may be open and `SELECT 1`
+/// otherwise; any error discards the connection. Recycle runs through the
+/// plugin chain and can trigger a failover, so keep a recycle timeout set.
 pub struct AwsSqlxPgManager {
     url: String,
     app: Arc<App<SqlxPgDriverDialect>>,
@@ -36,8 +32,8 @@ pub struct AwsSqlxPgManager {
 }
 
 impl AwsSqlxPgManager {
-    /// Create a manager from a connection URL, a shared `App`, and an optional
-    /// configuration profile name.
+    /// Create a manager. `profile_name` selects a configuration profile; `None`
+    /// uses the default configuration.
     pub fn new(
         url: String,
         app: Arc<App<SqlxPgDriverDialect>>,
@@ -69,18 +65,9 @@ impl Manager for AwsSqlxPgManager {
         conn: &mut Self::Type,
         _metrics: &Metrics,
     ) -> RecycleResult<Self::Error> {
-        // End a transaction the previous borrower left open, or run a plain
-        // health check when none is tracked: Postgres answers a bare ROLLBACK
-        // with a warning that sqlx logs on every checkout. ROLLBACK runs instead
-        // of the health check, not after it, because a transaction aborted by a
-        // failed statement rejects every other statement until it is rolled
-        // back. Either round trip proves the connection is alive; any error
-        // (including a failover) discards it.
-        //
-        // Session settings changed with raw SQL (`SET ...`) are owned by the
-        // application and persist across checkouts.
-        // TODO: restore wrapper-tracked session state (read-only, isolation,
-        // schema) once the session state service applies it to the server.
+        // ROLLBACK replaces the health check rather than following it: an
+        // aborted transaction rejects every other statement until rolled back.
+        // SELECT 1 is used otherwise because Postgres warns on a bare ROLLBACK.
         let sql = if conn.in_transaction() {
             "ROLLBACK"
         } else {

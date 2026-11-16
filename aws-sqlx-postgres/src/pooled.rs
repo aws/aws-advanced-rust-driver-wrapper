@@ -65,9 +65,6 @@ impl PooledDialect for SqlxPgDriverDialect {
             // a warning, not an error, so a failure means the transaction state
             // is unknown and the connection is discarded. A successful rollback
             // also proves the connection is still alive.
-            //
-            // Session settings changed with raw SQL (`SET ...`) are owned by the
-            // application and intentionally persist across checkouts.
             conn.execute("ROLLBACK").await.map(drop).map_err(|err| {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
                 PluginError::from(sqlx_driver_error(err))

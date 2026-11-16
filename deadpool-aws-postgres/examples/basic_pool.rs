@@ -12,20 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example: an external deadpool pool of `AwsClient` connections.
-//!
-//! Builds an `AwsPostgresPool` with `AwsPostgresPoolConfig`, then exercises the
-//! end-to-end checkout flow against a live cluster:
-//!
-//! Part 1 - checkout + query: `pool.get()` yields a pooled client; call
-//! `AwsClient` methods directly on it via `Deref`/`DerefMut`.
-//!
-//! Part 2 - return + reuse: drop the checked-out object (it returns to the
-//! pool), then check out again. The second checkout reuses the pooled
-//! connection, and recycle runs `ROLLBACK` on it at checkout.
-//!
-//! Part 3 - concurrent checkouts: borrow several connections at once up to
-//! `max_size` and query on each.
+//! Example: checkout, reuse, and concurrent use of a deadpool pool of
+//! `AwsClient` connections.
 //!
 //! Run with:
 //!   cargo run -p deadpool-aws-postgres --example basic_pool
@@ -50,8 +38,6 @@ use rustls::ClientConfig;
 use rustls::RootCertStore;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-/// Default path to the RDS CA bundle shipped with the aws-tokio-postgres
-/// examples (reused here rather than duplicated).
 const DEFAULT_RDS_CA_BUNDLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../aws-tokio-postgres/examples/global-bundle.pem"
@@ -103,12 +89,9 @@ async fn main() -> Result<(), PluginError> {
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
 
-    // One shared `App` holds the cluster-scoped services; every pooled
-    // connection shares it.
+    // Every pooled connection shares the one `App`.
     let app = Arc::new(App::new());
 
-    // Build the pool. `max_size` caps live connections; the connection string
-    // carries any wrapper properties (e.g. `?wrapperPlugins=...`).
     let pool = AwsPostgresPoolConfig::new(conn_str, tls, app)
         .max_size(4)
         .build()?;
@@ -124,8 +107,6 @@ async fn main() -> Result<(), PluginError> {
         println!("Part 1 (checkout + query): SELECT 1 -> {one}");
     } // client dropped here -> returned to the pool
 
-    // The connection returned above is health-checked by recycle on this
-    // checkout, then handed back out.
     {
         let mut client = pool.get().await.map_err(pool_err)?;
         let msgs = client.simple_query("SELECT 1").await?;
@@ -158,10 +139,8 @@ async fn main() -> Result<(), PluginError> {
     Ok(())
 }
 
-/// Flatten a deadpool `PoolError<PluginError>` into a `PluginError` for this
-/// example's `main` return type. A backend error carries the wrapper error
-/// through unchanged; other pool errors (timeout, etc.) become a configuration
-/// error with the pool's message.
+/// Unwrap backend errors; report other pool errors (such as a timeout) as a
+/// configuration error.
 fn pool_err(e: deadpool::managed::PoolError<PluginError>) -> PluginError {
     match e {
         deadpool::managed::PoolError::Backend(err) => err,

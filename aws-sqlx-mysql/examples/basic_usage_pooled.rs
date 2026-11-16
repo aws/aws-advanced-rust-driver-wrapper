@@ -109,8 +109,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Part 3: recycle proof, autocommit reset and tx rollback across reconnects.
     // Sequential connect/drop cycles reacquire the same pooled physical
     // connection, so recycle (ROLLBACK / SET autocommit = 1) is observable.
-    // Other session settings changed with raw SQL are owned by the application
-    // and persist across checkouts.
     println!("Part 3 (recycle proof) for host {host}:{port}");
 
     // 3a. Autocommit disabled on conn A must be back on for conn B.

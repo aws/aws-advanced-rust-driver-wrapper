@@ -14,28 +14,10 @@
 
 //! Live external-pool integration tests for `deadpool-aws-sqlx-mysql`.
 //!
-//! Exercise the `deadpool`-backed pool over `aws-sqlx-mysql` end to end against
-//! a real cluster: building a pool, checking a connection out through the full
-//! wrapper plugin chain, running queries on the pooled object, returning it so
-//! the manager's recycle step runs, and checking out several connections from
-//! the one shared `App`.
-//!
-//! Recycle tests identify the physical connection by `CONNECTION_ID()`, since a
-//! failed recycle silently replaces the connection with a fresh one that would
-//! still answer queries.
-//!
-//! Host/container-driven: these require `TEST_ENV_INFO_JSON` from the Java host.
-//! Its absence (or a malformed value) is a HARD failure (`common::env_info()`
-//! panics) because these tests only ever run under the Java host, so a missing
-//! contract is always a real failure, never a skip. They RUN in the MySQL
-//! integration CI cells against a real cluster.
-//!
-//! Deployment-aware: one body serves AURORA / RDS_MULTI_AZ_CLUSTER /
-//! RDS_MULTI_AZ_INSTANCE; the harness resolves the right endpoint and query.
-//!
-//! Scalar width note: sqlx-mysql decodes MySQL integers as `i64`, so `SELECT 1`
-//! results are read as `i64`. `CONNECTION_ID()` is `BIGINT UNSIGNED` and
-//! decodes as `u64`.
+//! Recycle tests compare `CONNECTION_ID()` across checkouts, because a failed
+//! recycle silently replaces the connection with a new one that still answers
+//! queries. sqlx-mysql decodes integer literals as `i64` and `CONNECTION_ID()`
+//! (`BIGINT UNSIGNED`) as `u64`.
 
 mod common;
 
@@ -51,13 +33,10 @@ use deadpool_aws_sqlx_mysql::{AwsSqlxMySqlPool, AwsSqlxMySqlPoolConfig};
 use rstest::rstest;
 use sqlx::{Connection, Executor, MySql, MySqlConnection};
 
-/// How long to wait for a killed session to disappear from the process list.
 const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 const KILL_POLL: Duration = Duration::from_millis(200);
 
-/// Run the deployment-appropriate connectivity query on a pooled connection and
-/// assert it reaches a real instance. Falls back to `SELECT 1` for deployments
-/// without an instance-id query (RDS_MULTI_AZ_INSTANCE).
+/// Query the instance id, or `SELECT 1` on deployments without one.
 async fn assert_pooled_query(info: &TestEnvironmentInfo, conn: &mut AwsMySqlConnection) {
     use sqlx::Row;
     match instance_id_sql(info.request.engine, info.request.deployment) {
@@ -70,7 +49,6 @@ async fn assert_pooled_query(info: &TestEnvironmentInfo, conn: &mut AwsMySqlConn
             assert!(!id.is_empty(), "instance id should not be empty");
         }
         None => {
-            // MySQL integer literals decode as i64 (see module note).
             let row = sqlx::query("SELECT 1")
                 .fetch_one(conn)
                 .await
@@ -81,7 +59,6 @@ async fn assert_pooled_query(info: &TestEnvironmentInfo, conn: &mut AwsMySqlConn
     }
 }
 
-/// Build a pool over the deployment's default endpoint with the given size.
 fn build_pool(target: &Target, max_size: usize) -> AwsSqlxMySqlPool {
     AwsSqlxMySqlPoolConfig::new(sqlx_mysql_url(target), Arc::new(App::new()))
         .max_size(max_size)
@@ -89,7 +66,6 @@ fn build_pool(target: &Target, max_size: usize) -> AwsSqlxMySqlPool {
         .expect("build pool")
 }
 
-/// The server connection ID, which identifies the physical connection.
 async fn connection_id(conn: &mut AwsMySqlConnection) -> u64 {
     sqlx::query_scalar("SELECT CONNECTION_ID()")
         .fetch_one(&mut *conn)
@@ -97,7 +73,6 @@ async fn connection_id(conn: &mut AwsMySqlConnection) -> u64 {
         .expect("connection id query")
 }
 
-/// Whether this session has an active InnoDB transaction.
 async fn in_open_transaction(conn: &mut AwsMySqlConnection) -> bool {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.innodb_trx \
@@ -109,8 +84,7 @@ async fn in_open_transaction(conn: &mut AwsMySqlConnection) -> bool {
     count > 0
 }
 
-/// A direct, unpooled connection for setup, inspection, and cleanup from
-/// outside the pool.
+/// An unpooled connection for setup and cleanup.
 async fn direct_connection(target: &Target) -> MySqlConnection {
     let url = format!(
         "mysql://{}:{}@{}:{}/{}",
@@ -121,8 +95,7 @@ async fn direct_connection(target: &Target) -> MySqlConnection {
         .expect("direct admin connection")
 }
 
-/// A table name unique to this run, so parallel tests and reruns never share a
-/// table.
+/// Unique per run, so parallel tests and reruns never share a table.
 fn unique_table() -> String {
     format!("external_pool_tx_{}", uuid::Uuid::new_v4().simple())
 }
@@ -143,7 +116,6 @@ enum Finish {
 }
 
 impl Finish {
-    /// Rows left in the table once the transaction that inserted one has ended.
     fn expected_rows(self) -> i64 {
         match self {
             Finish::Rollback | Finish::Drop => 0,
@@ -151,14 +123,11 @@ impl Finish {
     }
 }
 
-/// Kill session `id` from a separate, unpooled connection and wait until it is
-/// gone, so the pooled connection is definitely broken when it is next
-/// recycled.
+/// Kill session `id` and wait until it is gone.
 async fn kill_session(target: &Target, id: u64) {
     let mut admin = direct_connection(target).await;
 
-    // `id` is a server-issued integer, so formatting it into the statement is
-    // safe; KILL does not accept a bound parameter.
+    // KILL takes no bound parameter; `id` is a server-issued integer.
     admin
         .execute(format!("KILL {id}").as_str())
         .await
@@ -183,9 +152,6 @@ async fn kill_session(target: &Target, id: u64) {
     }
 }
 
-/// Building the pool and checking a connection out opens a real connection
-/// through the wrapper plugin chain, and the pooled object is immediately
-/// usable for queries. No profile is set, so this takes the default path.
 #[tokio::test]
 async fn external_pool_mysql_create_and_query() {
     let info = common::env_info();
@@ -195,18 +161,10 @@ async fn external_pool_mysql_create_and_query() {
     let target = Target::from_env_info(&info).expect("resolve target");
     let pool = build_pool(&target, 4);
 
-    // The pooled `Object` derefs to `AwsMySqlConnection`, so `&mut obj` coerces
-    // to the `&mut AwsMySqlConnection` the helper expects.
     let mut obj = pool.get().await.expect("checkout");
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// A connection returned to the pool is health-checked and rolled back by the
-/// manager's recycle step, so a later checkout of the same physical slot hands
-/// back a reusable connection. A failed recycle makes deadpool discard
-/// the connection and open a new one, which would still answer queries, so the
-/// test compares the server connection ID across both checkouts to prove the
-/// second checkout got the same physical connection.
 #[tokio::test]
 async fn external_pool_mysql_recycle_reuse() {
     let info = common::env_info();
@@ -229,9 +187,6 @@ async fn external_pool_mysql_recycle_reuse() {
     );
 }
 
-/// Session state set with raw SQL is owned by the application, so recycle
-/// leaves user variables in place and the next borrower of the same physical
-/// connection sees them.
 #[tokio::test]
 async fn external_pool_mysql_recycle_preserves_session_state() {
     let info = common::env_info();
@@ -267,11 +222,8 @@ async fn external_pool_mysql_recycle_preserves_session_state() {
     );
 }
 
-/// Autocommit changed with raw SQL is application-owned session state, so
-/// recycle leaves it in place. The pooled object is the whole wrapper
-/// connection, so the wrapper's tracked autocommit carries over with the
-/// session; a transaction-sensitive statement on the second checkout confirms
-/// the wrapper still treats autocommit as off.
+/// The wrapper's tracked autocommit lives on the pooled connection, so it stays
+/// in sync with the server across checkouts.
 #[tokio::test]
 async fn external_pool_mysql_recycle_preserves_autocommit() {
     let info = common::env_info();
@@ -307,20 +259,17 @@ async fn external_pool_mysql_recycle_preserves_autocommit() {
         .expect("autocommit query");
     assert_eq!(autocommit, 0, "recycle should leave autocommit off");
 
-    // With autocommit off in the wrapper as well as on the server, any query
-    // opens an implicit transaction the wrapper tracks.
+    // With autocommit off, the query above opened an implicit transaction.
     assert!(
         obj.in_transaction(),
         "wrapper should still track autocommit = 0 and see the implicit transaction"
     );
 }
 
-/// A transaction left open by one borrower is rolled back by recycle before the
-/// next borrower sees the connection. The transaction is opened with a raw
-/// statement rather than `begin()`, because sqlx's transaction guard would roll
-/// back on drop by itself and leave recycle's `ROLLBACK` untested.
-/// `WITH CONSISTENT SNAPSHOT` makes InnoDB register the transaction
-/// immediately, so it is visible in `innodb_trx` before any table is read.
+/// Uses a raw statement rather than `begin()`: sqlx's guard rolls back on drop
+/// by itself, which would leave recycle's `ROLLBACK` untested.
+/// `WITH CONSISTENT SNAPSHOT` makes the transaction appear in `innodb_trx`
+/// before any table is read.
 #[tokio::test]
 async fn external_pool_mysql_recycle_rolls_back_open_transaction() {
     let info = common::env_info();
@@ -355,12 +304,9 @@ async fn external_pool_mysql_recycle_rolls_back_open_transaction() {
     );
 }
 
-/// A transaction the wrapper does not track is still rolled back by recycle.
-/// `SET SESSION autocommit = 0` turns autocommit off on the server without the
-/// wrapper noticing, so the following INSERT opens a transaction that
-/// `in_transaction()` does not report. Recycle must still roll it back:
-/// otherwise the next borrower inherits the uncommitted row and its locks, and
-/// its own COMMIT would commit them.
+/// `SET SESSION autocommit = 0` is not tracked, so the following INSERT opens a
+/// transaction `in_transaction()` misses. Recycle must still roll it back, or
+/// the next borrower inherits the uncommitted row and its locks.
 #[tokio::test]
 async fn external_pool_mysql_recycle_rolls_back_untracked_transaction() {
     let info = common::env_info();
@@ -427,9 +373,6 @@ async fn external_pool_mysql_recycle_rolls_back_untracked_transaction() {
         .expect("drop table");
 }
 
-/// A pooled connection whose session was killed fails recycle's health check,
-/// so deadpool discards it and the next checkout gets a new, working
-/// connection with a different connection ID.
 #[tokio::test]
 async fn external_pool_mysql_broken_connection_is_replaced() {
     let info = common::env_info();
@@ -458,9 +401,6 @@ async fn external_pool_mysql_broken_connection_is_replaced() {
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// With every connection checked out, `get()` waits for the configured wait
-/// timeout and fails with a wait timeout instead of opening an extra
-/// connection. Releasing the held connection frees the slot again.
 #[tokio::test]
 async fn external_pool_mysql_exhausted_pool_times_out() {
     let info = common::env_info();
@@ -498,8 +438,6 @@ async fn external_pool_mysql_exhausted_pool_times_out() {
     assert_pooled_query(&info, &mut obj).await;
 }
 
-/// Wrong credentials surface from `get()` as `PoolError::Backend` carrying the
-/// wrapper's connect error, and the checkout fails rather than hanging.
 #[tokio::test]
 async fn external_pool_mysql_bad_credentials_fail_checkout() {
     let info = common::env_info();
@@ -520,10 +458,6 @@ async fn external_pool_mysql_bad_credentials_fail_checkout() {
     );
 }
 
-/// Every connection the pool opens borrows the one shared `App` passed to the
-/// builder. The single shared `App` is guaranteed by construction; this checks
-/// out two connections concurrently, queries both to exercise that shared
-/// topology end to end, and asserts they are distinct physical connections.
 #[tokio::test]
 async fn external_pool_mysql_shared_app_topology() {
     let info = common::env_info();
@@ -546,11 +480,7 @@ async fn external_pool_mysql_shared_app_topology() {
     );
 }
 
-/// With no registered profile, building the pool without `profile_name` takes
-/// the default-configuration arm of `create`, and checkout plus query succeed.
-/// The with-profile arm requires a profile registered on the `App`, which the
-/// shared harness does not provision, so only the default arm is exercised here
-/// (the branch selection itself is covered structurally).
+/// The harness registers no profiles, so only the default arm of `create` runs.
 #[tokio::test]
 async fn external_pool_mysql_default_profile_connects() {
     use sqlx::Row;
@@ -570,11 +500,8 @@ async fn external_pool_mysql_default_profile_connects() {
     assert_eq!(value, 1);
 }
 
-/// A transaction opened with `begin()` on a pooled connection behaves as it
-/// would on a direct one: a rollback or a dropped guard discards the row. The
-/// next checkout reuses the same physical connection with no InnoDB
-/// transaction open and none tracked by the wrapper, so the pool hands out a
-/// clean connection whichever way the transaction ended.
+/// After a rollback or a dropped guard, the next checkout reuses the connection
+/// with no transaction open or tracked, and the row is gone.
 #[rstest]
 #[case::rollback(Finish::Rollback)]
 #[case::drop(Finish::Drop)]
