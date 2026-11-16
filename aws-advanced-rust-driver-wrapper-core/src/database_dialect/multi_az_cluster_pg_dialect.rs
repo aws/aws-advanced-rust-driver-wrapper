@@ -32,13 +32,14 @@ impl Dialect for MultiAzClusterPgDialect {
     async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
         match executor
             .query_string(MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY)
-            .await?
+            .await
         {
-            Some(_) => {
+            Ok(Some(_)) => {
                 log::debug!("[MultiAzClusterPgDialect] dialect confirmed");
                 Ok(true)
             }
-            None => Ok(false),
+            Ok(None) => Ok(false),
+            Err(_) => Ok(false),
         }
     }
 

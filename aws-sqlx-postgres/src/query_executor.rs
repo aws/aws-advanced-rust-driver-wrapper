@@ -147,6 +147,20 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         }
     }
 
+    async fn check_writer_id_exists(
+        &mut self,
+        sql: &str,
+        dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        match dialect_type {
+            DatabaseDialectType::MultiAzClusterPg(_) => {
+                let writer_id = self.query_string(sql).await?;
+                Ok(writer_id.is_some())
+            }
+            _ => self.check_exists(sql).await,
+        }
+    }
+
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)

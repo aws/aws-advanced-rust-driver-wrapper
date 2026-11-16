@@ -150,6 +150,28 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         }
     }
 
+    async fn check_writer_id_exists(
+        &mut self,
+        sql: &str,
+        dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        match dialect_type {
+            DatabaseDialectType::MultiAzClusterMysql(_) => {
+                let row = sqlx::query(sql)
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(sqlx_driver_error)?;
+                let writer_id = row
+                    .map(|r| r.try_get::<u64, _>("Source_Server_Id"))
+                    .transpose()
+                    .map_err(sqlx_driver_error)?
+                    .map(|id| id.to_string());
+                Ok(writer_id.is_some())
+            }
+            _ => self.check_exists(sql).await,
+        }
+    }
+
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)

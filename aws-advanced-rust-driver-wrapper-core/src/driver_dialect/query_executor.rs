@@ -127,6 +127,19 @@ pub trait QueryExecutor: Send {
     /// a negative answer.
     async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError>;
 
+    /// Execute a writer ID query and return true if it returns at least one row.
+    /// Writer ID queries are dialect dependent.
+    ///
+    /// A query that fails because the object it probes for is absent or unusable
+    /// returns `Ok(false)`, judged by [`classify_probe_failure`]. Any other failure is
+    /// returned as an error, so callers are not left treating a broken connection as
+    /// a negative answer.
+    async fn check_writer_id_exists(
+        &mut self,
+        sql: &str,
+        dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError>;
+
     /// Execute a query and return the first column of the first row as a boolean.
     /// Returns `Ok(None)` if the query returns no rows.
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError>;
