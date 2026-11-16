@@ -57,6 +57,18 @@ static AURORA_DNS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ).unwrap()
 });
 
+static AURORA_CLUSTER_GROUP_DNS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?P<instance>.+)\.(?P<dns>rw-|ro-)(?P<domain>[a-zA-Z0-9]+\.db-cluster-group\.(?P<region>[a-zA-Z0-9\-]+)\.(rds|rds-fips)\.amazonaws\.(com|au|eu|uk)\.?)$"
+    ).unwrap()
+});
+
+static AURORA_DATA_GROUP_DNS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?P<instance>.+)\.(?P<dns>ro-)?(?P<domain>[a-zA-Z0-9]+\.data-group\.(?P<region>[a-zA-Z0-9\-]+)\.(rds|rds-fips)\.amazonaws\.(com|au|eu|uk)\.?)$"
+    ).unwrap()
+});
+
 /// Matches China region RDS endpoints.
 /// Named groups: `instance`, `dns`, `domain`, `region`.
 static AURORA_CHINA_DNS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -156,6 +168,10 @@ pub enum RdsUrlType {
     RdsAuroraLimitlessDbShardGroup,
     /// The host is an Aurora Global Database writer cluster endpoint.
     RdsGlobalWriterCluster,
+    RdsClusterGroupWriter,
+    RdsClusterGroupReader,
+    RdsDataGroupWriter,
+    RdsDataGroupReader,
     /// The host does not match any known RDS endpoint pattern.
     Other,
 }
@@ -250,6 +266,8 @@ fn get_dns_group(host: &str) -> Option<String> {
 
     // Try each DNS pattern in order (including global writer pattern)
     let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
+        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -307,6 +325,14 @@ pub fn identify_rds_type(host: &str) -> RdsUrlType {
         }
     }
 
+    if let Some(captures) = AURORA_DATA_GROUP_DNS_PATTERN.captures(&prepared) {
+        return if captures.name("dns").is_some() {
+            RdsUrlType::RdsDataGroupReader
+        } else {
+            RdsUrlType::RdsDataGroupWriter
+        };
+    }
+
     // Use get_dns_group for classification
     match get_dns_group(&prepared) {
         Some(ref dns) if dns.eq_ignore_ascii_case("global-") => RdsUrlType::RdsGlobalWriterCluster,
@@ -317,6 +343,8 @@ pub fn identify_rds_type(host: &str) -> RdsUrlType {
             RdsUrlType::RdsAuroraLimitlessDbShardGroup
         }
         Some(ref dns) if dns.starts_with("proxy-") => RdsUrlType::RdsProxy,
+        Some(ref dns) if dns.eq_ignore_ascii_case("rw-") => RdsUrlType::RdsClusterGroupWriter,
+        Some(ref dns) if dns.eq_ignore_ascii_case("ro-") => RdsUrlType::RdsClusterGroupReader,
         Some(_) => RdsUrlType::Other,
         None => {
             // Check if it matches any RDS DNS pattern (instance endpoint has no dns-group)
@@ -362,6 +390,8 @@ pub fn get_rds_instance_host_pattern(host: &str) -> String {
     }
 
     let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
+        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -391,6 +421,8 @@ pub fn get_rds_cluster_id(host: &str) -> Option<String> {
     }
 
     let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
+        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -403,7 +435,7 @@ pub fn get_rds_cluster_id(host: &str) -> Option<String> {
     for pattern in patterns {
         if let Some(captures) = pattern.captures(&prepared) {
             // Only return cluster ID if there IS a dns-group prefix
-            if captures.name("dns").is_some() {
+            if captures.name("dns").is_some() || is_data_group_dns(&prepared) {
                 return captures.name("instance").map(|m| m.as_str().to_string());
             }
         }
@@ -424,6 +456,8 @@ pub fn get_rds_instance_id(host: &str) -> Option<String> {
     }
 
     let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
+        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -433,7 +467,7 @@ pub fn get_rds_instance_id(host: &str) -> Option<String> {
     for pattern in patterns {
         if let Some(captures) = pattern.captures(&prepared) {
             // Only return instance ID if there is NO dns-group prefix
-            if captures.name("dns").is_none() {
+            if captures.name("dns").is_none() && !is_data_group_dns(&prepared) {
                 return captures.name("instance").map(|m| m.as_str().to_string());
             }
         }
@@ -455,6 +489,8 @@ pub fn get_rds_region(host: &str) -> Option<String> {
 
     // Try RDS DNS patterns first
     let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
+        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -645,7 +681,9 @@ pub fn is_rds_instance(host: &str) -> bool {
         return false;
     }
     // An instance endpoint is RDS DNS that carries no cluster or proxy DNS group.
-    get_dns_group(&prepared).is_none() && is_rds_dns_internal(&prepared)
+    get_dns_group(&prepared).is_none()
+        && is_rds_dns_internal(&prepared)
+        && !is_data_group_dns(&prepared)
 }
 
 pub fn is_rds_dns(host: &str) -> bool {
@@ -664,6 +702,8 @@ fn is_rds_dns_internal(prepared: &str) -> bool {
     }
 
     let patterns: &[&LazyLock<Regex>] = &[
+        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
+        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -690,6 +730,35 @@ pub fn is_limitless_db_shard_group_dns(host: &str) -> bool {
 pub fn is_global_db_writer_cluster_dns(host: &str) -> bool {
     let prepared = prepare_host(host);
     matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("global-"))
+}
+
+pub fn is_cluster_group_writer_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("rw-"))
+}
+
+pub fn is_cluster_group_reader_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    !is_data_group_dns(&prepared)
+        && matches!(get_dns_group(&prepared).as_deref(), Some(dns) if dns.eq_ignore_ascii_case("ro-"))
+}
+
+fn is_data_group_dns(prepared: &str) -> bool {
+    AURORA_DATA_GROUP_DNS_PATTERN.is_match(prepared)
+}
+
+pub fn is_data_group_writer_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    AURORA_DATA_GROUP_DNS_PATTERN
+        .captures(&prepared)
+        .is_some_and(|captures| captures.name("dns").is_none())
+}
+
+pub fn is_data_group_reader_dns(host: &str) -> bool {
+    let prepared = prepare_host(host);
+    AURORA_DATA_GROUP_DNS_PATTERN
+        .captures(&prepared)
+        .is_some_and(|captures| captures.name("dns").is_some())
 }
 
 /// Returns true if `host` is a literal IP address rather than a hostname.
@@ -908,6 +977,34 @@ mod tests {
         "my-cluster.shardgrp-abc123.us-east-1.rds.amazonaws.com",
         RdsUrlType::RdsAuroraLimitlessDbShardGroup
     )]
+    #[case::cluster_group_writer(
+        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsClusterGroupWriter
+    )]
+    #[case::cluster_group_reader(
+        "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsClusterGroupReader
+    )]
+    #[case::cluster_group_writer_upper(
+        "GROUP-TEST-NAME.RW-XYZ.DB-CLUSTER-GROUP.US-EAST-2.RDS.AMAZONAWS.COM",
+        RdsUrlType::RdsClusterGroupWriter
+    )]
+    #[case::data_group_writer(
+        "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsDataGroupWriter
+    )]
+    #[case::data_group_reader(
+        "database-test-name.ro-XYZ.data-group.us-east-2.rds.amazonaws.com",
+        RdsUrlType::RdsDataGroupReader
+    )]
+    #[case::data_group_writer_upper(
+        "DATABASE-TEST-NAME.XYZ.DATA-GROUP.US-EAST-2.RDS.AMAZONAWS.COM",
+        RdsUrlType::RdsDataGroupWriter
+    )]
+    #[case::data_group_reader_upper(
+        "DATABASE-TEST-NAME.RO-XYZ.DATA-GROUP.US-EAST-2.RDS.AMAZONAWS.COM",
+        RdsUrlType::RdsDataGroupReader
+    )]
     // Other
     #[case::other_plain("example.com", RdsUrlType::Other)]
     #[case::other_elb("my-lb.elb.us-east-1.amazonaws.com", RdsUrlType::Other)]
@@ -1069,6 +1166,116 @@ mod tests {
         let regions = parse_accessible_regions(Some("us-east-2,eu-west-1")).unwrap();
 
         assert_eq!(is_region_known_inaccessible(host, Some(&regions)), expected);
+    }
+
+    #[test]
+    fn test_cluster_group_dns() {
+        let writer = "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+        let reader = "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+        let cluster = "database-test-name.cluster-XYZ.us-east-2.rds.amazonaws.com";
+        let cluster_ro = "database-test-name.cluster-ro-XYZ.us-east-2.rds.amazonaws.com";
+        let instance = "instance-test-name.XYZ.us-east-2.rds.amazonaws.com";
+
+        assert!(is_cluster_group_writer_dns(writer));
+        assert!(!is_cluster_group_writer_dns(reader));
+        assert!(!is_cluster_group_writer_dns(cluster));
+        assert!(!is_cluster_group_writer_dns(instance));
+
+        assert!(is_cluster_group_reader_dns(reader));
+        assert!(!is_cluster_group_reader_dns(writer));
+        assert!(!is_cluster_group_reader_dns(cluster_ro));
+        assert!(!is_cluster_group_reader_dns(instance));
+
+        assert!(is_rds_dns(writer));
+        assert!(is_rds_dns(reader));
+        assert!(!is_rds_instance(writer));
+        assert!(!is_rds_instance(reader));
+        assert!(!is_rds_cluster_dns(writer));
+        assert!(!is_rds_cluster_dns(reader));
+        assert!(!is_writer_cluster_dns(writer));
+        assert!(!is_reader_cluster_dns(reader));
+
+        assert_eq!(get_rds_region(writer).as_deref(), Some("us-east-2"));
+        assert_eq!(get_rds_region(reader).as_deref(), Some("us-east-2"));
+        assert_eq!(
+            get_rds_cluster_id(writer).as_deref(),
+            Some("group-test-name")
+        );
+        assert_eq!(
+            get_rds_cluster_id(reader).as_deref(),
+            Some("group-test-name")
+        );
+        assert_eq!(get_rds_instance_id(writer), None);
+        assert_eq!(
+            get_rds_instance_host_pattern(writer),
+            "?.XYZ.db-cluster-group.us-east-2.rds.amazonaws.com"
+        );
+    }
+
+    #[test]
+    fn test_data_group_dns() {
+        let writer = "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com";
+        let reader = "database-test-name.ro-XYZ.data-group.us-east-2.rds.amazonaws.com";
+        let cluster_group_writer =
+            "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+        let cluster_group_reader =
+            "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+        let cluster = "database-test-name.cluster-XYZ.us-east-2.rds.amazonaws.com";
+        let cluster_ro = "database-test-name.cluster-ro-XYZ.us-east-2.rds.amazonaws.com";
+        let instance = "test-instance.XYZ.us-east-2.rds.amazonaws.com";
+
+        assert!(is_data_group_writer_dns(writer));
+        assert!(!is_data_group_writer_dns(reader));
+        assert!(!is_data_group_writer_dns(cluster_group_writer));
+        assert!(!is_data_group_writer_dns(cluster));
+        assert!(!is_data_group_writer_dns(instance));
+
+        assert!(is_data_group_reader_dns(reader));
+        assert!(!is_data_group_reader_dns(writer));
+        assert!(!is_data_group_reader_dns(cluster_group_reader));
+        assert!(!is_data_group_reader_dns(cluster_ro));
+        assert!(!is_data_group_reader_dns(instance));
+
+        assert!(!is_cluster_group_writer_dns(writer));
+        assert!(!is_cluster_group_reader_dns(reader));
+        assert!(is_cluster_group_writer_dns(cluster_group_writer));
+        assert!(is_cluster_group_reader_dns(cluster_group_reader));
+        assert_eq!(
+            identify_rds_type(cluster_group_writer),
+            RdsUrlType::RdsClusterGroupWriter
+        );
+        assert_eq!(
+            identify_rds_type(cluster_group_reader),
+            RdsUrlType::RdsClusterGroupReader
+        );
+        assert_eq!(identify_rds_type(instance), RdsUrlType::RdsInstance);
+
+        assert!(is_rds_dns(writer));
+        assert!(is_rds_dns(reader));
+        assert!(!is_rds_instance(writer));
+        assert!(!is_rds_instance(reader));
+        assert!(is_rds_instance(instance));
+        assert!(!is_rds_cluster_dns(writer));
+        assert!(!is_rds_cluster_dns(reader));
+        assert!(!is_writer_cluster_dns(writer));
+        assert!(!is_reader_cluster_dns(reader));
+
+        assert_eq!(get_rds_region(writer).as_deref(), Some("us-east-2"));
+        assert_eq!(get_rds_region(reader).as_deref(), Some("us-east-2"));
+        assert_eq!(
+            get_rds_cluster_id(writer).as_deref(),
+            Some("database-test-name")
+        );
+        assert_eq!(
+            get_rds_cluster_id(reader).as_deref(),
+            Some("database-test-name")
+        );
+        assert_eq!(get_rds_instance_id(writer), None);
+        assert_eq!(get_rds_instance_id(reader), None);
+        assert_eq!(
+            get_rds_instance_host_pattern(writer),
+            "?.XYZ.data-group.us-east-2.rds.amazonaws.com"
+        );
     }
 
     #[test]
