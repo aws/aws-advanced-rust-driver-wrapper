@@ -101,6 +101,8 @@ impl TopologyUtils for AuroraTopologyUtils {
         executor: &mut dyn QueryExecutor,
     ) -> Result<bool, PluginError> {
         let writer_id_sql = self.topology_info.writer_id_query;
-        Ok(executor.check_exists(writer_id_sql).await?)
+        Ok(executor
+            .check_writer_id_exists(writer_id_sql, self.dialect_type)
+            .await?)
     }
 }

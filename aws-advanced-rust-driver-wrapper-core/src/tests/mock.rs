@@ -89,6 +89,13 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         todo!("MockExecutor::check_exists")
     }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        todo!("MockExecutor::check_writer_id_exists")
+    }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         todo!("MockExecutor::query_bool")
     }
@@ -202,6 +209,13 @@ pub struct ScriptedExecutor {
 #[async_trait::async_trait]
 impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
+        Ok(true)
+    }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
         Ok(true)
     }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {

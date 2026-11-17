@@ -1195,6 +1195,9 @@ mod tests {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_check_writer_id_exists()
+            .returning(|_, _| Ok(true));
+        mock.expect_query_rows().returning(|_| Ok(vec![]));
         // The global tables exist but span one region, so the global dialect does not match.
         mock.expect_query_int().returning(|_| Ok(Some(1)));
         mock.expect_query_string().returning(|_| Ok(None));
