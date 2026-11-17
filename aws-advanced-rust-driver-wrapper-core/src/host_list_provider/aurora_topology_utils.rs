@@ -100,9 +100,67 @@ impl TopologyUtils for AuroraTopologyUtils {
         &self,
         executor: &mut dyn QueryExecutor,
     ) -> Result<bool, PluginError> {
-        let writer_id_sql = self.topology_info.writer_id_query;
-        Ok(executor
-            .check_writer_id_exists(writer_id_sql, self.dialect_type)
-            .await?)
+        let writer_id_exists = executor
+            .check_writer_id_exists(self.topology_info.writer_id_query, self.dialect_type)
+            .await?;
+        Ok(match self.dialect_type {
+            DatabaseDialectType::NonMultiAzCluster => writer_id_exists,
+            // On a Multi-AZ DB cluster the writer-id query returns the replication source,
+            // so it only has a row when connected to a reader.
+            DatabaseDialectType::MultiAzClusterPg(_)
+            | DatabaseDialectType::MultiAzClusterMysql(_) => !writer_id_exists,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver_dialect::query_executor::MockQueryExecutor;
+    use rstest::rstest;
+
+    const WRITER_ID_QUERY: &str = "SELECT writer";
+
+    fn utils(dialect_type: DatabaseDialectType) -> AuroraTopologyUtils {
+        AuroraTopologyUtils::new(
+            TopologyInfo {
+                topology_query: "SELECT topology",
+                writer_id_query: WRITER_ID_QUERY,
+            },
+            dialect_type,
+        )
+    }
+
+    #[rstest]
+    #[case::aurora_writer(DatabaseDialectType::NonMultiAzCluster, true, true)]
+    #[case::aurora_reader(DatabaseDialectType::NonMultiAzCluster, false, false)]
+    #[case::multi_az_pg_writer(DatabaseDialectType::MultiAzClusterPg("SELECT id"), false, true)]
+    #[case::multi_az_pg_reader(DatabaseDialectType::MultiAzClusterPg("SELECT id"), true, false)]
+    #[case::multi_az_mysql_writer(
+        DatabaseDialectType::MultiAzClusterMysql("SELECT id"),
+        false,
+        true
+    )]
+    #[case::multi_az_mysql_reader(
+        DatabaseDialectType::MultiAzClusterMysql("SELECT id"),
+        true,
+        false
+    )]
+    #[tokio::test]
+    async fn test_is_writer_instance_uses_writer_id_query_for_dialect(
+        #[case] dialect_type: DatabaseDialectType,
+        #[case] writer_id_exists: bool,
+        #[case] expected: bool,
+    ) {
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().times(0);
+        mock.expect_check_writer_id_exists()
+            .withf(move |sql, dt| sql == WRITER_ID_QUERY && *dt == dialect_type)
+            .times(1)
+            .returning(move |_, _| Ok(writer_id_exists));
+
+        let result = utils(dialect_type).is_writer_instance(&mut mock).await;
+
+        assert!(matches!(result, Ok(is_writer) if is_writer == expected));
     }
 }
