@@ -104,8 +104,8 @@ impl FailoverCore {
     /// Record that a transaction was open when the connection failed, so the
     /// outcome is reported as unknown rather than as a clean switch.
     ///
-    /// Production code sets this from the connection's own state, on the paths
-    /// that take the wrapper; this is the way a test can reach the same state.
+    /// Production code sets this from the state of the connection the execute
+    /// pipeline carries; this is the way a test can reach the same state.
     #[cfg(test)]
     pub(crate) fn mark_in_transaction(&self) {
         *self.is_in_transaction.lock().unwrap() = true;
@@ -232,16 +232,16 @@ impl FailoverCore {
         }
     }
 
-    async fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
-    where
+    /// Abandon the failed connection: record and roll back an open transaction.
+    /// The connection itself is closed when it is swapped out and dropped.
+    async fn invalidate_current_connection<D>(
+        &self,
+        plugin_service: &PluginServiceHolder<D>,
+        conn: &mut D::Wrapper,
+    ) where
         D: DriverDialect + 'static,
     {
-        // Read the transaction state off the connection being taken; the plugin
-        // service no longer reports it once the wrapper is removed.
-        let conn = plugin_service.take_client_wrapper();
-        if let Some(mut conn) = conn
-            && conn.transaction_state() == TransactionState::Active
-        {
+        if conn.transaction_state() == TransactionState::Active {
             *self.is_in_transaction.lock().unwrap() = true;
             // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
             // which rolls it back when the old connection closes.
@@ -251,6 +251,8 @@ impl FailoverCore {
         }
     }
 
+    /// Fail over unless the user closed the connection. `None` means no failover
+    /// was attempted.
     async fn pick_new_connection<D, P>(
         &self,
         scope: &FailoverScope,
@@ -258,7 +260,7 @@ impl FailoverCore {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<Option<(D::Wrapper, HostSpec)>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -267,14 +269,18 @@ impl FailoverCore {
             log::debug!(
                 "[FailoverPlugin] Unable to failover, the connection has been explicitly closed."
             );
-            return Ok(());
+            return Ok(None);
         }
 
         scope
-            .failover(self, plugins, plugin_service, props, ctx)
+            .failover(plugins, plugin_service, props, ctx)
             .await
+            .map(Some)
     }
 
+    // Each parameter is a distinct piece of the failing call's context; bundling
+    // them into a struct would only move the argument list elsewhere.
+    #[allow(clippy::too_many_arguments)]
     async fn deal_with_original_error<D, P>(
         &self,
         scope: &FailoverScope,
@@ -282,6 +288,7 @@ impl FailoverCore {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
+        wrapper: &mut D::Wrapper,
         err: PluginError,
     ) -> PluginError
     where
@@ -289,20 +296,50 @@ impl FailoverCore {
         P: ConnectionStringParser + 'static,
     {
         if self.should_err_trigger_connection_switch(scope, &err, plugin_service, props) {
-            self.invalidate_current_connection(plugin_service).await;
+            self.invalidate_current_connection(plugin_service, wrapper)
+                .await;
             plugin_service.set_availability(
                 plugins,
                 &plugin_service.current_host().unwrap(),
                 HostAvailability::NotAvailable,
             );
-            if let Err(e) = self
+            match self
                 .pick_new_connection(scope, plugins, plugin_service, props, ctx)
                 .await
             {
-                return e;
+                Ok(Some((conn, host_spec))) => {
+                    // The failed connection is of no further use to failover, so a
+                    // preserved old connection is dropped (closed) here.
+                    let _ = plugin_service
+                        .set_current_connection(plugins, wrapper, conn, host_spec, None);
+                    return PluginError::Failover(self.return_failover_success(plugin_service));
+                }
+                Ok(None) => {}
+                Err(e) => return e,
             }
         }
         err
+    }
+
+    /// Fail over while opening a connection and return the new connection as the
+    /// opened one. The open pipeline's caller registers it.
+    async fn connect_by_failover<D, P>(
+        &self,
+        scope: &FailoverScope,
+        plugins: &[ConnectionPluginEnum],
+        plugin_service: &PluginServiceHolder<D>,
+        props: &Properties,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        let (conn, _host_spec) = scope.failover(plugins, plugin_service, props, ctx).await?;
+        // Consumes the in-transaction flag and logs the switch; the open call
+        // itself succeeds with the new connection.
+        let _ = self.return_failover_success(plugin_service);
+        Ok(conn)
     }
 
     // ─── Pipelines ───────────────────────────────────────────────────────────
@@ -358,8 +395,7 @@ impl FailoverCore {
             .iter()
             .find(|x| x.host_and_port() == host_spec.host_and_port());
 
-        let mut conn: Option<D::Wrapper> = None;
-        if host_spec_with_availability.is_none()
+        let conn: Option<D::Wrapper> = if host_spec_with_availability.is_none()
             || host_spec_with_availability.unwrap().availability() != HostAvailability::NotAvailable
         {
             match self
@@ -374,7 +410,7 @@ impl FailoverCore {
                 )
                 .await
             {
-                Ok(c) => conn = c,
+                Ok(c) => c,
                 Err(e) => {
                     if !self.should_err_trigger_connection_switch(scope, &e, plugin_service, props)
                     {
@@ -391,35 +427,19 @@ impl FailoverCore {
                         HostAvailability::NotAvailable,
                     );
 
-                    match scope
-                        .failover(self, plugins, plugin_service, props, ctx)
-                        .await
-                    {
-                        Ok(_) => {}
-                        Err(err) => match err {
-                            PluginError::Failover(FailoverError::Success { .. }) => {
-                                conn = plugin_service.take_client_wrapper()
-                            }
-                            e => return Err(e),
-                        },
-                    }
+                    Some(
+                        self.connect_by_failover(scope, plugins, plugin_service, props, ctx)
+                            .await?,
+                    )
                 }
             }
         } else {
             plugin_service.refresh_host_list(plugins, props).await?;
-            match scope
-                .failover(self, plugins, plugin_service, props, ctx)
-                .await
-            {
-                Ok(_) => {}
-                Err(err) => match err {
-                    PluginError::Failover(FailoverError::Success { .. }) => {
-                        conn = plugin_service.take_client_wrapper()
-                    }
-                    e => return Err(e),
-                },
-            }
-        }
+            Some(
+                self.connect_by_failover(scope, plugins, plugin_service, props, ctx)
+                    .await?,
+            )
+        };
 
         // A successful connect can still yield no connection: the stale-DNS helper
         // reports "writer cluster endpoint resolved to a reader, and topology has no
@@ -454,16 +474,6 @@ impl FailoverCore {
     {
         let plugin_service = ctx.plugin_service;
         let props = &ctx.props();
-        let conn_exists = plugin_service.with_client_wrapper_mut(|_| ()).is_some();
-        if conn_exists && !Self::can_direct_execute(method.name()) && !self.is_closed_explicitly() {
-            let res = self
-                .pick_new_connection(scope, plugins, plugin_service, props, ctx)
-                .await;
-            match res {
-                Ok(_) => {}
-                Err(e) => return (wrapper, Err(e)),
-            }
-        }
 
         if Self::can_direct_execute(method.name()) {
             if db_method::CONNECTION_CLOSE == method.name()
@@ -474,25 +484,31 @@ impl FailoverCore {
             return execute_func(wrapper).await;
         }
 
-        // Capture whether the connection is mid-transaction before the call
-        // consumes the wrapper. The pipeline takes the wrapper out of the plugin
-        // service for the duration of execute, so once the call fails the service
-        // can no longer report the transaction state; record it here so a
-        // mid-transaction failover is reported as TransactionStateUnknown.
+        // Capture whether the connection is mid-transaction before the call can
+        // change it, so a mid-transaction failover is reported as
+        // TransactionStateUnknown.
         let in_transaction = wrapper.transaction_state() == TransactionState::Active;
 
         match execute_func(wrapper).await {
             (w, Ok(out)) => (w, Ok(out)),
-            (w, Err(err)) => {
+            (mut w, Err(err)) => {
                 if in_transaction {
                     *self.is_in_transaction.lock().unwrap() = true;
                 }
-                (
-                    w,
-                    Err(self
-                        .deal_with_original_error(scope, plugins, plugin_service, props, ctx, err)
-                        .await),
-                )
+                // On a successful failover `w` is replaced by the new connection,
+                // which the pipeline then stores as the current one.
+                let err = self
+                    .deal_with_original_error(
+                        scope,
+                        plugins,
+                        plugin_service,
+                        props,
+                        ctx,
+                        &mut w,
+                        err,
+                    )
+                    .await;
+                (w, Err(err))
             }
         }
     }

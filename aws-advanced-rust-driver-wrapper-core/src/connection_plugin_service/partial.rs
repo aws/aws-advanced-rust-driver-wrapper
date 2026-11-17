@@ -317,6 +317,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     fn set_current_connection(
         &self,
         _plugins: &[ConnectionPlugin],
+        _current: &mut D::Wrapper,
         _new_wrapper: D::Wrapper,
         _new_host: HostSpec,
         _skip: Option<PluginType>,
@@ -353,13 +354,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         panic!(
             "PartialPluginService: force_refresh_host_list_with_timeout() is not supported for monitors"
         );
-    }
-
-    fn take_client_wrapper(&self) -> Option<D::Wrapper>
-    where
-        D: DriverDialect + 'static,
-    {
-        panic!("PartialPluginService: take_client_wrapper() is not supported for monitors");
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {

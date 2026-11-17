@@ -33,10 +33,7 @@ use crate::{
     gdb::{RegionPosition, Regions},
     plugins::{
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
-        failover::{
-            failover_core::FailoverCore,
-            failover_plugin::{FAILOVER_READER_HOST_SELECTOR_STRATEGY, FAILOVER_TIMEOUT_MS},
-        },
+        failover::failover_plugin::{FAILOVER_READER_HOST_SELECTOR_STRATEGY, FAILOVER_TIMEOUT_MS},
         gdb::{
             gdb_failover_mode::GdbFailoverMode,
             gdb_failover_plugin::{
@@ -235,12 +232,11 @@ impl GlobalFailover {
 
     pub(crate) async fn failover<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -320,12 +316,11 @@ impl GlobalFailover {
                 }));
             }
             return self
-                .failover_to_writer(core, plugins, plugin_service, props, &writer, deadline, ctx)
+                .failover_to_writer(plugins, plugin_service, props, &writer, deadline, ctx)
                 .await;
         }
 
         self.failover_to_allowed_host(
-            core,
             &resolved,
             mode,
             plugins,
@@ -342,14 +337,13 @@ impl GlobalFailover {
     #[allow(clippy::too_many_arguments)]
     async fn failover_to_writer<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         writer: &HostSpec,
         deadline: Instant,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -366,12 +360,7 @@ impl GlobalFailover {
         .await;
 
         match outcome {
-            Ok((conn, host_spec)) => {
-                let _ = plugin_service.set_current_connection(plugins, conn, host_spec, None);
-                Err(PluginError::Failover(
-                    core.return_failover_success(plugin_service),
-                ))
-            }
+            Ok(found) => Ok(found),
             Err(PluginError::Timeout(msg)) => Err(PluginError::Failover(FailoverError::Failed {
                 cause: format!(
                     "unable to connect to the new writer {}: {msg}",
@@ -388,7 +377,6 @@ impl GlobalFailover {
     #[allow(clippy::too_many_arguments)]
     async fn failover_to_allowed_host<D, P>(
         &self,
-        core: &FailoverCore,
         resolved: &Resolved,
         mode: GdbFailoverMode,
         plugins: &[ConnectionPluginEnum],
@@ -396,7 +384,7 @@ impl GlobalFailover {
         props: &Properties,
         deadline: Instant,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -423,12 +411,7 @@ impl GlobalFailover {
         .await;
 
         match outcome {
-            Ok((conn, host_spec)) => {
-                let _ = plugin_service.set_current_connection(plugins, conn, host_spec, None);
-                Err(PluginError::Failover(
-                    core.return_failover_success(plugin_service),
-                ))
-            }
+            Ok(found) => Ok(found),
             Err(PluginError::Timeout(msg)) => Err(PluginError::Failover(FailoverError::Failed {
                 cause: format!(
                     "unable to connect to any host accepted by failover mode '{mode}': {msg}"

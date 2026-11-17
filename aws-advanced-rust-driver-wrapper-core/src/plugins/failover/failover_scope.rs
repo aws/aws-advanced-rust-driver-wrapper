@@ -20,12 +20,11 @@
 //! reason.
 
 use crate::{
-    ConnectionStringParser, DriverDialect, PipelineContext, PluginError, PluginServiceHolder,
-    Properties, RdsUrlType,
+    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError,
+    PluginServiceHolder, Properties, RdsUrlType,
     plugins::{
         connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
-        failover::{failover_core::FailoverCore, regional_failover::RegionalFailover},
-        gdb::global_failover::GlobalFailover,
+        failover::regional_failover::RegionalFailover, gdb::global_failover::GlobalFailover,
     },
 };
 
@@ -73,34 +72,28 @@ impl FailoverScope {
         }
     }
 
-    /// Move the connection to an acceptable host.
+    /// Find and connect to an acceptable host.
     ///
-    /// Reports success by returning `Err(PluginError::Failover(..))`, because the
-    /// original call did not complete and the caller has to decide whether to
-    /// retry it. Only a genuine failure to find any host is `Failed`.
+    /// Returns the new connection and the host it landed on. Installing it is
+    /// left to the caller: an execute call swaps it into the wrapper it is
+    /// carrying, while an open call returns it as the opened connection. An
+    /// error means no acceptable host could be reached.
     pub(crate) async fn failover<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         match self {
             Self::Regional(regional) => {
-                regional
-                    .failover(core, plugins, plugin_service, props, ctx)
-                    .await
+                regional.failover(plugins, plugin_service, props, ctx).await
             }
-            Self::Global(global) => {
-                global
-                    .failover(core, plugins, plugin_service, props, ctx)
-                    .await
-            }
+            Self::Global(global) => global.failover(plugins, plugin_service, props, ctx).await,
         }
     }
 

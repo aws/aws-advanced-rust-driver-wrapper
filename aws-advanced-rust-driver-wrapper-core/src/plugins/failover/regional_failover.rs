@@ -28,7 +28,6 @@ use crate::{
     plugins::{
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
         failover::{
-            failover_core::FailoverCore,
             failover_mode::FailoverMode,
             failover_plugin::{
                 FAILOVER_MODE, FAILOVER_READER_HOST_SELECTOR_STRATEGY, FAILOVER_TIMEOUT_MS,
@@ -84,23 +83,22 @@ impl RegionalFailover {
 
     pub(crate) async fn failover<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         match self.failover_mode() {
             FailoverMode::StrictWriter => {
-                self.failover_writer(core, plugins, plugin_service, props, ctx)
+                self.failover_writer(plugins, plugin_service, props, ctx)
                     .await
             }
             FailoverMode::StrictReader | FailoverMode::ReaderOrWriter => {
-                self.failover_reader(core, plugins, plugin_service, props, ctx)
+                self.failover_reader(plugins, plugin_service, props, ctx)
                     .await
             }
         }
@@ -108,12 +106,11 @@ impl RegionalFailover {
 
     async fn get_writer_connection<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -151,32 +148,26 @@ impl RegionalFailover {
         )
         .await?;
 
-        let connected_to = host_spec.url();
-        let _ = plugin_service.set_current_connection(plugins, conn, host_spec, None);
-        log::debug!("[FailoverPlugin] Connected to: {connected_to}");
-
-        Err(PluginError::Failover(
-            core.return_failover_success(plugin_service),
-        ))
+        log::debug!("[FailoverPlugin] Connected to: {}", host_spec.url());
+        Ok((conn, host_spec))
     }
 
     async fn failover_writer<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         match self
-            .get_writer_connection(core, plugins, plugin_service, props, ctx)
+            .get_writer_connection(plugins, plugin_service, props, ctx)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(found) => Ok(found),
             Err(e) => match e {
                 PluginError::Timeout(msg) => Err(PluginError::Failover(FailoverError::Failed {
                     cause: msg.into(),
@@ -188,12 +179,11 @@ impl RegionalFailover {
 
     async fn failover_reader<D, P>(
         &self,
-        core: &FailoverCore,
         plugins: &[ConnectionPluginEnum],
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -231,19 +221,12 @@ impl RegionalFailover {
             )
             .await;
         match result {
-            Ok((conn, host_spec)) => {
-                plugin_service.set_current_connection(plugins, conn, host_spec, None);
-            }
-            Err(PluginError::Timeout(_err)) => {
-                return Err(PluginError::Failover(FailoverError::Failed {
-                    cause: "Failover unable to connect to reader".into(),
-                }));
-            }
-            Err(err) => return Err(err),
+            Ok(found) => Ok(found),
+            Err(PluginError::Timeout(_err)) => Err(PluginError::Failover(FailoverError::Failed {
+                cause: "Failover unable to connect to reader".into(),
+            })),
+            Err(err) => Err(err),
         }
-        Err(PluginError::Failover(
-            core.return_failover_success(plugin_service),
-        ))
     }
 
     async fn get_reader_failover_connection<D, P>(
