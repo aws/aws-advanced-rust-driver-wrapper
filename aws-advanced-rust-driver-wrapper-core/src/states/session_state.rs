@@ -12,6 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Transaction isolation levels, as tracked in `SessionState::transaction_isolation`.
+// The values match JDBC's `Connection.TRANSACTION_*` constants.
+pub const TRANSACTION_READ_UNCOMMITTED: u32 = 1;
+pub const TRANSACTION_READ_COMMITTED: u32 = 2;
+pub const TRANSACTION_REPEATABLE_READ: u32 = 4;
+pub const TRANSACTION_SERIALIZABLE: u32 = 8;
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionStateField<T> {
     pub value: Option<T>,

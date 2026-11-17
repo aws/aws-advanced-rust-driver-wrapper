@@ -42,6 +42,46 @@ pub type SessionStateFn = Box<
 
 #[async_trait]
 pub trait SessionStateService {
+    // ── Tracked session values ──────────────────────────────────────────────
+    //
+    // These record the value the application's session now has, as observed from the
+    // SQL it executes. They do not touch any connection: the statement itself changes
+    // the server. `None` from a getter means the value is untracked (never set, or
+    // cleared back to the server default). Each `clear_*` forgets a tracked value, for
+    // statements that put a setting back to its default (`RESET x`, `SET x TO DEFAULT`).
+
+    fn get_auto_commit(&self) -> Option<bool>;
+    fn set_auto_commit(&mut self, value: bool);
+    fn clear_auto_commit(&mut self);
+
+    fn get_read_only(&self) -> Option<bool>;
+    fn set_read_only(&mut self, value: bool);
+    fn clear_read_only(&mut self);
+
+    fn get_catalog(&self) -> Option<String>;
+    fn set_catalog(&mut self, value: &str);
+    fn clear_catalog(&mut self);
+
+    fn get_schema(&self) -> Option<String>;
+    fn set_schema(&mut self, value: &str);
+    fn clear_schema(&mut self);
+
+    fn get_transaction_isolation(&self) -> Option<u32>;
+    fn set_transaction_isolation(&mut self, value: u32);
+    fn clear_transaction_isolation(&mut self);
+
+    // Forget every server-side setting (read only, schema, transaction isolation), for
+    // statements that reset the whole session (`RESET ALL`, `DISCARD ALL`). Auto-commit
+    // is tracked on the client side and catalog is not a Postgres setting, so both are
+    // left alone.
+    fn clear_server_settings(&mut self);
+
+    // A counter that changes whenever the session moves to a different connection,
+    // that is, on every `begin()` and `reset()`. A caller that recorded a change and
+    // must later undo it compares this before and after: if it changed, the change has
+    // already been carried to (or cleared on) another connection and must not be undone.
+    fn transfer_epoch(&self) -> u64;
+
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError>;
     // Complete session transfer process. This method should be called despite whether

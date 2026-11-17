@@ -21,9 +21,7 @@
 //! connection to its pool by RAII through the guard.
 
 use crate::query_executor::pg_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
-    RollbackFuture, SessionStateFuture, session_state_ready,
-};
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{RollbackFuture, SessionValues};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, PooledConn, SessionStateMutable, TransactionState,
 };
@@ -38,14 +36,14 @@ pub enum TokioPgClientWrapper {
         client: tokio_postgres::Client,
         _connection_handle: JoinHandle<()>,
         tx_state: TransactionState,
-        auto_commit: bool,
+        session_values: SessionValues,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut tokio_postgres::Client` and returns the connection on drop.
     Pooled {
         guard: Box<dyn PooledConn<tokio_postgres::Client>>,
         tx_state: TransactionState,
-        auto_commit: bool,
+        session_values: SessionValues,
     },
 }
 
@@ -66,7 +64,7 @@ impl TokioPgClientWrapper {
             client,
             _connection_handle: connection_handle,
             tx_state: TransactionState::None,
-            auto_commit: true,
+            session_values: SessionValues::default(),
         })
     }
 
@@ -75,27 +73,26 @@ impl TokioPgClientWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
-            auto_commit: true,
+            session_values: SessionValues::default(),
         }
     }
 }
 
 impl SessionStateMutable for TokioPgClientWrapper {
-    fn get_auto_commit(&self) -> bool {
+    fn session_values(&self) -> &SessionValues {
         match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+            Self::Direct { session_values, .. } | Self::Pooled { session_values, .. } => {
+                session_values
+            }
         }
     }
 
-    // `auto_commit` is a locally tracked flag with no server-side effect, so there is no
-    // I/O to await.
-    fn set_auto_commit(&mut self, value: bool) -> SessionStateFuture<'_> {
+    fn session_values_mut(&mut self) -> &mut SessionValues {
         match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
-                *auto_commit = value
+            Self::Direct { session_values, .. } | Self::Pooled { session_values, .. } => {
+                session_values
             }
         }
-        session_state_ready()
     }
 }
 

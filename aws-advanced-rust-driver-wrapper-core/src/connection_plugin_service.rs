@@ -42,6 +42,7 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
+use crate::states::session_state_service::SessionStateService;
 use enumset::EnumSet;
 use std::future::Future;
 use std::sync::Arc;
@@ -227,6 +228,18 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         skip: Option<PluginType>,
     ) -> EnumSet<NodeChangeOptions> {
         full_only_async!(self, set_initial_connection, plugins, wrapper, host, skip)
+    }
+
+    // ─── Session state (PluginServiceTrait) ───
+
+    /// Run `f` against the session-state service and return its result, or `None` for
+    /// a monitor connection, which tracks no session state.
+    pub async fn with_session_state_service<R, F>(&self, f: F) -> Option<R>
+    where
+        F: FnOnce(&mut dyn SessionStateService) -> R + Send,
+        R: Send,
+    {
+        delegate_trait_async!(self, with_session_state_service, f)
     }
 
     // ─── Host topology (PluginServiceTrait) ───

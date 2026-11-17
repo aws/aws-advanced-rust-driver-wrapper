@@ -24,6 +24,8 @@ pub struct SessionStateServiceImpl {
     session_state: SessionState,
     copy_session_state: Option<SessionState>,
     props: Properties,
+    /// See [`SessionStateService::transfer_epoch`].
+    epoch: u64,
 }
 
 /// Keep the first setter failure in `first_error` and log any later one, so every field
@@ -72,6 +74,7 @@ impl SessionStateServiceImpl {
             session_state: SessionState::default(),
             copy_session_state: None,
             props,
+            epoch: 0,
         }
     }
 
@@ -144,8 +147,81 @@ impl SessionStateServiceImpl {
 
 #[async_trait::async_trait]
 impl SessionStateService for SessionStateServiceImpl {
+    fn get_auto_commit(&self) -> Option<bool> {
+        self.session_state.auto_commit.value
+    }
+
+    fn set_auto_commit(&mut self, value: bool) {
+        self.session_state.auto_commit.value = Some(value);
+    }
+
+    fn clear_auto_commit(&mut self) {
+        self.session_state.auto_commit.reset_value();
+    }
+
+    fn get_read_only(&self) -> Option<bool> {
+        self.session_state.read_only.value
+    }
+
+    fn set_read_only(&mut self, value: bool) {
+        self.session_state.read_only.value = Some(value);
+    }
+
+    fn clear_read_only(&mut self) {
+        self.session_state.read_only.reset_value();
+    }
+
+    fn get_catalog(&self) -> Option<String> {
+        self.session_state.catalog.value.clone()
+    }
+
+    fn set_catalog(&mut self, value: &str) {
+        self.session_state.catalog.value = Some(value.to_string());
+    }
+
+    fn clear_catalog(&mut self) {
+        self.session_state.catalog.reset_value();
+    }
+
+    fn get_schema(&self) -> Option<String> {
+        self.session_state.schema.value.clone()
+    }
+
+    fn set_schema(&mut self, value: &str) {
+        self.session_state.schema.value = Some(value.to_string());
+    }
+
+    fn clear_schema(&mut self) {
+        self.session_state.schema.reset_value();
+    }
+
+    fn get_transaction_isolation(&self) -> Option<u32> {
+        self.session_state.transaction_isolation.value
+    }
+
+    fn set_transaction_isolation(&mut self, value: u32) {
+        self.session_state.transaction_isolation.value = Some(value);
+    }
+
+    fn clear_transaction_isolation(&mut self) {
+        self.session_state.transaction_isolation.reset_value();
+    }
+
+    fn clear_server_settings(&mut self) {
+        self.clear_read_only();
+        self.clear_schema();
+        self.clear_transaction_isolation();
+    }
+
+    fn transfer_epoch(&self) -> u64 {
+        self.epoch
+    }
+
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError> {
+        // Bumped before any early return: a switch happened even when transfer is
+        // disabled, and callers rely on the epoch to detect it.
+        self.epoch = self.epoch.wrapping_add(1);
         self.log_current_state();
 
         if !self.transfer_state_enabled_setting() && !self.reset_state_enabled_setting() {
@@ -170,6 +246,7 @@ impl SessionStateService for SessionStateServiceImpl {
 
     // clear all tracked state
     fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.session_state.auto_commit.reset();
         self.session_state.read_only.reset();
         self.session_state.catalog.reset();
@@ -323,7 +400,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    use crate::client_wrapper::{SessionStateFuture, session_state_ready};
+    use crate::client_wrapper::{SessionStateFuture, SessionValues, session_state_ready};
+    use crate::states::session_state::{TRANSACTION_REPEATABLE_READ, TRANSACTION_SERIALIZABLE};
 
     /// A connection that records the session settings applied to it, and can be told to
     /// reject a schema change.
@@ -331,9 +409,18 @@ mod tests {
     struct RecordingConn {
         calls: Arc<Mutex<Vec<String>>>,
         fail_schema: bool,
+        session_values: SessionValues,
     }
 
     impl SessionStateMutable for RecordingConn {
+        fn session_values(&self) -> &SessionValues {
+            &self.session_values
+        }
+
+        fn session_values_mut(&mut self) -> &mut SessionValues {
+            &mut self.session_values
+        }
+
         fn set_auto_commit(&mut self, value: bool) -> SessionStateFuture<'_> {
             self.calls
                 .lock()
@@ -468,5 +555,100 @@ mod tests {
             calls.lock().unwrap().is_empty(),
             "a handled transfer must not fall through to the defaults"
         );
+    }
+
+    /// Each tracked field starts untracked, takes the value it is set to, and returns to
+    /// untracked when cleared.
+    #[test]
+    fn tracked_values_can_be_set_read_and_cleared() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        assert_eq!(service.get_auto_commit(), None);
+        assert_eq!(service.get_read_only(), None);
+        assert_eq!(service.get_catalog(), None);
+        assert_eq!(service.get_schema(), None);
+        assert_eq!(service.get_transaction_isolation(), None);
+
+        service.set_auto_commit(false);
+        service.set_read_only(true);
+        service.set_catalog("sales");
+        service.set_schema("\"Tenant A\", public");
+        service.set_transaction_isolation(TRANSACTION_SERIALIZABLE);
+
+        assert_eq!(service.get_auto_commit(), Some(false));
+        assert_eq!(service.get_read_only(), Some(true));
+        assert_eq!(service.get_catalog().as_deref(), Some("sales"));
+        assert_eq!(
+            service.get_schema().as_deref(),
+            Some("\"Tenant A\", public")
+        );
+        assert_eq!(
+            service.get_transaction_isolation(),
+            Some(TRANSACTION_SERIALIZABLE)
+        );
+
+        service.clear_auto_commit();
+        service.clear_read_only();
+        service.clear_catalog();
+        service.clear_schema();
+        service.clear_transaction_isolation();
+
+        assert_eq!(service.get_auto_commit(), None);
+        assert_eq!(service.get_read_only(), None);
+        assert_eq!(service.get_catalog(), None);
+        assert_eq!(service.get_schema(), None);
+        assert_eq!(service.get_transaction_isolation(), None);
+    }
+
+    /// Resetting the whole server session forgets the server-side settings but keeps
+    /// auto-commit, which is tracked on the client, and catalog.
+    #[test]
+    fn clear_server_settings_leaves_auto_commit_and_catalog() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.set_auto_commit(false);
+        service.set_read_only(true);
+        service.set_catalog("sales");
+        service.set_schema("tenant_a");
+        service.set_transaction_isolation(TRANSACTION_REPEATABLE_READ);
+
+        service.clear_server_settings();
+
+        assert_eq!(service.get_auto_commit(), Some(false));
+        assert_eq!(service.get_catalog().as_deref(), Some("sales"));
+        assert_eq!(service.get_read_only(), None);
+        assert_eq!(service.get_schema(), None);
+        assert_eq!(service.get_transaction_isolation(), None);
+    }
+
+    /// The epoch moves on every switch (`begin`) and every fresh session (`reset`), even
+    /// when transfer and reset are both disabled, and on nothing else.
+    #[test]
+    fn transfer_epoch_moves_on_begin_and_reset_only() {
+        let mut props = Properties::new();
+        props.set(
+            property_definition::TRANSFER_SESSION_STATE_ON_SWITCH.name,
+            "false",
+        );
+        props.set(
+            property_definition::RESET_SESSION_STATE_ON_CLOSE.name,
+            "false",
+        );
+        let mut service = SessionStateServiceImpl::new(props);
+
+        let start = service.transfer_epoch();
+        service.set_schema("tenant_a");
+        service.clear_server_settings();
+        service.complete();
+        assert_eq!(
+            service.transfer_epoch(),
+            start,
+            "recording does not move it"
+        );
+
+        service.begin().expect("begin succeeds");
+        service.complete();
+        assert_eq!(service.transfer_epoch(), start.wrapping_add(1));
+
+        service.reset();
+        assert_eq!(service.transfer_epoch(), start.wrapping_add(2));
     }
 }

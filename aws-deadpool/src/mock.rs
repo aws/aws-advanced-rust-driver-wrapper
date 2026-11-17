@@ -24,7 +24,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::{ClientWrapper, SessionStateMutable};
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
+    ClientWrapper, SessionStateMutable, SessionValues,
+};
 use aws_advanced_rust_driver_wrapper_core::database_dialect::TopologyInfo;
 use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
 use aws_advanced_rust_driver_wrapper_core::db_method::DBMethod;
@@ -57,7 +59,7 @@ pub struct MockUnit {
 /// The wrapper's pooled variant holds the neutral boxed guard. Dropping the wrapper
 /// drops the guard, returning the checkout to its pool by RAII.
 pub enum MockWrapper {
-    Pooled(Box<dyn PooledConn<MockUnit>>),
+    Pooled(Box<dyn PooledConn<MockUnit>>, SessionValues),
 }
 
 impl std::fmt::Debug for MockWrapper {
@@ -66,13 +68,24 @@ impl std::fmt::Debug for MockWrapper {
     }
 }
 
-impl SessionStateMutable for MockWrapper {}
+impl SessionStateMutable for MockWrapper {
+    fn session_values(&self) -> &SessionValues {
+        match self {
+            MockWrapper::Pooled(_, values) => values,
+        }
+    }
+    fn session_values_mut(&mut self) -> &mut SessionValues {
+        match self {
+            MockWrapper::Pooled(_, values) => values,
+        }
+    }
+}
 
 impl ClientWrapper for MockWrapper {
     type Inner = MockUnit;
     fn inner_mut(&mut self) -> &mut Self::Inner {
         match self {
-            MockWrapper::Pooled(guard) => guard.inner_mut(),
+            MockWrapper::Pooled(guard, _) => guard.inner_mut(),
         }
     }
     fn rollback(
@@ -237,7 +250,7 @@ impl PooledDialect for MockDialect {
     }
 
     fn wrap_pooled(guard: Box<dyn PooledConn<WrapperInner<Self>>>) -> Self::Wrapper {
-        MockWrapper::Pooled(guard)
+        MockWrapper::Pooled(guard, SessionValues::default())
     }
 
     fn pooled_inner_mut(unit: &mut Self::Pooled) -> &mut WrapperInner<Self> {

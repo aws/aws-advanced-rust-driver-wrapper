@@ -32,6 +32,7 @@
 //! PluginService, moved through the plugin chain, and put back after.
 
 use crate::ConfigurationProfile;
+use crate::client_wrapper::{SessionStateMutable, SessionValues};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
@@ -39,11 +40,16 @@ use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
+use crate::parser::session_change::{SessionChange, detect_session_changes};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginType};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::properties::Properties;
+use crate::sql_method_analyzer;
+use crate::states::session_state_tracking::{
+    SessionChangeUndo, record_session_changes, undo_session_changes,
+};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -205,12 +211,51 @@ where
         plugins.len()
     );
 
+    // Record the session-state changes this statement makes before the chain runs, so
+    // plugins see the session as the statement will leave it: a plugin that switches
+    // connections during the call carries the new values to the new connection.
+    let detected = detect_statement_session_changes(ctx, method);
+    let undo = match &detected {
+        Some(detected) => {
+            ctx.plugin_service
+                .with_session_state_service(|service| {
+                    record_session_changes(service, detected.auto_commit, &detected.changes)
+                })
+                .await
+        }
+        None => None,
+    };
+    let recorded_epoch = undo.as_ref().map(SessionChangeUndo::epoch);
+    let wrapper_changes: &[SessionChange] = detected.as_ref().map_or(&[], |d| &d.changes);
+
     // Borrow the wrapper through the combinator.
     // TODO: Investigate how to add drop guard to `with_client_wrapper_async`
     let outcome = ctx
         .plugin_service
-        .with_client_wrapper_async(|wrapper| async move {
-            execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await
+        .with_client_wrapper_async(|mut wrapper| async move {
+            // Record the same changes in the wrapper's local values. Autocommit is left
+            // out: `DefaultConnectionPlugin` records it after the statement succeeds,
+            // because transaction tracking needs the value from before the statement.
+            let snapshot = (!wrapper_changes.is_empty()).then(|| {
+                let snapshot = wrapper.session_values().clone();
+                wrapper.session_values_mut().record(wrapper_changes);
+                snapshot
+            });
+
+            let (mut wrapper, result) =
+                execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await;
+
+            if result.is_err()
+                && let Some(snapshot) = snapshot
+                && !connection_changed_since(ctx, recorded_epoch).await
+            {
+                let auto_commit = wrapper.session_values().auto_commit;
+                *wrapper.session_values_mut() = SessionValues {
+                    auto_commit,
+                    ..snapshot
+                };
+            }
+            (wrapper, result)
         })
         .await;
 
@@ -218,15 +263,21 @@ where
         Some(result) => result,
         // No wrapper. Either the connection was never opened, or a plugin disposed
         // of it — the latter carries a reason worth surfacing instead.
-        None => match ctx.plugin_service.dispose_reason() {
-            Some(reason) => return Err(PluginError::configuration(reason)),
-            None => {
-                return Err(PluginError::configuration(
-                    "connection not established; call open first",
-                ));
-            }
-        },
+        None => Err(match ctx.plugin_service.dispose_reason() {
+            Some(reason) => PluginError::configuration(reason),
+            None => PluginError::configuration("connection not established; call open first"),
+        }),
     };
+
+    // A failed statement did not change the session, so its recorded changes are undone.
+    // `undo_session_changes` keeps them if the connection changed during the call.
+    if result.is_err()
+        && let Some(undo) = undo
+    {
+        ctx.plugin_service
+            .with_session_state_service(|service| undo_session_changes(service, undo))
+            .await;
+    }
 
     match &result {
         Ok(_) => log::trace!(
@@ -241,6 +292,66 @@ where
         ),
     }
     result
+}
+
+/// The session changes a statement makes.
+struct StatementSessionChanges {
+    /// The autocommit value the statement sets, if any.
+    auto_commit: Option<bool>,
+    /// Every other session change.
+    changes: Vec<SessionChange>,
+}
+
+/// Detect the session changes the statement on `ctx` makes, or `None` if it makes none.
+///
+/// Only the driver's SQL execute methods are considered. Auto-commit is detected by
+/// [`sql_method_analyzer`], the same detection that tracks transaction state, so the
+/// two never disagree; everything else by [`detect_session_changes`]. Nothing is done
+/// to the connection: the statement itself changes the server.
+fn detect_statement_session_changes<D, P>(
+    ctx: &PipelineContext<'_, D, P>,
+    method: &DBMethod,
+) -> Option<StatementSessionChanges>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    let sql = ctx.sql?;
+    let execute_methods = ctx.driver_dialect.execute_sql_methods();
+    if !execute_methods.iter().any(|m| m.name() == method.name()) {
+        return None;
+    }
+
+    let auto_commit =
+        sql_method_analyzer::autocommit_value_set_by(method.name(), Some(sql), &execute_methods);
+    let changes = detect_session_changes(sql, ctx.driver_dialect.database_family());
+    if auto_commit.is_none() && changes.is_empty() {
+        return None;
+    }
+    Some(StatementSessionChanges {
+        auto_commit,
+        changes,
+    })
+}
+
+/// Whether the session moved to another connection since `recorded_epoch` was read
+/// from the session-state service. Without a recorded epoch (no session-state service)
+/// there is nothing to compare, so the connection is treated as unchanged.
+async fn connection_changed_since<D, P>(
+    ctx: &PipelineContext<'_, D, P>,
+    recorded_epoch: Option<u64>,
+) -> bool
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+{
+    let Some(recorded_epoch) = recorded_epoch else {
+        return false;
+    };
+    ctx.plugin_service
+        .with_session_state_service(|service| service.transfer_epoch())
+        .await
+        .is_some_and(|epoch| epoch != recorded_epoch)
 }
 
 /// Check whether any subscribed plugin accepts the given host selection strategy.
@@ -733,5 +844,286 @@ mod tests {
             chain[2],
             ConnectionPlugin::DefaultConnectionPlugin(_)
         ));
+    }
+
+    // ─── Session-state tracking in run_execute ──────────────────────────────
+
+    use crate::tests::plugin_env::PluginEnv;
+
+    const HOST: &str = "writer.example.com";
+
+    async fn connected_env() -> PluginEnv {
+        PluginEnv::new(HOST, [])
+            .connected(HOST, HostRole::Writer, false)
+            .await
+    }
+
+    fn execute_method() -> DBMethod {
+        DBMethod::new("execute", false, false, false, false)
+    }
+
+    async fn tracked_schema(env: &PluginEnv) -> Option<String> {
+        env.holder
+            .with_session_state_service(|service| service.get_schema())
+            .await
+            .flatten()
+    }
+
+    #[tokio::test]
+    async fn a_successful_statement_records_its_session_changes() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+
+        assert!(result.is_ok());
+        assert_eq!(tracked_schema(&env).await.as_deref(), Some("tenant_a"));
+    }
+
+    #[tokio::test]
+    async fn auto_commit_is_recorded_from_the_same_detection_as_transaction_state() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET autocommit = 0");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+
+        assert!(result.is_ok());
+        let auto_commit = env
+            .holder
+            .with_session_state_service(|service| service.get_auto_commit())
+            .await
+            .flatten();
+        assert_eq!(auto_commit, Some(false));
+    }
+
+    /// The change is recorded before the chain runs, so a plugin (or anything else)
+    /// looking at the session during the call already sees the value the statement sets.
+    #[tokio::test]
+    async fn the_change_is_visible_while_the_statement_runs() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+        let holder = &env.holder;
+
+        let seen: Result<Option<String>, PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                let schema = holder
+                    .with_session_state_service(|service| service.get_schema())
+                    .await
+                    .flatten();
+                (w, Ok(schema))
+            })
+            .await;
+
+        assert_eq!(seen.unwrap().as_deref(), Some("tenant_a"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_statement_undoes_its_session_changes() {
+        let env = connected_env().await;
+        env.holder
+            .with_session_state_service(|service| service.set_schema("public"))
+            .await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Err(PluginError::configuration("statement failed")))
+            })
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(tracked_schema(&env).await.as_deref(), Some("public"));
+    }
+
+    /// When the session moves to another connection during the call, the recorded value
+    /// has already been carried there, so a failure afterwards must not undo it.
+    #[tokio::test]
+    async fn a_connection_switch_during_the_call_keeps_the_changes() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+        let holder = &env.holder;
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                // What a switch does to the session-state service.
+                holder
+                    .with_session_state_service(|service| {
+                        service.begin().expect("begin succeeds");
+                        service.complete();
+                    })
+                    .await;
+                (w, Err(PluginError::configuration("statement failed")))
+            })
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(tracked_schema(&env).await.as_deref(), Some("tenant_a"));
+    }
+
+    /// With no connection the statement never runs, so its changes are undone.
+    #[tokio::test]
+    async fn a_statement_without_a_connection_records_nothing() {
+        let env = PluginEnv::new(HOST, []);
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+
+        assert!(result.is_err());
+        assert_eq!(tracked_schema(&env).await, None);
+    }
+
+    /// Only the driver's SQL execute methods carry statements that run; anything else
+    /// (here a prepare) does not change the session.
+    #[tokio::test]
+    async fn methods_that_do_not_execute_sql_are_not_tracked() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = DBMethod::new("prepare", false, false, false, false);
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+
+        assert!(result.is_ok());
+        assert_eq!(tracked_schema(&env).await, None);
+    }
+
+    // ─── Wrapper-local session values ───────────────────────────────────────
+
+    fn wrapper_values(env: &PluginEnv) -> SessionValues {
+        env.holder
+            .with_client_wrapper_mut(|w| w.session_values().clone())
+            .expect("connected")
+    }
+
+    #[tokio::test]
+    async fn a_successful_statement_records_its_changes_in_the_wrapper() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+
+        assert!(result.is_ok());
+        let values = wrapper_values(&env);
+        assert_eq!(values.schema.as_deref(), Some("tenant_a"));
+        assert_eq!(
+            env.holder.with_client_wrapper_mut(|w| w.get_schema()),
+            Some("tenant_a".to_string())
+        );
+    }
+
+    /// Like the service, the wrapper holds the new value before the chain runs.
+    #[tokio::test]
+    async fn the_wrapper_holds_the_change_while_the_statement_runs() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+
+        let seen: Result<Option<String>, PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                let schema = w.session_values().schema.clone();
+                (w, Ok(schema))
+            })
+            .await;
+
+        assert_eq!(seen.unwrap().as_deref(), Some("tenant_a"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_statement_restores_the_wrapper_values() {
+        let env = connected_env().await;
+        env.holder.with_client_wrapper_mut(|w| {
+            w.session_values_mut().schema = Some("public".to_string());
+        });
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Err(PluginError::configuration("statement failed")))
+            })
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(wrapper_values(&env).schema.as_deref(), Some("public"));
+    }
+
+    #[tokio::test]
+    async fn a_connection_switch_during_the_call_keeps_the_wrapper_values() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
+        let method = execute_method();
+        let holder = &env.holder;
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                holder
+                    .with_session_state_service(|service| {
+                        service.begin().expect("begin succeeds");
+                        service.complete();
+                    })
+                    .await;
+                (w, Err(PluginError::configuration("statement failed")))
+            })
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(wrapper_values(&env).schema.as_deref(), Some("tenant_a"));
+    }
+
+    /// Autocommit reaches the wrapper only after the statement succeeds, so transaction
+    /// tracking still compares against the value from before the statement.
+    #[tokio::test]
+    async fn auto_commit_reaches_the_wrapper_after_success() {
+        let env = connected_env().await;
+        let ctx = env.ctx().with_sql("SET autocommit = 0");
+        let method = execute_method();
+
+        let seen: Result<Option<bool>, PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move {
+                let auto_commit = w.session_values().auto_commit;
+                (w, Ok(auto_commit))
+            })
+            .await;
+
+        assert_eq!(seen.unwrap(), None);
+        assert_eq!(wrapper_values(&env).auto_commit, Some(false));
+    }
+
+    /// `SET autocommit = 1` with autocommit off ends the open transaction. This depends
+    /// on the wrapper still reporting autocommit off when `DefaultConnectionPlugin`
+    /// reads it before the statement.
+    #[tokio::test]
+    async fn turning_autocommit_back_on_closes_the_open_transaction() {
+        use crate::client_wrapper::{ClientWrapper, TransactionState};
+
+        let env = connected_env().await;
+        env.holder.with_client_wrapper_mut(|w| {
+            w.session_values_mut().auto_commit = Some(false);
+            w.set_transaction_state(TransactionState::Active);
+        });
+        let ctx = env.ctx().with_sql("SET autocommit = 1");
+        let method = execute_method();
+
+        let result: Result<(), PluginError> =
+            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+
+        assert!(result.is_ok());
+        let (auto_commit, transaction_state) = env
+            .holder
+            .with_client_wrapper_mut(|w| (w.session_values().auto_commit, w.transaction_state()))
+            .expect("connected");
+        assert_eq!(auto_commit, Some(true));
+        assert_eq!(transaction_state, TransactionState::None);
     }
 }
