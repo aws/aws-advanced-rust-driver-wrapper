@@ -44,7 +44,7 @@ impl Dialect for MultiAzClusterMysqlDialect {
         }
         match executor.query_rows(RDS_MYSQL_REPORT_HOST_QUERY).await {
             Ok(rows) => match rows.get(1).and_then(|column| {
-                column.get(0).map(|sql_value| match sql_value {
+                column.first().map(|sql_value| match sql_value {
                     SqlValue::Text(report_host) => !report_host.is_empty(),
                     _ => false,
                 })
