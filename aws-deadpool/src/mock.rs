@@ -90,6 +90,13 @@ impl QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         unimplemented!("MockExecutor::check_exists is not needed for the pooling tests")
     }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        unimplemented!("MockExecutor::check_writer_id_exists is not needed for the pooling tests")
+    }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         unimplemented!("MockExecutor::query_bool is not needed for the pooling tests")
     }
