@@ -37,14 +37,8 @@ pub mod toxiproxy;
 
 // ===== Host <-> container contract (TEST_ENV_INFO_JSON) =====
 //
-// These structs deserialize the JSON the Java host emits. The host serializes
-// with Jackson, whose getters produce camelCase keys, so every struct uses
-// `#[serde(rename_all = "camelCase")]`. Unknown fields are ignored by default,
-// so we only model the subset the tests need (the host sends many more fields:
-// AWS creds, telemetry, the RDS endpoint, etc.).
-//
-// Field names verified against the Java host model classes
-// (`test/integration/host/src/test/java/integration/host/Test*.java`).
+// The Java host emits camelCase keys and many more fields than these structs
+// model; unknown fields are ignored, so only the needed subset appears here.
 
 /// Top-level environment info passed from the host.
 #[derive(Debug, Clone, Deserialize)]
@@ -52,10 +46,8 @@ pub mod toxiproxy;
 pub struct TestEnvironmentInfo {
     /// The request that produced this environment (engine, deployment, features).
     pub request: TestEnvironmentRequest,
-    /// AWS region the database was provisioned in. `None` for deployments the host
-    /// does not provision in AWS (e.g. `DOCKER`), where it is emitted as JSON
-    /// `null` — the host serializes with a bare `ObjectMapper`, so the key is
-    /// always present.
+    /// AWS region the database was provisioned in. `None` for deployments the
+    /// host does not provision in AWS (e.g. `DOCKER`), emitted as JSON `null`.
     #[serde(default)]
     pub region: Option<String>,
     /// Database user configured for IAM authentication. Set only when the `IAM`
@@ -72,6 +64,29 @@ pub struct TestEnvironmentInfo {
     /// `BLUE_GREEN_DEPLOYMENT` feature is set.
     #[serde(default)]
     pub blue_green_deployment_id: Option<String>,
+    /// Global cluster identifier. Present only for the `AuroraGlobal`
+    /// deployment; `None` otherwise.
+    #[serde(default)]
+    pub global_cluster_identifier: Option<String>,
+    /// The global database's own endpoint, which carries no region in its DNS
+    /// name and follows the writer across a switchover. `None` when the engine
+    /// version published none.
+    #[serde(default)]
+    pub global_cluster_endpoint: Option<String>,
+    /// The secondary region. `region` remains the primary region — where the
+    /// writer was when the environment was built, which a switchover moves.
+    #[serde(default)]
+    pub secondary_region: Option<String>,
+    #[serde(default)]
+    pub secondary_cluster_identifier: Option<String>,
+    /// The secondary region's cluster, in the same shape as `database_info`.
+    /// Carries its own instance endpoint suffix, which differs from the
+    /// primary's and cannot be derived from it.
+    #[serde(default)]
+    pub secondary_database_info: Option<TestDatabaseInfo>,
+    /// Toxiproxy-fronted connection info for the secondary region.
+    #[serde(default)]
+    pub secondary_proxy_database_info: Option<TestProxyDatabaseInfo>,
     /// RDS cluster/database identifier, used as the `DBClusterIdentifier` for
     /// RDS SDK calls (e.g. triggering a failover). `None` for deployments the
     /// host does not provision in AWS.
@@ -118,6 +133,10 @@ pub enum DatabaseEngineDeployment {
     RdsMultiAzCluster,
     RdsMultiAzInstance,
     Aurora,
+    /// An Aurora global database: a regional cluster in `region` plus one in
+    /// `secondary_region`, under a single global cluster. A secondary region
+    /// holds no writer, so nothing that assumes a local writer applies.
+    AuroraGlobal,
 }
 
 /// Test-environment feature flags. Serialized as SCREAMING_SNAKE_CASE.
@@ -138,6 +157,10 @@ pub enum TestEnvironmentFeatures {
     TelemetryTracesEnabled,
     TelemetryMetricsEnabled,
     BlueGreenDeployment,
+    /// The environment is a two-region Aurora global database. Always arrives
+    /// with the `AuroraGlobal` deployment; separate because the deployment says
+    /// what was provisioned and this says a cross-region test can run.
+    GlobalDatabase,
 }
 
 /// Primary database connection info.
@@ -238,9 +261,6 @@ impl Target {
     ///
     /// - `AURORA` / `RDS_MULTI_AZ_CLUSTER` → cluster endpoint (+ port)
     /// - `RDS_MULTI_AZ_INSTANCE` → first instance's host (+ port)
-    ///
-    /// One test body works across all three deployments because only the
-    /// endpoint differs.
     pub fn from_env_info(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
         let db = &info.database_info;
         let (host, port) = match info.request.deployment {
@@ -273,9 +293,7 @@ impl Target {
 
     /// Build a `Target` pointing at the cluster read-only (reader) endpoint.
     ///
-    /// Returns an error for deployments without a reader endpoint (the host emits
-    /// JSON `null` for `clusterReadOnlyEndpoint` on those). Used by the initial
-    /// connection strategy tests that exercise reader-endpoint substitution.
+    /// Errors for deployments without one, where the host emits JSON `null`.
     pub fn from_reader_endpoint(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
         let db = &info.database_info;
         let host = db
@@ -291,9 +309,8 @@ impl Target {
         })
     }
 
-    /// Build a `Target` pointing at a specific proxied instance (by index into
-    /// the proxy database's instance list). Used by the proxied/network-outage
-    /// tests, which connect through a Toxiproxy endpoint for one instance.
+    /// Build a `Target` pointing at a specific proxied instance, by index into
+    /// the proxy database's instance list.
     pub fn from_proxy_instance(info: &TestEnvironmentInfo, index: usize) -> Result<Self, BoxError> {
         let proxy = info
             .proxy_database_info
@@ -313,9 +330,8 @@ impl Target {
         })
     }
 
-    /// Build a `Target` pointing at a specific non-proxied instance (by index
-    /// into the real instance list). Used by tests that must reach one named
-    /// instance directly rather than the deployment's default endpoint.
+    /// Build a `Target` pointing at a specific non-proxied instance, by index
+    /// into the real instance list.
     pub fn from_instance(info: &TestEnvironmentInfo, index: usize) -> Result<Self, BoxError> {
         let db = &info.database_info;
         let instance = db
@@ -378,6 +394,222 @@ impl Target {
             dbname: db.default_db_name.clone(),
         })
     }
+
+    /// Build a `Target` for one named instance of a global database, in either
+    /// region, optionally through its Toxiproxy endpoint.
+    ///
+    /// By instance id, not index: the regions' instance lists are independent.
+    pub fn from_gdb_instance(
+        info: &TestEnvironmentInfo,
+        region: GdbRegion,
+        instance_id: &str,
+        proxied: bool,
+    ) -> Result<Self, BoxError> {
+        let db = gdb_database_info(info, region, proxied)?;
+        let instance = db
+            .instances
+            .iter()
+            .find(|i| i.instance_id.eq_ignore_ascii_case(instance_id))
+            .ok_or_else(|| {
+                format!(
+                    "instance '{instance_id}' not published for the {region:?} region (have: {:?})",
+                    db.instances
+                        .iter()
+                        .map(|i| i.instance_id.as_str())
+                        .collect::<Vec<_>>()
+                )
+            })?;
+        Ok(Self {
+            host: instance.host.clone(),
+            port: instance.port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
+
+    /// Build a `Target` for one region's reader (read-only) cluster endpoint,
+    /// optionally through its Toxiproxy endpoint.
+    ///
+    /// Use this when a test cares which region it lands in rather than which
+    /// host; [`Target::from_gdb_instance`] when it must know the host.
+    pub fn from_gdb_reader_endpoint(
+        info: &TestEnvironmentInfo,
+        region: GdbRegion,
+        proxied: bool,
+    ) -> Result<Self, BoxError> {
+        let db = gdb_database_info(info, region, proxied)?;
+        let host = db
+            .cluster_read_only_endpoint
+            .as_ref()
+            .filter(|ep| !ep.is_empty())
+            .ok_or_else(|| {
+                format!("no reader cluster endpoint published for the {region:?} region")
+            })?;
+        Ok(Self {
+            host: host.clone(),
+            port: db.cluster_read_only_endpoint_port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
+
+    /// Build a `Target` for one region's writer cluster endpoint, optionally
+    /// through its Toxiproxy endpoint.
+    ///
+    /// Every region's accepts a connection; only the primary's is writable.
+    pub fn from_gdb_writer_endpoint(
+        info: &TestEnvironmentInfo,
+        region: GdbRegion,
+        proxied: bool,
+    ) -> Result<Self, BoxError> {
+        let db = gdb_database_info(info, region, proxied)?;
+        let host = db
+            .cluster_endpoint
+            .as_ref()
+            .filter(|ep| !ep.is_empty())
+            .ok_or_else(|| {
+                format!("no writer cluster endpoint published for the {region:?} region")
+            })?;
+        Ok(Self {
+            host: host.clone(),
+            port: db.cluster_endpoint_port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        })
+    }
+
+    /// Build a `Target` for the global database's own endpoint, which spans both
+    /// regions and follows the writer.
+    ///
+    /// `Ok(None)` when the engine version published no such endpoint, so a caller
+    /// can skip rather than fail. Port and credentials come from the primary
+    /// region, which is where the endpoint is published. There is no proxied
+    /// variant: Toxiproxy containers are created per region.
+    pub fn from_global_cluster_endpoint(
+        info: &TestEnvironmentInfo,
+    ) -> Result<Option<Self>, BoxError> {
+        let Some(host) = info
+            .global_cluster_endpoint
+            .as_deref()
+            .filter(|ep| !ep.is_empty())
+        else {
+            return Ok(None);
+        };
+        let db = gdb_database_info(info, GdbRegion::Primary, false)?;
+        Ok(Some(Self {
+            host: host.to_string(),
+            port: db.cluster_endpoint_port,
+            user: db.username.clone(),
+            password: db.password.clone(),
+            dbname: db.default_db_name.clone(),
+        }))
+    }
+}
+
+// ===== Global database (two-region) helpers =====
+
+/// Which region of a global database a host belongs to.
+///
+/// `Primary` is the region named by `TestEnvironmentInfo::region`, where the
+/// writer was when the environment was built. A switchover moves the writer
+/// without moving this label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GdbRegion {
+    Primary,
+    Secondary,
+}
+
+impl GdbRegion {
+    /// Both regions, primary first.
+    pub const ALL: [GdbRegion; 2] = [GdbRegion::Primary, GdbRegion::Secondary];
+
+    /// The other region.
+    pub fn other(self) -> GdbRegion {
+        match self {
+            GdbRegion::Primary => GdbRegion::Secondary,
+            GdbRegion::Secondary => GdbRegion::Primary,
+        }
+    }
+}
+
+/// The AWS region id for one side of a global database.
+pub fn gdb_region_name(info: &TestEnvironmentInfo, region: GdbRegion) -> Result<&str, BoxError> {
+    match region {
+        GdbRegion::Primary => info
+            .region
+            .as_deref()
+            .ok_or_else(|| "region missing from TEST_ENV_INFO_JSON".into()),
+        GdbRegion::Secondary => info.secondary_region.as_deref().ok_or_else(|| {
+            "secondaryRegion missing from TEST_ENV_INFO_JSON (not an AURORA_GLOBAL environment?)"
+                .into()
+        }),
+    }
+}
+
+/// The `TestDatabaseInfo` for one side of a global database, real or proxied.
+fn gdb_database_info(
+    info: &TestEnvironmentInfo,
+    region: GdbRegion,
+    proxied: bool,
+) -> Result<&TestDatabaseInfo, BoxError> {
+    match (region, proxied) {
+        (GdbRegion::Primary, false) => Ok(&info.database_info),
+        (GdbRegion::Primary, true) => info
+            .proxy_database_info
+            .as_ref()
+            .map(|p| &p.database_info)
+            .ok_or_else(|| "proxyDatabaseInfo missing (is NETWORK_OUTAGES_ENABLED set?)".into()),
+        (GdbRegion::Secondary, false) => info
+            .secondary_database_info
+            .as_ref()
+            .ok_or_else(|| "secondaryDatabaseInfo missing from TEST_ENV_INFO_JSON".into()),
+        (GdbRegion::Secondary, true) => info
+            .secondary_proxy_database_info
+            .as_ref()
+            .map(|p| &p.database_info)
+            .ok_or_else(|| "secondaryProxyDatabaseInfo missing from TEST_ENV_INFO_JSON".into()),
+    }
+}
+
+/// Build the `globalClusterInstanceHostPatterns` value from the environment's
+/// real endpoints: one bracketed template per region, with its port.
+///
+/// For example
+/// `[us-east-2]?.abc.us-east-2.rds.amazonaws.com:5432,[us-west-2]?.xyz.us-west-2.rds.amazonaws.com:5432`.
+///
+/// The instance endpoint suffix differs per region, which is why the property
+/// takes a list at all.
+pub fn global_instance_host_patterns(info: &TestEnvironmentInfo) -> Result<String, BoxError> {
+    build_host_patterns(info, false)
+}
+
+/// As [`global_instance_host_patterns`], but from the Toxiproxy endpoints, for
+/// the tests that cut connectivity.
+pub fn global_proxy_instance_host_patterns(info: &TestEnvironmentInfo) -> Result<String, BoxError> {
+    build_host_patterns(info, true)
+}
+
+fn build_host_patterns(info: &TestEnvironmentInfo, proxied: bool) -> Result<String, BoxError> {
+    let mut patterns = Vec::with_capacity(GdbRegion::ALL.len());
+    for region in GdbRegion::ALL {
+        let region_name = gdb_region_name(info, region)?;
+        let db = gdb_database_info(info, region, proxied)?;
+        let suffix = db.instance_endpoint_suffix.as_deref().ok_or_else(|| {
+            format!("no instance endpoint suffix published for region '{region_name}'")
+        })?;
+        // The per-instance port, not instance_endpoint_port: each proxied
+        // instance has its own Toxiproxy listen port.
+        let port = db
+            .instances
+            .first()
+            .map(|i| i.port)
+            .ok_or_else(|| format!("no instances published for region '{region_name}'"))?;
+        patterns.push(format!("[{region_name}]?.{suffix}:{port}"));
+    }
+    Ok(patterns.join(","))
 }
 
 // ===== TLS =====
@@ -385,10 +617,8 @@ impl Target {
 /// Build a rustls `ClientConfig` trusting the RDS CA bundle. Used by the
 /// tokio-postgres path (sqlx handles TLS via the connection URL).
 ///
-/// Installs the ring provider first. With the `iam` feature on, `aws-config` pulls
-/// `aws-lc-rs` into the graph alongside our `ring`, and rustls then refuses to pick a
-/// process-level provider on its own — `ClientConfig::builder()` panics. The driver
-/// crates' own examples install a provider for the same reason.
+/// Installs the ring provider first: with the `iam` feature on, `aws-lc-rs` is
+/// also in the graph, and rustls then refuses to pick one on its own.
 pub fn rustls_config() -> Result<ClientConfig, BoxError> {
     static INSTALL_CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
     INSTALL_CRYPTO_PROVIDER.call_once(|| {
@@ -410,12 +640,11 @@ pub fn rustls_config() -> Result<ClientConfig, BoxError> {
     )
 }
 
-/// TLS connector for connections that go through a Toxiproxy endpoint: trusts the
-/// RDS CA bundle and verifies the hostname.
+/// TLS connector for connections that go through a Toxiproxy endpoint: trusts
+/// the RDS CA bundle and verifies the hostname.
 ///
-/// native-tls is used rather than rustls because the handshake needs the hostname
-/// substitution [`ProxiedTlsConnector`] performs; use [`rustls_config`] for every
-/// non-proxied connection.
+/// native-tls rather than rustls because the handshake needs the hostname
+/// substitution [`ProxiedTlsConnector`] performs.
 pub fn proxied_tls_connector() -> Result<ProxiedTlsConnector, BoxError> {
     let pem = std::fs::read(RDS_CA_BUNDLE)?;
     let mut builder = native_tls::TlsConnector::builder();
@@ -428,11 +657,8 @@ pub fn proxied_tls_connector() -> Result<ProxiedTlsConnector, BoxError> {
 
 /// Like [`proxied_tls_connector`], but without hostname verification.
 ///
-/// Only for the RDS-Proxy-shaped alias from [`rds_proxy_shaped_target`]: that
-/// hostname names an RDS Proxy which does not exist in the test environment, so
-/// no certificate can carry it and there is nothing to match the name against.
-/// The RDS CA bundle is still trusted, so chain, signature and expiry are all
-/// still verified — only the name match is waived, and only here.
+/// Only for the RDS-Proxy-shaped alias from [`rds_proxy_shaped_target`]: no
+/// certificate can carry that name. Chain, signature and expiry still verify.
 pub fn unverified_hostname_tls_connector() -> Result<ProxiedTlsConnector, BoxError> {
     let pem = std::fs::read(RDS_CA_BUNDLE)?;
     let mut builder = native_tls::TlsConnector::builder();
@@ -446,10 +672,8 @@ pub fn unverified_hostname_tls_connector() -> Result<ProxiedTlsConnector, BoxErr
 
 /// Verifies the RDS certificate against the host behind a `.proxied` alias.
 ///
-/// The alias resolves to Toxiproxy, which forwards TCP to the real RDS endpoint and
-/// terminates no TLS, so the certificate on the wire is the one issued for the
-/// un-suffixed host. Verifying against that name keeps hostname checking in force
-/// instead of waiving it for a name no certificate can carry.
+/// Toxiproxy forwards TCP and terminates no TLS, so the certificate on the wire
+/// is the one issued for the un-suffixed host.
 #[derive(Clone)]
 pub struct ProxiedTlsConnector(native_tls::TlsConnector);
 
@@ -470,8 +694,7 @@ where
 }
 
 /// The hostname the server's certificate is issued for, given the host that was
-/// dialed. Only the proxy alias suffix is removed; every other name is verified
-/// as-is, so a host that was never proxied cannot have its check weakened.
+/// dialed. Only the proxy alias suffix is removed; every other name is as-is.
 fn certificate_hostname(dialed: &str) -> &str {
     dialed.strip_suffix(".proxied").unwrap_or(dialed)
 }
@@ -510,9 +733,8 @@ pub fn sqlx_mysql_url(target: &Target) -> String {
 
 /// Quote a libpq `key=value` value the way the tokio-postgres parser expects.
 ///
-/// Mirrors `aws-tokio-postgres`'s private `encode_libpq_value`. Quoting is not
-/// optional: a bare empty value swallows the following token, so `password= dbname=d`
-/// parses as the password `"dbname=d"` with no database set.
+/// A bare empty value swallows the following token: `password= dbname=d` parses
+/// as the password `"dbname=d"` with no database set.
 fn encode_libpq_value(value: &str) -> String {
     let needs_quotes = value.is_empty()
         || value
@@ -659,8 +881,7 @@ pub fn describe_error(error: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// Assert a failed IAM connection was rejected by the database, not by local
-/// configuration. Without this an IAM test passes on any error at all — a missing
-/// `iam` cargo feature makes every connection fail with `Unknown plugin code`.
+/// configuration.
 pub fn assert_rejected_by_server(error: &BoxError) {
     let described = describe_error(error.as_ref());
     assert_iam_plugin_present(&described);
@@ -691,10 +912,8 @@ fn assert_iam_plugin_present(described: &str) {
 
 // ===== Wrapper-enabled connection builders =====
 //
-// The plain builders above force `wrapperPlugins=` (no plugins) so connectivity
-// tests exercise pass-through. The builders below enable a chosen plugin chain
-// plus optional extra wrapper properties, for tests that exercise plugin
-// behavior (e.g. the initial connection strategy plugin).
+// The plain builders above force `wrapperPlugins=` (no plugins); these enable a
+// chosen plugin chain plus optional extra wrapper properties.
 
 /// A wrapper plugin chain plus extra wrapper properties to apply to a connection.
 #[derive(Debug, Clone, Default)]
@@ -783,20 +1002,15 @@ pub fn sqlx_mysql_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
 // ===== AWS Secrets Manager authentication =====
 
 /// The `awsSecretsManager` plugin fetches the database credentials from an AWS
-/// Secrets Manager secret and injects them as the connection user/password. The
-/// tests create the secret in-test (see [`SecretFixture`]) and connect with
-/// **no** user/password in the URL, so only the fetched credentials can
-/// authenticate.
-///
-/// The Rust wrapper exposes a single Secrets Manager plugin (stale-while-
-/// revalidate behavior) registered under `awsSecretsManager`.
+/// Secrets Manager secret and injects them as the connection user/password.
+/// Tests create the secret in-test (see [`SecretFixture`]) and connect with no
+/// user/password, so only the fetched credentials can authenticate.
 #[derive(Debug, Clone)]
 pub struct AwsSecretsManagerProps {
     /// The secret name or ARN (`secretsManagerSecretId`).
     pub secret_id: String,
     /// The region (`secretsManagerRegion`). `None` lets the plugin resolve it
-    /// from the secret ARN (or fall back to its own default), exercising the
-    /// ARN-region path.
+    /// from the secret ARN, or fall back to its own default.
     pub region: Option<String>,
     /// Optional custom Secrets Manager endpoint (`secretsManagerEndpoint`).
     pub endpoint: Option<String>,
@@ -830,9 +1044,8 @@ impl AwsSecretsManagerProps {
         }
     }
 
-    /// The wrapper-owned properties every Secrets Manager case adds. The plugin
-    /// code is `awsSecretsManager`; credentials are injected by the plugin, so no
-    /// user/password appears here.
+    /// The wrapper-owned properties every Secrets Manager case adds. Credentials
+    /// are injected by the plugin, so no user/password appears here.
     fn wrapper_props(&self) -> Vec<(&'static str, &str)> {
         let mut props = vec![("wrapperPlugins", "awsSecretsManager")];
         props.push(("secretsManagerSecretId", self.secret_id.as_str()));
@@ -883,8 +1096,7 @@ impl AwsSecretsManagerProps {
     }
 
     /// `postgres://` URL for the sqlx-postgres wrapper. No userinfo: the plugin
-    /// injects the fetched credentials before the terminal plugin builds the
-    /// driver URL.
+    /// injects the fetched credentials.
     pub fn sqlx_pg_url(&self, target: &Target) -> String {
         format!(
             "postgres://{}:{}/{}?sslmode=require&{}",
@@ -913,9 +1125,8 @@ impl AwsSecretsManagerProps {
 /// Whether the Secrets Manager tests apply to this environment.
 ///
 /// IAM is required alongside SECRETS_MANAGER because IAM is only enabled for
-/// real RDS/Aurora environments, never Docker, which is what guarantees valid
-/// AWS credentials for the `CreateSecret`/`GetSecretValue`/`DeleteSecret` calls
-/// these tests make. Logs and returns false when it does not apply.
+/// real RDS/Aurora environments, which guarantees valid AWS credentials for the
+/// SDK calls these tests make.
 pub fn secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
     let guards = [
         require_feature(info, TestEnvironmentFeatures::SecretsManager),
@@ -933,18 +1144,17 @@ pub fn secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
 }
 
 /// The region to provision the test secret in: the environment's region, or
-/// `us-east-1` as a last resort (matching the plugin's default). The JDBC suite
-/// falls back to `us-east-2`; the environment always carries a region when the
-/// SECRETS_MANAGER+IAM features are present, so the fallback is only defensive.
+/// `us-east-1` as a last resort (matching the plugin's default). The
+/// environment always carries a region when the SECRETS_MANAGER+IAM features
+/// are present, so the fallback is only defensive.
 pub fn secrets_manager_region(info: &TestEnvironmentInfo) -> String {
     info.region
         .clone()
         .unwrap_or_else(|| "us-east-1".to_string())
 }
 
-/// Assert a failed Secrets Manager connection was not caused by the plugin being
-/// absent (i.e. the `aws-secrets-manager` cargo feature is missing). Without this
-/// a test could pass on `Unknown plugin code` — the same trap the IAM asserts guard.
+/// Assert a failed Secrets Manager connection was not caused by the plugin
+/// being absent (the `aws-secrets-manager` cargo feature is missing).
 pub fn assert_secrets_manager_plugin_present(error: &BoxError) {
     let described = describe_error(error.as_ref());
     assert!(
@@ -956,13 +1166,9 @@ pub fn assert_secrets_manager_plugin_present(error: &BoxError) {
 
 /// A Secrets Manager secret provisioned for the lifetime of a test.
 ///
-/// [`create`](SecretFixture::create) writes a secret holding the given
-/// credentials as JSON; [`delete`](SecretFixture::delete) removes it. Teardown is
-/// an explicit `delete().await` (Rust `Drop` cannot be async), so each test calls
-/// it before asserting. The secret name is unique per run
-/// (`aws-rust-wrapper-it-sm-<uuid>`) so a leaked secret from a panicking test is
-/// self-identifying and cheap to sweep. Credentials for the SDK calls come from
-/// the default AWS credential chain.
+/// Teardown is an explicit [`delete`](SecretFixture::delete) because `Drop`
+/// cannot be async. The name is unique per run (`aws-rust-wrapper-it-sm-<uuid>`),
+/// so a secret leaked by a panicking test is self-identifying.
 pub struct SecretFixture {
     client: aws_sdk_secretsmanager::Client,
     secret_id: String,
@@ -1015,9 +1221,8 @@ impl SecretFixture {
         &self.arn
     }
 
-    /// Delete the secret. Call this at the end of each test (explicit async
-    /// teardown, since `Drop` cannot be async). Uses force-delete-without-recovery
-    /// so the name is immediately reusable and no recovery window lingers.
+    /// Delete the secret; call this at the end of each test. Force-deletes
+    /// without recovery, so no recovery window lingers.
     pub async fn delete(self) {
         if let Err(e) = self
             .client
@@ -1036,8 +1241,6 @@ impl SecretFixture {
 // ===== Instance-id SQL (connectivity assertion) =====
 
 /// SQL that returns the identifier of the instance the connection landed on.
-/// Running this proves a real database node was reached (stronger than
-/// `SELECT 1`).
 ///
 /// Returns `None` for unsupported (deployment, engine) combinations.
 pub fn instance_id_sql(
@@ -1047,8 +1250,10 @@ pub fn instance_id_sql(
     use DatabaseEngine::*;
     use DatabaseEngineDeployment::*;
     match (deployment, engine) {
-        (Aurora, Pg) => Some("SELECT pg_catalog.aurora_db_instance_identifier()"),
-        (Aurora, Mysql) => Some("SELECT @@aurora_server_id as id"),
+        // A global database's regional members are Aurora clusters, so the same
+        // query identifies the instance in either region.
+        (Aurora | AuroraGlobal, Pg) => Some("SELECT pg_catalog.aurora_db_instance_identifier()"),
+        (Aurora | AuroraGlobal, Mysql) => Some("SELECT @@aurora_server_id as id"),
         (RdsMultiAzCluster, Pg) => Some(
             "SELECT SUBSTRING(endpoint FROM 0 FOR POSITION('.' IN endpoint)) as id \
              FROM rds_tools.show_topology() \
@@ -1059,8 +1264,7 @@ pub fn instance_id_sql(
              FROM mysql.rds_topology WHERE id=@@server_id",
         ),
         // RDS_MULTI_AZ_INSTANCE has a single instance, so asking which one the
-        // connection landed on proves nothing. Callers fall back to a plain
-        // connectivity check.
+        // connection landed on proves nothing.
         _ => None,
     }
 }
@@ -1076,13 +1280,9 @@ pub enum GuardOutcome {
 
 impl GuardOutcome {
     /// Log the skip reason, if any, and report whether the test should stop.
-    /// The one place a `[skip]` line is emitted: every test file consumes a
-    /// guard this way, so the reason always comes from the guard itself rather
-    /// than being retyped at the call site.
     ///
-    /// Writes to stderr rather than `log`, because this crate cannot assume the
-    /// test binary installed a logger — a `log::info!` here is dropped whenever
-    /// `init_logging` has not run.
+    /// Writes to stderr rather than `log`: this crate cannot assume the test
+    /// binary installed a logger.
     #[must_use]
     pub fn skip_logged(self) -> bool {
         match self {
@@ -1145,6 +1345,45 @@ pub fn require_deployment_any(
             info.request.deployment, deployments
         ))
     }
+}
+
+/// Require a deployment that has a single connection target.
+///
+/// [`Target::from_env_info`] resolves one endpoint for the whole environment; a
+/// global database has one per region and needs host patterns besides, so the
+/// single-region suites cannot drive it.
+pub fn require_single_region_target(info: &TestEnvironmentInfo) -> GuardOutcome {
+    require_deployment_any(
+        info,
+        &[
+            DatabaseEngineDeployment::Aurora,
+            DatabaseEngineDeployment::RdsMultiAzCluster,
+            DatabaseEngineDeployment::RdsMultiAzInstance,
+        ],
+    )
+}
+
+/// Require a two-region Aurora global database environment.
+///
+/// The secondary-topology check is not redundant: an environment can declare
+/// itself global and still be missing the fields every global test reads.
+pub fn require_global_database(info: &TestEnvironmentInfo) -> GuardOutcome {
+    if info.request.deployment != DatabaseEngineDeployment::AuroraGlobal {
+        return GuardOutcome::Skip(format!(
+            "deployment {:?} is not AURORA_GLOBAL",
+            info.request.deployment
+        ));
+    }
+    if !info.has_feature(TestEnvironmentFeatures::GlobalDatabase) {
+        return GuardOutcome::Skip("GLOBAL_DATABASE feature is not enabled".to_string());
+    }
+    if info.secondary_region.is_none() || info.secondary_database_info.is_none() {
+        return GuardOutcome::Skip(
+            "environment declares AURORA_GLOBAL but published no secondary-region topology"
+                .to_string(),
+        );
+    }
+    GuardOutcome::Proceed
 }
 
 // ===== Driver selection =====
@@ -1217,9 +1456,8 @@ pub fn require_driver(info: &TestEnvironmentInfo, driver: TestDriver) -> GuardOu
 
 /// Build a connection URL with B/G plugins for the given driver + target.
 ///
-/// Both Postgres drivers take the `postgres://` URL form rather than a libpq
-/// key=value string, because the wrapper only parses `wrapperPlugins` out of URL
-/// query parameters.
+/// Both Postgres drivers take the `postgres://` form: the wrapper parses
+/// `wrapperPlugins` only out of URL query parameters.
 pub fn bg_conn_str(driver: TestDriver, target: &Target) -> String {
     match driver {
         TestDriver::TokioPostgres | TestDriver::SqlxPostgres => format!(
@@ -1236,10 +1474,9 @@ pub fn bg_conn_str(driver: TestDriver, target: &Target) -> String {
 // ===== Failover test helpers =====
 
 /// Build the `clusterInstanceHostPattern` for the proxied topology:
-/// `?.<proxied-instance-suffix>:<proxied-instance-port>`. The `?` placeholder is
-/// where the wrapper substitutes each instance id read from the topology table,
-/// so discovered hosts resolve to the Toxiproxy endpoints rather than the real
-/// instances. Reads the proxied database info (requires `NETWORK_OUTAGES_ENABLED`).
+/// `?.<proxied-instance-suffix>:<proxied-instance-port>`. The wrapper
+/// substitutes each discovered instance id for `?`, so topology resolves to the
+/// Toxiproxy endpoints. Requires `NETWORK_OUTAGES_ENABLED`.
 pub fn proxied_host_pattern(info: &TestEnvironmentInfo) -> Result<String, BoxError> {
     let proxy = info
         .proxy_database_info
@@ -1261,22 +1498,22 @@ fn encode_query_value(value: &str) -> String {
     value.replace('?', "%3F").replace(':', "%3A")
 }
 
-/// Connection URL for a failover test: the `failover` plugin, a proxied
-/// `clusterInstanceHostPattern`, and any `extra` wrapper properties appended as
-/// query parameters.
+/// Connection URL for a failover test: the failover plugin named by `plugins`,
+/// a proxied `clusterInstanceHostPattern`, and any `extra` wrapper properties
+/// appended as query parameters.
 ///
-/// Both Postgres drivers take the `postgres://` form, since the wrapper parses
-/// `wrapperPlugins` only from URL query parameters.
+/// `plugins` is the `wrapperPlugins` value rather than a fixed `failover`, so
+/// the same suite can drive either failover plugin; their mode properties differ
+/// and belong in `extra`.
 pub fn failover_conn_str(
     driver: TestDriver,
     target: &Target,
     host_pattern: &str,
+    plugins: &str,
     extra: &[(&str, &str)],
 ) -> String {
-    // tokio-postgres takes the libpq key=value form. Using it here is deliberate:
-    // that parser REJECTS an unrecognized key, so a wrapper property missing from
-    // `ALL_WRAPPER_PROPERTIES` fails the connection instead of being silently
-    // dropped the way the sqlx URL path drops it.
+    // The libpq key=value parser REJECTS an unrecognized key, so a wrapper
+    // property missing from `ALL_WRAPPER_PROPERTIES` fails the connection here.
     if driver == TestDriver::TokioPostgres {
         let mut parts = vec![
             format!("host={}", encode_libpq_value(&target.host)),
@@ -1285,7 +1522,7 @@ pub fn failover_conn_str(
             format!("password={}", encode_libpq_value(&target.password)),
             format!("dbname={}", encode_libpq_value(&target.dbname)),
             "sslmode=require".to_string(),
-            "wrapperPlugins=failover".to_string(),
+            format!("wrapperPlugins={plugins}"),
             format!(
                 "clusterInstanceHostPattern={}",
                 encode_libpq_value(host_pattern)
@@ -1298,7 +1535,7 @@ pub fn failover_conn_str(
     }
 
     let mut query = format!(
-        "wrapperPlugins=failover&clusterInstanceHostPattern={}",
+        "wrapperPlugins={plugins}&clusterInstanceHostPattern={}",
         encode_query_value(host_pattern)
     );
     for (k, v) in extra {
@@ -1324,11 +1561,9 @@ pub fn failover_conn_str(
 /// resolves, via a Docker network alias, to the Toxiproxy fronting the first
 /// instance.
 ///
-/// The wrapper decides whether an endpoint is an RDS Proxy purely by hostname
-/// regex (`rds_utils::is_rds_proxy_dns`), so no RDS Proxy resource is needed to
-/// exercise the "failover disabled for RDS Proxy" path. The prefix here must
-/// match `RDS_PROXY_SHAPED_ALIAS_PREFIX` in the Java host, which registers the
-/// alias.
+/// The wrapper classifies RDS Proxy endpoints by hostname regex, so no real
+/// resource is needed. The prefix must match `RDS_PROXY_SHAPED_ALIAS_PREFIX` in
+/// the Java host, which registers the alias.
 pub fn rds_proxy_shaped_target(info: &TestEnvironmentInfo) -> Result<Target, BoxError> {
     let db = &info.database_info;
     let suffix = db
@@ -1362,11 +1597,202 @@ pub fn install_proxied_host_hook() {
     });
 }
 
+// ===== Global database test helpers =====
+
+/// The dialect code that selects the global Aurora provider for this engine.
+pub fn global_dialect_code(engine: DatabaseEngine) -> &'static str {
+    match engine {
+        DatabaseEngine::Pg => "global-aurora-pg",
+        DatabaseEngine::Mysql => "global-aurora-mysql",
+    }
+}
+
+/// Percent-encode the characters that are reserved in a URL query value but
+/// appear in a `globalClusterInstanceHostPatterns` value.
+///
+/// Beyond the `?` and `:` that [`encode_query_value`] handles, a global pattern
+/// list carries `[`, `]` and `,`.
+fn encode_gdb_patterns(value: &str) -> String {
+    value
+        .replace('?', "%3F")
+        .replace(':', "%3A")
+        .replace('[', "%5B")
+        .replace(']', "%5D")
+        .replace(',', "%2C")
+}
+
+// --- The GDB failover plugin's property vocabulary ---
+//
+// Spelled out rather than imported, so renaming a property on the
+// implementation side fails these tests instead of silently following along.
+
+/// Which region the application treats as home. Governs which of the two mode
+/// properties applies.
+pub const FAILOVER_HOME_REGION: &str = "failoverHomeRegion";
+/// The mode that applies while the home region holds the writer.
+pub const ACTIVE_HOME_FAILOVER_MODE: &str = "activeHomeFailoverMode";
+/// The mode that applies while the writer is somewhere else — the steady state
+/// for an application deployed in a reader-only region.
+pub const INACTIVE_HOME_FAILOVER_MODE: &str = "inactiveHomeFailoverMode";
+
+/// Which hosts the GDB failover plugin may reconnect to, by region and role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GdbFailoverMode {
+    StrictWriter,
+    StrictHomeReader,
+    StrictOutOfHomeReader,
+    StrictAnyReader,
+    HomeReaderOrWriter,
+    OutOfHomeReaderOrWriter,
+    AnyReaderOrWriter,
+}
+
+impl GdbFailoverMode {
+    /// Every mode, for tests that sweep the whole set.
+    pub const ALL: [GdbFailoverMode; 7] = [
+        GdbFailoverMode::StrictWriter,
+        GdbFailoverMode::StrictHomeReader,
+        GdbFailoverMode::StrictOutOfHomeReader,
+        GdbFailoverMode::StrictAnyReader,
+        GdbFailoverMode::HomeReaderOrWriter,
+        GdbFailoverMode::OutOfHomeReaderOrWriter,
+        GdbFailoverMode::AnyReaderOrWriter,
+    ];
+
+    /// The property value for this mode.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GdbFailoverMode::StrictWriter => "strict-writer",
+            GdbFailoverMode::StrictHomeReader => "strict-home-reader",
+            GdbFailoverMode::StrictOutOfHomeReader => "strict-out-of-home-reader",
+            GdbFailoverMode::StrictAnyReader => "strict-any-reader",
+            GdbFailoverMode::HomeReaderOrWriter => "home-reader-or-writer",
+            GdbFailoverMode::OutOfHomeReaderOrWriter => "out-of-home-reader-or-writer",
+            GdbFailoverMode::AnyReaderOrWriter => "any-reader-or-writer",
+        }
+    }
+
+    /// The `(region, role)` landings this mode permits.
+    ///
+    /// Takes `writer_region` as well as `home` because the writer is not always
+    /// in the home region; a table keyed on `home` alone could not express
+    /// `strict-writer`.
+    ///
+    /// A set, not a single value: a non-strict mode permits several landings.
+    /// `any-reader-or-writer` lists a writer in both regions even though only
+    /// one exists — these are permitted landings, not a prediction.
+    pub fn allowed(
+        self,
+        home: GdbRegion,
+        writer_region: GdbRegion,
+    ) -> Vec<(GdbRegion, aurora_util::InstanceRole)> {
+        use aurora_util::InstanceRole::{Reader, Writer};
+        let away = home.other();
+        match self {
+            GdbFailoverMode::StrictWriter => vec![(writer_region, Writer)],
+            GdbFailoverMode::StrictHomeReader => vec![(home, Reader)],
+            GdbFailoverMode::StrictOutOfHomeReader => vec![(away, Reader)],
+            GdbFailoverMode::StrictAnyReader => vec![(home, Reader), (away, Reader)],
+            GdbFailoverMode::HomeReaderOrWriter => vec![(writer_region, Writer), (home, Reader)],
+            GdbFailoverMode::OutOfHomeReaderOrWriter => {
+                vec![(writer_region, Writer), (away, Reader)]
+            }
+            GdbFailoverMode::AnyReaderOrWriter => vec![
+                (home, Writer),
+                (home, Reader),
+                (away, Writer),
+                (away, Reader),
+            ],
+        }
+    }
+}
+
+/// How long a global-database connection waits for the first topology fetch.
+///
+/// Read only by the `initialConnection` plugin; set unconditionally because it
+/// is harmless when the chain omits it.
+///
+/// Guarantees the first fetch finished, not that both regions were discovered.
+const GDB_INITIAL_TOPOLOGY_WAIT_MS: &str = "10000";
+
+/// Build a connection string for a global database test.
+///
+/// Pins `wrapperDialect` so a region-filtering test cannot fail because dialect
+/// detection did not fire; detection has its own test.
+///
+/// Uses a fresh `clusterId` per call so no two connections share a topology cache
+/// or monitor — the monitor is keyed by cluster id and ignores injected settings
+/// once one exists, and nothing here can reset it between tests.
+///
+/// `patterns` is `globalClusterInstanceHostPatterns`; `None` omits it, which must fail.
+pub fn gdb_conn_str(
+    driver: TestDriver,
+    target: &Target,
+    engine: DatabaseEngine,
+    patterns: Option<&str>,
+    plugins: &str,
+    extra: &[(&str, &str)],
+) -> String {
+    let dialect = global_dialect_code(engine);
+    // The libpq key=value parser REJECTS an unrecognized key, so a wrapper
+    // property missing from `ALL_WRAPPER_PROPERTIES` fails the connection here.
+    if driver == TestDriver::TokioPostgres {
+        let mut parts = vec![
+            format!("host={}", encode_libpq_value(&target.host)),
+            format!("port={}", target.port),
+            format!("user={}", encode_libpq_value(&target.user)),
+            format!("password={}", encode_libpq_value(&target.password)),
+            format!("dbname={}", encode_libpq_value(&target.dbname)),
+            "sslmode=require".to_string(),
+            // Encoded: an empty plugin list must reach the driver as `''`, since
+            // a bare `wrapperPlugins=` swallows the next token as its value.
+            format!("wrapperPlugins={}", encode_libpq_value(plugins)),
+            format!("wrapperDialect={dialect}"),
+            format!("clusterId=gdb-{}", uuid::Uuid::new_v4()),
+            format!("waitForInitialTopologyMs={GDB_INITIAL_TOPOLOGY_WAIT_MS}"),
+        ];
+        if let Some(patterns) = patterns {
+            parts.push(format!(
+                "globalClusterInstanceHostPatterns={}",
+                encode_libpq_value(patterns)
+            ));
+        }
+        for (k, v) in extra {
+            parts.push(format!("{k}={}", encode_libpq_value(v)));
+        }
+        return parts.join(" ");
+    }
+
+    let mut query = format!(
+        "wrapperPlugins={plugins}&wrapperDialect={dialect}&clusterId=gdb-{}\
+         &waitForInitialTopologyMs={GDB_INITIAL_TOPOLOGY_WAIT_MS}",
+        uuid::Uuid::new_v4()
+    );
+    if let Some(patterns) = patterns {
+        query.push_str(&format!(
+            "&globalClusterInstanceHostPatterns={}",
+            encode_gdb_patterns(patterns)
+        ));
+    }
+    for (k, v) in extra {
+        query.push_str(&format!("&{k}={}", encode_query_value(v)));
+    }
+    match driver {
+        TestDriver::SqlxMysql => format!(
+            "mysql://{}:{}@{}:{}/{}?ssl-mode=required&{}",
+            target.user, target.password, target.host, target.port, target.dbname, query
+        ),
+        _ => format!(
+            "postgres://{}:{}@{}:{}/{}?sslmode=require&{}",
+            target.user, target.password, target.host, target.port, target.dbname, query
+        ),
+    }
+}
+
 /// Which failover outcome the wrapper reported.
 ///
 /// The plugin signals an outcome by returning a `FailoverError`, so a test
 /// asserts on the kind of error it got back rather than on a success value.
-/// `FailoverError` carries no host, so there is nothing else to inspect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailoverKind {
     /// Failover succeeded; the original operation should be retried.
@@ -1390,6 +1816,7 @@ fn failover_error_kind(
         FailoverError::Success { .. } => FailoverKind::Success,
         FailoverError::TransactionStateUnknown { .. } => FailoverKind::TransactionStateUnknown,
         FailoverError::Failed { .. } => FailoverKind::Failed,
+        _ => panic!("unrecognized failover outcome, FailoverKind needs a new kind: {err}"),
     }
 }
 
@@ -1407,11 +1834,9 @@ pub fn classify_plugin_error(
 
 /// Classify a `sqlx::Error` from either sqlx path.
 ///
-/// Prefers downcasting the `FailoverError` out of the error's `#[source]`, the
-/// same recovery the driver crates expose to users. Falls back to matching the
-/// rendered message because only the Postgres boundary preserves the type today
-/// — MySQL still flattens to `Error::Protocol(<display>)`. Drop the fallback
-/// once both preserve it.
+/// Prefers downcasting the `FailoverError` out of the error's `#[source]`.
+/// Falls back to matching the rendered message because MySQL still flattens to
+/// `Error::Protocol(<display>)`; drop the fallback once it stops.
 pub fn classify_sqlx_error(err: &sqlx::Error) -> FailoverKind {
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 
@@ -1500,8 +1925,7 @@ mod tests {
     }
 
     /// Multi-AZ instance payload: `clusterEndpoint` and `clusterReadOnlyEndpoint`
-    /// are explicitly `null` (the host never sets them for this deployment).
-    /// Verifies the `Option<String>` fields deserialize correctly.
+    /// are explicitly `null`, as the host never sets them for this deployment.
     fn multi_az_instance_json() -> &'static str {
         r#"{
             "request": {
@@ -1546,10 +1970,9 @@ mod tests {
         );
     }
 
-    /// The host serializes with a bare `ObjectMapper` (inclusion `ALWAYS`), so a
-    /// field it never set arrives as an explicit `null`, not as an absent key.
-    /// `#[serde(default)]` only covers the absent case, so the `null` shape needs
-    /// its own coverage.
+    /// The host serializes with inclusion `ALWAYS`, so a field it never set
+    /// arrives as an explicit `null`. `#[serde(default)]` covers only the
+    /// absent case.
     #[test]
     fn deserializes_explicit_nulls_for_region_and_iam_username() {
         let json = r#"{
@@ -1665,10 +2088,8 @@ mod tests {
         }
     }
 
-    /// The libpq scanner skips whitespace after `=` and reads to the next whitespace,
-    /// so an unquoted empty value consumes the key that follows it: `password= dbname=d`
-    /// yields the password `"dbname=d"` and no database at all. Both empty-value cases
-    /// the IAM suite exercises must therefore be quoted.
+    /// An unquoted empty libpq value consumes the key that follows it:
+    /// `password= dbname=d` yields the password `"dbname=d"` and no database.
     #[test]
     fn tokio_iam_conn_str_quotes_empty_values() {
         let conn_str = iam_props("").tokio_conn_str(&iam_target());
@@ -1869,8 +2290,7 @@ mod tests {
     }
 
     /// Every driver's string carries the plugin code, the secret id, and the
-    /// region — and, crucially, no user/password, because the plugin injects the
-    /// fetched credentials.
+    /// region.
     #[test]
     fn sm_conn_strings_carry_the_plugin_secret_and_region() {
         let target = iam_target();
@@ -1895,9 +2315,8 @@ mod tests {
         }
     }
 
-    /// No userinfo appears in any driver's string: the sqlx URLs have no `@`, and
-    /// the tokio conn-str carries neither `user=` nor `password=`. Only the
-    /// plugin-fetched credentials can authenticate.
+    /// No userinfo appears in any driver's string, so only the plugin-fetched
+    /// credentials can authenticate.
     #[test]
     fn sm_conn_strings_omit_userinfo() {
         let target = iam_target();
@@ -1964,10 +2383,7 @@ mod tests {
     // ===== Failover outcome classification =====
     //
     // `classify_sqlx_error` matches substrings of `FailoverError`'s `#[error]`
-    // renderings, a coupling the compiler cannot enforce. A reword there would
-    // compile fine and silently send every classification to `NotFailover` —
-    // which two failover tests assert, so they would pass while verifying
-    // nothing. These tests pin the contract against the real error types.
+    // renderings, a coupling the compiler cannot enforce.
 
     use aws_advanced_rust_driver_wrapper_core::PluginError;
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
@@ -2056,9 +2472,7 @@ mod tests {
     }
 
     /// On the fallback path the transaction-unknown rendering also contains
-    /// "failover succeeded", so the order of the checks decides the answer. A
-    /// misclassification turns `TransactionStateUnknown` assertions into
-    /// `Success` ones.
+    /// "failover succeeded", so the order of the checks decides the answer.
     #[test]
     fn classify_sqlx_error_fallback_prefers_transaction_unknown_over_success() {
         let rendered = PluginError::Failover(transaction_unknown_error()).to_string();
@@ -2114,10 +2528,8 @@ mod tests {
         );
     }
 
-    /// `?` and `:` are reserved in a URL query value. If they survive unencoded
-    /// the wrapper receives a truncated `clusterInstanceHostPattern`, topology
-    /// resolves to the real instance endpoints instead of the proxied ones, and
-    /// the whole proxied suite silently stops injecting faults.
+    /// Unencoded, these reserved characters truncate the
+    /// `clusterInstanceHostPattern` and topology resolves to the real endpoints.
     #[test]
     fn encode_query_value_escapes_the_pattern_metacharacters() {
         assert_eq!(
@@ -2145,7 +2557,7 @@ mod tests {
         let extra = [("failoverMode", "strict-reader")];
 
         for driver in [TestDriver::SqlxPostgres, TestDriver::SqlxMysql] {
-            let url = failover_conn_str(driver, &target, TEST_PATTERN, &extra);
+            let url = failover_conn_str(driver, &target, TEST_PATTERN, "failover", &extra);
             assert!(
                 url.contains(
                     "clusterInstanceHostPattern=%3F.xyz.us-east-2.rds.amazonaws.com.proxied%3A8666"
@@ -2157,24 +2569,52 @@ mod tests {
         }
 
         assert!(
-            failover_conn_str(TestDriver::SqlxPostgres, &target, TEST_PATTERN, &extra)
-                .starts_with("postgres://")
+            failover_conn_str(
+                TestDriver::SqlxPostgres,
+                &target,
+                TEST_PATTERN,
+                "failover",
+                &extra
+            )
+            .starts_with("postgres://")
         );
         assert!(
-            failover_conn_str(TestDriver::SqlxMysql, &target, TEST_PATTERN, &extra)
-                .starts_with("mysql://")
+            failover_conn_str(
+                TestDriver::SqlxMysql,
+                &target,
+                TEST_PATTERN,
+                "failover",
+                &extra
+            )
+            .starts_with("mysql://")
         );
     }
 
-    /// The tokio path is libpq `key=value`, which does NOT percent-decode. The
-    /// pattern must therefore be passed through verbatim — percent-encoding it
-    /// here would send the literal `%3F` to the wrapper.
+    /// The plugin code is whatever the caller asked for, on both forms. The GDB
+    /// variant of the failover suite depends on this.
+    #[test]
+    fn failover_conn_str_uses_the_requested_plugin_code() {
+        let target = failover_target();
+        for driver in [
+            TestDriver::TokioPostgres,
+            TestDriver::SqlxPostgres,
+            TestDriver::SqlxMysql,
+        ] {
+            let s = failover_conn_str(driver, &target, TEST_PATTERN, "gdbFailover", &[]);
+            assert!(s.contains("wrapperPlugins=gdbFailover"), "{driver:?}: {s}");
+            assert!(!s.contains("wrapperPlugins=failover&"), "{driver:?}: {s}");
+        }
+    }
+
+    /// The libpq `key=value` path does NOT percent-decode, so the pattern must
+    /// pass through verbatim.
     #[test]
     fn failover_conn_str_passes_the_pattern_verbatim_on_the_libpq_path() {
         let conn_str = failover_conn_str(
             TestDriver::TokioPostgres,
             &failover_target(),
             TEST_PATTERN,
+            "failover",
             &[("failoverTimeoutMs", "1000")],
         );
         assert!(
@@ -2189,11 +2629,8 @@ mod tests {
 
     // ===== RDS-Proxy-shaped endpoint =====
 
-    /// `failover_disabled_for_rds_proxy_endpoint` rests entirely on the wrapper
-    /// classifying this hostname as an RDS Proxy endpoint, which it decides by
-    /// regex. The prefix here must also stay in sync with
-    /// `RDS_PROXY_SHAPED_ALIAS_PREFIX` on the Java host side, which nothing but a
-    /// comment enforces — so pin both the shape and the classification.
+    /// Pins both the hostname shape and its classification: the prefix must stay
+    /// in sync with `RDS_PROXY_SHAPED_ALIAS_PREFIX` on the Java host side.
     #[test]
     fn rds_proxy_shaped_host_is_classified_as_a_proxy_endpoint() {
         use aws_advanced_rust_driver_wrapper_core::rds_utils;
@@ -2216,5 +2653,489 @@ mod tests {
         assert!(!rds_utils::is_rds_proxy_dns(
             "instance-1.xyz.us-east-2.rds.amazonaws.com"
         ));
+    }
+
+    // ===== Global database (two-region) =====
+
+    /// A two-region payload. The secondary region's instance endpoint suffix
+    /// deliberately differs from the primary's.
+    fn aurora_global_pg_json() -> &'static str {
+        r#"{
+            "request": {
+                "engine": "PG",
+                "deployment": "AURORA_GLOBAL",
+                "features": ["GLOBAL_DATABASE", "FAILOVER_SUPPORTED", "NETWORK_OUTAGES_ENABLED"],
+                "numOfInstances": 2
+            },
+            "region": "us-east-2",
+            "rdsDbName": "gdb-primary",
+            "globalClusterIdentifier": "gdb-global",
+            "globalClusterEndpoint": "gdb-global.global-abc.global.rds.amazonaws.com",
+            "secondaryRegion": "us-west-2",
+            "secondaryClusterIdentifier": "gdb-secondary",
+            "databaseInfo": {
+                "username": "test_user", "password": "secret", "defaultDbName": "test_db",
+                "clusterEndpoint": "gdb-primary.cluster-xyz.us-east-2.rds.amazonaws.com",
+                "clusterEndpointPort": 5432,
+                "clusterReadOnlyEndpoint": "gdb-primary.cluster-ro-xyz.us-east-2.rds.amazonaws.com",
+                "clusterReadOnlyEndpointPort": 5432,
+                "instanceEndpointSuffix": "xyz.us-east-2.rds.amazonaws.com",
+                "instanceEndpointPort": 5432,
+                "instances": [
+                    {"instanceId": "pri-1", "host": "pri-1.xyz.us-east-2.rds.amazonaws.com", "port": 5432},
+                    {"instanceId": "pri-2", "host": "pri-2.xyz.us-east-2.rds.amazonaws.com", "port": 5432}
+                ]
+            },
+            "proxyDatabaseInfo": {
+                "username": "test_user", "password": "secret", "defaultDbName": "test_db",
+                "clusterEndpoint": "gdb-primary.cluster-xyz.us-east-2.rds.amazonaws.com.proxied",
+                "clusterEndpointPort": 8666,
+                "clusterReadOnlyEndpoint": "gdb-primary.cluster-ro-xyz.us-east-2.rds.amazonaws.com.proxied",
+                "clusterReadOnlyEndpointPort": 8666,
+                "instanceEndpointSuffix": "xyz.us-east-2.rds.amazonaws.com.proxied",
+                "instanceEndpointPort": 8666,
+                "instances": [
+                    {"instanceId": "pri-1", "host": "pri-1.xyz.us-east-2.rds.amazonaws.com.proxied", "port": 8000},
+                    {"instanceId": "pri-2", "host": "pri-2.xyz.us-east-2.rds.amazonaws.com.proxied", "port": 8001}
+                ],
+                "controlPort": 8474
+            },
+            "secondaryDatabaseInfo": {
+                "username": "test_user", "password": "secret", "defaultDbName": "test_db",
+                "clusterEndpoint": "gdb-secondary.cluster-abc.us-west-2.rds.amazonaws.com",
+                "clusterEndpointPort": 5432,
+                "clusterReadOnlyEndpoint": "gdb-secondary.cluster-ro-abc.us-west-2.rds.amazonaws.com",
+                "clusterReadOnlyEndpointPort": 5432,
+                "instanceEndpointSuffix": "abc.us-west-2.rds.amazonaws.com",
+                "instanceEndpointPort": 5432,
+                "instances": [
+                    {"instanceId": "sec-1", "host": "sec-1.abc.us-west-2.rds.amazonaws.com", "port": 5432},
+                    {"instanceId": "sec-2", "host": "sec-2.abc.us-west-2.rds.amazonaws.com", "port": 5432}
+                ]
+            },
+            "secondaryProxyDatabaseInfo": {
+                "username": "test_user", "password": "secret", "defaultDbName": "test_db",
+                "clusterEndpoint": "gdb-secondary.cluster-abc.us-west-2.rds.amazonaws.com.proxied",
+                "clusterEndpointPort": 8666,
+                "clusterReadOnlyEndpoint": "gdb-secondary.cluster-ro-abc.us-west-2.rds.amazonaws.com.proxied",
+                "clusterReadOnlyEndpointPort": 8666,
+                "instanceEndpointSuffix": "abc.us-west-2.rds.amazonaws.com.proxied",
+                "instanceEndpointPort": 8666,
+                "instances": [
+                    {"instanceId": "sec-1", "host": "sec-1.abc.us-west-2.rds.amazonaws.com.proxied", "port": 8002},
+                    {"instanceId": "sec-2", "host": "sec-2.abc.us-west-2.rds.amazonaws.com.proxied", "port": 8003}
+                ],
+                "controlPort": 8474
+            }
+        }"#
+    }
+
+    fn global_info() -> TestEnvironmentInfo {
+        serde_json::from_str(aurora_global_pg_json()).unwrap()
+    }
+
+    #[test]
+    fn deserializes_the_global_database_contract() {
+        let info = global_info();
+        assert_eq!(
+            info.request.deployment,
+            DatabaseEngineDeployment::AuroraGlobal
+        );
+        assert!(info.has_feature(TestEnvironmentFeatures::GlobalDatabase));
+        assert_eq!(info.secondary_region.as_deref(), Some("us-west-2"));
+        assert_eq!(
+            info.global_cluster_identifier.as_deref(),
+            Some("gdb-global")
+        );
+        assert_eq!(
+            info.secondary_cluster_identifier.as_deref(),
+            Some("gdb-secondary")
+        );
+        let secondary = info.secondary_database_info.as_ref().unwrap();
+        assert_eq!(
+            secondary.instance_endpoint_suffix.as_deref(),
+            Some("abc.us-west-2.rds.amazonaws.com")
+        );
+        assert_eq!(secondary.instances.len(), 2);
+    }
+
+    /// The single-region payloads must keep deserializing with every global
+    /// field absent, or adding them would break the existing suite.
+    #[test]
+    fn a_single_region_payload_has_no_global_fields() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        assert!(info.secondary_region.is_none());
+        assert!(info.secondary_database_info.is_none());
+        assert!(info.secondary_proxy_database_info.is_none());
+        assert!(info.global_cluster_identifier.is_none());
+    }
+
+    #[test]
+    fn host_patterns_carry_one_template_per_region() {
+        let info = global_info();
+        assert_eq!(
+            global_instance_host_patterns(&info).unwrap(),
+            "[us-east-2]?.xyz.us-east-2.rds.amazonaws.com:5432,\
+             [us-west-2]?.abc.us-west-2.rds.amazonaws.com:5432"
+        );
+    }
+
+    /// The proxied templates take each region's per-instance Toxiproxy port, not
+    /// the shared `instanceEndpointPort`.
+    #[test]
+    fn proxied_host_patterns_use_the_per_instance_proxy_port() {
+        let info = global_info();
+        assert_eq!(
+            global_proxy_instance_host_patterns(&info).unwrap(),
+            "[us-east-2]?.xyz.us-east-2.rds.amazonaws.com.proxied:8000,\
+             [us-west-2]?.abc.us-west-2.rds.amazonaws.com.proxied:8002"
+        );
+    }
+
+    #[test]
+    fn host_patterns_are_an_error_without_a_secondary_region() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        assert!(global_instance_host_patterns(&info).is_err());
+    }
+
+    #[test]
+    fn the_global_guard_accepts_a_two_region_environment() {
+        assert_eq!(
+            require_global_database(&global_info()),
+            GuardOutcome::Proceed
+        );
+    }
+
+    #[test]
+    fn the_global_guard_skips_a_single_region_environment() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
+        assert!(matches!(
+            require_global_database(&info),
+            GuardOutcome::Skip(_)
+        ));
+    }
+
+    /// An environment that claims to be global but published no secondary
+    /// topology must skip rather than proceed.
+    #[test]
+    fn the_global_guard_skips_a_global_deployment_with_no_secondary_topology() {
+        let mut info = global_info();
+        info.secondary_database_info = None;
+        assert!(matches!(
+            require_global_database(&info),
+            GuardOutcome::Skip(_)
+        ));
+    }
+
+    #[test]
+    fn gdb_region_names_resolve_per_side() {
+        let info = global_info();
+        assert_eq!(
+            gdb_region_name(&info, GdbRegion::Primary).unwrap(),
+            "us-east-2"
+        );
+        assert_eq!(
+            gdb_region_name(&info, GdbRegion::Secondary).unwrap(),
+            "us-west-2"
+        );
+        assert_eq!(GdbRegion::Primary.other(), GdbRegion::Secondary);
+        assert_eq!(GdbRegion::Secondary.other(), GdbRegion::Primary);
+    }
+
+    #[test]
+    fn gdb_targets_resolve_by_instance_id_in_either_region() {
+        let info = global_info();
+
+        let primary = Target::from_gdb_instance(&info, GdbRegion::Primary, "pri-2", false).unwrap();
+        assert_eq!(primary.host, "pri-2.xyz.us-east-2.rds.amazonaws.com");
+        assert_eq!(primary.port, 5432);
+
+        let secondary =
+            Target::from_gdb_instance(&info, GdbRegion::Secondary, "sec-1", true).unwrap();
+        assert_eq!(
+            secondary.host,
+            "sec-1.abc.us-west-2.rds.amazonaws.com.proxied"
+        );
+        assert_eq!(secondary.port, 8002);
+    }
+
+    /// Looking a primary-region instance up in the secondary region must fail
+    /// rather than silently fall back to an index.
+    #[test]
+    fn a_gdb_target_in_the_wrong_region_is_an_error() {
+        let info = global_info();
+        assert!(Target::from_gdb_instance(&info, GdbRegion::Secondary, "pri-1", false).is_err());
+    }
+
+    #[test]
+    fn gdb_cluster_endpoint_targets_resolve_per_region() {
+        let info = global_info();
+
+        let reader = Target::from_gdb_reader_endpoint(&info, GdbRegion::Secondary, false).unwrap();
+        assert_eq!(
+            reader.host,
+            "gdb-secondary.cluster-ro-abc.us-west-2.rds.amazonaws.com"
+        );
+
+        let writer = Target::from_gdb_writer_endpoint(&info, GdbRegion::Primary, true).unwrap();
+        assert_eq!(
+            writer.host,
+            "gdb-primary.cluster-xyz.us-east-2.rds.amazonaws.com.proxied"
+        );
+        assert_eq!(writer.port, 8666);
+    }
+
+    fn gdb_target() -> Target {
+        Target::from_gdb_instance(&global_info(), GdbRegion::Primary, "pri-1", false).unwrap()
+    }
+
+    /// Every connection must get its own cluster id: a shared one means a shared
+    /// topology monitor, which ignores injected settings once it exists.
+    #[test]
+    fn every_gdb_conn_str_carries_a_fresh_cluster_id() {
+        let target = gdb_target();
+        let first = gdb_conn_str(
+            TestDriver::SqlxPostgres,
+            &target,
+            DatabaseEngine::Pg,
+            Some("[us-east-2]?.a:5432"),
+            "",
+            &[],
+        );
+        let second = gdb_conn_str(
+            TestDriver::SqlxPostgres,
+            &target,
+            DatabaseEngine::Pg,
+            Some("[us-east-2]?.a:5432"),
+            "",
+            &[],
+        );
+        assert!(first.contains("clusterId=gdb-"), "{first}");
+        assert!(second.contains("clusterId=gdb-"), "{second}");
+        assert_ne!(first, second, "two connections must not share a cluster id");
+    }
+
+    #[test]
+    fn gdb_conn_str_sets_the_topology_readiness_wait_for_every_driver() {
+        let target = gdb_target();
+        for driver in [
+            TestDriver::SqlxPostgres,
+            TestDriver::SqlxMysql,
+            TestDriver::TokioPostgres,
+        ] {
+            let s = gdb_conn_str(
+                driver,
+                &target,
+                DatabaseEngine::Pg,
+                Some("[us-east-2]?.a:5432"),
+                "initialConnection,failover",
+                &[],
+            );
+            assert!(
+                s.contains("waitForInitialTopologyMs=10000"),
+                "{driver:?}: {s}"
+            );
+            assert!(s.contains("clusterId=gdb-"), "{driver:?}: {s}");
+        }
+    }
+
+    /// Omitting the patterns must omit the key entirely rather than send an
+    /// empty value; the provider distinguishes absent from malformed.
+    #[test]
+    fn gdb_conn_str_omits_the_patterns_key_when_not_supplied() {
+        let s = gdb_conn_str(
+            TestDriver::SqlxPostgres,
+            &gdb_target(),
+            DatabaseEngine::Pg,
+            None,
+            "",
+            &[],
+        );
+        assert!(!s.contains("globalClusterInstanceHostPatterns"), "{s}");
+    }
+
+    /// On the libpq path an empty plugin list must be quoted, not sent bare.
+    ///
+    /// That parser reads the next token as the value, so `wrapperPlugins= ` takes
+    /// `wrapperDialect=...` as its value. Dropping the key is not equivalent:
+    /// absent selects `DEFAULT_PLUGINS`, empty selects none.
+    #[test]
+    fn gdb_conn_str_quotes_an_empty_plugin_list_on_the_libpq_path() {
+        let libpq = gdb_conn_str(
+            TestDriver::TokioPostgres,
+            &gdb_target(),
+            DatabaseEngine::Pg,
+            None,
+            "",
+            &[],
+        );
+        assert!(libpq.contains("wrapperPlugins=''"), "{libpq}");
+        assert!(libpq.contains("wrapperDialect=global-aurora-pg"), "{libpq}");
+
+        // A non-empty list needs no quoting and reaches the driver verbatim.
+        let with_plugins = gdb_conn_str(
+            TestDriver::TokioPostgres,
+            &gdb_target(),
+            DatabaseEngine::Pg,
+            None,
+            "gdbFailover",
+            &[],
+        );
+        assert!(
+            with_plugins.contains("wrapperPlugins=gdbFailover"),
+            "{with_plugins}"
+        );
+    }
+
+    // ===== GDB failover mode table =====
+
+    /// Compare a permitted-landing set without requiring an ordering, so a
+    /// harmless reordering does not look like a behaviour change.
+    fn assert_allows(
+        mode: GdbFailoverMode,
+        home: GdbRegion,
+        writer: GdbRegion,
+        expected: &[(GdbRegion, aurora_util::InstanceRole)],
+    ) {
+        let actual = mode.allowed(home, writer);
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "{:?} (home={home:?}, writer={writer:?}) allowed {actual:?}, expected {expected:?}",
+            mode
+        );
+        for pair in expected {
+            assert!(
+                actual.contains(pair),
+                "{:?} (home={home:?}, writer={writer:?}) should permit {pair:?}, allowed {actual:?}",
+                mode
+            );
+        }
+    }
+
+    /// The out-of-home state: home is the primary region and the writer sits in
+    /// the secondary, where a switchover away from home leaves it.
+    #[test]
+    fn mode_table_out_of_home_writer() {
+        use GdbFailoverMode::*;
+        use GdbRegion::{Primary, Secondary};
+        use aurora_util::InstanceRole::{Reader, Writer};
+        let (home, writer) = (Primary, Secondary);
+
+        assert_allows(StrictWriter, home, writer, &[(Secondary, Writer)]);
+        assert_allows(StrictHomeReader, home, writer, &[(Primary, Reader)]);
+        assert_allows(StrictOutOfHomeReader, home, writer, &[(Secondary, Reader)]);
+        assert_allows(
+            StrictAnyReader,
+            home,
+            writer,
+            &[(Primary, Reader), (Secondary, Reader)],
+        );
+        assert_allows(
+            HomeReaderOrWriter,
+            home,
+            writer,
+            &[(Secondary, Writer), (Primary, Reader)],
+        );
+        assert_allows(
+            OutOfHomeReaderOrWriter,
+            home,
+            writer,
+            &[(Secondary, Writer), (Secondary, Reader)],
+        );
+        assert_allows(
+            AnyReaderOrWriter,
+            home,
+            writer,
+            &[
+                (Primary, Writer),
+                (Primary, Reader),
+                (Secondary, Writer),
+                (Secondary, Reader),
+            ],
+        );
+    }
+
+    /// The in-home state: home is the primary region and it holds the writer,
+    /// which is where a failback returns things to.
+    #[test]
+    fn mode_table_in_home_writer() {
+        use GdbFailoverMode::*;
+        use GdbRegion::{Primary, Secondary};
+        use aurora_util::InstanceRole::{Reader, Writer};
+        let (home, writer) = (Primary, Primary);
+
+        assert_allows(StrictWriter, home, writer, &[(Primary, Writer)]);
+        assert_allows(StrictHomeReader, home, writer, &[(Primary, Reader)]);
+        assert_allows(StrictOutOfHomeReader, home, writer, &[(Secondary, Reader)]);
+        assert_allows(
+            StrictAnyReader,
+            home,
+            writer,
+            &[(Primary, Reader), (Secondary, Reader)],
+        );
+        assert_allows(
+            HomeReaderOrWriter,
+            home,
+            writer,
+            &[(Primary, Writer), (Primary, Reader)],
+        );
+        assert_allows(
+            OutOfHomeReaderOrWriter,
+            home,
+            writer,
+            &[(Primary, Writer), (Secondary, Reader)],
+        );
+    }
+
+    /// Home in the secondary region: `home` must drive the home/out-of-home
+    /// split, not the region's name.
+    #[test]
+    fn mode_table_follows_home_not_the_region_name() {
+        use GdbFailoverMode::*;
+        use GdbRegion::{Primary, Secondary};
+        use aurora_util::InstanceRole::Reader;
+        let (home, writer) = (Secondary, Primary);
+
+        assert_allows(StrictHomeReader, home, writer, &[(Secondary, Reader)]);
+        assert_allows(StrictOutOfHomeReader, home, writer, &[(Primary, Reader)]);
+    }
+
+    /// No mode may permit a landing in a region it was not asked about, and no
+    /// strict reader mode may ever permit the writer.
+    #[test]
+    fn strict_reader_modes_never_permit_the_writer() {
+        use GdbFailoverMode::*;
+        use aurora_util::InstanceRole::Writer;
+        for home in GdbRegion::ALL {
+            for writer in GdbRegion::ALL {
+                for mode in [StrictHomeReader, StrictOutOfHomeReader, StrictAnyReader] {
+                    let allowed = mode.allowed(home, writer);
+                    assert!(
+                        !allowed.iter().any(|(_, role)| *role == Writer),
+                        "{mode:?} (home={home:?}, writer={writer:?}) permits a writer: {allowed:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mode_property_values_are_kebab_case() {
+        use GdbFailoverMode::*;
+        assert_eq!(StrictWriter.as_str(), "strict-writer");
+        assert_eq!(StrictHomeReader.as_str(), "strict-home-reader");
+        assert_eq!(StrictOutOfHomeReader.as_str(), "strict-out-of-home-reader");
+        assert_eq!(StrictAnyReader.as_str(), "strict-any-reader");
+        assert_eq!(HomeReaderOrWriter.as_str(), "home-reader-or-writer");
+        assert_eq!(
+            OutOfHomeReaderOrWriter.as_str(),
+            "out-of-home-reader-or-writer"
+        );
+        assert_eq!(AnyReaderOrWriter.as_str(), "any-reader-or-writer");
+
+        let spellings: std::collections::HashSet<&str> =
+            GdbFailoverMode::ALL.iter().map(|m| m.as_str()).collect();
+        assert_eq!(spellings.len(), 7, "every mode needs a distinct value");
     }
 }

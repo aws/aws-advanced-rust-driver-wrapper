@@ -15,36 +15,28 @@
 //! Minimal Toxiproxy control-API client + proxy registry for the
 //! network-outage (proxied) integration tests.
 //!
-//! Hand-rolled on `reqwest` rather than pulling an unmaintained crate — the
-//! suite needs only a handful of operations. The wire format matches
-//! Toxiproxy's own client (`Shopify/toxiproxy/client/toxic.go`):
+//! Hand-rolled on `reqwest` rather than pulling an unmaintained crate. The wire
+//! format matches Toxiproxy's own client (`Shopify/toxiproxy/client/toxic.go`):
 //!
 //! ```json
 //! { "name": "DOWN-STREAM", "type": "bandwidth", "stream": "downstream",
 //!   "toxicity": 1.0, "attributes": { "rate": 0 } }
 //! ```
-//!
-//! Control API endpoints used (all JSON, daemon on the control port, default 8474):
-//! - `GET    /proxies`                        — list proxies
-//! - `GET    /proxies/{name}/toxics`          — list toxics on a proxy
-//! - `POST   /proxies/{name}/toxics`          — add a toxic
-//! - `DELETE /proxies/{name}/toxics/{toxic}`  — remove a toxic
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BoxError, TestEnvironmentInfo};
+use crate::{BoxError, GdbRegion, TestDatabaseInfo, TestEnvironmentInfo, TestProxyDatabaseInfo};
 
 /// Names of the toxics this registry creates and removes.
 const DOWN_STREAM: &str = "DOWN-STREAM";
 const UP_STREAM: &str = "UP-STREAM";
 
 /// How long [`ProxyRegistry::simulate_temporary_failure`] waits after spawning
-/// the outage task before returning. Without it the caller can issue the query
-/// that is supposed to fail before connectivity is actually cut, and the query
-/// succeeds instead.
+/// the outage task before returning, so the caller cannot issue the query that
+/// must fail before connectivity is actually cut.
 const OUTAGE_START_UP_DELAY: Duration = Duration::from_millis(500);
 
 /// A Toxiproxy toxic, matching Toxiproxy's `client.Toxic` JSON shape.
@@ -98,8 +90,7 @@ impl ToxiproxyClient {
     pub async fn find_proxy_by_upstream(&self, host: &str, port: u16) -> Result<Proxy, BoxError> {
         let upstream = format!("{host}:{port}");
         let proxies = self.list_proxies().await?;
-        // The proxy NAME is the upstream address (per the host's createProxy),
-        // but match on the `upstream` field to be robust to naming changes.
+        // Match on the `upstream` field rather than the name, which is more robust.
         if let Some(p) = proxies.values().find(|p| p.upstream == upstream) {
             return Ok(p.clone());
         }
@@ -133,9 +124,8 @@ impl ToxiproxyClient {
         Ok(())
     }
 
-    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. An absent toxic
-    /// is already the desired end state, so 404 counts as success and repeated
-    /// enables stay idempotent.
+    /// `DELETE /proxies/{name}/toxics/{toxic}` — remove a toxic. 404 counts as
+    /// success, since an absent toxic is already the desired end state.
     pub async fn remove_toxic(&self, proxy_name: &str, toxic_name: &str) -> Result<(), BoxError> {
         let url = format!(
             "{}/proxies/{}/toxics/{}",
@@ -149,10 +139,9 @@ impl ToxiproxyClient {
         Ok(())
     }
 
-    /// `POST /proxies/{name}` — toggle a proxy's `enabled` flag. Disabling a proxy
-    /// immediately closes every open connection through it and refuses new ones;
-    /// re-enabling restores it. This severs an already-established connection,
-    /// which bandwidth toxics (which only throttle *new* data) do not reliably do.
+    /// `POST /proxies/{name}` — toggle a proxy's `enabled` flag. Disabling closes
+    /// every open connection through it immediately, which bandwidth toxics
+    /// (throttling only *new* data) do not reliably do.
     pub async fn set_enabled(&self, proxy_name: &str, enabled: bool) -> Result<(), BoxError> {
         let url = format!("{}/proxies/{}", self.base_url, proxy_name);
         self.http
@@ -165,8 +154,8 @@ impl ToxiproxyClient {
     }
 }
 
-/// Build a `bandwidth` toxic with `rate: 0` for the given stream. Retained for
-/// wire-format coverage; connectivity is now cut by disabling the proxy.
+/// Build a `bandwidth` toxic with `rate: 0`. Retained for wire-format coverage;
+/// connectivity is now cut by disabling the proxy.
 #[cfg(test)]
 fn bandwidth_zero(name: &str, stream: &str) -> Toxic {
     let mut attributes = HashMap::new();
@@ -181,8 +170,7 @@ fn bandwidth_zero(name: &str, stream: &str) -> Toxic {
 }
 
 /// One proxied endpoint: which control endpoint to talk to and which proxy
-/// (by upstream address) it fronts. Used for both per-instance proxies and the
-/// cluster / cluster-read-only endpoint proxies.
+/// (by upstream address) it fronts.
 #[derive(Debug, Clone)]
 struct ProxyEntry {
     /// Control-API client for this proxy's Toxiproxy container.
@@ -191,12 +179,14 @@ struct ProxyEntry {
     upstream_host: String,
     /// Upstream port of the real endpoint.
     upstream_port: u16,
+    /// Which region of a global database this proxy fronts. Always
+    /// [`GdbRegion::Primary`] for a single-region environment.
+    region: GdbRegion,
 }
 
 impl ProxyEntry {
-    /// Cut connectivity by disabling the proxy. This closes every open connection
-    /// through it immediately and refuses new ones, so a query already in flight on
-    /// an established connection fails rather than succeeding.
+    /// Cut connectivity by disabling the proxy, which closes every open
+    /// connection through it immediately and refuses new ones.
     async fn disable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
@@ -206,10 +196,8 @@ impl ProxyEntry {
         Ok(())
     }
 
-    /// Restore connectivity by re-enabling the proxy. Idempotent: re-enabling an
-    /// already-enabled proxy is a no-op, so this is safe in cleanup even if
-    /// `disable` never ran. Also clears any lingering bandwidth toxics from older
-    /// runs so a mixed state can never leave the proxy poisoned.
+    /// Restore connectivity by re-enabling the proxy. Idempotent, and clears any
+    /// lingering bandwidth toxics from older runs.
     async fn enable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
@@ -222,9 +210,31 @@ impl ProxyEntry {
     }
 }
 
-/// Registry of every proxy the host provisioned, mirroring the sibling
-/// wrappers' `ProxyHelper` / `initProxies`. Covers all three proxy kinds the
-/// host creates (see `TestEnvironmentConfig.createProxyContainers`):
+/// Build the entry for a cluster or reader endpoint proxy, when both the
+/// proxied and the real endpoint exist and are non-empty. `None` is the normal
+/// answer for a deployment with no such endpoint, such as a single RDS instance.
+fn endpoint_entry(
+    proxied_endpoint: Option<&str>,
+    real_endpoint: Option<&str>,
+    real_port: u16,
+    control_port: u16,
+    region: GdbRegion,
+) -> Option<ProxyEntry> {
+    match (proxied_endpoint, real_endpoint) {
+        (Some(proxied_ep), Some(real_ep)) if !proxied_ep.is_empty() && !real_ep.is_empty() => {
+            Some(ProxyEntry {
+                client: ToxiproxyClient::new(proxied_ep, control_port),
+                upstream_host: real_ep.to_string(),
+                upstream_port: real_port,
+                region,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Registry of every proxy the host provisioned. Covers all three proxy kinds
+/// the host creates (see `TestEnvironmentConfig.createProxyContainers`):
 ///   - one per DB instance (keyed by instance id),
 ///   - the cluster (writer) endpoint,
 ///   - the cluster read-only (reader) endpoint.
@@ -237,18 +247,15 @@ pub struct ProxyRegistry {
     by_instance: HashMap<String, ProxyEntry>,
     cluster: Option<ProxyEntry>,
     cluster_read_only: Option<ProxyEntry>,
+    secondary_cluster: Option<ProxyEntry>,
+    secondary_cluster_read_only: Option<ProxyEntry>,
 }
 
 impl ProxyRegistry {
-    /// Build the registry from `proxyDatabaseInfo` + `databaseInfo`.
-    ///
-    /// For each proxy, the *proxied* side (`proxyDatabaseInfo`) gives the control
-    /// endpoint host, and the *real* side (`databaseInfo`) gives the upstream
-    /// address the proxy fronts (which is also the proxy's name). The per-instance
-    /// lists are index-aligned (the host builds them in lockstep).
-    ///
-    /// Returns an error if `NETWORK_OUTAGES_ENABLED` is off / proxy info is
-    /// missing, so callers can skip.
+    /// Build the registry from `proxyDatabaseInfo` + `databaseInfo`: the proxied
+    /// side gives the control endpoint host, the real side the upstream address
+    /// the proxy fronts, and the per-instance lists are index-aligned. Errors
+    /// when proxy info is missing, so callers can skip.
     pub fn from_env_info(info: &TestEnvironmentInfo) -> Result<Self, BoxError> {
         let proxy = info
             .proxy_database_info
@@ -277,44 +284,125 @@ impl ProxyRegistry {
                     // The proxy fronts the REAL instance address.
                     upstream_host: real_inst.host.clone(),
                     upstream_port: real_inst.port,
+                    region: GdbRegion::Primary,
                 },
             );
         }
 
         // --- Cluster (writer) endpoint proxy ---
-        // Present only when both the proxied and real cluster endpoints exist
-        // and are non-empty (Aurora / multi-az-cluster; not a single RDS instance).
-        let cluster = match (&proxied.cluster_endpoint, &real.cluster_endpoint) {
-            (Some(proxied_ep), Some(real_ep)) if !proxied_ep.is_empty() && !real_ep.is_empty() => {
-                Some(ProxyEntry {
-                    client: ToxiproxyClient::new(proxied_ep, control_port),
-                    upstream_host: real_ep.clone(),
-                    upstream_port: real.cluster_endpoint_port,
-                })
-            }
-            _ => None,
-        };
+        // Absent for a single RDS instance, which has no cluster endpoint.
+        let cluster = endpoint_entry(
+            proxied.cluster_endpoint.as_deref(),
+            real.cluster_endpoint.as_deref(),
+            real.cluster_endpoint_port,
+            control_port,
+            GdbRegion::Primary,
+        );
 
         // --- Cluster read-only (reader) endpoint proxy ---
-        let cluster_read_only = match (
-            &proxied.cluster_read_only_endpoint,
-            &real.cluster_read_only_endpoint,
-        ) {
-            (Some(proxied_ep), Some(real_ep)) if !proxied_ep.is_empty() && !real_ep.is_empty() => {
-                Some(ProxyEntry {
-                    client: ToxiproxyClient::new(proxied_ep, control_port),
-                    upstream_host: real_ep.clone(),
-                    upstream_port: real.cluster_read_only_endpoint_port,
-                })
-            }
-            _ => None,
-        };
+        let cluster_read_only = endpoint_entry(
+            proxied.cluster_read_only_endpoint.as_deref(),
+            real.cluster_read_only_endpoint.as_deref(),
+            real.cluster_read_only_endpoint_port,
+            control_port,
+            GdbRegion::Primary,
+        );
 
-        Ok(Self {
+        let mut registry = Self {
             by_instance,
             cluster,
             cluster_read_only,
-        })
+            secondary_cluster: None,
+            secondary_cluster_read_only: None,
+        };
+
+        // --- Secondary region (AURORA_GLOBAL only) ---
+        if let (Some(secondary_real), Some(secondary_proxy)) = (
+            info.secondary_database_info.as_ref(),
+            info.secondary_proxy_database_info.as_ref(),
+        ) {
+            registry.add_secondary_region(secondary_real, secondary_proxy)?;
+        }
+
+        Ok(registry)
+    }
+
+    /// Register the secondary region's proxies. Instance entries join the
+    /// primary map: a global database cannot repeat an instance identifier.
+    fn add_secondary_region(
+        &mut self,
+        real: &TestDatabaseInfo,
+        proxy: &TestProxyDatabaseInfo,
+    ) -> Result<(), BoxError> {
+        let control_port = proxy.control_port;
+        let proxied = &proxy.database_info;
+
+        if proxied.instances.len() != real.instances.len() {
+            return Err(format!(
+                "secondary-region proxy/real instance count mismatch: {} proxied vs {} real",
+                proxied.instances.len(),
+                real.instances.len()
+            )
+            .into());
+        }
+
+        for (proxied_inst, real_inst) in proxied.instances.iter().zip(real.instances.iter()) {
+            if let Some(existing) = self.by_instance.insert(
+                real_inst.instance_id.clone(),
+                ProxyEntry {
+                    client: ToxiproxyClient::new(&proxied_inst.host, control_port),
+                    upstream_host: real_inst.host.clone(),
+                    upstream_port: real_inst.port,
+                    region: GdbRegion::Secondary,
+                },
+            ) {
+                return Err(format!(
+                    "instance id '{}' is published in both regions (primary upstream {}); \
+                     region-scoped impairment cannot tell them apart",
+                    real_inst.instance_id, existing.upstream_host
+                )
+                .into());
+            }
+        }
+
+        self.secondary_cluster = endpoint_entry(
+            proxied.cluster_endpoint.as_deref(),
+            real.cluster_endpoint.as_deref(),
+            real.cluster_endpoint_port,
+            control_port,
+            GdbRegion::Secondary,
+        );
+        self.secondary_cluster_read_only = endpoint_entry(
+            proxied.cluster_read_only_endpoint.as_deref(),
+            real.cluster_read_only_endpoint.as_deref(),
+            real.cluster_read_only_endpoint_port,
+            control_port,
+            GdbRegion::Secondary,
+        );
+
+        Ok(())
+    }
+
+    /// Every registered endpoint proxy (cluster and reader, both regions).
+    fn endpoint_entries(&self) -> Vec<(&'static str, &ProxyEntry)> {
+        [
+            ("cluster endpoint", self.cluster.as_ref()),
+            (
+                "cluster read-only endpoint",
+                self.cluster_read_only.as_ref(),
+            ),
+            (
+                "secondary cluster endpoint",
+                self.secondary_cluster.as_ref(),
+            ),
+            (
+                "secondary cluster read-only endpoint",
+                self.secondary_cluster_read_only.as_ref(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(label, entry)| entry.map(|e| (label, e)))
+        .collect()
     }
 
     /// Instance ids known to the registry (for diagnostics / iteration).
@@ -404,10 +492,8 @@ impl ProxyRegistry {
 
     // --- Blanket cleanup ---
 
-    /// Restore connectivity to every registered proxy (all instances + cluster +
-    /// reader endpoints). Best-effort: logs and continues on per-proxy errors so
-    /// one failure doesn't leave others poisoned. Useful as a blanket cleanup
-    /// mid-test, where the assertion that follows carries the real signal.
+    /// Restore connectivity to every registered proxy. Best-effort: logs and
+    /// continues on per-proxy errors so one failure doesn't poison the rest.
     pub async fn enable_all_connectivity(&self) {
         if let Err(e) = self.enable_all_connectivity_strict().await {
             log::warn!("[toxiproxy] {e}");
@@ -415,9 +501,8 @@ impl ProxyRegistry {
     }
 
     /// Like [`Self::enable_all_connectivity`], but reports failure instead of
-    /// logging it. Still attempts every proxy, and names each one that could not
-    /// be restored, so a wedged daemon is distinguishable from a wrapper bug.
-    /// Use where a test must not proceed against a half-blocked network.
+    /// logging it, naming each proxy that could not be restored. Use where a
+    /// test must not proceed against a half-blocked network.
     pub async fn enable_all_connectivity_strict(&self) -> Result<(), BoxError> {
         let mut failures = Vec::new();
         for (id, entry) in &self.by_instance {
@@ -425,15 +510,10 @@ impl ProxyRegistry {
                 failures.push(format!("instance '{id}': {e}"));
             }
         }
-        if let Some(entry) = &self.cluster
-            && let Err(e) = entry.enable().await
-        {
-            failures.push(format!("cluster endpoint: {e}"));
-        }
-        if let Some(entry) = &self.cluster_read_only
-            && let Err(e) = entry.enable().await
-        {
-            failures.push(format!("cluster read-only endpoint: {e}"));
+        for (label, entry) in self.endpoint_entries() {
+            if let Err(e) = entry.enable().await {
+                failures.push(format!("{label}: {e}"));
+            }
         }
         if failures.is_empty() {
             Ok(())
@@ -450,22 +530,68 @@ impl ProxyRegistry {
                 log::warn!("[toxiproxy] failed to disable connectivity to instance '{id}': {e}");
             }
         }
-        if let Some(entry) = &self.cluster
-            && let Err(e) = entry.disable().await
-        {
-            log::warn!("[toxiproxy] failed to disable cluster endpoint connectivity: {e}");
+        for (label, entry) in self.endpoint_entries() {
+            if let Err(e) = entry.disable().await {
+                log::warn!("[toxiproxy] failed to disable {label} connectivity: {e}");
+            }
         }
-        if let Some(entry) = &self.cluster_read_only
-            && let Err(e) = entry.disable().await
-        {
-            log::warn!("[toxiproxy] failed to disable cluster read-only connectivity: {e}");
+    }
+
+    // --- Region-scoped connectivity (global database) ---
+
+    /// Instance ids the registry holds for one region of a global database.
+    pub fn instance_ids_in(&self, region: GdbRegion) -> Vec<&str> {
+        self.by_instance
+            .iter()
+            .filter(|(_, entry)| entry.region == region)
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+
+    /// Cut connectivity to everything fronting one region: its instances, its
+    /// cluster endpoint and its reader endpoint. Best-effort per proxy. The only
+    /// way to test what a driver does when a whole region stops answering while
+    /// the database itself is healthy.
+    pub async fn disable_region_connectivity(&self, region: GdbRegion) {
+        for (id, entry) in self.by_instance.iter().filter(|(_, e)| e.region == region) {
+            if let Err(e) = entry.disable().await {
+                log::warn!("[toxiproxy] failed to disable connectivity to instance '{id}': {e}");
+            }
         }
+        for (label, entry) in self
+            .endpoint_entries()
+            .into_iter()
+            .filter(|(_, e)| e.region == region)
+        {
+            if let Err(e) = entry.disable().await {
+                log::warn!("[toxiproxy] failed to disable {label} connectivity: {e}");
+            }
+        }
+        log::info!("[toxiproxy] disabled connectivity to the {region:?} region");
+    }
+
+    /// Restore connectivity to everything fronting one region (idempotent).
+    pub async fn enable_region_connectivity(&self, region: GdbRegion) {
+        for (id, entry) in self.by_instance.iter().filter(|(_, e)| e.region == region) {
+            if let Err(e) = entry.enable().await {
+                log::warn!("[toxiproxy] failed to enable connectivity to instance '{id}': {e}");
+            }
+        }
+        for (label, entry) in self
+            .endpoint_entries()
+            .into_iter()
+            .filter(|(_, e)| e.region == region)
+        {
+            if let Err(e) = entry.enable().await {
+                log::warn!("[toxiproxy] failed to enable {label} connectivity: {e}");
+            }
+        }
+        log::info!("[toxiproxy] enabled connectivity to the {region:?} region");
     }
 
     // --- Preflight ---
 
-    /// Confirm every registered proxy is present on its Toxiproxy control API
-    /// (so the host provisioned the expected per-instance and endpoint proxies).
+    /// Confirm every registered proxy is present on its Toxiproxy control API.
     /// Returns an error naming every proxy that could not be found.
     pub async fn verify_all_proxies_reachable(&self) -> Result<(), BoxError> {
         let mut failures = Vec::new();
@@ -478,21 +604,14 @@ impl ProxyRegistry {
                 failures.push(format!("instance '{id}': {e}"));
             }
         }
-        if let Some(entry) = &self.cluster
-            && let Err(e) = entry
+        for (label, entry) in self.endpoint_entries() {
+            if let Err(e) = entry
                 .client
                 .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
                 .await
-        {
-            failures.push(format!("cluster endpoint: {e}"));
-        }
-        if let Some(entry) = &self.cluster_read_only
-            && let Err(e) = entry
-                .client
-                .find_proxy_by_upstream(&entry.upstream_host, entry.upstream_port)
-                .await
-        {
-            failures.push(format!("cluster read-only endpoint: {e}"));
+            {
+                failures.push(format!("{label}: {e}"));
+            }
         }
         if failures.is_empty() {
             Ok(())
@@ -503,20 +622,10 @@ impl ProxyRegistry {
 
     // --- Bounded outage ---
 
-    /// Cut connectivity to an instance for a bounded window, then restore it, on
-    /// a spawned task so the caller can keep querying while the outage is open.
-    /// Used where the same instance is expected to come back and be re-elected,
-    /// rather than replaced.
-    ///
-    /// `delay` lets the outage start slightly after the caller continues;
-    /// `duration` is how long connectivity stays cut. `include_cluster_endpoints`
-    /// also cuts the cluster and reader endpoint proxies: on an RDS multi-az
-    /// cluster those endpoints resolve independently of the instance, so leaving
-    /// them up would let a connection route around the outage.
-    ///
-    /// Returns only once the spawned task has had [`OUTAGE_START_UP_DELAY`] to
-    /// cut the link, so the caller's next query runs against a severed
-    /// connection.
+    /// Cut connectivity to an instance for a bounded window on a spawned task,
+    /// so the caller can keep querying while the outage is open. Returns only
+    /// after [`OUTAGE_START_UP_DELAY`]. `include_cluster_endpoints` also cuts the
+    /// cluster and reader endpoints, which resolve independently of the instance.
     pub async fn simulate_temporary_failure(
         &self,
         instance_id: &str,
@@ -601,8 +710,7 @@ mod tests {
         assert!(p.enabled);
     }
 
-    /// Aurora-shaped payload with one instance plus cluster + read-only cluster
-    /// endpoints, and their proxied counterparts.
+    /// Aurora-shaped payload with one instance plus both cluster endpoints.
     fn aurora_proxy_json() -> &'static str {
         r#"{
             "request": {"engine": "PG", "deployment": "AURORA",
@@ -627,8 +735,7 @@ mod tests {
 
     #[test]
     fn registry_maps_instances_and_reports_missing() {
-        // proxyDatabaseInfo present with one instance whose proxied host/port
-        // differ from the real instance's; registry should map by instance id.
+        // The proxied host/port differ from the real instance's; map by instance id.
         let info: TestEnvironmentInfo = serde_json::from_str(aurora_proxy_json()).unwrap();
         let registry = ProxyRegistry::from_env_info(&info).unwrap();
         assert_eq!(registry.instance_ids(), vec!["instance-1"]);
@@ -660,8 +767,7 @@ mod tests {
             "read-only cluster endpoint should be registered"
         );
 
-        // Cluster proxy: control API at the proxied cluster host; upstream is the
-        // real cluster endpoint.
+        // Cluster proxy: control API at the proxied host, upstream the real one.
         let cluster = registry.cluster.as_ref().unwrap();
         assert_eq!(cluster.upstream_host, "c.cluster-x.rds.amazonaws.com");
         assert_eq!(cluster.upstream_port, 5432);
@@ -680,8 +786,7 @@ mod tests {
 
     #[test]
     fn registry_omits_cluster_endpoints_for_single_instance() {
-        // RDS_MULTI_AZ_INSTANCE (or any deployment) with no cluster endpoints:
-        // only the per-instance proxy is registered, no cluster/RO singletons.
+        // With no cluster endpoints, only the per-instance proxy is registered.
         let json = r#"{
             "request": {"engine": "PG", "deployment": "RDS_MULTI_AZ_INSTANCE",
                 "features": ["NETWORK_OUTAGES_ENABLED"], "numOfInstances": 1},
@@ -718,5 +823,114 @@ mod tests {
         }"#;
         let info: TestEnvironmentInfo = serde_json::from_str(json).unwrap();
         assert!(ProxyRegistry::from_env_info(&info).is_err());
+    }
+
+    // ===== Global database (two-region) =====
+
+    /// A two-region payload with one instance and both endpoints per region.
+    fn global_proxy_json() -> &'static str {
+        r#"{
+            "request": {"engine": "PG", "deployment": "AURORA_GLOBAL",
+                "features": ["GLOBAL_DATABASE", "NETWORK_OUTAGES_ENABLED"], "numOfInstances": 1},
+            "region": "us-east-2",
+            "secondaryRegion": "us-west-2",
+            "databaseInfo": {
+                "username": "u", "password": "p", "defaultDbName": "d",
+                "clusterEndpoint": "pri.cluster-x.us-east-2.rds.amazonaws.com", "clusterEndpointPort": 5432,
+                "clusterReadOnlyEndpoint": "pri.cluster-ro-x.us-east-2.rds.amazonaws.com", "clusterReadOnlyEndpointPort": 5432,
+                "instances": [{"instanceId": "pri-1",
+                    "host": "pri-1.x.us-east-2.rds.amazonaws.com", "port": 5432}]
+            },
+            "proxyDatabaseInfo": {
+                "username": "u", "password": "p", "defaultDbName": "d",
+                "clusterEndpoint": "pri.cluster-x.us-east-2.rds.amazonaws.com.proxied", "clusterEndpointPort": 8666,
+                "clusterReadOnlyEndpoint": "pri.cluster-ro-x.us-east-2.rds.amazonaws.com.proxied", "clusterReadOnlyEndpointPort": 8666,
+                "instances": [{"instanceId": "pri-1",
+                    "host": "pri-1.x.us-east-2.rds.amazonaws.com.proxied", "port": 8000}],
+                "controlPort": 8474
+            },
+            "secondaryDatabaseInfo": {
+                "username": "u", "password": "p", "defaultDbName": "d",
+                "clusterEndpoint": "sec.cluster-y.us-west-2.rds.amazonaws.com", "clusterEndpointPort": 5432,
+                "clusterReadOnlyEndpoint": "sec.cluster-ro-y.us-west-2.rds.amazonaws.com", "clusterReadOnlyEndpointPort": 5432,
+                "instances": [{"instanceId": "sec-1",
+                    "host": "sec-1.y.us-west-2.rds.amazonaws.com", "port": 5432}]
+            },
+            "secondaryProxyDatabaseInfo": {
+                "username": "u", "password": "p", "defaultDbName": "d",
+                "clusterEndpoint": "sec.cluster-y.us-west-2.rds.amazonaws.com.proxied", "clusterEndpointPort": 8666,
+                "clusterReadOnlyEndpoint": "sec.cluster-ro-y.us-west-2.rds.amazonaws.com.proxied", "clusterReadOnlyEndpointPort": 8666,
+                "instances": [{"instanceId": "sec-1",
+                    "host": "sec-1.y.us-west-2.rds.amazonaws.com.proxied", "port": 8002}],
+                "controlPort": 8474
+            }
+        }"#
+    }
+
+    #[test]
+    fn registry_registers_both_regions_and_tags_them() {
+        let info: TestEnvironmentInfo = serde_json::from_str(global_proxy_json()).unwrap();
+        let registry = ProxyRegistry::from_env_info(&info).unwrap();
+
+        let mut all = registry.instance_ids();
+        all.sort_unstable();
+        assert_eq!(all, vec!["pri-1", "sec-1"]);
+
+        assert_eq!(registry.instance_ids_in(GdbRegion::Primary), vec!["pri-1"]);
+        assert_eq!(
+            registry.instance_ids_in(GdbRegion::Secondary),
+            vec!["sec-1"]
+        );
+    }
+
+    /// Both regions' cluster and reader endpoints are registered, so a
+    /// region-scoped outage can take an endpoint down with its instances.
+    #[test]
+    fn registry_registers_endpoints_for_both_regions() {
+        let info: TestEnvironmentInfo = serde_json::from_str(global_proxy_json()).unwrap();
+        let registry = ProxyRegistry::from_env_info(&info).unwrap();
+
+        let labelled: Vec<&str> = registry
+            .endpoint_entries()
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(
+            labelled,
+            vec![
+                "cluster endpoint",
+                "cluster read-only endpoint",
+                "secondary cluster endpoint",
+                "secondary cluster read-only endpoint",
+            ]
+        );
+    }
+
+    /// A single-region environment keeps exactly the registry it always had:
+    /// both instances and endpoints tagged `Primary`, and no secondary entries.
+    #[test]
+    fn a_single_region_registry_is_entirely_primary() {
+        let info: TestEnvironmentInfo = serde_json::from_str(aurora_proxy_json()).unwrap();
+        let registry = ProxyRegistry::from_env_info(&info).unwrap();
+
+        assert_eq!(
+            registry.instance_ids_in(GdbRegion::Primary),
+            vec!["instance-1"]
+        );
+        assert!(registry.instance_ids_in(GdbRegion::Secondary).is_empty());
+        assert_eq!(registry.endpoint_entries().len(), 2);
+    }
+
+    /// The same instance id in both regions would make a region-scoped outage
+    /// ambiguous, and the map would silently keep only one. An Aurora global
+    /// database cannot produce this, so the host built the payload wrong.
+    #[test]
+    fn a_duplicate_instance_id_across_regions_is_rejected() {
+        let json = global_proxy_json().replace("sec-1", "pri-1");
+        let info: TestEnvironmentInfo = serde_json::from_str(&json).unwrap();
+        let err = ProxyRegistry::from_env_info(&info)
+            .expect_err("a duplicated instance id must be rejected")
+            .to_string();
+        assert!(err.contains("both regions"), "unexpected error: {err}");
     }
 }

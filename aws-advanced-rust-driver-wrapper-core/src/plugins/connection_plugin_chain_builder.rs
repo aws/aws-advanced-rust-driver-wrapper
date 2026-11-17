@@ -14,8 +14,8 @@
 
 //! Plugin chain builder — resolves plugin codes to plugin instances and sorts by weight.
 //!
-//! Mirrors Java's `ConnectionPluginChainBuilder`. Reads `wrapperPlugins` from Properties,
-//! resolves plugin codes to factories via the [`PluginRegistry`], optionally sorts by
+//! Reads `wrapperPlugins` from Properties, resolves plugin codes to factories
+//! via the [`PluginRegistry`], optionally sorts by
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
@@ -62,6 +62,7 @@ impl ConnectionPluginChainBuilder {
         network_bound_methods: &[&'static str],
     ) -> Result<Vec<ConnectionPlugin>, PluginError> {
         let mut codes = Self::get_plugin_codes(props);
+        Self::reject_conflicting_codes(&codes)?;
 
         if property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             codes = self.sort_plugin_codes(codes);
@@ -89,6 +90,29 @@ impl ConnectionPluginChainBuilder {
         enforce_kms_ordering(&plugins)?;
 
         Ok(plugins)
+    }
+
+    /// Reject combinations of plugins that cannot work together.
+    ///
+    /// The two failover plugins are mutually exclusive: both subscribe to every
+    /// method and both react to a connection failure, so a chain holding both
+    /// would have two plugins racing to replace the same connection.
+    fn reject_conflicting_codes(codes: &[String]) -> Result<(), PluginError> {
+        let has = |code: &str| codes.iter().any(|c| c == code);
+
+        if has(ConnectionPlugin::FAILOVER_CODE) && has(ConnectionPlugin::GDB_FAILOVER_CODE) {
+            return Err(PluginError::configuration(format!(
+                "The '{}' and '{}' plugins cannot be used together: both react to a connection \
+                 failure, so they would compete to replace the connection. Use '{}' for an \
+                 Aurora Global Database and '{}' for a single-region cluster.",
+                ConnectionPlugin::FAILOVER_CODE,
+                ConnectionPlugin::GDB_FAILOVER_CODE,
+                ConnectionPlugin::GDB_FAILOVER_CODE,
+                ConnectionPlugin::FAILOVER_CODE,
+            )));
+        }
+
+        Ok(())
     }
 
     /// Parse plugin codes from the `wrapperPlugins` property.
@@ -291,6 +315,48 @@ mod tests {
 
         // initialConnection + failover + DefaultConnectionPlugin = 3
         assert_eq!(plugins.len(), 3);
+    }
+
+    #[test]
+    fn test_the_two_failover_plugins_cannot_be_combined() {
+        // Both subscribe to every method and both react to a failure, so a chain
+        // holding both would have two plugins replacing the same connection.
+        let mut props = Properties::new();
+        props.set("wrapperPlugins", "initialConnection,failover,gdbFailover");
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let err = builder
+            .get_plugins(&props, &[])
+            .expect_err("the combination is rejected")
+            .to_string();
+
+        assert!(err.contains("failover"), "{err}");
+        assert!(err.contains("gdbFailover"), "{err}");
+    }
+
+    #[test]
+    fn test_either_failover_plugin_alone_is_accepted() {
+        let builder = ConnectionPluginChainBuilder::new();
+
+        for code in ["failover", "gdbFailover"] {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", format!("initialConnection,{code}"));
+            assert!(builder.get_plugins(&props, &[]).is_ok(), "{code}");
+        }
+    }
+
+    #[test]
+    fn test_gdb_failover_sorts_after_single_region_failover() {
+        // gdbFailover replaces failover rather than joining it, but its weight
+        // still has to place it correctly relative to the rest of the chain.
+        let codes = vec!["sqlParser".to_string(), "gdbFailover".to_string()];
+        let builder = ConnectionPluginChainBuilder::new();
+
+        // gdbFailover=1000, sqlParser=1050
+        assert_eq!(
+            builder.sort_plugin_codes(codes),
+            vec!["gdbFailover", "sqlParser"]
+        );
     }
 
     #[test]

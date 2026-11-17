@@ -17,8 +17,6 @@ use crate::events::{DataClass, EventPublisher};
 use crate::host_list_provider::cluster_topology_monitor::ClusterTopology;
 use crate::monitoring::blue_green::BlueGreenStatusProvider;
 
-// These imports will be needed as item types are implemented and the
-// `define_cache_ops!` macro invocations are uncommented.
 #[allow(unused_imports)]
 use crate::events::{DataAccessEvent, Event};
 #[cfg(feature = "aws-secrets-manager")]
@@ -151,9 +149,6 @@ pub struct StorageService {
     >,
     #[cfg(feature = "aws-secrets-manager")]
     secrets: CacheMap<String, Secret>,
-    // limitless_routers: SlidingExpirationCache<String, LimitlessRouters>,
-    // response_times: SlidingExpirationCache<String, ResponseTimeHolder>,
-    #[allow(dead_code)]
     publisher: EventPublisher,
 }
 
@@ -166,10 +161,13 @@ impl StorageService {
             blue_green_providers: parking_lot::Mutex::new(std::collections::HashMap::new()),
             #[cfg(feature = "aws-secrets-manager")]
             secrets: CacheMap::new(),
-            // limitless_routers: SlidingExpirationCache::new(),
-            // response_times: SlidingExpirationCache::new(),
             publisher,
         }
+    }
+
+    /// The publisher this service sends data-access events on.
+    pub(crate) fn publisher(&self) -> &EventPublisher {
+        &self.publisher
     }
 
     define_cache_ops!(map: cluster_topology, ClusterTopology, DataClass::ClusterTopology);
@@ -182,9 +180,6 @@ impl StorageService {
     #[cfg(feature = "aws-secrets-manager")]
     define_cache_ops!(map: secrets, Secret, DataClass::Secret);
     define_cache_ops!(map: token_info, TokenInfo, DataClass::TokenInfo);
-    // define_cache_ops!(map: blue_green_status, BlueGreenStatus, DataClass::BlueGreenStatus);
-    // define_cache_ops!(sliding: limitless_routers, LimitlessRouters, DataClass::LimitlessRouters);
-    // define_cache_ops!(sliding: response_times, ResponseTimeHolder, DataClass::ResponseTimeHolder);
 
     /// Get or create a BlueGreenStatusProvider for the given bgd_id.
     pub fn get_or_create_blue_green_provider(
@@ -212,9 +207,6 @@ impl StorageService {
         #[cfg(feature = "aws-secrets-manager")]
         self.secrets.clear();
         self.token_info.clear();
-        // self.blue_green_status.clear();
-        // self.limitless_routers.clear();
-        // self.response_times.clear();
     }
 
     /// Return a diagnostic snapshot of all cached entries across all classes.

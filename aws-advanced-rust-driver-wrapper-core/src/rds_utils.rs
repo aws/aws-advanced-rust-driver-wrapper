@@ -135,6 +135,7 @@ static PREPARE_HOST_FUNC: LazyLock<RwLock<Option<Box<PrepareHostFn>>>> =
 static DNS_PATTERN_CACHE: LazyLock<DashMap<String, Option<String>>> = LazyLock::new(DashMap::new);
 
 /// Classification of an RDS endpoint hostname.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RdsUrlType {
     /// The host is an IP address (IPv4 or IPv6).
@@ -478,6 +479,77 @@ pub fn get_rds_region(host: &str) -> Option<String> {
     None
 }
 
+/// AWS regions that can host an RDS or Aurora endpoint.
+///
+/// An allow-list is the only way to catch a misspelled region: the AWS SDKs accept
+/// any string as a region name, so a typo would otherwise be reported as a region
+/// that simply never matches anything.
+///
+/// Add new regions here as AWS launches them. A region missing from this list is
+/// rejected by [`is_valid_region`], so an out-of-date list shows up as a
+/// configuration error naming the region, not as silently wrong routing.
+const KNOWN_REGIONS: &[&str] = &[
+    "af-south-1",
+    "ap-east-1",
+    "ap-east-2",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-south-2",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ap-southeast-3",
+    "ap-southeast-4",
+    "ap-southeast-5",
+    "ap-southeast-6",
+    "ap-southeast-7",
+    "ca-central-1",
+    "ca-west-1",
+    "cn-north-1",
+    "cn-northwest-1",
+    "eu-central-1",
+    "eu-central-2",
+    "eu-isoe-west-1",
+    "eu-north-1",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "eusc-de-east-1",
+    "il-central-1",
+    "me-central-1",
+    "me-south-1",
+    "mx-central-1",
+    "sa-east-1",
+    "us-east-1",
+    "us-east-2",
+    "us-gov-east-1",
+    "us-gov-west-1",
+    "us-iso-east-1",
+    "us-iso-west-1",
+    "us-isob-east-1",
+    "us-isob-west-1",
+    "us-isof-east-1",
+    "us-isof-south-1",
+    "us-west-1",
+    "us-west-2",
+];
+
+/// Whether `region` names a real AWS region, case-insensitively.
+///
+/// False for an empty value and for typos such as `us-esat-1`. Use when a region
+/// comes from user configuration, where a misspelling would otherwise be taken at
+/// face value and match no host.
+pub fn is_valid_region(region: &str) -> bool {
+    let region = region.trim();
+    !region.is_empty()
+        && KNOWN_REGIONS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(region))
+}
+
 /// Parses a comma-separated region list into a set of lowercased region names.
 /// Returns `None` when the value is absent or names no region, which
 /// callers read as "no restriction" rather than "no region is reachable".
@@ -572,7 +644,7 @@ pub fn is_rds_instance(host: &str) -> bool {
     if prepared.is_empty() {
         return false;
     }
-    // JDBC: getDnsGroup(host) == null && isRdsDns(host)
+    // An instance endpoint is RDS DNS that carries no cluster or proxy DNS group.
     get_dns_group(&prepared).is_none() && is_rds_dns_internal(&prepared)
 }
 
@@ -585,7 +657,7 @@ pub fn is_rds_dns(host: &str) -> bool {
 }
 
 /// Internal helper that checks if a prepared host matches any RDS DNS pattern,
-/// populating the dns_pattern_cache as a side effect (matching JDBC behavior).
+/// populating the dns_pattern_cache as a side effect.
 fn is_rds_dns_internal(prepared: &str) -> bool {
     if prepared.is_empty() {
         return false;
@@ -601,7 +673,7 @@ fn is_rds_dns_internal(prepared: &str) -> bool {
 
     for pattern in patterns {
         if let Some(captures) = pattern.captures(prepared) {
-            // Cache the dns group as a side effect (matches JDBC's isRdsDns behavior)
+            // Cache the dns group as a side effect
             let dns_group = captures.name("dns").map(|m| m.as_str().to_string());
             DNS_PATTERN_CACHE.insert(prepared.to_string(), dns_group);
             return true;
@@ -871,6 +943,41 @@ mod tests {
     #[case::non_rds("example.com", None)]
     fn test_get_rds_region(#[case] host: &str, #[case] expected: Option<&str>) {
         assert_eq!(get_rds_region(host), expected.map(|s| s.to_string()));
+    }
+
+    // --- Region name validation ---
+
+    #[rstest]
+    #[case::commercial("us-east-1", true)]
+    #[case::commercial_other("eu-central-1", true)]
+    #[case::gov_cloud("us-gov-west-1", true)]
+    #[case::china("cn-north-1", true)]
+    #[case::iso("us-iso-east-1", true)]
+    #[case::uppercase("US-EAST-1", true)]
+    #[case::mixed_case("Us-East-1", true)]
+    #[case::surrounding_space(" us-east-1 ", true)]
+    #[case::transposed_typo("us-esat-1", false)]
+    #[case::wrong_ordinal("us-east-9", false)]
+    #[case::not_a_region("global", false)]
+    #[case::empty("", false)]
+    #[case::blank("   ", false)]
+    fn test_is_valid_region(#[case] region: &str, #[case] expected: bool) {
+        assert_eq!(is_valid_region(region), expected);
+    }
+
+    #[test]
+    fn test_every_region_parsed_from_an_endpoint_is_a_valid_region() {
+        // The two must agree: a region the DNS patterns can produce has to be one
+        // the validator accepts, or a correctly-spelled endpoint would be rejected.
+        for host in [
+            "db.cluster-xyz.us-east-1.rds.amazonaws.com",
+            "db.cluster-xyz.eu-west-2.rds.amazonaws.com",
+            "db.cluster-xyz.cn-north-1.rds.amazonaws.com.cn",
+            "db.cluster-xyz.us-gov-west-1.rds.amazonaws.com",
+        ] {
+            let region = get_rds_region(host).expect("endpoint carries a region");
+            assert!(is_valid_region(&region), "{host} -> {region}");
+        }
     }
 
     // --- Accessible regions ---

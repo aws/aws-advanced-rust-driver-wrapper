@@ -12,29 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::HashSet, sync::Mutex};
-use tokio::{
-    sync::Mutex as AsyncMutex,
-    time::{Duration, Instant},
-};
+//! Failover for a single-region cluster.
+//!
+//! The pipeline work lives in [`FailoverCore`] and the choice of replacement host
+//! in [`RegionalFailover`](super::regional_failover::RegionalFailover); this plugin is
+//! the pairing of the two. The global-database plugin pairs the same core with a
+//! region-aware scope instead.
+
+use std::collections::HashSet;
 
 use async_trait::async_trait;
 
 use crate::{
-    AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostRole,
-    HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
-    RdsUrlType, TransactionState, WrapperProperty,
+    AnyResult, ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError,
+    WrapperProperty,
     db_method::{self, DBMethod},
-    error_handler::ErrorCategory,
-    failover_error::FailoverError,
     plugins::{
         ExecuteFunc, OpenFunc,
-        connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
+        connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
         connection_plugin_trait::ConnectionPlugin,
-        failover::{failover_mode::FailoverMode, loop_result::LoopResult},
-        stale_dns::aurora_stale_dns_helper::AuroraStaleDnsHelper,
+        failover::{failover_core::FailoverCore, failover_scope::FailoverScope},
     },
-    property_definition, rds_utils, retry_util,
 };
 
 pub const FAILOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
@@ -65,38 +63,40 @@ pub const ENABLE_CONNECT_FAILOVER: WrapperProperty = WrapperProperty::with_choic
 pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty::with_choices(
     "skipFailoverOnInterruptedThread",
     Some("false"),
-    "When true, the plugin never starts a failover. Rust has no thread interruption, so \
-     this disables failover unconditionally.",
+    "Enable to skip failover if the current thread is interrupted.",
     &["true", "false"],
-);
-
-/// Reported when a connect through a writer cluster endpoint lands on a reader
-/// and the topology offers no instance-level writer to redirect to.
-const STALE_DNS_NO_WRITER_MSG: &str = concat!(
-    "the cluster writer endpoint resolved to a reader and the topology has no ",
-    "instance-level writer to redirect to, which indicates stale DNS after a ",
-    "failover. Retry the connection."
 );
 
 /// Failover plugin: reacts to connection failures by switching to a healthy
 /// host and reports the outcome as a `FailoverError`.
 pub struct FailoverPlugin {
     subscribed_methods: HashSet<&'static str>,
-    rds_url_type: Mutex<Option<RdsUrlType>>,
-    failover_mode: Mutex<Option<FailoverMode>>,
-    stale_dns_helper: AsyncMutex<AuroraStaleDnsHelper>,
-    closed_explicitly: Mutex<bool>,
-    is_in_transaction: Mutex<bool>,
+    core: FailoverCore,
+    scope: FailoverScope,
 }
 
 impl std::fmt::Debug for FailoverPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FailoverPlugin")
-            .field("rds_url_type", &self.rds_url_type.lock().unwrap())
-            .field("failover_mode", &self.failover_mode)
-            .field("closed_explicitly", &self.closed_explicitly.lock().unwrap())
-            .field("is_in_transaction", &self.is_in_transaction)
+            .field("core", &self.core)
+            .field("scope", &self.scope)
             .finish()
+    }
+}
+
+impl Default for FailoverPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FailoverPlugin {
+    pub fn new() -> Self {
+        Self {
+            subscribed_methods: HashSet::from([db_method::ALL]),
+            core: FailoverCore::new(),
+            scope: FailoverScope::regional(),
+        }
     }
 }
 
@@ -118,111 +118,16 @@ impl ConnectionPlugin for FailoverPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let props = &ctx.props();
-        self.init_failover_mode(ctx.plugin_service, props)?;
-
-        if !ENABLE_CONNECT_FAILOVER.get_bool(props) {
-            let conn = self
-                .stale_dns_helper
-                .lock()
-                .await
-                .get_verified_connection(
-                    is_initial_connection,
-                    host_spec.clone(),
-                    props,
-                    plugins,
-                    ctx,
-                    open_func,
-                )
-                .await?;
-            if let Some(conn) = conn {
-                return Ok(conn);
-            } else {
-                return Err(PluginError::HostSelection(
-                    STALE_DNS_NO_WRITER_MSG.to_string(),
-                ));
-            }
-        }
-
-        let plugin_service = ctx.plugin_service;
-        let hosts = plugin_service.hosts(&ctx.core_services);
-        let host_spec_with_availability = hosts
-            .iter()
-            .find(|x| x.host_and_port() == host_spec.host_and_port());
-
-        let mut conn: Option<D::Wrapper> = None;
-        if host_spec_with_availability.is_none()
-            || host_spec_with_availability.unwrap().availability() != HostAvailability::NotAvailable
-        {
-            match self
-                .stale_dns_helper
-                .lock()
-                .await
-                .get_verified_connection(
-                    is_initial_connection,
-                    host_spec.clone(),
-                    props,
-                    plugins,
-                    ctx,
-                    open_func,
-                )
-                .await
-            {
-                Ok(c) => conn = c,
-                Err(e) => {
-                    if !self.should_err_trigger_connection_switch(&e, plugin_service, props) {
-                        return Err(e);
-                    }
-
-                    // Only reached when the direct connect failed with a switch-worthy
-                    // error. Marking the host unavailable and failing over must stay
-                    // scoped to this arm: doing it after a successful connect would
-                    // move every connection off the host the caller asked for.
-                    plugin_service.set_availability(
-                        plugins,
-                        host_spec,
-                        HostAvailability::NotAvailable,
-                    );
-
-                    match self.failover(plugins, plugin_service, props, ctx).await {
-                        Ok(_) => {}
-                        Err(err) => match err {
-                            PluginError::Failover(FailoverError::Success { .. }) => {
-                                conn = plugin_service.take_client_wrapper()
-                            }
-                            e => return Err(e),
-                        },
-                    }
-                }
-            }
-        } else {
-            plugin_service.refresh_host_list(plugins, props).await?;
-            match self.failover(plugins, plugin_service, props, ctx).await {
-                Ok(_) => {}
-                Err(err) => match err {
-                    PluginError::Failover(FailoverError::Success { .. }) => {
-                        conn = plugin_service.take_client_wrapper()
-                    }
-                    e => return Err(e),
-                },
-            }
-        }
-
-        // A successful connect can still yield no connection: the stale-DNS helper
-        // reports "writer cluster endpoint resolved to a reader, and topology has no
-        // instance-level writer to redirect to" that way. Report it instead of
-        // unwrapping, so callers can retry rather than take a panic.
-        let Some(conn) = conn else {
-            return Err(PluginError::HostSelection(
-                STALE_DNS_NO_WRITER_MSG.to_string(),
-            ));
-        };
-
-        if is_initial_connection {
-            plugin_service.refresh_host_list(plugins, props).await?;
-        }
-
-        Ok(conn)
+        self.core
+            .open(
+                &self.scope,
+                plugins,
+                host_spec,
+                ctx,
+                is_initial_connection,
+                open_func,
+            )
+            .await
     }
 
     async fn execute<'a, D, P>(
@@ -238,949 +143,676 @@ impl ConnectionPlugin for FailoverPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        let plugin_service = ctx.plugin_service;
-        let props = &ctx.props();
-        let conn_exists = plugin_service.with_client_wrapper_mut(|_| ()).is_some();
-        if conn_exists && !self.can_direct_execute(method.name()) && !self.is_closed_explicitly() {
-            let res = self
-                .pick_new_connection(plugins, plugin_service, props, ctx)
-                .await;
-            match res {
-                Ok(_) => {}
-                Err(e) => return (wrapper, Err(e)),
-            }
-        }
-
-        if self.can_direct_execute(method.name()) {
-            if db_method::CONNECTION_CLOSE == method.name()
-                || db_method::CONNECTION_ABORT == method.name()
-            {
-                *self.closed_explicitly.lock().unwrap() = true;
-            }
-            return execute_func(wrapper).await;
-        }
-
-        // Capture whether the connection is mid-transaction before the call
-        // consumes the wrapper. The pipeline takes the wrapper out of the plugin
-        // service for the duration of execute, so once the call fails the service
-        // can no longer report the transaction state; record it here so a
-        // mid-transaction failover is reported as TransactionStateUnknown.
-        let in_transaction = wrapper.transaction_state() == TransactionState::Active;
-
-        match execute_func(wrapper).await {
-            (w, Ok(out)) => (w, Ok(out)),
-            (w, Err(err)) => {
-                if in_transaction {
-                    *self.is_in_transaction.lock().unwrap() = true;
-                }
-                (
-                    w,
-                    Err(self
-                        .deal_with_original_error(plugins, plugin_service, props, ctx, err)
-                        .await),
-                )
-            }
-        }
-    }
-}
-
-impl Default for FailoverPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl FailoverPlugin {
-    pub fn new() -> Self {
-        Self {
-            subscribed_methods: HashSet::from([db_method::ALL]),
-            rds_url_type: None.into(),
-            failover_mode: None.into(),
-            stale_dns_helper: AuroraStaleDnsHelper::new().into(),
-            closed_explicitly: false.into(),
-            is_in_transaction: false.into(),
-        }
-    }
-
-    async fn deal_with_original_error<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-        err: PluginError,
-    ) -> PluginError
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        if self.should_err_trigger_connection_switch(&err, plugin_service, props) {
-            self.invalidate_current_connection(plugin_service).await;
-            plugin_service.set_availability(
-                plugins,
-                &plugin_service.current_host().unwrap(),
-                HostAvailability::NotAvailable,
-            );
-            if let Err(e) = self
-                .pick_new_connection(plugins, plugin_service, props, ctx)
-                .await
-            {
-                return e;
-            }
-        }
-        err
-    }
-
-    async fn invalidate_current_connection<D>(&self, plugin_service: &PluginServiceHolder<D>)
-    where
-        D: DriverDialect + 'static,
-    {
-        // Read the transaction state off the connection being taken; the plugin
-        // service no longer reports it once the wrapper is removed.
-        let conn = plugin_service.take_client_wrapper();
-        if let Some(mut conn) = conn
-            && conn.transaction_state() == TransactionState::Active
-        {
-            *self.is_in_transaction.lock().unwrap() = true;
-            // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
-            // which rolls it back when the old connection closes.
-            if property_definition::ROLLBACK_ON_SWITCH.get_bool(&plugin_service.props()) {
-                let _ = conn.rollback().await;
-            }
-        }
-    }
-
-    fn is_closed_explicitly(&self) -> bool {
-        *self.closed_explicitly.lock().unwrap()
-    }
-
-    async fn pick_new_connection<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        if self.is_closed_explicitly() {
-            //LOGGER.fine(() -> Messages.get("Failover.connectionClosedExplicitly"));
-            return Ok(());
-        }
-
-        self.failover(plugins, plugin_service, props, ctx).await
-    }
-
-    /// Whether `method_name` can be executed directly, bypassing failover.
-    ///
-    /// Returns true for close/isClosed/abort, which must work on an already-failed
-    /// connection; false otherwise.
-    fn can_direct_execute(&self, method_name: &str) -> bool {
-        method_name == db_method::CONNECTION_CLOSE
-            || method_name == db_method::CONNECTION_ISCLOSED
-            || method_name == db_method::CONNECTION_ABORT
-    }
-
-    fn init_failover_mode<D: DriverDialect + 'static>(
-        &self,
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-    ) -> Result<(), PluginError> {
-        if self.rds_url_type().is_none() {
-            let mut failover_mode = self.failover_mode.lock().unwrap();
-            *failover_mode = FAILOVER_MODE
-                .get_string(props)
-                .map(FailoverMode::try_from)
-                .transpose()?;
-
-            let mut rds_url_type = self.rds_url_type.lock().unwrap();
-            let initial_host_spec =
-                plugin_service
-                    .initial_connection_host_spec()
-                    .ok_or_else(|| {
-                        PluginError::configuration(
-                            "failover: initial connection host spec is not set",
-                        )
-                    })?;
-            *rds_url_type = Some(rds_utils::identify_rds_type(&initial_host_spec.host));
-
-            if failover_mode.is_none() {
-                *failover_mode = Some(if *rds_url_type == Some(RdsUrlType::RdsReaderCluster) {
-                    FailoverMode::ReaderOrWriter
-                } else {
-                    FailoverMode::StrictWriter
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn rds_url_type(&self) -> Option<RdsUrlType> {
-        *self.rds_url_type.lock().unwrap()
-    }
-
-    fn is_failover_enabled<D: DriverDialect + 'static>(
-        &self,
-        plugin_service: &PluginServiceHolder<D>,
-    ) -> bool {
-        Some(RdsUrlType::RdsProxy) != self.rds_url_type()
-            && Some(RdsUrlType::RdsProxyEndpoint) != self.rds_url_type()
-            && !plugin_service.all_hosts().is_empty()
-    }
-
-    fn failover_mode(&self) -> FailoverMode {
-        *self.failover_mode.lock().unwrap().as_ref().unwrap()
-    }
-
-    fn is_strict_writer_failover_mode(&self) -> bool {
-        *self.failover_mode.lock().unwrap().as_ref().unwrap() == FailoverMode::StrictWriter
-    }
-
-    fn should_err_trigger_connection_switch<D: DriverDialect + 'static>(
-        &self,
-        err: &PluginError,
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-    ) -> bool {
-        if !self.is_failover_enabled(plugin_service) {
-            //LOGGER.fine(() -> Messages.get("Failover.failoverDisabled"));
-            return false;
-        }
-
-        let skip_failover_on_interrupted_thread =
-            SKIP_FAILOVER_ON_INTERRUPTED_THREAD.get_bool(props);
-
-        if skip_failover_on_interrupted_thread {
-            //LOGGER.fine(() -> Messages.get("Failover.skipFailoverOnInterruptedThread"));
-            return false;
-        }
-
-        let err_cat = plugin_service.classify_plugin_error(err);
-        if err_cat == ErrorCategory::Network {
-            return true;
-        }
-
-        // For STRICT_WRITER failover mode when connection error indicate that the connection's in read-only mode,
-        // initiate a failover by returning true.
-        self.is_strict_writer_failover_mode() && err_cat == ErrorCategory::ReadOnly
-    }
-
-    async fn failover<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        if *self.failover_mode.lock().unwrap().as_ref().unwrap() == FailoverMode::StrictWriter {
-            self.failover_writer(plugins, plugin_service, props, ctx)
-                .await
-        } else {
-            self.failover_reader(plugins, plugin_service, props, ctx)
-                .await
-        }
-    }
-
-    async fn get_writer_connection<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        timeout_duration: Duration,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        //LOGGER.info(() -> Messages.get("Failover.startWriterFailover"));
-        //this.servicesContainer.getImportantEventService().registerEvent(
-        //    () -> Messages.get("Failover.startWriterFailover"));
-
-        // It's expected that this method synchronously returns when topology is stabilized,
-        // i.e. when cluster control plane has already chosen a new writer.
-        let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
-            .get_u64(props)
-            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
-        if !plugin_service
-            .force_refresh_host_list_with_timeout(plugins, props, true, failover_timeout_ms_setting)
-            .await?
-        {
-            /*
-            if (this.failoverWriterFailedCounter != null) {
-                this.failoverWriterFailedCounter.inc();
-            }
-            */
-            //LOGGER.severe(Messages.get("Failover.unableToRefreshHostList"));
-            return Err(PluginError::Failover(FailoverError::Failed {
-                cause: "unable to refresh host list".into(),
-            }));
-        }
-
-        let (conn, host_spec) = retry_util::get_writer_connection(
-            plugins,
-            plugin_service,
-            props,
-            Some(PluginType::Failover),
-            true,
-            timeout_duration,
-            ctx,
-        )
-        .await?;
-
-        let _ = plugin_service.set_current_connection(plugins, conn, host_spec, None);
-
-        //LOGGER.fine(() -> Messages.get(
-        //    "Failover.establishedConnection",
-        //    new Object[]{this.pluginService.getCurrentHostSpec()}));
-        Err(PluginError::Failover(
-            self.return_failover_success(plugin_service),
-        ))
-    }
-
-    async fn failover_writer<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        /*
-        TelemetryFactory telemetryFactory = this.pluginService.getTelemetryFactory();
-        TelemetryContext telemetryContext = telemetryFactory.openTelemetryContext(
-            TELEMETRY_WRITER_FAILOVER, TelemetryTraceLevel.NESTED);
-        if (this.failoverWriterTriggeredCounter != null) {
-          this.failoverWriterTriggeredCounter.inc();
-        }
-        */
-
-        let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
-            .get_u64(props)
-            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
-        let timeout_duration = Duration::from_millis(failover_timeout_ms_setting);
-
-        match self
-            .get_writer_connection(plugins, plugin_service, props, timeout_duration, ctx)
+        self.core
+            .execute(&self.scope, plugins, wrapper, method, ctx, execute_func)
             .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => match e {
-                PluginError::Timeout(msg) => Err(PluginError::Failover(FailoverError::Failed {
-                    cause: msg.into(),
-                })),
-                err => Err(err),
-            },
-        }
-    }
-
-    fn is_in_transaction(&self) -> bool {
-        *self.is_in_transaction.lock().unwrap()
-    }
-
-    fn return_failover_success<D>(&self, plugin_service: &PluginServiceHolder<D>) -> FailoverError
-    where
-        D: DriverDialect + 'static,
-    {
-        if self.is_in_transaction() || plugin_service.is_in_transaction() {
-            plugin_service.set_in_transaction(false);
-            *self.is_in_transaction.lock().unwrap() = false;
-            // "Transaction resolution unknown. Please re-configure session state if required and try
-            // restarting transaction."
-            //final String errorMessage = Messages.get("Failover.transactionResolutionUnknownError");
-            //LOGGER.info(errorMessage);
-            FailoverError::TransactionStateUnknown {
-                cause: "transaction resolution unknown".into(),
-            }
-        } else {
-            // "The active SQL connection has changed due to a connection failure. Please re-configure
-            // session state if required. "
-            //LOGGER.info(() -> Messages.get("Failover.connectionChangedError"));
-            FailoverError::Success {
-                cause: "connection changed".into(),
-            }
-        }
-    }
-
-    async fn failover_reader<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        /*
-        LOGGER.fine(() -> Messages.get("Failover.startReaderFailover"));
-        this.servicesContainer.getImportantEventService().registerEvent(
-            () -> Messages.get("Failover.startReaderFailover"));
-        */
-        let start = Instant::now();
-        let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
-            .get_u64(props)
-            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
-        let timeout_duration = Duration::from_millis(failover_timeout_ms_setting);
-
-        // When we pass a timeout of 0, we inform the plugin service that it should update its topology without waiting
-        // for it to get updated, since we do not need updated topology to establish a reader connection.
-        if !plugin_service
-            .force_refresh_host_list_with_timeout(plugins, props, false, 0)
-            .await?
-        {
-            //LOGGER.severe(Messages.get("Failover.failoverReaderUnableToRefreshHostList"));
-            return Err(PluginError::Failover(FailoverError::Failed {
-                cause: Box::new(PluginError::from(
-                    "Failover reader unable to refresh host list",
-                )),
-            }));
-        }
-        let result = self
-            .get_reader_failover_connection(
-                plugins,
-                plugin_service,
-                props,
-                ctx,
-                start,
-                timeout_duration,
-            )
-            .await;
-        match result {
-            Ok((conn, host_spec)) => {
-                plugin_service.set_current_connection(plugins, conn, host_spec, None);
-            }
-            Err(PluginError::Timeout(_err)) => {
-                return Err(PluginError::Failover(FailoverError::Failed {
-                    cause: "Failover unable to connect to reader".into(),
-                }));
-            }
-            Err(err) => return Err(err),
-        }
-        Err(PluginError::Failover(
-            self.return_failover_success(plugin_service),
-        ))
-    }
-
-    async fn get_reader_failover_connection<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-        start: Instant,
-        timeout_duration: Duration,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        let mut original_writer: Option<HostSpec> = None;
-        let mut is_original_writer_still_writer = false;
-        let mut need_delay = false;
-        loop {
-            match self
-                .loop_body(
-                    plugins,
-                    plugin_service,
-                    props,
-                    ctx,
-                    &mut original_writer,
-                    &mut is_original_writer_still_writer,
-                    &mut need_delay,
-                    &start,
-                    &timeout_duration,
-                )
-                .await?
-            {
-                LoopResult::Connection(c, h) => return Ok((c, h)),
-                LoopResult::Continue => (),
-            }
-
-            // All hosts failed. Keep trying until we hit the timeout.
-            if start.elapsed() >= timeout_duration {
-                break;
-            }
-        }
-        Err(PluginError::Timeout("Failover reader timeout.".into()))
-    }
-
-    // Each parameter is a distinct piece of the reader-failover loop's state;
-    // bundling them into a struct would only move the argument list elsewhere.
-    #[allow(clippy::too_many_arguments)]
-    // `HostSpec` has interior mutability (its availability is behind a lock), but
-    // it is only read while used as a set key here, so the key hashes stay stable.
-    #[allow(clippy::mutable_key_type)]
-    async fn loop_body<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        props: &Properties,
-        ctx: &PipelineContext<'_, D, P>,
-        original_writer: &mut Option<HostSpec>,
-        is_original_writer_still_writer: &mut bool,
-        need_delay: &mut bool,
-        start: &Instant,
-        timeout_duration: &Duration,
-    ) -> Result<LoopResult<D>, PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        if *need_delay {
-            let sleep_duration = Duration::from_millis(100);
-            tokio::time::sleep(sleep_duration).await;
-        }
-        *need_delay = true;
-        // The roles in this list might not be accurate, depending on whether the new topology has become available yet.
-        let hosts = plugin_service.hosts(&ctx.core_services);
-        let mut reader_candidates: HashSet<HostSpec> = hosts
-            .clone()
-            .into_iter()
-            .filter(|host_spec| host_spec.role == HostRole::Reader)
-            .collect();
-
-        if original_writer.is_none() {
-            let new_original_writer = hosts
-                .into_iter()
-                .find(|host_spec| host_spec.role == HostRole::Writer);
-            if new_original_writer.is_some()
-                && (original_writer.is_none() || new_original_writer != *original_writer)
-            {
-                *original_writer = new_original_writer;
-                *is_original_writer_still_writer = false;
-            }
-        }
-
-        let failover_reader_host_selector_strategy = FAILOVER_READER_HOST_SELECTOR_STRATEGY
-            .get_string(props)
-            .ok_or_else(|| {
-                PluginError::from("Failed to parse failover_reader_host_selector_strategy.")
-            })?;
-
-        // First, try all original readers
-        let mut remaining_readers: HashSet<HostSpec> = reader_candidates.clone();
-        while !remaining_readers.is_empty() && start.elapsed() < *timeout_duration {
-            let mut reader_candidate: Option<HostSpec> = None;
-
-            // No host found leaves `reader_candidate` as None.
-            if let Ok(rc) = plugin_service.get_host_spec_by_strategy_from_hosts(
-                plugins,
-                &remaining_readers
-                    .clone()
-                    .into_iter()
-                    .collect::<Vec<HostSpec>>()[..],
-                Some(&HostRole::Reader),
-                failover_reader_host_selector_strategy,
-                ctx,
-            ) {
-                reader_candidate = Some(rc);
-            }
-
-            if reader_candidate.is_none() {
-                // Try all readers assuming they all are available
-                let all_available_readers: Vec<HostSpec> = remaining_readers
-                    .clone()
-                    .into_iter()
-                    .map(|x| {
-                        let builder = HostSpecBuilder::new();
-                        builder
-                            .copy_from(&x)
-                            .availability(HostAvailability::Available)
-                            .build()
-                            .unwrap()
-                    })
-                    .collect();
-
-                // No host found leaves `reader_candidate` as None.
-                if let Ok(rc) = plugin_service.get_host_spec_by_strategy_from_hosts(
-                    plugins,
-                    &all_available_readers.into_iter().collect::<Vec<HostSpec>>()[..],
-                    Some(&HostRole::Reader),
-                    failover_reader_host_selector_strategy,
-                    ctx,
-                ) {
-                    reader_candidate = Some(rc);
-                }
-            }
-
-            match reader_candidate {
-                None => {
-                    /*
-                    LOGGER.finest(
-                        LogUtils.logTopology(new ArrayList<>(remainingReaders), Messages.get("Failover.readerCandidateNull")));
-                    */
-                    break;
-                }
-                Some(reader_candidate) => {
-                    match self
-                        .connect_to_reader_candidate(
-                            plugins,
-                            plugin_service,
-                            ctx,
-                            &mut reader_candidates,
-                            &reader_candidate,
-                            &mut remaining_readers,
-                        )
-                        .await
-                    {
-                        Ok(Some(loop_result)) => return Ok(loop_result),
-                        Ok(None) => (),
-                        Err(_) => {
-                            remaining_readers.remove(&reader_candidate);
-                        }
-                    }
-                }
-            }
-        }
-
-        // We were not able to connect to any of the original readers. We will try connecting to the original writer,
-        // which may have been demoted to a reader.
-        if original_writer.is_none() || start.elapsed() > *timeout_duration {
-            // No writer was found in the original topology, or we have timed out.
-            return Ok(LoopResult::Continue);
-        }
-
-        if self.failover_mode() == FailoverMode::StrictReader && *is_original_writer_still_writer {
-            // The original writer has been verified, so it is not valid when in STRICT_READER mode.
-            return Ok(LoopResult::Continue);
-        }
-
-        match self
-            .connect_to_original_writer(
-                plugins,
-                plugin_service,
-                ctx,
-                original_writer,
-                is_original_writer_still_writer,
-            )
-            .await
-        {
-            Ok(Some(loop_result)) => return Ok(loop_result),
-            Ok(None) => (),
-            Err(_) => (),
-        }
-        Ok(LoopResult::Continue)
-    }
-
-    async fn connect_to_original_writer<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        ctx: &PipelineContext<'_, D, P>,
-        original_writer: &mut Option<HostSpec>,
-        is_original_writer_still_writer: &mut bool,
-    ) -> Result<Option<LoopResult<D>>, PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        // Try the original writer, which may have been demoted to a reader.
-        let mut candidate_conn = plugin_service
-            .connect(
-                plugins,
-                original_writer.as_ref().unwrap(),
-                ctx,
-                Some(PluginType::Failover),
-            )
-            .await?;
-        let role = plugin_service
-            .get_host_role(&mut ctx.driver_dialect.query_executor(&mut candidate_conn))
-            .await?;
-        if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
-            let builder = HostSpecBuilder::new();
-            let updated_host_spec = builder
-                .copy_from(original_writer.as_ref().unwrap())
-                .role(role)
-                .build()
-                .unwrap();
-            return Ok(Some(LoopResult::Connection(
-                candidate_conn,
-                updated_host_spec,
-            )));
-        }
-
-        if role == HostRole::Writer {
-            *is_original_writer_still_writer = true;
-        } else {
-            //LOGGER.fine(Messages.get("Failover.strictReaderUnknownHostRole", new Object[]{originalWriter.getUrl()}));
-        }
-        Ok(None)
-    }
-
-    // `HostSpec` has interior mutability (its availability is behind a lock), but
-    // it is only read while used as a set key here, so the key hashes stay stable.
-    #[allow(clippy::mutable_key_type)]
-    async fn connect_to_reader_candidate<D, P>(
-        &self,
-        plugins: &[ConnectionPluginEnum],
-        plugin_service: &PluginServiceHolder<D>,
-        ctx: &PipelineContext<'_, D, P>,
-        reader_candidates: &mut HashSet<HostSpec>,
-        reader_candidate: &HostSpec,
-        remaining_readers: &mut HashSet<HostSpec>,
-    ) -> Result<Option<LoopResult<D>>, PluginError>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        let mut candidate_conn = plugin_service
-            .connect(plugins, reader_candidate, ctx, Some(PluginType::Failover))
-            .await?;
-        // Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
-        let role = plugin_service
-            .get_host_role(&mut ctx.driver_dialect.query_executor(&mut candidate_conn))
-            .await?;
-        if role == HostRole::Reader || self.failover_mode() != FailoverMode::StrictReader {
-            let builder = HostSpecBuilder::new();
-            let updated_host_spec = builder
-                .copy_from(reader_candidate)
-                .role(role)
-                .build()
-                .unwrap();
-            return Ok(Some(LoopResult::Connection(
-                candidate_conn,
-                updated_host_spec,
-            )));
-        }
-        // The role is WRITER or UNKNOWN, and we are in STRICT_READER mode, so the connection is not valid.
-        remaining_readers.remove(reader_candidate);
-        drop(candidate_conn);
-        if role == HostRole::Writer {
-            // The reader candidate is actually a writer, which is not valid when failoverMode is STRICT_READER.
-            // We will remove it from the list of reader candidates to avoid retrying it in future iterations.
-            reader_candidates.remove(reader_candidate);
-        } else {
-            /*
-            LOGGER.fine(
-                Messages.get("Failover.strictReaderUnknownHostRole", new Object[]{readerCandidate.getUrl()}));
-            */
-        }
-        Ok(None)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection_plugin_service::PluginService;
-    use crate::connection_provider::ConnectionProviderManager;
-    use crate::core_services_container::CoreServicesContainer;
-    use crate::driver_dialect::DatabaseFamily;
-    use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
-    use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
+    use crate::HostRole;
+    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
+    use crate::failover_error::FailoverError;
+    use crate::plugins::failover::failover_mode::FailoverMode;
+    use crate::tests::mock::{MockWrapper, ScriptedDialect};
+    use crate::tests::plugin_env::{
+        OpenLog, PluginEnv, StagedProvider, driver_error, host, terminal,
+    };
     use rstest::rstest;
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use tokio::time::Duration;
 
-    // HOST_AVAILABILITY_CACHE is global and keyed by host URL, and a topology refresh
-    // re-applies whatever it holds, so these names are kept distinct from the ones other
-    // plugin tests use.
-    const WRITER_CLUSTER: &str = "fodb.cluster-abc123.us-east-1.rds.amazonaws.com";
-    const GLOBAL_WRITER_CLUSTER: &str = "fo-global-db.global-abc123.global.rds.amazonaws.com";
-    const WRITER_INSTANCE: &str = "fo-writer.abc123.us-east-1.rds.amazonaws.com";
-    const READER_INSTANCE: &str = "fo-reader.abc123.us-east-1.rds.amazonaws.com";
+    const WRITER_CLUSTER: &str = "fo-db.cluster-xyz.us-east-1.rds.amazonaws.com";
+    const READER_CLUSTER: &str = "fo-db.cluster-ro-xyz.us-east-1.rds.amazonaws.com";
+    const CUSTOM_CLUSTER: &str = "fo-db.cluster-custom-xyz.us-east-1.rds.amazonaws.com";
+    const INSTANCE_1: &str = "fo-instance-1.xyz.us-east-1.rds.amazonaws.com";
+    const INSTANCE_2: &str = "fo-instance-2.xyz.us-east-1.rds.amazonaws.com";
+    const PROXY: &str = "fo-db.proxy-xyz.us-east-1.rds.amazonaws.com";
 
-    fn host(name: &str, role: HostRole) -> HostSpec {
-        let host_id = name.split('.').next().unwrap_or(name).to_string();
-        HostSpec::new(host_id, name.to_string(), 5432, role, 0)
+    // PostgreSQL SQL states, matching PgErrorHandler.
+    const SQL_STATE_NETWORK: &str = "08006";
+    const SQL_STATE_READ_ONLY: &str = "25006";
+    const SQL_STATE_SYNTAX: &str = "42601";
+
+    fn two_host_topology() -> Vec<HostSpec> {
+        vec![
+            host(INSTANCE_1, HostRole::Writer),
+            host(INSTANCE_2, HostRole::Reader),
+        ]
     }
 
-    /// Owns everything a [`PipelineContext`] borrows. Tests build one, then call
-    /// [`Env::ctx`] to get a context pointing at it.
-    struct Env {
-        holder: PluginServiceHolder<ScriptedDialect>,
-        dialect: ScriptedDialect,
-        parser: MockParser,
-        core: Arc<CoreServicesContainer>,
-        providers: ConnectionProviderManager<ScriptedDialect>,
-        plugins: Vec<ConnectionPluginEnum>,
-        props: Properties,
+    /// A plugin whose configuration has been resolved, as it would be after the
+    /// first `open`.
+    fn initialized(env: &PluginEnv) -> FailoverPlugin {
+        let plugin = FailoverPlugin::new();
+        plugin
+            .core
+            .init(&plugin.scope, &env.holder, &env.props)
+            .expect("mode resolves");
+        plugin
     }
 
-    impl Env {
-        /// `roles` scripts the answers to the host-role query, one per verification:
-        /// `true` reports a reader, `false` a writer.
-        fn new(url_host: &str, roles: impl IntoIterator<Item = bool>) -> Self {
-            let mut props = Properties::new();
-            props.set("host", url_host);
-            props.set("port", "5432");
-            // Pin the dialect so resolution never depends on the shared endpoint cache.
-            props.set("wrapper_dialect", "aurora-pg");
+    fn mode_of(plugin: &FailoverPlugin) -> FailoverMode {
+        plugin
+            .scope
+            .as_regional()
+            .expect("the single-region plugin uses the regional scope")
+            .failover_mode()
+    }
 
-            let service = PluginService::<ScriptedDialect>::new(
-                props.clone(),
-                format!("mock://{url_host}:5432"),
-                DatabaseFamily::Postgres,
-                None,
-            )
+    // ─── Subscription and direct execution ───────────────────────────────────
+
+    #[test]
+    fn subscribes_to_every_method() {
+        let plugin = FailoverPlugin::new();
+        let methods = ConnectionPlugin::subscribed_methods(&plugin);
+        assert!(methods.contains(&db_method::ALL));
+    }
+
+    #[rstest]
+    #[case::close(db_method::CONNECTION_CLOSE, true)]
+    #[case::is_closed(db_method::CONNECTION_ISCLOSED, true)]
+    #[case::abort(db_method::CONNECTION_ABORT, true)]
+    #[case::execute(db_method::EXECUTE, false)]
+    #[case::commit("commit", false)]
+    fn teardown_methods_bypass_failover(#[case] method: &str, #[case] expected: bool) {
+        // close/isClosed/abort must keep working on an already-broken connection,
+        // so they are never allowed to trigger a failover.
+        assert_eq!(FailoverCore::can_direct_execute(method), expected);
+    }
+
+    // ─── Mode resolution ────────────────────────────────────────────────────
+
+    #[rstest]
+    #[case::writer_cluster(WRITER_CLUSTER, FailoverMode::StrictWriter)]
+    #[case::reader_cluster(READER_CLUSTER, FailoverMode::ReaderOrWriter)]
+    #[case::instance(INSTANCE_1, FailoverMode::StrictWriter)]
+    #[case::custom_cluster(CUSTOM_CLUSTER, FailoverMode::StrictWriter)]
+    #[case::plain_host("localhost", FailoverMode::StrictWriter)]
+    fn mode_is_derived_from_the_endpoint(#[case] url_host: &str, #[case] expected: FailoverMode) {
+        let env = PluginEnv::new(url_host, []);
+        assert_eq!(mode_of(&initialized(&env)), expected);
+    }
+
+    #[rstest]
+    #[case::strict_writer("strict-writer", FailoverMode::StrictWriter)]
+    #[case::strict_reader("strict-reader", FailoverMode::StrictReader)]
+    #[case::reader_or_writer("reader-or-writer", FailoverMode::ReaderOrWriter)]
+    #[case::mixed_case("Strict-Reader", FailoverMode::StrictReader)]
+    fn an_explicit_mode_overrides_the_endpoint(
+        #[case] value: &str,
+        #[case] expected: FailoverMode,
+    ) {
+        // The endpoint would resolve to StrictWriter on its own.
+        let env = PluginEnv::new(WRITER_CLUSTER, []).prop(FAILOVER_MODE.name, value);
+        assert_eq!(mode_of(&initialized(&env)), expected);
+    }
+
+    #[test]
+    fn an_unrecognized_mode_is_rejected() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).prop(FAILOVER_MODE.name, "sideways");
+        let plugin = FailoverPlugin::new();
+
+        let err = plugin
+            .core
+            .init(&plugin.scope, &env.holder, &env.props)
+            .expect_err("an unknown mode cannot be honoured")
+            .to_string();
+
+        assert!(err.contains("sideways"), "{err}");
+    }
+
+    #[test]
+    fn mode_resolution_runs_once() {
+        let env = PluginEnv::new(READER_CLUSTER, []);
+        let plugin = initialized(&env);
+        assert_eq!(mode_of(&plugin), FailoverMode::ReaderOrWriter);
+
+        // A later call with a conflicting property must not re-resolve: the
+        // endpoint type is fixed for the life of the connection.
+        let mut later = env.props.clone();
+        later.set(FAILOVER_MODE.name, "strict-writer");
+        plugin
+            .core
+            .init(&plugin.scope, &env.holder, &later)
             .unwrap();
-            let holder = PluginServiceHolder::Full(service);
-            // The failover mode is derived from the initial host, so it has to be set
-            // before open() runs.
-            holder.set_initial_connection_host_spec(host(url_host, HostRole::Writer));
 
-            Self {
-                holder,
-                dialect: ScriptedDialect::with_roles(roles),
-                parser: MockParser,
-                core: Arc::new(CoreServicesContainer::new()),
-                providers: ConnectionProviderManager::new(),
-                plugins: vec![ConnectionPluginEnum::DefaultConnectionPlugin(
-                    DefaultConnectionPlugin::new(),
-                )],
-                props,
-            }
-        }
-
-        fn topology(self, hosts: Vec<HostSpec>) -> Self {
-            self.holder.set_hosts(hosts);
-            self
-        }
-
-        fn prop(mut self, name: &str, value: &str) -> Self {
-            self.props.set(name, value);
-            self
-        }
-
-        fn ctx(&self) -> PipelineContext<'_, ScriptedDialect, MockParser> {
-            PipelineContext::new(
-                self.props.clone(),
-                &self.dialect,
-                &self.parser,
-                &self.holder,
-                Arc::clone(&self.core),
-                &self.providers,
-                #[cfg(feature = "iam")]
-                None,
-            )
-        }
-
-        /// How many scripted role answers are still unread. Zero means the connection's
-        /// role was verified; a full script means it never was.
-        fn unread_roles(&self) -> usize {
-            self.dialect.query_bool_script.lock().unwrap().len()
-        }
+        assert_eq!(mode_of(&plugin), FailoverMode::ReaderOrWriter);
     }
 
-    fn terminal() -> Box<OpenFunc<'static, ScriptedDialect>> {
-        Box::new(|_host_spec: &HostSpec| {
-            Box::pin(async { Ok(MockWrapper::new()) })
-                as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
-        })
+    #[test]
+    fn mode_resolution_needs_an_initial_host() {
+        // A service with no initial host spec cannot classify the endpoint.
+        let env = PluginEnv::new(WRITER_CLUSTER, []);
+        let service = PluginService::<ScriptedDialect>::new(
+            env.props.clone(),
+            format!("mock://{WRITER_CLUSTER}:5432"),
+            crate::driver_dialect::DatabaseFamily::Postgres,
+            None,
+        )
+        .unwrap();
+        let bare = PluginServiceHolder::Full(service);
+        let plugin = FailoverPlugin::new();
+
+        let err = plugin
+            .core
+            .init(&plugin.scope, &bare, &env.props)
+            .expect_err("classification is impossible without an endpoint")
+            .to_string();
+
+        assert!(err.contains("initial connection host spec"), "{err}");
+    }
+
+    #[rstest]
+    #[case::strict_writer(WRITER_CLUSTER, true)]
+    #[case::reader_cluster(READER_CLUSTER, false)]
+    fn strict_writer_mode_is_reported(#[case] url_host: &str, #[case] expected: bool) {
+        let env = PluginEnv::new(url_host, []);
+        let plugin = initialized(&env);
+        assert_eq!(plugin.scope.is_strict_writer_mode(&env.holder), expected);
+    }
+
+    // ─── Failover eligibility ───────────────────────────────────────────────
+
+    #[test]
+    fn failover_is_enabled_for_a_cluster_with_hosts() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        assert!(initialized(&env).core.is_failover_enabled(&env.holder));
+    }
+
+    #[test]
+    fn failover_is_disabled_without_a_topology() {
+        // An empty host list means there is nowhere to fail over to.
+        let env = PluginEnv::new(WRITER_CLUSTER, []);
+        assert!(!initialized(&env).core.is_failover_enabled(&env.holder));
+    }
+
+    #[test]
+    fn failover_is_disabled_behind_rds_proxy() {
+        // The proxy handles failover itself; the wrapper must not also switch hosts.
+        let env = PluginEnv::new(PROXY, []).topology(two_host_topology());
+        assert!(!initialized(&env).core.is_failover_enabled(&env.holder));
+    }
+
+    // ─── Which errors trigger a host switch ─────────────────────────────────
+
+    fn triggers_switch(plugin: &FailoverPlugin, env: &PluginEnv, sql_state: &str) -> bool {
+        plugin.core.should_err_trigger_connection_switch(
+            &plugin.scope,
+            &driver_error(sql_state),
+            &env.holder,
+            &env.props,
+        )
+    }
+
+    #[test]
+    fn a_network_error_triggers_a_switch() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        assert!(triggers_switch(&initialized(&env), &env, SQL_STATE_NETWORK));
+    }
+
+    #[test]
+    fn an_unrelated_error_does_not_trigger_a_switch() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        assert!(!triggers_switch(&initialized(&env), &env, SQL_STATE_SYNTAX));
+    }
+
+    #[rstest]
+    // A read-only error means the writer was demoted, so a strict-writer
+    // connection has to move. A reader-tolerant mode is already where it wants
+    // to be and stays put.
+    #[case::strict_writer(WRITER_CLUSTER, true)]
+    #[case::reader_or_writer(READER_CLUSTER, false)]
+    fn a_read_only_error_triggers_a_switch_only_for_strict_writer(
+        #[case] url_host: &str,
+        #[case] expected: bool,
+    ) {
+        let env = PluginEnv::new(url_host, []).topology(two_host_topology());
+        assert_eq!(
+            triggers_switch(&initialized(&env), &env, SQL_STATE_READ_ONLY),
+            expected
+        );
+    }
+
+    #[test]
+    fn no_error_triggers_a_switch_when_the_thread_is_interrupted() {
+        let env = PluginEnv::new(WRITER_CLUSTER, [])
+            .topology(two_host_topology())
+            .prop(SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name, "true");
+        assert!(!triggers_switch(
+            &initialized(&env),
+            &env,
+            SQL_STATE_NETWORK
+        ));
+    }
+
+    #[test]
+    fn no_error_triggers_a_switch_when_failover_is_disabled() {
+        let env = PluginEnv::new(PROXY, []).topology(two_host_topology());
+        assert!(!triggers_switch(
+            &initialized(&env),
+            &env,
+            SQL_STATE_NETWORK
+        ));
+    }
+
+    // ─── How success is reported ────────────────────────────────────────────
+
+    #[test]
+    fn success_outside_a_transaction_asks_for_a_session_reset() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []);
+        let plugin = initialized(&env);
+
+        assert!(matches!(
+            plugin.core.return_failover_success(&env.holder),
+            FailoverError::Success { .. }
+        ));
+    }
+
+    #[test]
+    fn success_mid_transaction_reports_an_unknown_outcome() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []);
+        let plugin = initialized(&env);
+        plugin.core.mark_in_transaction();
+
+        assert!(matches!(
+            plugin.core.return_failover_success(&env.holder),
+            FailoverError::TransactionStateUnknown { .. }
+        ));
+        // The flag is consumed, so a later failover on the same connection is
+        // not also reported as transaction-unknown.
+        assert!(!plugin.core.is_in_transaction());
+    }
+
+    #[test]
+    fn a_transaction_open_on_the_service_also_reports_an_unknown_outcome() {
+        // The plugin's own flag is clear here; the open transaction is visible
+        // only through the attached connection.
+        let env = PluginEnv::new(WRITER_CLUSTER, []).connected(INSTANCE_1, HostRole::Writer, true);
+        let plugin = initialized(&env);
+        assert!(env.holder.is_in_transaction());
+
+        assert!(matches!(
+            plugin.core.return_failover_success(&env.holder),
+            FailoverError::TransactionStateUnknown { .. }
+        ));
+        assert!(!env.holder.is_in_transaction());
+    }
+
+    // ─── Open pipeline ──────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn open_delegates_downstream_when_connect_failover_is_off() {
+        let env = PluginEnv::new(INSTANCE_1, []).topology(two_host_topology());
+        let plugin = FailoverPlugin::new();
+        let log = OpenLog::always_ok();
+        let target = host(INSTANCE_1, HostRole::Writer);
+
+        let result = ConnectionPlugin::open(
+            &plugin,
+            &env.plugins,
+            &target,
+            &env.ctx(),
+            false,
+            &*terminal(Arc::clone(&log)),
+        )
+        .await;
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(log.hosts(), vec![INSTANCE_1.to_string()]);
     }
 
     #[tokio::test]
-    async fn instance_endpoint_skips_the_role_verification() {
-        let env = Env::new(WRITER_INSTANCE, [true])
-            .topology(vec![host(WRITER_INSTANCE, HostRole::Writer)]);
-        let ctx = env.ctx();
+    async fn open_reports_a_downstream_failure_when_connect_failover_is_off() {
+        // With connect failover off the plugin must not try to rescue a failed
+        // initial connection; the caller sees the driver's own error.
+        let env = PluginEnv::new(INSTANCE_1, []).topology(two_host_topology());
+        let plugin = FailoverPlugin::new();
+        let log = OpenLog::new([Err(driver_error(SQL_STATE_NETWORK))]);
+        let target = host(INSTANCE_1, HostRole::Writer);
 
-        let result = FailoverPlugin::new()
-            .open(
-                &env.plugins,
-                &host(WRITER_INSTANCE, HostRole::Writer),
-                &ctx,
-                false,
-                &*terminal(),
-            )
-            .await;
+        let result = ConnectionPlugin::open(
+            &plugin,
+            &env.plugins,
+            &target,
+            &env.ctx(),
+            false,
+            &*terminal(Arc::clone(&log)),
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(log.attempts(), 1, "no retry is attempted");
+    }
+
+    #[tokio::test]
+    async fn connect_failover_rescues_a_failed_connect_onto_the_new_writer() {
+        // The dialled instance refuses the connect and the election has already
+        // moved the writer, so the rescue has one candidate and it is not the
+        // host the caller asked for.
+        let env = PluginEnv::new(INSTANCE_1, [false])
+            .prop(ENABLE_CONNECT_FAILOVER.name, "true")
+            .topology(two_host_topology())
+            .provider(StagedProvider::fetching(vec![host(
+                INSTANCE_2,
+                HostRole::Writer,
+            )]));
+        let log = OpenLog::new([Err(driver_error(SQL_STATE_NETWORK))]);
+
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(INSTANCE_1, HostRole::Writer),
+            &env.ctx(),
+            false,
+            &*terminal(Arc::clone(&log)),
+        )
+        .await;
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(
+            log.attempts(),
+            1,
+            "the rescue does not reuse the open chain"
+        );
+        assert_eq!(env.unread_roles(), 0, "the new writer's role is verified");
+        assert_eq!(
+            env.holder.current_host().expect("a host is attached").host,
+            INSTANCE_2
+        );
+    }
+
+    // ─── Execute pipeline ───────────────────────────────────────────────────
+
+    /// A terminal execute step that reports `outcome` and records that it ran.
+    ///
+    /// The returned function borrows nothing, so it adopts whatever lifetime the
+    /// `execute` call needs — which is tied to the plugin reference.
+    fn execute_terminal<'a>(
+        outcome: Result<(), PluginError>,
+        ran: Arc<Mutex<bool>>,
+    ) -> ExecuteFunc<'a, ScriptedDialect> {
+        Box::new(move |wrapper: MockWrapper| {
+            Box::pin(async move {
+                *ran.lock().unwrap() = true;
+                let result: Result<AnyResult, PluginError> = match outcome {
+                    Ok(()) => Ok(Box::new(()) as AnyResult),
+                    Err(error) => Err(error),
+                };
+                (wrapper, result)
+            })
+        })
+    }
+
+    /// When the writer is not re-verified in time, writer failover must fail rather than
+    /// connect to the writer named by the topology held before the failure.
+    #[tokio::test]
+    async fn writer_failover_fails_when_the_topology_wait_expires() {
+        let provider = StagedProvider::expiring();
+        let env = PluginEnv::new(WRITER_CLUSTER, [false])
+            .topology(two_host_topology())
+            .prop("failoverTimeoutMs", "1000")
+            .provider(provider.clone())
+            .connected(INSTANCE_1, HostRole::Writer, false);
+        let plugin = initialized(&env);
+        let ran = Arc::new(Mutex::new(false));
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+
+        let (_wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            MockWrapper::new(),
+            &method,
+            &env.ctx(),
+            execute_terminal(Err(driver_error(SQL_STATE_NETWORK)), Arc::clone(&ran)),
+        )
+        .await;
+
+        match result {
+            Err(PluginError::Failover(FailoverError::Failed { cause })) => {
+                assert!(
+                    cause.to_string().contains("unable to refresh host list"),
+                    "unexpected cause: {cause}"
+                );
+            }
+            other => panic!("expected FailoverError::Failed, got {other:?}"),
+        }
+        assert_eq!(provider.wait_calls(), vec![(true, 1000)]);
+        // No connection was opened, so the scripted role answer was never read.
+        assert_eq!(env.unread_roles(), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_marks_the_connection_closed_explicitly() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        let plugin = initialized(&env);
+        let ran = Arc::new(Mutex::new(false));
+        let method = DBMethod::new(db_method::CONNECTION_CLOSE, false, false, false, false);
+
+        let (_wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            MockWrapper::new(),
+            &method,
+            &env.ctx(),
+            execute_terminal(Ok(()), Arc::clone(&ran)),
+        )
+        .await;
 
         assert!(result.is_ok());
+        assert!(*ran.lock().unwrap(), "close reaches the driver");
+        // Later failures must not trigger a failover on a connection the user closed.
+        assert!(plugin.core.is_closed_explicitly());
+    }
+
+    #[tokio::test]
+    async fn a_successful_call_passes_straight_through() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        let plugin = initialized(&env);
+        let ran = Arc::new(Mutex::new(false));
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+
+        let (_wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            MockWrapper::new(),
+            &method,
+            &env.ctx(),
+            execute_terminal(Ok(()), Arc::clone(&ran)),
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert!(*ran.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_failure_is_returned_untouched() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        let plugin = initialized(&env);
+        let ran = Arc::new(Mutex::new(false));
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+
+        let (_wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            MockWrapper::new(),
+            &method,
+            &env.ctx(),
+            execute_terminal(Err(driver_error(SQL_STATE_SYNTAX)), Arc::clone(&ran)),
+        )
+        .await;
+
+        let err = result.expect_err("a syntax error is still an error");
+        // Not wrapped as a failover outcome: no host switch was attempted.
+        assert!(
+            !matches!(err, PluginError::Failover(_)),
+            "unexpected failover wrapping: {err:?}"
+        );
+    }
+
+    // ─── Stale DNS on a cluster endpoint ─────────────────────────────────────
+
+    const GLOBAL_WRITER_CLUSTER: &str = "fo-global-db.global-xyz.global.rds.amazonaws.com";
+
+    #[tokio::test]
+    async fn instance_endpoint_skips_the_role_verification() {
+        let env =
+            PluginEnv::new(INSTANCE_1, [true]).topology(vec![host(INSTANCE_1, HostRole::Writer)]);
+
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(INSTANCE_1, HostRole::Writer),
+            &env.ctx(),
+            false,
+            &*terminal(OpenLog::always_ok()),
+        )
+        .await;
+
+        assert!(result.is_ok(), "{:?}", result.err());
         // The scripted answer is untouched: a non-cluster endpoint never asks.
         assert_eq!(env.unread_roles(), 1);
     }
 
     #[tokio::test]
     async fn writer_cluster_landing_on_the_writer_keeps_the_connection() {
-        let env = Env::new(WRITER_CLUSTER, [false]).topology(vec![
-            host(WRITER_INSTANCE, HostRole::Writer),
-            host(READER_INSTANCE, HostRole::Reader),
-        ]);
-        let ctx = env.ctx();
+        let env = PluginEnv::new(WRITER_CLUSTER, [false]).topology(two_host_topology());
 
-        let result = FailoverPlugin::new()
-            .open(
-                &env.plugins,
-                &host(WRITER_CLUSTER, HostRole::Writer),
-                &ctx,
-                false,
-                &*terminal(),
-            )
-            .await;
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(WRITER_CLUSTER, HostRole::Writer),
+            &env.ctx(),
+            false,
+            &*terminal(OpenLog::always_ok()),
+        )
+        .await;
 
-        assert!(result.is_ok());
+        assert!(result.is_ok(), "{:?}", result.err());
         assert_eq!(env.unread_roles(), 0);
     }
 
     #[tokio::test]
     async fn writer_cluster_landing_on_a_reader_redirects_to_the_writer() {
-        let env = Env::new(WRITER_CLUSTER, [true]).topology(vec![
-            host(WRITER_INSTANCE, HostRole::Writer),
-            host(READER_INSTANCE, HostRole::Reader),
-        ]);
+        let env = PluginEnv::new(WRITER_CLUSTER, [true]).topology(two_host_topology());
+
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(WRITER_CLUSTER, HostRole::Writer),
+            &env.ctx(),
+            true,
+            &*terminal(OpenLog::always_ok()),
+        )
+        .await;
+
+        // The reader connection is discarded and replaced by one to the writer
+        // instance. Re-pointing the initial host at that instance only happens on
+        // the redirect, so it is what separates this from handing the connection
+        // back as-is.
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(env.unread_roles(), 0);
+        assert_eq!(
+            env.holder.initial_connection_host_spec().map(|h| h.host),
+            Some(INSTANCE_1.to_string())
+        );
+    }
+
+    /// The redirect to the writer reconnects through the full chain, which re-enters
+    /// this same failover plugin's `open`. That nested call must not wait on anything
+    /// the outer call still holds.
+    #[rstest]
+    #[case::connect_failover_disabled("false")]
+    #[case::connect_failover_enabled("true")]
+    #[tokio::test]
+    async fn stale_dns_redirect_through_the_chain_does_not_deadlock(
+        #[case] connect_failover: &str,
+    ) {
+        let mut env = PluginEnv::new(WRITER_CLUSTER, [true])
+            .prop(ENABLE_CONNECT_FAILOVER.name, connect_failover)
+            .topology(two_host_topology());
+        env.plugins.insert(
+            0,
+            ConnectionPluginEnum::FailoverPlugin(FailoverPlugin::new()),
+        );
         let ctx = env.ctx();
 
-        let result = FailoverPlugin::new()
-            .open(
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            env.plugins[0].open(
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Writer),
                 &ctx,
                 true,
-                &*terminal(),
-            )
-            .await;
+                &*terminal(OpenLog::always_ok()),
+            ),
+        )
+        .await
+        .expect("open deadlocked while redirecting to the writer");
 
-        // The reader connection is discarded and replaced by one to the writer instance.
-        // Re-pointing the initial host at that instance only happens on the redirect, so
-        // it is what separates this from simply handing back the connection as-is.
         assert!(result.is_ok());
         assert_eq!(env.unread_roles(), 0);
         assert_eq!(
             env.holder.initial_connection_host_spec().map(|h| h.host),
-            Some(WRITER_INSTANCE.to_string())
+            Some(INSTANCE_1.to_string())
         );
     }
 
-    /// A writer cluster endpoint that resolves to a reader while topology still reports a
-    /// cluster-shaped writer leaves nothing to redirect to. The connection is dropped and
-    /// the condition surfaces as an error rather than a panic, on both connect paths.
+    /// A writer cluster endpoint that resolves to a reader while topology still
+    /// reports a cluster-shaped writer leaves nothing to redirect to. The
+    /// connection is dropped and the condition surfaces as an error rather than a
+    /// panic, on both connect paths.
     #[rstest]
     #[case::connect_failover_disabled("false")]
     #[case::connect_failover_enabled("true")]
     #[tokio::test]
     async fn stale_dns_without_an_instance_writer_is_reported(#[case] connect_failover: &str) {
-        let env = Env::new(GLOBAL_WRITER_CLUSTER, [true])
+        let env = PluginEnv::new(GLOBAL_WRITER_CLUSTER, [true])
             .prop(ENABLE_CONNECT_FAILOVER.name, connect_failover)
             .topology(vec![
                 host(WRITER_CLUSTER, HostRole::Writer),
-                host(READER_INSTANCE, HostRole::Reader),
+                host(INSTANCE_2, HostRole::Reader),
             ]);
-        let ctx = env.ctx();
 
-        let result = FailoverPlugin::new()
-            .open(
-                &env.plugins,
-                &host(GLOBAL_WRITER_CLUSTER, HostRole::Writer),
-                &ctx,
-                false,
-                &*terminal(),
-            )
-            .await;
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(GLOBAL_WRITER_CLUSTER, HostRole::Writer),
+            &env.ctx(),
+            false,
+            &*terminal(OpenLog::always_ok()),
+        )
+        .await;
 
         let error = result.expect_err("expected stale DNS to be reported");
-        assert!(matches!(error, PluginError::HostSelection(_)));
-        assert!(error.to_string().contains("stale DNS"));
+        assert!(matches!(error, PluginError::HostSelection(_)), "{error:?}");
+        assert!(error.to_string().contains("stale DNS"), "{error}");
+    }
+
+    /// A timeout that is negative or not a number fails the connect, rather than the first
+    /// failover.
+    #[rstest]
+    #[case::negative("-1")]
+    #[case::not_a_number("abc")]
+    #[tokio::test]
+    async fn invalid_failover_timeout_fails_the_connect(#[case] timeout: &str) {
+        let env = PluginEnv::new(INSTANCE_1, [true]).prop(FAILOVER_TIMEOUT_MS.name, timeout);
+
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(INSTANCE_1, HostRole::Writer),
+            &env.ctx(),
+            true,
+            &*terminal(OpenLog::always_ok()),
+        )
+        .await;
+
+        let error = result.expect_err("expected the timeout to be rejected");
+        assert!(matches!(error, PluginError::Configuration(_)), "{error:?}");
+        assert!(error.to_string().contains("failoverTimeoutMs"), "{error}");
     }
 }

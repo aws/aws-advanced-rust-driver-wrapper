@@ -46,6 +46,7 @@ pub use errors::error_handler;
 pub use errors::error_manager;
 pub mod connection_plugin_service;
 pub mod failover_error;
+pub(crate) mod gdb;
 pub mod host_availability_cache;
 pub mod host_info;
 pub mod host_list_provider;
@@ -82,7 +83,7 @@ pub use authentication::{
     AwsCredentialsProviderHandler, Credentials, DefaultAwsCredentialsHandler, FnCredentialsHandler,
     SharedCredentialsProvider,
 };
-pub use client_wrapper::{ClientWrapper, TransactionState};
+pub use client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 pub use connection_plugin_service::{
     PartialPluginService, PluginServiceHolder, PluginServiceTrait,
 };

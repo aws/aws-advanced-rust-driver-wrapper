@@ -396,10 +396,10 @@ mod tests {
         assert!(validate_url("idp.example.com/adfs", "idp.example.com", require_https).is_err());
     }
 
-    /// The ported character allowlist is anchored but matched as a prefix, so a
+    /// The character allowlist is anchored but matched as a prefix, so a
     /// disallowed character later in the URL does not reject it. Pinned so the
-    /// rejection set stays comparable with the reference implementation, and so
-    /// the `url::Url` checks are understood to be the real guard.
+    /// rejection set stays explicit, and so the `url::Url` checks are
+    /// understood to be the real guard.
     #[rstest]
     fn validate_url_character_class_is_prefix_only() {
         assert!(validate_url("https://idp.example.com/<script>", "idp.example.com", true).is_ok());

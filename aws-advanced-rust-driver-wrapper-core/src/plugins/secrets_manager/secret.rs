@@ -19,9 +19,8 @@
 /// Holds the username and password parsed from the JSON secret along with the
 /// timestamp at which the cached credentials should be considered expired.
 ///
-/// This mirrors the Java `AwsSecretsManagerConnectionPlugin.Secret` inner class.
-/// It is shared by every Secrets Manager plugin variant and is the value type
-/// stored in the shared `StorageService` secrets cache.
+/// Shared by every Secrets Manager plugin variant; the value type stored in
+/// the shared `StorageService` secrets cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Secret {
     username: String,

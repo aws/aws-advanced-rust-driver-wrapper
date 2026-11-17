@@ -940,8 +940,9 @@ impl InitialConnectionPlugin {
             Ok(true) => true,
             Ok(false) => {
                 log::debug!(
-                    "[InitialConnectionPlugin] no host list provider is set; keeping the \
-                     connection opened through the requested endpoint"
+                    "[InitialConnectionPlugin] no cluster topology within {} ms; keeping the \
+                     connection opened through the requested endpoint",
+                    wait_ms
                 );
                 false
             }
@@ -1012,6 +1013,7 @@ mod tests {
     use crate::host_list_provider::topology_utils::TopologyUtils;
     use crate::host_list_provider::traits::HostListProvider;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::property_definition;
     use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
     use rstest::rstest;
     use std::collections::VecDeque;
@@ -1790,7 +1792,7 @@ mod tests {
             props.set("host", url_host);
             props.set("port", "5432");
             // Pin the dialect so resolution never depends on the shared endpoint cache.
-            props.set("wrapper_dialect", "aurora-pg");
+            props.set(property_definition::DIALECT.name, "aurora-pg");
             // The retry window only has to be long enough that a test expecting a second
             // pass reliably gets one on a loaded machine; the loop returns as soon as it
             // succeeds, so a generous window costs nothing. Tests that assert on the
@@ -1941,12 +1943,17 @@ mod tests {
             _props: &Properties,
             verify_writer: bool,
             timeout_ms: u64,
-        ) -> Result<Vec<HostSpec>, PluginError> {
+        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
             self.wait_calls
                 .lock()
                 .unwrap()
                 .push((verify_writer, timeout_ms));
-            self.outcome()
+            // An expired wait is reported as no topology, as the real providers do.
+            match self.outcome() {
+                Ok(hosts) => Ok(Some(hosts)),
+                Err(PluginError::Timeout(_)) => Ok(None),
+                Err(e) => Err(e),
+            }
         }
 
         fn cluster_id(&self) -> &str {

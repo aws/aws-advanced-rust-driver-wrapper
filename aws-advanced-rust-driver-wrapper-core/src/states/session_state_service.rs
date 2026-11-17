@@ -12,11 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{ClientWrapper, PluginError, states::session_state::SessionState};
+use crate::{PluginError, SessionStateMutable, states::session_state::SessionState};
 
-pub type BoxedClientWrapper =
-    Box<dyn ClientWrapper<Inner = Box<dyn Send + std::fmt::Debug>> + Send>;
-pub type SessionStateFn = Box<dyn Send + Sync + Fn(&SessionState, &mut BoxedClientWrapper) -> bool>;
+// The session-state machinery operates on `&mut dyn SessionStateMutable` rather than a
+// `ClientWrapper` trait object: `ClientWrapper` has an associated `Inner` type that would
+// have to be named (and pinned) on any trait object, which no concrete wrapper satisfies.
+// Because `SessionStateMutable` has no associated type, every concrete `D::Wrapper`
+// coerces to `&mut dyn SessionStateMutable` directly.
+pub type SessionStateFn =
+    Box<dyn Send + Sync + Fn(&SessionState, &mut dyn SessionStateMutable) -> bool>;
 
 pub trait SessionStateService {
     // Begin session transfer process
@@ -32,14 +36,14 @@ pub trait SessionStateService {
     // Apply current session state (of the current connection) to a new connection.
     fn apply_current_session_state(
         &mut self,
-        connection: &mut BoxedClientWrapper,
+        connection: &mut dyn SessionStateMutable,
         transfer_session_state_on_switch: Option<SessionStateFn>,
     );
 
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
     fn apply_pristine_session_state(
         &self,
-        connection: &mut BoxedClientWrapper,
+        connection: &mut dyn SessionStateMutable,
         reset_session_state_on_close: Option<SessionStateFn>,
     );
 }

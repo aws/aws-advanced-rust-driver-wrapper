@@ -17,8 +17,6 @@
 //! Intercepts the `open` pipeline to generate an RDS IAM auth token and inject
 //! it as the connection password before delegating downstream. Tokens are cached
 //! with a sliding TTL to avoid redundant SigV4 signing on every connection.
-//!
-//! Mirrors the behavior of the AWS Advanced JDBC Wrapper's `IamAuthConnectionPlugin`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -188,9 +186,9 @@ impl IamAuthPlugin {
 
         // Use a cached token when a valid (non-expired) one is available;
         // otherwise generate a fresh one.
-        // `is_cached_token` mirrors the JDBC plugin: we only retry after a login
-        // failure when the token we used came from the cache (a freshly generated
-        // token that fails to log in will not be retried).
+        // `is_cached_token` gates the retry: we only retry after a login failure
+        // when the token we used came from the cache, since a freshly generated
+        // token that fails to log in will not succeed on a second attempt.
         let cached_token = storage_service
             .get_token_info(&token_ctx.cache_key, true)
             .filter(|token_info| !token_info.is_expired());

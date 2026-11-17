@@ -23,6 +23,7 @@ use thiserror::Error;
 
 /// Failover outcome communicated from the failover plugin to the user.
 /// Defined in core so all driver crates share the same semantics.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum FailoverError {
     /// Failover succeeded. The connection is valid but now points to a different host.

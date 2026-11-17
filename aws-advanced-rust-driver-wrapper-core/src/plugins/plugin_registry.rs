@@ -24,6 +24,7 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
 use crate::plugins::federated_auth::SamlAuthPlugin;
+use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 #[cfg(feature = "iam")]
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
@@ -84,6 +85,10 @@ impl PluginRegistry {
             Box::new(|_| Ok(ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()))),
         );
         registry.register(
+            ConnectionPlugin::GDB_FAILOVER_CODE,
+            Box::new(|_| Ok(ConnectionPlugin::GdbFailoverPlugin(GdbFailoverPlugin::new()))),
+        );
+        registry.register(
             ConnectionPlugin::BLUE_GREEN_CODE,
             Box::new(|network_bound_methods| {
                 Ok(ConnectionPlugin::BlueGreenPlugin(
@@ -119,9 +124,8 @@ impl PluginRegistry {
                 )))
             }),
         );
-        // The SWR Secrets Manager plugin is registered under `awsSecretsManager`,
-        // matching the Java reference. The `awsSecretsManager` code is reserved
-        // for the future synchronous base plugin.
+        // Only the stale-while-revalidate variant is registered; the
+        // synchronous base plugin is future work and has no code of its own yet.
         #[cfg(feature = "aws-secrets-manager")]
         registry.register(
             ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
@@ -185,6 +189,7 @@ mod tests {
         let registry = PluginRegistry::new();
         assert!(registry.get("initialConnection").is_some());
         assert!(registry.get("failover").is_some());
+        assert!(registry.get("gdbFailover").is_some());
         assert!(registry.get("bg").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
@@ -269,6 +274,7 @@ mod tests {
             "bg",
             "failover",
             "federatedAuth",
+            "gdbFailover",
             "initialConnection",
             "okta",
             "sqlParser",

@@ -73,7 +73,7 @@ rstest = "0.28"
 # the versions the core crate already resolves under its `kms` feature.
 aws-config = { version = "1.11.0", features = ["behavior-version-latest"] }
 aws-sdk-kms = { version = "1", features = ["behavior-version-latest"] }
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.10"
 
 [[example]]

@@ -22,7 +22,9 @@
 
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
-use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, PooledConn, TransactionState};
+use aws_advanced_rust_driver_wrapper_core::{
+    ClientWrapper, PooledConn, SessionStateMutable, TransactionState,
+};
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
 use sqlx::{ConnectOptions, Connection, TransactionManager};
@@ -86,6 +88,22 @@ impl SqlxMySqlConnectionWrapper {
     }
 }
 
+impl SessionStateMutable for SqlxMySqlConnectionWrapper {
+    fn get_auto_commit(&self) -> bool {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+        }
+    }
+
+    fn set_auto_commit(&mut self, value: bool) {
+        match self {
+            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
+                *auto_commit = value
+            }
+        }
+    }
+}
+
 impl ClientWrapper for SqlxMySqlConnectionWrapper {
     type Inner = MySqlConnection;
 
@@ -105,20 +123,6 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
     fn set_transaction_state(&mut self, state: TransactionState) {
         match self {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
-        }
-    }
-
-    fn get_auto_commit(&self) -> bool {
-        match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
-        }
-    }
-
-    fn set_auto_commit(&mut self, value: bool) {
-        match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
-                *auto_commit = value
-            }
         }
     }
 

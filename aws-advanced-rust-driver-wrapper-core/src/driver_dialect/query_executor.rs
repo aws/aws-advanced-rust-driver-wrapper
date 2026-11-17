@@ -79,6 +79,7 @@ const OBJECT_ABSENT_SQLSTATES: &[&str] = &[
 ];
 
 /// How a failed existence probe should be interpreted.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeOutcome {
     /// The object is absent. The probe's answer is a plain "no".

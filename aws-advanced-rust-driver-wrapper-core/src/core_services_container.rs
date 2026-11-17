@@ -49,8 +49,7 @@ pub struct CoreServicesContainer {
     ///
     /// Shared across all connections so the SWR AWS Secrets Manager plugin can
     /// guarantee at most one concurrent background refresh per secret key, even
-    /// though a fresh plugin core is built on every open. Mirrors the dedup role
-    /// of Java's per-key async-refresh guard in `triggerAsyncRefresh`.
+    /// though a fresh plugin core is built on every open.
     #[cfg(feature = "aws-secrets-manager")]
     pub secrets_refresh_in_flight: Arc<DashSet<String>>,
 }
@@ -63,8 +62,10 @@ impl CoreServicesContainer {
     pub(crate) fn new() -> Self {
         let event_publisher = EventPublisher::new();
         let monitor_service = MonitorService::with_publisher(&event_publisher);
+        let storage_service = StorageService::default();
+        monitor_service.subscribe_to(storage_service.publisher());
         Self {
-            storage_service: StorageService::default(),
+            storage_service,
             monitor_service,
             event_publisher,
             #[cfg(feature = "aws-secrets-manager")]

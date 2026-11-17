@@ -38,6 +38,7 @@ use std::collections::HashMap;
 /// | `bg`                 | 200    |
 /// | `initialConnection`  | 500    |
 /// | `failover`           | 900    |
+/// | `gdbFailover`        | 1000   |
 /// | `sqlParser`          | 1050   |
 /// | `kmsEncryption`      | 1100   |
 /// | `iam`                | 1800   |
@@ -51,10 +52,11 @@ pub struct PluginWeightMap {
 impl PluginWeightMap {
     /// Create the default weight map with built-in plugin weights.
     ///
-    /// The default weights match the Java reference implementation:
+    /// Default weights; a lower weight places the plugin earlier in the chain:
     /// - `bg` → 200 (blue/green deployment routing, ahead of host selection)
     /// - `initialConnection` → 500 (Aurora initial connection strategy)
     /// - `failover` → 900 (enhanced failover)
+    /// - `gdbFailover` → 1000 (global database failover, replaces `failover`)
     /// - `sqlParser` → 1050 (SQL statement parsing)
     /// - `iam` → 1800 (IAM authentication)
     /// - `awsSecretsManager` → 1900 (AWS Secrets Manager credentials)
@@ -65,6 +67,7 @@ impl PluginWeightMap {
         weights.insert(ConnectionPlugin::BLUE_GREEN_CODE, 200);
         weights.insert(ConnectionPlugin::INITIAL_CONNECTION_CODE, 500);
         weights.insert(ConnectionPlugin::FAILOVER_CODE, 900);
+        weights.insert(ConnectionPlugin::GDB_FAILOVER_CODE, 1000);
         weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
         #[cfg(feature = "kms")]
         weights.insert(KMS_ENCRYPTION_PLUGIN_CODE, 1100);
