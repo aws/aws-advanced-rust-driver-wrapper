@@ -81,8 +81,7 @@ const DEFAULT_INCREASED_MS: u64 = 1_000;
 const DEFAULT_HIGH_MS: u64 = 100;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 10_000;
-const DEFAULT_STATUS_QUERY_TIMEOUT_MS: u64 = 10_000;
-const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_SOCKET_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_SWITCHOVER_TIMEOUT_MS: u64 = 180_000; // 3 minutes
 
 use crate::property_definition::BLUE_GREEN_MONITORING_PREFIX as MONITORING_PROPERTY_PREFIX;
@@ -118,7 +117,7 @@ pub const BG_DROP_BLUE_CONNECTIONS: WrapperProperty = WrapperProperty::new(
 );
 
 /// Build monitoring connection properties by applying the `blue-green-monitoring-`
-/// prefix overrides and setting a default connect timeout.
+/// prefix overrides and setting default connect and socket timeouts.
 ///
 /// Used for both the status connections and the dedicated topology provider, so the
 /// two stay in sync.
@@ -143,8 +142,19 @@ pub(crate) fn build_monitoring_properties(props: &Properties) -> Properties {
     }
 
     // Set defaults for timeouts if not already specified
-    if monitoring_props.get("connectTimeout").is_none() {
-        monitoring_props.set("connectTimeout", DEFAULT_CONNECT_TIMEOUT_MS.to_string());
+    for (prop, default_ms) in [
+        (
+            &property_definition::CONNECT_TIMEOUT,
+            DEFAULT_CONNECT_TIMEOUT_MS,
+        ),
+        (
+            &property_definition::SOCKET_TIMEOUT,
+            DEFAULT_SOCKET_TIMEOUT_MS,
+        ),
+    ] {
+        if monitoring_props.get(prop.name).is_none() {
+            monitoring_props.set(prop.name, default_ms.to_string());
+        }
     }
 
     // Signal that monitor connections should bypass routing
@@ -162,6 +172,15 @@ fn resolve_connect_timeout(monitoring_props: &Properties) -> Duration {
     Duration::from_millis(
         property_definition::CONNECT_TIMEOUT
             .get_positive_ms(monitoring_props, DEFAULT_CONNECT_TIMEOUT_MS),
+    )
+}
+
+/// Resolve the per-query timeout for monitor status and topology queries from
+/// `socketTimeout`, falling back to the default when absent or unusable.
+fn resolve_socket_timeout(monitoring_props: &Properties) -> Duration {
+    Duration::from_millis(
+        property_definition::SOCKET_TIMEOUT
+            .get_positive_ms(monitoring_props, DEFAULT_SOCKET_TIMEOUT_MS),
     )
 }
 
@@ -489,6 +508,7 @@ impl BlueGreenStatusProvider {
         Option<Arc<BlueGreenStatusMonitor>>,
     ) {
         let connection_timeout = resolve_connect_timeout(&monitoring_props);
+        let query_timeout = resolve_socket_timeout(&monitoring_props);
 
         // Collection starts enabled. A monitor only keeps the endpoint names it reads
         // while `collect_topology` is set, and everything the plugin routes on is
@@ -503,8 +523,8 @@ impl BlueGreenStatusProvider {
             interval_map: interval_map.clone(),
             shutdown_timeout: Duration::from_millis(DEFAULT_SHUTDOWN_TIMEOUT_MS),
             connection_timeout,
-            status_query_timeout: Duration::from_millis(DEFAULT_STATUS_QUERY_TIMEOUT_MS),
-            topology_query_timeout: Duration::from_millis(DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS),
+            status_query_timeout: query_timeout,
+            topology_query_timeout: query_timeout,
             status_provider: Arc::clone(status_callback) as Arc<dyn StatusProvider>,
             connection_provider: Arc::clone(connection_provider),
             database_dialect,
@@ -523,8 +543,8 @@ impl BlueGreenStatusProvider {
             interval_map,
             shutdown_timeout: Duration::from_millis(DEFAULT_SHUTDOWN_TIMEOUT_MS),
             connection_timeout,
-            status_query_timeout: Duration::from_millis(DEFAULT_STATUS_QUERY_TIMEOUT_MS),
-            topology_query_timeout: Duration::from_millis(DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS),
+            status_query_timeout: query_timeout,
+            topology_query_timeout: query_timeout,
             status_provider: Arc::clone(status_callback) as Arc<dyn StatusProvider>,
             connection_provider: Arc::clone(connection_provider),
             database_dialect,
@@ -2105,7 +2125,45 @@ impl ProviderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
     use std::net::Ipv4Addr;
+
+    // ─── Monitoring timeouts ─────────────────────────────────────────────────
+
+    fn props_with(entries: &[(&str, &str)]) -> Properties {
+        let mut props = Properties::new();
+        for (k, v) in entries {
+            props.set(*k, *v);
+        }
+        props
+    }
+
+    #[rstest]
+    #[case::connect_default(&[], "connectTimeout", "10000")]
+    #[case::socket_default(&[], "socketTimeout", "10000")]
+    #[case::connect_explicit(&[("connectTimeout", "2000")], "connectTimeout", "2000")]
+    #[case::socket_explicit(&[("socketTimeout", "3000")], "socketTimeout", "3000")]
+    #[case::socket_prefixed(
+        &[("socketTimeout", "3000"), ("blue-green-monitoring-socketTimeout", "4000")],
+        "socketTimeout",
+        "4000"
+    )]
+    fn test_build_monitoring_properties_timeouts(
+        #[case] entries: &[(&str, &str)],
+        #[case] key: &str,
+        #[case] expected: &str,
+    ) {
+        let monitoring = build_monitoring_properties(&props_with(entries));
+        assert_eq!(monitoring.get(key), Some(expected));
+    }
+
+    #[rstest]
+    #[case::default(&[], Duration::from_secs(10))]
+    #[case::explicit(&[("socketTimeout", "2500")], Duration::from_millis(2500))]
+    #[case::zero_falls_back(&[("socketTimeout", "0")], Duration::from_secs(10))]
+    fn test_resolve_socket_timeout(#[case] entries: &[(&str, &str)], #[case] expected: Duration) {
+        assert_eq!(resolve_socket_timeout(&props_with(entries)), expected);
+    }
 
     // ─── Fixtures ────────────────────────────────────────────────────────────
 

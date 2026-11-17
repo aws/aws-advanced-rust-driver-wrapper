@@ -71,7 +71,9 @@ const INITIAL_BACKOFF_MS: u64 = 100;
 const MAX_BACKOFF_MS: u64 = 10_000;
 const NODE_WORKER_POLL_MS: u64 = 100;
 use crate::property_definition::TOPOLOGY_MONITORING_PREFIX as MONITORING_PROPERTY_PREFIX;
+use crate::property_definition::{CONNECT_TIMEOUT, SOCKET_TIMEOUT};
 const DEFAULT_MONITORING_CONNECT_TIMEOUT_MS: &str = "5000";
+const DEFAULT_MONITORING_SOCKET_TIMEOUT_MS: &str = "5000";
 
 // ─── MonitoringConnection trait ───────────────────────────────────────────────
 
@@ -1794,7 +1796,7 @@ async fn connect_with_timeout(
 }
 
 /// Builds monitoring-specific properties by stripping `topology-monitoring-` prefixed
-/// overrides and applying a default 5s connect timeout.
+/// overrides and applying default 5s connect and socket timeouts.
 fn build_monitoring_properties(props: &Properties) -> Properties {
     let mut monitoring_props = props.clone();
 
@@ -1820,8 +1822,11 @@ fn build_monitoring_properties(props: &Properties) -> Properties {
         monitoring_props.set(key, value);
     }
 
-    if monitoring_props.get("connectTimeout").is_none() {
-        monitoring_props.set("connectTimeout", DEFAULT_MONITORING_CONNECT_TIMEOUT_MS);
+    if monitoring_props.get(CONNECT_TIMEOUT.name).is_none() {
+        monitoring_props.set(CONNECT_TIMEOUT.name, DEFAULT_MONITORING_CONNECT_TIMEOUT_MS);
+    }
+    if monitoring_props.get(SOCKET_TIMEOUT.name).is_none() {
+        monitoring_props.set(SOCKET_TIMEOUT.name, DEFAULT_MONITORING_SOCKET_TIMEOUT_MS);
     }
 
     monitoring_props
@@ -2031,19 +2036,32 @@ mod tests {
 
     // ─── build_monitoring_properties tests ──────────────────────────────────────
 
-    #[test]
-    fn build_monitoring_properties_adds_default_connect_timeout() {
+    #[rstest::rstest]
+    #[case::connect("connectTimeout")]
+    #[case::socket("socketTimeout")]
+    fn build_monitoring_properties_adds_default_timeout(#[case] key: &str) {
         let props = Properties::new();
         let monitoring = build_monitoring_properties(&props);
-        assert_eq!(monitoring.get("connectTimeout"), Some("5000"));
+        assert_eq!(monitoring.get(key), Some("5000"));
+    }
+
+    #[rstest::rstest]
+    #[case::connect("connectTimeout")]
+    #[case::socket("socketTimeout")]
+    fn build_monitoring_properties_preserves_explicit_timeout(#[case] key: &str) {
+        let mut props = Properties::new();
+        props.set(key, "10000");
+        let monitoring = build_monitoring_properties(&props);
+        assert_eq!(monitoring.get(key), Some("10000"));
     }
 
     #[test]
-    fn build_monitoring_properties_preserves_explicit_connect_timeout() {
+    fn build_monitoring_properties_prefixed_socket_timeout_wins() {
         let mut props = Properties::new();
-        props.set("connectTimeout", "10000");
+        props.set("socketTimeout", "60000");
+        props.set("topology-monitoring-socketTimeout", "2000");
         let monitoring = build_monitoring_properties(&props);
-        assert_eq!(monitoring.get("connectTimeout"), Some("10000"));
+        assert_eq!(monitoring.get("socketTimeout"), Some("2000"));
     }
 
     #[test]

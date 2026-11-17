@@ -148,13 +148,14 @@ fn direct_monitoring_connect_fn<D: DriverDialect + 'static>(
             Box::pin(async move {
                 props.set("host", &host_spec.host);
                 props.set("port", host_spec.port.to_string());
+                let socket_timeout = crate::timeouts::socket_timeout(&props);
                 let wrapper = dialect
                     .create_client_wrapper(&props)
                     .await
                     .map_err(PluginError::from)?;
                 let conn: Box<dyn crate::host_list_provider::MonitoringConnection> = Box::new(
                     crate::host_list_provider::monitoring_connection_adapter::MonitoringConnectionAdapter::new(
-                        wrapper, dialect,
+                        wrapper, dialect, socket_timeout,
                     ),
                 );
                 Ok(conn)
