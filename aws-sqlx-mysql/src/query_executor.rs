@@ -30,9 +30,21 @@ use aws_advanced_rust_driver_wrapper_core::{
     DriverError, ErrorInfo, HostAvailability, HostSpecBuilder, PluginError,
 };
 use jiff::Timestamp;
-use sqlx::Row;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
 use sqlx::types::time::PrimitiveDateTime;
+use sqlx::{Column, Row};
+
+/// Position of the column named `name`, matched case-insensitively.
+///
+/// Name lookup through `Row::try_get` fails on prepared `SHOW` statements such as
+/// `SHOW REPLICA STATUS`: the server reports no columns when the statement is
+/// prepared, so sqlx has no name map, even though each row carries its columns.
+fn column_index(row: &MySqlRow, name: &str) -> Result<usize, sqlx::Error> {
+    row.columns()
+        .iter()
+        .position(|c| c.name().eq_ignore_ascii_case(name))
+        .ok_or_else(|| sqlx::Error::ColumnNotFound(name.to_string()))
+}
 
 /// Read a server-id column as a string. Depending on the server version and the
 /// query, MySQL reports server ids as unsigned or signed integers, or as text.
@@ -172,15 +184,13 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     ) -> Result<bool, DriverError> {
         match dialect_type {
             DatabaseDialectType::MultiAzClusterMysql(_) => {
+                // `SHOW REPLICA STATUS` returns a row only on a reader, so the row's
+                // presence is the answer; its columns are not needed.
                 let row = sqlx::query(sql)
                     .fetch_optional(&mut *self.conn)
                     .await
                     .map_err(sqlx_driver_error)?;
-                let writer_id = row
-                    .map(|r| get_id_string(&r, "Source_Server_Id"))
-                    .transpose()
-                    .map_err(sqlx_driver_error)?;
-                Ok(writer_id.is_some())
+                Ok(row.is_some())
             }
             _ => self.check_exists(sql).await,
         }
@@ -270,7 +280,9 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
                     .await
                     .map_err(sqlx_driver_error)?;
                 let writer_id = row
-                    .map(|r| get_id_string(&r, "Source_Server_Id"))
+                    .map(|r| {
+                        column_index(&r, "Source_Server_Id").and_then(|i| get_id_string(&r, i))
+                    })
                     .transpose()
                     .map_err(sqlx_driver_error)?;
                 let writer_id = match writer_id {
