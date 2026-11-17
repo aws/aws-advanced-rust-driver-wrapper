@@ -256,6 +256,16 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         self.state.lock().unwrap().client_wrapper = Some(wrapper);
     }
 
+    /// Whether no connection has been registered yet, so the next open is the
+    /// initial connection.
+    ///
+    /// Reads the current host rather than the wrapper slot: the slot is empty
+    /// while a pipeline carries the wrapper, but the current host is registered
+    /// with the first connection and stays set.
+    fn has_no_registered_connection(&self) -> bool {
+        self.state.lock().unwrap().current_host.is_none()
+    }
+
     /// Check if a wrapper is present.
     pub fn has_client_wrapper(&self) -> bool {
         self.state.lock().unwrap().client_wrapper.is_some()
@@ -702,7 +712,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        let is_initial_connection = self.state.lock().unwrap().client_wrapper.is_none();
+        let is_initial_connection = self.has_no_registered_connection();
         plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await
     }
 
@@ -722,7 +732,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             host_spec.host,
             host_spec.port
         );
-        let is_initial_connection = self.state.lock().unwrap().client_wrapper.is_none();
+        let is_initial_connection = self.has_no_registered_connection();
         plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection)
             .await
     }
@@ -1098,6 +1108,31 @@ mod tests {
         );
 
         assert_eq!(carried.transaction_state(), TransactionState::None);
+    }
+
+    // A reconnect made while a pipeline carries the wrapper is not an initial
+    // connection, even though the wrapper slot is empty for the duration.
+    #[tokio::test]
+    async fn reconnect_during_a_pipeline_is_not_initial() {
+        let env = PluginEnv::new(OLD_HOST, []);
+        let service = env.holder.expect_full();
+        assert!(service.has_no_registered_connection());
+
+        env.holder.set_initial_connection(
+            &env.plugins,
+            tagged(1),
+            host(OLD_HOST, HostRole::Writer),
+            None,
+        );
+        let mid_call = service
+            .with_client_wrapper_async(
+                |w| async move { (w, service.has_no_registered_connection()) },
+            )
+            .await
+            .expect("a connection is attached");
+
+        assert!(!mid_call);
+        assert!(!service.has_no_registered_connection());
     }
 
     // The initial connection is stored in the service and reported as such.
