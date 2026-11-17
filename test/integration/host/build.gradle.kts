@@ -127,9 +127,11 @@ tasks.register<Test>("test-all-aurora-tokio-postgres") {
         // corresponding capability lands in the wrapper (and its self-gating tests exist):
         //   test-no-*-telemetry     -> remove when telemetry (traces/metrics) is supported
         //
-        // Failover is ENABLED in this cell: FAILOVER_SUPPORTED is a request feature rather
-        // than an instance count, so it costs no extra provisioning, and it lets the cluster
-        // preflight and the failover suite run here.
+        // Failover and Secrets Manager are both ENABLED here, and neither costs extra
+        // provisioning: FAILOVER_SUPPORTED and SECRETS_MANAGER are request features, not
+        // instance counts. The Secrets Manager tests decide for themselves whether to run,
+        // on the SECRETS_MANAGER feature arriving in TEST_ENV_INFO_JSON. Enabling failover
+        // lets the cluster preflight and the failover suite run here.
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }
@@ -587,6 +589,95 @@ tasks.register<Test>("test-bgd-multi-az-instance-sqlx-mysql") {
         systemProperty("test-no-iam", "true")
         systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
+    }
+}
+
+// ===== Aurora Global Database =====
+//
+// One cell per engine and driver, as above, but only two of the three are scheduled. A global
+// database is a cluster in each region it spans, both billing for the whole run, so a cell for
+// every driver on every run would roughly triple the cost of the suite.
+//
+// Each cell must enable exactly one driver: the GDB suites take the first driver the environment
+// allows rather than looping over them, so a second enabled driver is provisioned for, paid for,
+// and never run. test-gdb-aurora-pg-sqlx therefore exists as its own task and is deliberately
+// left out of the scheduled workflow — run it by hand when the global-database code changes.
+//
+// test-no-instances-* is deliberately not set. AURORA_GLOBAL accepts only the 2-instance cell
+// (see TestEnvironmentProvider), so the other counts are already excluded — and disabling
+// instances-2 here would leave the task with no cell at all and report success having run
+// nothing.
+//
+// Network outages stay enabled: the GDB tests cut connectivity through Toxiproxy, so without
+// proxyDatabaseInfo and its secondary-region counterpart every one of them self-skips.
+
+tasks.register<Test>("test-gdb-aurora-pg") {
+    group = "verification"
+    filter.includeTestsMatching("integration.host.TestRunner.runTests")
+    doFirst {
+        // The opt-in. Every other deployment is excluded so this task provisions exactly one
+        // global database rather than adding a second region to the ordinary suite.
+        systemProperty("test-no-global-database", "false")
+        systemProperty("test-no-aurora", "true")
+        systemProperty("test-no-docker", "true")
+        systemProperty("test-no-multi-az-cluster", "true")
+        systemProperty("test-no-multi-az-instance", "true")
+        systemProperty("test-no-performance", "true")
+        systemProperty("test-no-bg", "true")
+
+        systemProperty("test-no-mysql-engine", "true")
+        systemProperty("test-no-sqlx-mysql-driver", "true")
+        systemProperty("test-no-sqlx-postgres-driver", "true")
+
+        // Same temporary exclusions as the single-region tasks: no Rust support or tests yet.
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
+    }
+}
+
+// As test-gdb-aurora-pg, but driving sqlx-postgres instead of tokio-postgres.
+tasks.register<Test>("test-gdb-aurora-pg-sqlx") {
+    group = "verification"
+    filter.includeTestsMatching("integration.host.TestRunner.runTests")
+    doFirst {
+        systemProperty("test-no-global-database", "false")
+        systemProperty("test-no-aurora", "true")
+        systemProperty("test-no-docker", "true")
+        systemProperty("test-no-multi-az-cluster", "true")
+        systemProperty("test-no-multi-az-instance", "true")
+        systemProperty("test-no-performance", "true")
+        systemProperty("test-no-bg", "true")
+
+        systemProperty("test-no-mysql-engine", "true")
+        systemProperty("test-no-sqlx-mysql-driver", "true")
+        systemProperty("test-no-tokio-postgres-driver", "true")
+
+        systemProperty("test-no-secrets-manager", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
+    }
+}
+
+tasks.register<Test>("test-gdb-aurora-mysql") {
+    group = "verification"
+    filter.includeTestsMatching("integration.host.TestRunner.runTests")
+    doFirst {
+        systemProperty("test-no-global-database", "false")
+        systemProperty("test-no-aurora", "true")
+        systemProperty("test-no-docker", "true")
+        systemProperty("test-no-multi-az-cluster", "true")
+        systemProperty("test-no-multi-az-instance", "true")
+        systemProperty("test-no-performance", "true")
+        systemProperty("test-no-bg", "true")
+
+        systemProperty("test-no-pg-engine", "true")
+        systemProperty("test-no-tokio-postgres-driver", "true")
+        systemProperty("test-no-sqlx-postgres-driver", "true")
+
+        systemProperty("test-no-secrets-manager", "true")
         systemProperty("test-no-traces-telemetry", "true")
         systemProperty("test-no-metrics-telemetry", "true")
     }

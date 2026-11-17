@@ -34,7 +34,8 @@
 mod common;
 
 use aws_rust_integration_tests::{
-    Target, TestDriver, instance_id_sql, require_driver, sqlx_mysql_url,
+    Target, TestDriver, instance_id_sql, require_driver, require_single_region_target,
+    sqlx_mysql_url,
 };
 use aws_sqlx_mysql::{App, AwsMySqlConnection};
 
@@ -42,7 +43,9 @@ use aws_sqlx_mysql::{App, AwsMySqlConnection};
 async fn sqlx_mysql_connectivity() {
     use sqlx::Row;
     let info = common::env_info();
-    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -87,7 +90,9 @@ async fn sqlx_mysql_connectivity() {
 async fn sqlx_mysql_sql_visibility_transaction_state() {
     use sqlx::Executor;
     let info = common::env_info();
-    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -112,7 +117,9 @@ async fn sqlx_mysql_sql_visibility_transaction_state() {
 async fn sqlx_mysql_parameterized_query() {
     use sqlx::Row;
     let info = common::env_info();
-    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");

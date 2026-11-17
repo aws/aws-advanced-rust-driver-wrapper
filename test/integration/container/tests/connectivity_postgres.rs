@@ -31,8 +31,8 @@
 mod common;
 
 use aws_rust_integration_tests::{
-    Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver, rustls_config,
-    sqlx_pg_url, tokio_conn_str,
+    Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver,
+    require_single_region_target, rustls_config, sqlx_pg_url, tokio_conn_str,
 };
 use aws_sqlx_postgres::{App as SqlxApp, AwsPgConnection};
 use aws_tokio_postgres::{App as TokioApp, AwsGenericClient, connect};
@@ -96,7 +96,9 @@ async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
 #[tokio::test]
 async fn tokio_postgres_connectivity() {
     let info = common::env_info();
-    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -106,7 +108,9 @@ async fn tokio_postgres_connectivity() {
 #[tokio::test]
 async fn sqlx_postgres_connectivity() {
     let info = common::env_info();
-    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -117,7 +121,9 @@ async fn sqlx_postgres_connectivity() {
 #[tokio::test]
 async fn tokio_postgres_parameterized_query() {
     let info = common::env_info();
-    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -149,7 +155,9 @@ async fn tokio_postgres_parameterized_query() {
 async fn sqlx_postgres_sql_visibility_transaction_state() {
     use sqlx::{Executor, Statement};
     let info = common::env_info();
-    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -192,7 +200,9 @@ async fn sqlx_postgres_sql_visibility_transaction_state() {
 #[tokio::test]
 async fn tokio_postgres_sql_visibility_transaction_state() {
     let info = common::env_info();
-    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
@@ -235,7 +245,9 @@ async fn tokio_postgres_sql_visibility_transaction_state() {
 async fn sqlx_postgres_parameterized_query() {
     use sqlx::Row;
     let info = common::env_info();
-    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged()
+        || require_single_region_target(&info).skip_logged()
+    {
         return;
     }
     let target = Target::from_env_info(&info).expect("resolve target");
