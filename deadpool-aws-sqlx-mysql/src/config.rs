@@ -91,7 +91,7 @@ impl AwsSqlxMySqlPoolConfig {
             .timeouts(self.timeouts)
             .runtime(self.runtime)
             .build()
-            .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))
+            .map_err(|e| sqlx::Error::Configuration(Box::new(e)))
     }
 }
 

@@ -21,7 +21,8 @@ use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 
 /// A `deadpool::managed::Manager` for `AwsMySqlConnection`.
 ///
-/// Recycle runs `ROLLBACK`; any error discards the connection. Recycle runs
+/// Recycle runs `ROLLBACK`; any error discards the connection. Session state,
+/// including autocommit, carries over to the next checkout. Recycle runs
 /// through the plugin chain and can trigger a failover, so keep a recycle
 /// timeout set.
 pub struct AwsSqlxMySqlManager {
