@@ -90,7 +90,7 @@ serde_json = "1"
 # Toxiproxy control-API client (proxied/network-outage tests). The control API is
 # plain HTTP on port 8474, so default features (incl. a TLS backend) are disabled
 # to avoid pulling a second TLS stack alongside the ring-based rustls used above.
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 
 # Async runtime + logging (mirrors the driver crates' examples).
 tokio = { version = "1", features = ["full"] }

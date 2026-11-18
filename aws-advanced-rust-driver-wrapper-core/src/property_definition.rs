@@ -110,17 +110,19 @@ pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
      MySQL only.",
 );
 
-pub const LOGIN_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
-
-pub const CONNECT_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("connectTimeout", None, "Socket connect timeout in msec");
-
-pub const TCP_KEEP_ALIVE: WrapperProperty = WrapperProperty::with_choices(
-    "tcpKeepAlive",
-    Some("false"),
-    "Enable or disable TCP keep-alive probe",
-    &["true", "false"],
+pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
+    "connectTimeout",
+    None,
+    "Connect timeout in msec for every connection the wrapper opens. Unset or 0 \
+     disables the timeout. Topology monitors default to 5000 and blue/green status \
+     monitors to 10000.",
+);
+pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
+    "socketTimeout",
+    None,
+    "Socket timeout in msec for topology and blue/green monitor queries. Unset or 0 \
+     disables the timeout. Topology monitors default to 5000 and blue/green status \
+     monitors to 10000.",
 );
 
 pub const TRANSFER_SESSION_STATE_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
@@ -215,9 +217,8 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     AUTO_SORT_PLUGIN_ORDER.name,
     PROFILE_NAME.name,
     DIALECT.name,
-    LOGIN_TIMEOUT.name,
     CONNECT_TIMEOUT.name,
-    TCP_KEEP_ALIVE.name,
+    SOCKET_TIMEOUT.name,
     TRANSFER_SESSION_STATE_ON_SWITCH.name,
     RESET_SESSION_STATE_ON_CLOSE.name,
     ROLLBACK_ON_SWITCH.name,
@@ -352,6 +353,7 @@ mod tests {
         assert!(is_wrapper_only("wrapperPlugins"));
         assert!(is_wrapper_only("clusterId"));
         assert!(is_wrapper_only("connectTimeout"));
+        assert!(is_wrapper_only("socketTimeout"));
     }
 
     #[test]
@@ -556,7 +558,7 @@ mod tests {
 
         // Only mutated when a plugin feature is on.
         #[allow(unused_mut)]
-        let mut props = vec![&PASSWORD];
+        let mut props = vec![&PASSWORD, &SECRET_ID];
         #[cfg(any(feature = "federated-auth", feature = "okta"))]
         props.push(&crate::plugins::federated_auth::base_saml_auth_plugin::IDP_PASSWORD);
 

@@ -96,6 +96,7 @@ where
         Box::pin(async move {
             props.set("host", &host_spec.host);
             props.set("port", host_spec.port.to_string());
+            let socket_timeout = crate::timeouts::socket_timeout(&props);
 
             let partial = PartialPluginService::new(props.clone(), original_url, db_dialect);
             let holder = PluginServiceHolder::<D>::Partial(partial);
@@ -120,8 +121,11 @@ where
 
             let wrapper = run_force_open::<D, P>(&plugins, &host_spec, &ctx, None, true).await?;
 
-            let conn: Box<dyn MonitoringConnection> =
-                Box::new(MonitoringConnectionAdapter::new(wrapper, dialect));
+            let conn: Box<dyn MonitoringConnection> = Box::new(MonitoringConnectionAdapter::new(
+                wrapper,
+                dialect,
+                socket_timeout,
+            ));
             Ok(conn)
         })
             as Pin<

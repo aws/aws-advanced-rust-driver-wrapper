@@ -34,9 +34,8 @@ use enumset::EnumSet;
 
 use crate::{
     AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
-    PluginError, Properties,
+    PluginError,
     db_method::DBMethod,
-    host_list_provider::HostListProviderService,
     node_change_options::NodeChangeOptions,
     old_connection_suggested_action::OldConnectionSuggestedAction,
     plugins::{ExecuteFunc, OpenFunc, connection_plugin::ConnectionPlugin as ConnectionPluginEnum},
@@ -134,16 +133,6 @@ pub trait ConnectionPlugin: Send + Sync {
         Err(PluginError::configuration(
             "get_host_spec_by_strategy_from_hosts is not supported by this plugin.",
         ))
-    }
-
-    fn init_host_provider(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        _host_list_provider_service: &'static dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        init_host_provider_func()
     }
 
     fn notify_connection_changed(

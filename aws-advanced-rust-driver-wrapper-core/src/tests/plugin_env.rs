@@ -245,6 +245,14 @@ impl StagedProvider {
         })
     }
 
+    /// A provider whose bounded wait expires without a topology.
+    pub fn expiring() -> Arc<Self> {
+        Arc::new(Self {
+            after_wait: Err("topology not updated in time"),
+            wait_calls: Mutex::new(Vec::new()),
+        })
+    }
+
     /// The `(verify_writer, timeout_ms)` pairs the bounded wait was called with.
     pub fn wait_calls(&self) -> Vec<(bool, u64)> {
         self.wait_calls.lock().unwrap().clone()
@@ -273,12 +281,17 @@ impl HostListProvider for StagedProvider {
         _props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
         self.wait_calls
             .lock()
             .unwrap()
             .push((verify_writer, timeout_ms));
-        self.outcome()
+        // An expired wait is reported as no topology, as the real providers do.
+        match self.outcome() {
+            Ok(hosts) => Ok(Some(hosts)),
+            Err(PluginError::Timeout(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     fn cluster_id(&self) -> &str {

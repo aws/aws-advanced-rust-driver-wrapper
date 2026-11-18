@@ -120,9 +120,10 @@ impl AuroraStaleDnsHelper {
                     // Stale DNS: cluster writer endpoint resolved to a reader node.
                     // Close the bad connection and throw so the connection pool retries.
                     drop(conn);
-                    //conn;
-                    //LOGGER.finest(() -> Messages.get("AuroraStaleDnsHelper.staleDnsDetected",
-                    //    new Object[]{writerCandidate}));
+                    log::debug!(
+                        "[AuroraStaleDnsHelper] Stale DNS data detected. Opening a connection to '{}'.",
+                        candidate.url()
+                    );
 
                     // The caller will handle this result and retry or fail.
                     return Ok(None);
@@ -138,15 +139,19 @@ impl AuroraStaleDnsHelper {
             cached.clone()
         };
 
-        //LOGGER.finest(() -> Messages.get("AuroraStaleDnsHelper.writerHostSpec",
-        //    new Object[]{this.writerHostSpec}));
+        log::debug!(
+            "[AuroraStaleDnsHelper] Writer host: {:?}",
+            writer_host.as_ref().map(HostSpec::url)
+        );
 
         if let Some(writer_host) = writer_host {
             if is_connected_to_reader {
                 // Reconnect to writer host if current connection is reader.
 
-                //LOGGER.fine(() -> Messages.get("AuroraStaleDnsHelper.staleDnsDetected",
-                //    new Object[]{writerHost}));
+                log::debug!(
+                    "[AuroraStaleDnsHelper] Stale DNS data detected. Opening a connection to '{}'.",
+                    writer_host.url()
+                );
 
                 // TODO: Uncomment this when telemetry is implemented
                 /*

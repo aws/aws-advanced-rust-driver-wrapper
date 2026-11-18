@@ -241,6 +241,30 @@ mod tests {
         assert!(redacted.contains("sslmode=require"), "{redacted}");
     }
 
+    /// A secret ARN must not survive: it carries the AWS account id and names
+    /// the secret holding the database password.
+    #[rstest]
+    fn redact_masks_the_secrets_manager_secret_id() {
+        let arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:MySecret-a1b2c3";
+        let url = format!(
+            "postgres://db.example.com:5432/postgres?wrapperPlugins=awsSecretsManager\
+             &secretsManagerSecretId={arn}&secretsManagerRegion=us-east-1"
+        );
+        let redacted = redact_connection_url(&url);
+
+        assert!(!redacted.contains("123456789012"), "leaked: {redacted}");
+        assert!(!redacted.contains("MySecret"), "leaked: {redacted}");
+        assert!(
+            redacted.contains("secretsManagerSecretId=***"),
+            "{redacted}"
+        );
+        // The region stays visible; it keeps a misdirected lookup diagnosable.
+        assert!(
+            redacted.contains("secretsManagerRegion=us-east-1"),
+            "{redacted}"
+        );
+    }
+
     /// Every name in the mask list must be masked here too, so adding one to
     /// `MASKED_PROPERTIES` cannot leave this function behind.
     #[rstest]

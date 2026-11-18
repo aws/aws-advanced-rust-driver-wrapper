@@ -63,8 +63,8 @@ impl HostListProvider for ConnectionStringHostListProvider {
         _props: &Properties,
         _verify_writer: bool,
         _timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError> {
-        Ok(self.hosts.clone())
+    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+        Ok(Some(self.hosts.clone()))
     }
 
     fn cluster_id(&self) -> &str {

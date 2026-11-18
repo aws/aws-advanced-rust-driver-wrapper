@@ -184,7 +184,8 @@ impl PartialPluginService {
 
     /// Force-refresh the host list with verification and timeout options.
     ///
-    /// Returns `true` if the topology was successfully updated, `false` otherwise.
+    /// Returns `true` when the topology was refreshed, and `false` when no host list provider
+    /// has been set or the topology was not refreshed in time.
     pub async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
@@ -206,7 +207,13 @@ impl PartialPluginService {
             .await;
 
         match result {
-            Ok(updated_hosts) => {
+            Ok(None) => {
+                log::debug!(
+                    "[PartialPluginService] force_refresh_host_list() - topology not refreshed in time"
+                );
+                Ok(false)
+            }
+            Ok(Some(updated_hosts)) => {
                 node_list_diff::update_host_availability(&updated_hosts);
 
                 let current_hosts = self.state.lock().unwrap().hosts.clone();

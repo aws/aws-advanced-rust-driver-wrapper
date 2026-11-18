@@ -826,7 +826,7 @@ impl Default for InitialConnectionPlugin {
 impl InitialConnectionPlugin {
     pub fn new() -> Self {
         Self {
-            subscribed_methods: HashSet::from([db_method::INIT_HOST_PROVIDER, db_method::OPEN]),
+            subscribed_methods: HashSet::from([db_method::OPEN]),
         }
     }
 
@@ -940,8 +940,9 @@ impl InitialConnectionPlugin {
             Ok(true) => true,
             Ok(false) => {
                 log::debug!(
-                    "[InitialConnectionPlugin] no host list provider is set; keeping the \
-                     connection opened through the requested endpoint"
+                    "[InitialConnectionPlugin] no cluster topology within {} ms; keeping the \
+                     connection opened through the requested endpoint",
+                    wait_ms
                 );
                 false
             }
@@ -1942,12 +1943,17 @@ mod tests {
             _props: &Properties,
             verify_writer: bool,
             timeout_ms: u64,
-        ) -> Result<Vec<HostSpec>, PluginError> {
+        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
             self.wait_calls
                 .lock()
                 .unwrap()
                 .push((verify_writer, timeout_ms));
-            self.outcome()
+            // An expired wait is reported as no topology, as the real providers do.
+            match self.outcome() {
+                Ok(hosts) => Ok(Some(hosts)),
+                Err(PluginError::Timeout(_)) => Ok(None),
+                Err(e) => Err(e),
+            }
         }
 
         fn cluster_id(&self) -> &str {
@@ -1978,11 +1984,10 @@ mod tests {
     }
 
     #[test]
-    fn subscribes_to_open_and_init_host_provider() {
+    fn subscribes_to_open() {
         let plugin = InitialConnectionPlugin::new();
         let methods = ConnectionPluginTrait::subscribed_methods(&plugin);
         assert!(methods.contains(&db_method::OPEN));
-        assert!(methods.contains(&db_method::INIT_HOST_PROVIDER));
         // force_open belongs to monitors, which must not be re-routed.
         assert!(!methods.contains(&db_method::FORCE_OPEN));
         assert!(!methods.contains(&db_method::ALL));

@@ -233,12 +233,16 @@ where
             Box::pin(async move {
                 props.set("host", &host_spec.host);
                 props.set("port", host_spec.port.to_string());
+                let socket_timeout = crate::timeouts::socket_timeout(&props);
 
                 let wrapper = cx.open_through_chain(db_dialect, &host_spec, props).await?;
 
-                let conn: Box<dyn MonitoringConnection> = Box::new(
-                    MonitoringConnectionAdapter::new(wrapper, Arc::clone(&cx.dialect)),
-                );
+                let conn: Box<dyn MonitoringConnection> =
+                    Box::new(MonitoringConnectionAdapter::new(
+                        wrapper,
+                        Arc::clone(&cx.dialect),
+                        socket_timeout,
+                    ));
                 Ok(conn)
             })
                 as Pin<

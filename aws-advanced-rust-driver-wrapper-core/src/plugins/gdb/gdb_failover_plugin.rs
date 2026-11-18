@@ -550,6 +550,38 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_writer_names_the_region_restriction_that_hid_it() {
+        let env =
+            global_env(GLOBAL_CLUSTER).prop(GDB_ACCESSIBLE_REGIONS.name, "us-east-1,us-west-2");
+        let plugin = initialized(&env);
+
+        let cause = global_failover_of(&plugin)
+            .no_writer_cause()
+            .expect("resolved");
+
+        assert!(
+            cause.contains(GDB_ACCESSIBLE_REGIONS.name)
+                && cause.contains("us-east-1, us-west-2")
+                && cause.contains("which excludes any region the writer may have moved to"),
+            "the cause should name the restriction and what it lists, got: {cause}"
+        );
+    }
+
+    #[test]
+    fn a_missing_writer_without_a_restriction_blames_the_topology() {
+        let plugin = initialized(&global_env(GLOBAL_CLUSTER));
+
+        let cause = global_failover_of(&plugin)
+            .no_writer_cause()
+            .expect("resolved");
+
+        assert_eq!(
+            cause,
+            "no writer was found in the refreshed global topology"
+        );
+    }
+
+    #[test]
     fn a_host_with_no_readable_region_is_dropped_by_region_sensitive_modes() {
         let plugin = initialized(&global_env(GLOBAL_CLUSTER));
         let scope = global_failover_of(&plugin);

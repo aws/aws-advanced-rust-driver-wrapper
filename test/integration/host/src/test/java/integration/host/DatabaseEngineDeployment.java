@@ -21,5 +21,13 @@ public enum DatabaseEngineDeployment {
   RDS,
   RDS_MULTI_AZ_CLUSTER,
   RDS_MULTI_AZ_INSTANCE,
-  AURORA
+  AURORA,
+
+  /**
+   * An Aurora global database: a regional cluster in the primary region and one in a secondary
+   * region, joined by a single global cluster. Its own deployment rather than a flag on
+   * {@link #AURORA}, because a secondary region holds no writer, each region has its own cluster
+   * endpoint, and the discovered topology spans regions.
+   */
+  AURORA_GLOBAL
 }

@@ -157,7 +157,9 @@ mod tests {
     use crate::failover_error::FailoverError;
     use crate::plugins::failover::failover_mode::FailoverMode;
     use crate::tests::mock::{MockWrapper, ScriptedDialect};
-    use crate::tests::plugin_env::{OpenLog, PluginEnv, driver_error, host, terminal};
+    use crate::tests::plugin_env::{
+        OpenLog, PluginEnv, StagedProvider, driver_error, host, terminal,
+    };
     use rstest::rstest;
     use std::sync::{Arc, Mutex};
     use tokio::time::Duration;
@@ -485,6 +487,43 @@ mod tests {
         assert_eq!(log.attempts(), 1, "no retry is attempted");
     }
 
+    #[tokio::test]
+    async fn connect_failover_rescues_a_failed_connect_onto_the_new_writer() {
+        // The dialled instance refuses the connect and the election has already
+        // moved the writer, so the rescue has one candidate and it is not the
+        // host the caller asked for.
+        let env = PluginEnv::new(INSTANCE_1, [false])
+            .prop(ENABLE_CONNECT_FAILOVER.name, "true")
+            .topology(two_host_topology())
+            .provider(StagedProvider::fetching(vec![host(
+                INSTANCE_2,
+                HostRole::Writer,
+            )]));
+        let log = OpenLog::new([Err(driver_error(SQL_STATE_NETWORK))]);
+
+        let result = ConnectionPlugin::open(
+            &FailoverPlugin::new(),
+            &env.plugins,
+            &host(INSTANCE_1, HostRole::Writer),
+            &env.ctx(),
+            false,
+            &*terminal(Arc::clone(&log)),
+        )
+        .await;
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(
+            log.attempts(),
+            1,
+            "the rescue does not reuse the open chain"
+        );
+        assert_eq!(env.unread_roles(), 0, "the new writer's role is verified");
+        assert_eq!(
+            env.holder.current_host().expect("a host is attached").host,
+            INSTANCE_2
+        );
+    }
+
     // ─── Execute pipeline ───────────────────────────────────────────────────
 
     /// A terminal execute step that reports `outcome` and records that it ran.
@@ -505,6 +544,44 @@ mod tests {
                 (wrapper, result)
             })
         })
+    }
+
+    /// When the writer is not re-verified in time, writer failover must fail rather than
+    /// connect to the writer named by the topology held before the failure.
+    #[tokio::test]
+    async fn writer_failover_fails_when_the_topology_wait_expires() {
+        let provider = StagedProvider::expiring();
+        let env = PluginEnv::new(WRITER_CLUSTER, [false])
+            .topology(two_host_topology())
+            .prop("failoverTimeoutMs", "1000")
+            .provider(provider.clone())
+            .connected(INSTANCE_1, HostRole::Writer, false);
+        let plugin = initialized(&env);
+        let ran = Arc::new(Mutex::new(false));
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+
+        let (_wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            MockWrapper::new(),
+            &method,
+            &env.ctx(),
+            execute_terminal(Err(driver_error(SQL_STATE_NETWORK)), Arc::clone(&ran)),
+        )
+        .await;
+
+        match result {
+            Err(PluginError::Failover(FailoverError::Failed { cause })) => {
+                assert!(
+                    cause.to_string().contains("unable to refresh host list"),
+                    "unexpected cause: {cause}"
+                );
+            }
+            other => panic!("expected FailoverError::Failed, got {other:?}"),
+        }
+        assert_eq!(provider.wait_calls(), vec![(true, 1000)]);
+        // No connection was opened, so the scripted role answer was never read.
+        assert_eq!(env.unread_roles(), 1);
     }
 
     #[tokio::test]

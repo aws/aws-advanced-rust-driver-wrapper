@@ -62,8 +62,10 @@ impl CoreServicesContainer {
     pub(crate) fn new() -> Self {
         let event_publisher = EventPublisher::new();
         let monitor_service = MonitorService::with_publisher(&event_publisher);
+        let storage_service = StorageService::default();
+        monitor_service.subscribe_to(storage_service.publisher());
         Self {
-            storage_service: StorageService::default(),
+            storage_service,
             monitor_service,
             event_publisher,
             #[cfg(feature = "aws-secrets-manager")]

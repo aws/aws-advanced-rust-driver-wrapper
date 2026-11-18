@@ -576,8 +576,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Force-refresh the host list with verification and timeout options.
     ///
-    /// Returns `true` if the topology was successfully updated, `false` if no
-    /// provider is set.
+    /// Returns `true` when the topology was refreshed, and `false` when no host list provider
+    /// has been set or the topology was not refreshed in time.
     pub async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
@@ -592,9 +592,15 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             return Ok(false);
         };
         // Provider is a cloned Arc so the Mutex is not held across .await
-        let updated_hosts = provider
+        let Some(updated_hosts) = provider
             .force_refresh_with_timeout(props, verify_writer, timeout_ms)
-            .await?;
+            .await?
+        else {
+            log::debug!(
+                "[PluginService] force_refresh_host_list() - topology not refreshed in time"
+            );
+            return Ok(false);
+        };
 
         node_list_diff::update_host_availability(&updated_hosts);
 
