@@ -207,20 +207,32 @@ where
     {
         let this = self;
         Box::pin(async move {
-            this.container
-                .plugin_service()
-                .with_client_wrapper_async(|mut w| async move {
+            let ctx = this.container.pipeline_context().with_sql(sql);
+            run_execute(
+                this.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::PREPARE, false, false, false, false),
+                |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
-                        return (w, Err(Error::Protocol("transaction state unknown".into())));
+                        return (w, Err(tx_unknown_error()));
                     }
                     if w.transaction_state() != TransactionState::Active {
-                        return (w, Err(Error::Protocol("transaction not active".into())));
+                        return (w, Err(tx_not_active_error()));
                     }
-                    let r = w.inner_mut().prepare_with(sql, parameters).await;
+                    // Owned so the statement outlives the borrow of `sql`. Named
+                    // through the trait because `MySqlStatement` has an inherent
+                    // `to_owned` as well.
+                    let r = w
+                        .inner_mut()
+                        .prepare_with(sql, parameters)
+                        .await
+                        .map(|s| sqlx::Statement::to_owned(&s))
+                        .map_err(sqlx_plugin_error);
                     (w, r)
-                })
-                .await
-                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
+                },
+            )
+            .await
+            .map_err(plugin_error_to_sqlx)
         })
     }
 
@@ -231,20 +243,24 @@ where
     {
         let this = self;
         Box::pin(async move {
-            this.container
-                .plugin_service()
-                .with_client_wrapper_async(|mut w| async move {
+            let ctx = this.container.pipeline_context().with_sql(sql);
+            run_execute(
+                this.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::DESCRIBE, false, false, false, false),
+                |mut w| async move {
                     if w.transaction_state() == TransactionState::Unknown {
-                        return (w, Err(Error::Protocol("transaction state unknown".into())));
+                        return (w, Err(tx_unknown_error()));
                     }
                     if w.transaction_state() != TransactionState::Active {
-                        return (w, Err(Error::Protocol("transaction not active".into())));
+                        return (w, Err(tx_not_active_error()));
                     }
-                    let r = w.inner_mut().describe(sql).await;
+                    let r = w.inner_mut().describe(sql).await.map_err(sqlx_plugin_error);
                     (w, r)
-                })
-                .await
-                .ok_or_else(|| Error::Protocol("connection wrapper not available".into()))?
+                },
+            )
+            .await
+            .map_err(plugin_error_to_sqlx)
         })
     }
 }

@@ -477,6 +477,13 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         full_only_async!(self, update_dialect, plugins, executor, core_services)
     }
 
+    /// Whether a connection is installed and reachable: a `false` also covers
+    /// one taken by a call in flight. Reads the slot instead of emptying it,
+    /// unlike [`Self::with_client_wrapper_mut`].
+    pub fn has_client_wrapper(&self) -> bool {
+        full_only!(self, has_client_wrapper)
+    }
+
     /// Run a closure with `&mut D::Wrapper` for sync-only paths (e.g. `Drop`).
     pub fn with_client_wrapper_mut<F, R>(&self, f: F) -> Option<R>
     where

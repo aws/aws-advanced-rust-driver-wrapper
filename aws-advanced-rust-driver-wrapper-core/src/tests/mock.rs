@@ -154,10 +154,6 @@ impl DriverDialect for MockDialect {
         ]
     }
 
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
-    }
-
     fn network_bound_methods(&self) -> &'static [&'static str] {
         &[
             db_method::EXECUTE,
@@ -263,10 +259,6 @@ impl DriverDialect for ScriptedDialect {
             DBMethod::new("commit", false, false, false, false),
             DBMethod::new("rollback", false, false, false, false),
         ]
-    }
-
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new("close", false, false, false, false)]
     }
 
     fn network_bound_methods(&self) -> &'static [&'static str] {

@@ -212,12 +212,10 @@ mod tests {
     #[rstest]
     #[case::close(db_method::CONNECTION_CLOSE, true)]
     #[case::is_closed(db_method::CONNECTION_ISCLOSED, true)]
-    #[case::abort(db_method::CONNECTION_ABORT, true)]
+    #[case::ping(db_method::CONNECTION_PING, false)]
     #[case::execute(db_method::EXECUTE, false)]
     #[case::commit("commit", false)]
-    fn teardown_methods_bypass_failover(#[case] method: &str, #[case] expected: bool) {
-        // close/isClosed/abort must keep working on an already-broken connection,
-        // so they are never allowed to trigger a failover.
+    fn direct_execute_methods_bypass_failover(#[case] method: &str, #[case] expected: bool) {
         assert_eq!(FailoverCore::can_direct_execute(method), expected);
     }
 

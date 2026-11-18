@@ -186,9 +186,6 @@ impl DriverDialect for MockDialect {
     fn close_transaction_methods(&self) -> Vec<DBMethod> {
         Vec::new()
     }
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        Vec::new()
-    }
     fn network_bound_methods(&self) -> &'static [&'static str] {
         &[]
     }

@@ -175,8 +175,8 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             return execute_func(wrapper).await;
         };
 
-        // Preparing binds no values, so there is nothing to encrypt yet. The
-        // parameters are encrypted when the prepared statement is executed.
+        // Parameters are encrypted when the statement runs, not when it is
+        // prepared.
         if binds_no_values(method) {
             return execute_func(wrapper).await;
         }
@@ -194,9 +194,13 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
     }
 }
 
-/// Whether `method` prepares a statement without binding parameter values.
+/// Whether `method` prepares or inspects a statement without binding parameter
+/// values.
 fn binds_no_values(method: &DBMethod) -> bool {
-    matches!(method.name(), db_method::PREPARE | db_method::PREPARE_TYPED)
+    matches!(
+        method.name(),
+        db_method::PREPARE | db_method::PREPARE_TYPED | db_method::DESCRIBE
+    )
 }
 
 /// Splits a `"table.column"` identifier on its last `.`, so a schema-qualified
@@ -1078,15 +1082,15 @@ mod tests {
     }
 
     #[rstest::rstest]
-    // Preparing binds no values, so there is nothing to encrypt yet.
     #[case::prepare(db_method::PREPARE, true)]
     #[case::prepare_typed(db_method::PREPARE_TYPED, true)]
+    #[case::describe(db_method::DESCRIBE, true)]
     // Every method that binds values is encrypted, and refused without an encoder.
     #[case::execute(db_method::EXECUTE, false)]
     #[case::query(db_method::QUERY, false)]
     #[case::query_one(db_method::QUERY_ONE, false)]
     #[case::query_opt(db_method::QUERY_OPT, false)]
-    fn only_prepare_binds_no_values(#[case] name: &str, #[case] expected: bool) {
+    fn inspecting_a_statement_binds_no_values(#[case] name: &str, #[case] expected: bool) {
         let method = DBMethod::new(name, false, false, false, false);
         assert_eq!(binds_no_values(&method), expected);
     }

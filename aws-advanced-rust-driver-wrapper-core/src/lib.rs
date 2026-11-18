@@ -153,7 +153,6 @@ pub use service_utility::create_monitor_service_container;
 pub use service_utility::create_standard_service_container;
 pub use sql_method_analyzer::{
     does_close_transaction, does_open_transaction, does_switch_autocommit_false_true,
-    is_method_closing_sql_object,
 };
 pub use storage::StorageService;
 

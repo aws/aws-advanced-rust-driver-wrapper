@@ -135,10 +135,6 @@ mod tests {
             vec![]
         }
 
-        fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-            vec![]
-        }
-
         fn network_bound_methods(&self) -> &'static [&'static str] {
             &[]
         }

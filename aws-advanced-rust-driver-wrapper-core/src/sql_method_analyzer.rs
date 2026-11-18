@@ -139,18 +139,6 @@ fn method_matches(method_name: &str, methods: &[DBMethod]) -> bool {
     methods.iter().any(|m| m.name() == method_name)
 }
 
-/// Returns true if `method_name` closes a SQL object (e.g. a statement, result
-/// set, or connection `close`/`abort`), tested by exact membership against the
-/// caller-supplied `closing_methods` (typically the driver dialect's
-/// `closing_sql_object_methods()`).
-///
-/// Exact, case-sensitive membership; it does not alter transaction or resource
-/// state. It currently has no caller — no close/abort method enters the execute
-/// pipeline today.
-pub fn is_method_closing_sql_object(method_name: &str, closing_methods: &[DBMethod]) -> bool {
-    method_matches(method_name, closing_methods)
-}
-
 fn is_statement_setting_autocommit(
     method_name: &str,
     sql: Option<&str>,
@@ -226,6 +214,37 @@ pub fn does_open_transaction(
             .any(|prefix| normalized.starts_with(prefix))
 }
 
+/// Returns true if the statement rewinds to a savepoint rather than ending the
+/// transaction. `WORK` and `TRANSACTION` are optional before `TO` in both
+/// engines.
+fn is_rollback_to_savepoint(normalized: &str) -> bool {
+    const ROLLBACK_TO_PREFIXES: &[&str] = &[
+        "ROLLBACK TO ",
+        "ROLLBACK WORK TO ",
+        "ROLLBACK TRANSACTION TO ",
+    ];
+    ROLLBACK_TO_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+/// Returns true if the statement ends the transaction and immediately starts
+/// another, leaving one open.
+///
+/// Positional rather than a substring search, so `'and chain'` inside a literal
+/// cannot match; words after `CHAIN` are ignored for MySQL's `[NO] RELEASE`.
+fn is_chained_transaction_end(normalized: &str) -> bool {
+    let mut words = normalized.split(' ');
+    if !matches!(words.next(), Some("COMMIT" | "ROLLBACK" | "END" | "ABORT")) {
+        return false;
+    }
+    let mut word = words.next();
+    if matches!(word, Some("WORK" | "TRANSACTION")) {
+        word = words.next();
+    }
+    word == Some("AND") && words.next() == Some("CHAIN")
+}
+
 /// Returns true if the method call closes a transaction.
 pub fn does_close_transaction(
     method_name: &str,
@@ -264,11 +283,19 @@ pub fn does_close_transaction(
     let Some(sql) = sql else { return false };
     let normalized = normalize_first_statement(sql);
 
-    normalized.starts_with("COMMIT")
+    // A savepoint rewind leaves the transaction open, so it must not be read as
+    // a close. A bare `ROLLBACK` and `ROLLBACK PREPARED` still close.
+    if is_rollback_to_savepoint(&normalized) {
+        return false;
+    }
+
+    let ends_transaction = normalized.starts_with("COMMIT")
         || normalized.starts_with("ROLLBACK")
         || normalized.starts_with("END")
         || normalized.starts_with("ABORT")
-        || normalized.starts_with("PREPARE TRANSACTION")
+        || normalized.starts_with("PREPARE TRANSACTION");
+
+    ends_transaction && !is_chained_transaction_end(&normalized)
 }
 
 /// Returns true if autocommit switches from false to true.
@@ -395,6 +422,13 @@ mod tests {
         true
     )]
     #[case::commit_autocommit_off("executeUpdate", Some("commit"), false, false)]
+    // A savepoint rewind does not open: it rejoins a transaction that is already
+    // open, so the tracked state must be left untouched.
+    #[case::rollback_to_savepoint("execute", Some("ROLLBACK TO SAVEPOINT sp1"), false, false)]
+    // With autocommit off a transaction is already open by the time a savepoint
+    // statement is legal; reporting otherwise lets a failover lose it silently.
+    #[case::savepoint_autocommit_off("execute", Some("SAVEPOINT sp1"), false, true)]
+    #[case::release_savepoint_autocommit_off("execute", Some("RELEASE SAVEPOINT sp1"), false, true)]
     #[case::select_autocommit_on("executeQuery", Some(" select 1"), true, false)]
     #[case::select_autocommit_off("executeQuery", Some(" SELECT 1"), false, true)]
     #[case::insert_autocommit_off(
@@ -436,6 +470,56 @@ mod tests {
     #[case::prepare_transaction("execute", Some("PREPARE TRANSACTION 'gid-1'"), false, true)]
     #[case::commit_prepared("execute", Some("COMMIT PREPARED 'gid-1'"), false, true)]
     #[case::rollback_prepared("execute", Some("ROLLBACK PREPARED 'gid-1'"), false, true)]
+    #[case::rollback_to_savepoint("execute", Some("ROLLBACK TO SAVEPOINT sp1"), false, false)]
+    #[case::rollback_to_bare("execute", Some("rollback to sp1"), false, false)]
+    #[case::rollback_work_to_savepoint(
+        "execute",
+        Some("ROLLBACK WORK TO SAVEPOINT sp1"),
+        false,
+        false
+    )]
+    #[case::rollback_transaction_to_savepoint(
+        "execute",
+        Some("ROLLBACK TRANSACTION TO SAVEPOINT sp1"),
+        false,
+        false
+    )]
+    #[case::rollback_to_extra_whitespace(
+        "execute",
+        Some("ROLLBACK   WORK   TO   SAVEPOINT   sp1"),
+        false,
+        false
+    )]
+    // Ending the transaction outright still closes, with or without WORK.
+    #[case::rollback_work("execute", Some("ROLLBACK WORK"), false, true)]
+    #[case::rollback_transaction("execute", Some("ROLLBACK TRANSACTION"), false, true)]
+    #[case::commit_and_chain("execute", Some("COMMIT AND CHAIN"), false, false)]
+    #[case::rollback_and_chain("execute", Some("ROLLBACK AND CHAIN"), false, false)]
+    #[case::commit_work_and_chain("execute", Some("COMMIT WORK AND CHAIN"), false, false)]
+    #[case::end_and_chain("execute", Some("end and chain"), false, false)]
+    // MySQL allows `[NO] RELEASE` after the chain clause.
+    #[case::commit_and_chain_no_release(
+        "execute",
+        Some("COMMIT AND CHAIN NO RELEASE"),
+        false,
+        false
+    )]
+    // `AND NO CHAIN` is the default: the transaction really does end.
+    #[case::commit_and_no_chain("execute", Some("COMMIT AND NO CHAIN"), false, true)]
+    #[case::rollback_and_no_chain("execute", Some("ROLLBACK AND NO CHAIN"), false, true)]
+    // The same words inside a quoted identifier are data, not a chain clause.
+    #[case::commit_prepared_chain_literal(
+        "execute",
+        Some("COMMIT PREPARED 'batch and chain'"),
+        false,
+        true
+    )]
+    #[case::prepare_transaction_chain_literal(
+        "execute",
+        Some("PREPARE TRANSACTION 'batch and chain'"),
+        false,
+        true
+    )]
     // "PREPARE <name> AS ..." is a prepared statement, not transaction control.
     #[case::prepare_named_plan("execute", Some("PREPARE myplan AS SELECT 1"), false, false)]
     // Line comments on their own line: the DB honors the statement that follows.
@@ -560,27 +644,5 @@ mod tests {
     fn test_method_matches_closing_objects(#[case] method_name: &str, #[case] expected: bool) {
         let closing = closing_object_methods();
         assert_eq!(method_matches(method_name, &closing), expected);
-    }
-
-    #[rstest]
-    #[case::close("close", true)]
-    #[case::abort("abort", true)]
-    #[case::commit("commit", false)]
-    #[case::execute("execute", false)]
-    // Exact, case-sensitive membership — not prefix, substring, or case-insensitive.
-    #[case::close_on_completion("closeOnCompletion", false)]
-    #[case::is_closed("isClosed", false)]
-    #[case::capitalized("Close", false)]
-    fn test_is_method_closing_sql_object(#[case] method_name: &str, #[case] expected: bool) {
-        let closing = closing_object_methods();
-        assert_eq!(
-            is_method_closing_sql_object(method_name, &closing),
-            expected
-        );
-    }
-
-    #[test]
-    fn test_is_method_closing_sql_object_empty_list() {
-        assert!(!is_method_closing_sql_object("close", &[]));
     }
 }
