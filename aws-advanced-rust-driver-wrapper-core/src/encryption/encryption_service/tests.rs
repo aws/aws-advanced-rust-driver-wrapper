@@ -177,7 +177,7 @@ proptest! {
         prop_assert_eq!(payload[MARKER_OFFSET], marker.as_byte());
         prop_assert_eq!(&payload[IV_OFFSET..CIPHERTEXT_OFFSET], &FIXED_IV);
         // The HMAC region is the first 32 bytes and verifies over the rest.
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&HMAC_KEY_32).unwrap();
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&HMAC_KEY_32).unwrap();
         mac.update(&payload[HMAC_TAG_LEN..]);
         prop_assert!(mac.verify_slice(&payload[..HMAC_TAG_LEN]).is_ok());
     }
@@ -409,7 +409,7 @@ fn unknown_marker_after_valid_hmac() {
     // Set an undefined marker byte, then re-sign the body so the HMAC still
     // matches and the marker lookup is reached.
     payload[MARKER_OFFSET] = 0xaa;
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&HMAC_KEY_32).unwrap();
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&HMAC_KEY_32).unwrap();
     mac.update(&payload[HMAC_TAG_LEN..]);
     let tag = mac.finalize().into_bytes();
     payload[..HMAC_TAG_LEN].copy_from_slice(&tag);

@@ -130,7 +130,7 @@ pub(crate) fn encrypt_with_iv(
     body.extend_from_slice(&ciphertext_and_tag);
 
     // The HMAC covers the whole body and is prepended to it.
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(hmac_key)
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(hmac_key)
         .map_err(|e| EncryptionError::EncryptionFailed(e.to_string()))?;
     mac.update(&body);
     let tag = mac.finalize().into_bytes();
@@ -163,7 +163,7 @@ pub fn decrypt(
 
     // Recompute the HMAC over everything after the tag and compare in constant
     // time. `verify_slice` performs the constant-time comparison.
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(hmac_key)
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(hmac_key)
         .map_err(|_| EncryptionError::HmacVerificationFailed)?;
     mac.update(&payload[HMAC_TAG_LEN..]);
     mac.verify_slice(&payload[..HMAC_TAG_LEN])
