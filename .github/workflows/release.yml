@@ -39,4 +39,5 @@ jobs:
         run: cargo test -p aws-deadpool --verbose --all-features
       - name: Check formatting of aws-deadpool
         run: cargo fmt --check -p aws-deadpool
+      - name: Publish crates
       - run: cargo publish --dry-run
