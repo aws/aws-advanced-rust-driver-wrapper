@@ -21,13 +21,17 @@
 //! pool by RAII through the guard.
 
 use crate::query_executor::sqlx_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::{RollbackFuture, SessionValues};
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
+    RollbackFuture, SessionStateFuture, SessionValues,
+};
+use aws_advanced_rust_driver_wrapper_core::states::session_state::IsolationLevel;
+use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::mysql;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
-use sqlx::{ConnectOptions, Connection, TransactionManager};
+use sqlx::{ConnectOptions, Connection, Executor, TransactionManager};
 
 /// sqlx MySQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxMySqlConnectionWrapper {
@@ -109,8 +113,21 @@ impl SqlxMySqlConnectionWrapper {
             session_values: SessionValues::default(),
         }
     }
+
+    /// Run a session-setting statement on the connection. Without arguments, sqlx sends
+    /// it as a text query, which `USE` requires (it cannot be prepared).
+    async fn run_session_sql(&mut self, sql: &str) -> Result<(), PluginError> {
+        self.inner_mut()
+            .execute(sql)
+            .await
+            .map(|_| ())
+            .map_err(sqlx_plugin_error)
+    }
 }
 
+// Each setter runs its statement on the connection and records the value locally only
+// once the statement succeeds. MySQL has no schema separate from the database (catalog),
+// so `set_schema` keeps the no-op default.
 impl SessionStateMutable for SqlxMySqlConnectionWrapper {
     fn session_values(&self) -> &SessionValues {
         match self {
@@ -126,6 +143,33 @@ impl SessionStateMutable for SqlxMySqlConnectionWrapper {
                 session_values
             }
         }
+    }
+
+    fn set_read_only(&mut self, read_only: bool) -> SessionStateFuture<'_> {
+        Box::pin(async move {
+            self.run_session_sql(mysql::set_read_only_sql(read_only))
+                .await?;
+            self.session_values_mut().read_only = Some(read_only);
+            Ok(())
+        })
+    }
+
+    fn set_catalog<'a>(&'a mut self, catalog: &'a str) -> SessionStateFuture<'a> {
+        Box::pin(async move {
+            let sql = mysql::set_catalog_sql(catalog)?;
+            self.run_session_sql(&sql).await?;
+            self.session_values_mut().catalog = Some(catalog.to_string());
+            Ok(())
+        })
+    }
+
+    fn set_transaction_isolation(&mut self, level: IsolationLevel) -> SessionStateFuture<'_> {
+        Box::pin(async move {
+            let sql = mysql::set_transaction_isolation_sql(level);
+            self.run_session_sql(&sql).await?;
+            self.session_values_mut().transaction_isolation = Some(level);
+            Ok(())
+        })
     }
 }
 

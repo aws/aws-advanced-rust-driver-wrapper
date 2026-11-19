@@ -73,10 +73,10 @@ pub enum TransactionState {
 /// then update the local value).
 ///
 /// The getters and `set_auto_commit` have defaults over the local values. The other
-/// setters default to no-ops because applying them needs driver-specific SQL.
-//
-// TODO: implement the remaining setters against the real driver connection per wrapper.
-// Session-state transfer cannot apply read-only, catalog, schema or isolation until they do.
+/// setters need driver-specific SQL, so they default to no-ops and each driver wrapper
+/// implements the ones its database supports (the SQL comes from
+/// [`session_state_sql`](crate::states::session_state_sql)). A setter updates the local
+/// value only after its statement succeeds.
 pub trait SessionStateMutable: Send {
     /// The session values tracked locally for this connection.
     fn session_values(&self) -> &SessionValues;

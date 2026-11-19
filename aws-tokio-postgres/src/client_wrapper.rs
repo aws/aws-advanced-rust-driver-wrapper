@@ -21,9 +21,13 @@
 //! connection to its pool by RAII through the guard.
 
 use crate::query_executor::pg_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::{RollbackFuture, SessionValues};
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
+    RollbackFuture, SessionStateFuture, SessionValues,
+};
+use aws_advanced_rust_driver_wrapper_core::states::session_state::IsolationLevel;
+use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::postgres;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PooledConn, SessionStateMutable, TransactionState,
+    ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
@@ -76,8 +80,19 @@ impl TokioPgClientWrapper {
             session_values: SessionValues::default(),
         }
     }
+
+    /// Run a session-setting statement on the connection.
+    async fn run_session_sql(&mut self, sql: &str) -> Result<(), PluginError> {
+        self.inner_mut()
+            .batch_execute(sql)
+            .await
+            .map_err(pg_plugin_error)
+    }
 }
 
+// Each setter runs its statement on the connection and records the value locally only
+// once the statement succeeds. Catalog is not a Postgres setting, so `set_catalog` keeps
+// the no-op default.
 impl SessionStateMutable for TokioPgClientWrapper {
     fn session_values(&self) -> &SessionValues {
         match self {
@@ -93,6 +108,33 @@ impl SessionStateMutable for TokioPgClientWrapper {
                 session_values
             }
         }
+    }
+
+    fn set_read_only(&mut self, read_only: bool) -> SessionStateFuture<'_> {
+        Box::pin(async move {
+            self.run_session_sql(postgres::set_read_only_sql(read_only))
+                .await?;
+            self.session_values_mut().read_only = Some(read_only);
+            Ok(())
+        })
+    }
+
+    fn set_schema<'a>(&'a mut self, schema: &'a str) -> SessionStateFuture<'a> {
+        Box::pin(async move {
+            let sql = postgres::set_schema_sql(schema)?;
+            self.run_session_sql(&sql).await?;
+            self.session_values_mut().schema = Some(schema.to_string());
+            Ok(())
+        })
+    }
+
+    fn set_transaction_isolation(&mut self, level: IsolationLevel) -> SessionStateFuture<'_> {
+        Box::pin(async move {
+            let sql = postgres::set_transaction_isolation_sql(level);
+            self.run_session_sql(&sql).await?;
+            self.session_values_mut().transaction_isolation = Some(level);
+            Ok(())
+        })
     }
 }
 

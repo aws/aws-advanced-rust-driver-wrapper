@@ -55,9 +55,10 @@ fn log_restore_failure(field: &str, result: Result<(), PluginError>) {
     }
 }
 
-/// Record the connection's value as a setting's pristine value, if none is recorded yet.
-/// `value_fn` reads the connection's value; `None` means it is unknown, which leaves the
-/// pristine value unset so it is never restored.
+/// Record the connection's value as a setting's pristine value, if one is not recorded
+/// yet. `value_fn` reads the value the connection tracks locally; `None` means it is
+/// unknown (the server default), and leaves the pristine value unset so it is never
+/// restored. The connection is not queried.
 fn setup_pristine_value<T>(
     reset_state_enabled_setting: bool,
     pristine: &mut Option<T>,
@@ -98,7 +99,7 @@ impl SessionStateServiceImpl {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.pristine.auto_commit,
-            || Some(new_connection.get_auto_commit()),
+            || new_connection.session_values().auto_commit,
         );
         self.log_current_state();
     }
@@ -110,7 +111,7 @@ impl SessionStateServiceImpl {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.pristine.read_only,
-            || Some(new_connection.get_read_only()),
+            || new_connection.session_values().read_only,
         );
         self.log_current_state();
     }
@@ -119,7 +120,7 @@ impl SessionStateServiceImpl {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.pristine.catalog,
-            || Some(new_connection.get_catalog()),
+            || new_connection.session_values().catalog.clone(),
         );
         self.log_current_state();
     }
@@ -128,7 +129,7 @@ impl SessionStateServiceImpl {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.pristine.schema,
-            || Some(new_connection.get_schema()),
+            || new_connection.session_values().schema.clone(),
         );
         self.log_current_state();
     }
@@ -140,7 +141,7 @@ impl SessionStateServiceImpl {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
             &mut self.session_state.pristine.transaction_isolation,
-            || new_connection.get_transaction_isolation(),
+            || new_connection.session_values().transaction_isolation,
         );
         self.log_current_state();
     }
@@ -500,6 +501,67 @@ mod tests {
             calls.lock().unwrap().is_empty(),
             "a handled transfer must not fall through to the defaults"
         );
+    }
+
+    /// A fresh connection does not know its server defaults, so its pristine values are
+    /// unknown and restoring them does nothing (in particular, it sends no fallback such
+    /// as an empty schema).
+    #[tokio::test]
+    async fn unknown_pristine_values_are_not_restored() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.current.auto_commit = Some(false);
+        service.session_state.current.schema = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn::default();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect("apply succeeds");
+        calls.lock().unwrap().clear();
+
+        service.begin().expect("begin succeeds");
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("restore succeeds");
+        service.complete();
+
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "unexpected restore calls: {:?}",
+            calls.lock().unwrap()
+        );
+    }
+
+    /// A value the connection tracks locally is its pristine value, read without a
+    /// query, and is restored before the connection is let go.
+    #[tokio::test]
+    async fn known_pristine_values_are_captured_locally_and_restored() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.current.schema = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn::default();
+        conn.session_values.schema = Some("public".to_string());
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect("apply succeeds");
+        assert_eq!(
+            service.session_state.pristine.schema.as_deref(),
+            Some("public")
+        );
+        calls.lock().unwrap().clear();
+
+        service.begin().expect("begin succeeds");
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("restore succeeds");
+        service.complete();
+
+        assert_eq!(*calls.lock().unwrap(), vec!["schema=public".to_string()]);
     }
 
     /// The tracked values start untracked, take the values they are set to, and return
