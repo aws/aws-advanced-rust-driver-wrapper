@@ -32,9 +32,9 @@ pub mod failover_suite;
 use std::sync::Once;
 use std::time::Duration;
 
-use aws_rust_integration_tests::aurora_util::GlobalAuroraTestUtility;
+use aws_rust_integration_tests::aurora_util::{AuroraTestUtility, GlobalAuroraTestUtility};
 use aws_rust_integration_tests::{
-    FailoverKind, GdbFailoverMode, GdbRegion, TestDriver, TestEnvironmentInfo,
+    FailoverKind, GdbFailoverMode, GdbRegion, Target, TestDriver, TestEnvironmentInfo,
     classify_plugin_error, classify_sqlx_error, describe_error, proxied_tls_connector,
     rustls_config, unverified_hostname_tls_connector,
 };
@@ -62,7 +62,12 @@ pub fn init_logging() {
 }
 
 /// Load the test environment info from `TEST_ENV_INFO_JSON`, initializing
-/// logging as a side effect.
+/// logging and clearing the host availability cache as side effects.
+///
+/// Every test calls this first, so it is where per-test state is reset. The
+/// availability cache is process-wide and keeps entries for five minutes;
+/// without the reset a host that failover marked unavailable in an earlier test
+/// stays hidden from host selection in this one.
 ///
 /// **Panics** (→ test goes RED in libtest) if the variable is absent or
 /// malformed. These tests only ever run under the Java host, so an absent or
@@ -73,6 +78,7 @@ pub fn init_logging() {
 /// `require_feature` — those early-return without panicking.
 pub fn env_info() -> TestEnvironmentInfo {
     init_logging();
+    aws_advanced_rust_driver_wrapper_core::reset_host_availability_cache();
     TestEnvironmentInfo::from_env().unwrap_or_else(|e| {
         panic!(
             "TEST_ENV_INFO_JSON is absent or failed to parse — \
@@ -80,6 +86,57 @@ pub fn env_info() -> TestEnvironmentInfo {
              and inject this variable. Error: {e}"
         )
     })
+}
+
+// ===== Cluster helpers =====
+
+/// Outer guard for a failover query. Must exceed the `failoverTimeoutMs` in
+/// effect (300s by default) so the plugin's own outcome surfaces instead of a
+/// guard timeout. Tests wanting a fast failure shorten `failoverTimeoutMs`.
+pub const FAILOVER_QUERY_TIMEOUT: Duration = Duration::from_secs(310);
+
+/// How long to wait for every instance to be healthy before a test begins.
+/// A test that crashes an instance can leave the next one starting mid-recovery.
+pub const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Ids of every instance in the provisioned cluster.
+pub fn all_instance_ids(info: &TestEnvironmentInfo) -> Vec<String> {
+    info.database_info
+        .instances
+        .iter()
+        .map(|i| i.instance_id.clone())
+        .collect()
+}
+
+/// Index of the instance with the given id in the (non-proxied) instance list.
+pub fn instance_index(info: &TestEnvironmentInfo, instance_id: &str) -> usize {
+    info.database_info
+        .instances
+        .iter()
+        .position(|i| i.instance_id.eq_ignore_ascii_case(instance_id))
+        .unwrap_or_else(|| panic!("instance '{instance_id}' not in database info"))
+}
+
+/// The proxied instance endpoint for `instance_id`. Connecting to a named
+/// instance avoids the cluster endpoint's DNS indirection: its host changes even
+/// when the same node is re-elected, which makes "did the host change?"
+/// assertions meaningless.
+pub fn proxied_instance_target(info: &TestEnvironmentInfo, instance_id: &str) -> Target {
+    Target::from_proxy_instance(info, instance_index(info, instance_id))
+        .expect("proxied instance target")
+}
+
+/// Block until the cluster and every instance report `available`, panicking if
+/// they do not within [`CLUSTER_READY_TIMEOUT`]. Run before each test so it
+/// starts from a healthy cluster rather than one an earlier test left recovering.
+pub async fn wait_for_healthy_cluster(util: &AuroraTestUtility, info: &TestEnvironmentInfo) {
+    util.wait_until_cluster_available().await;
+    if let Err(e) = util
+        .make_sure_instances_up(&all_instance_ids(info), CLUSTER_READY_TIMEOUT)
+        .await
+    {
+        panic!("cluster was not healthy before the test started: {e}");
+    }
 }
 
 // ===== Driver-agnostic connection wrapper =====

@@ -36,7 +36,10 @@ use aws_rust_integration_tests::{
     toxiproxy::ProxyRegistry,
 };
 
-use super::{ProxiedTls, TestApp, TestConn, TestError, classify};
+use super::{
+    FAILOVER_QUERY_TIMEOUT, ProxiedTls, TestApp, TestConn, TestError, classify,
+    proxied_instance_target, wait_for_healthy_cluster,
+};
 
 /// The shared connection wrapper, bound to the **proxied** TLS connector: a
 /// Toxiproxy endpoint answers to `<real-host>.proxied`, a name no certificate
@@ -147,10 +150,6 @@ fn merge_props<'a>(
 
 // ===== Timeouts =====
 
-/// Outer guard for a failover query. Must exceed the `failoverTimeoutMs` in
-/// effect (300s by default) so the plugin's own outcome surfaces instead of a
-/// guard timeout. Tests wanting a fast failure shorten `failoverTimeoutMs`.
-const FAILOVER_QUERY_TIMEOUT: Duration = Duration::from_secs(310);
 /// A raised `failoverTimeoutMs` for cases that need Aurora extra time to
 /// produce a reachable reader; [`SLOW_FAILOVER_QUERY_TIMEOUT`] guards it.
 const SLOW_FAILOVER_TIMEOUT_MS: &str = "600000";
@@ -158,9 +157,6 @@ const SLOW_FAILOVER_TIMEOUT_MS: &str = "600000";
 const SLOW_FAILOVER_QUERY_TIMEOUT: Duration = Duration::from_secs(610);
 /// Bounded outage window for "writer re-elected" cases.
 const TEMP_OUTAGE: Duration = Duration::from_secs(5);
-/// How long to wait for every instance to be healthy before a test begins.
-/// Each test crashes an instance, so a later test can start mid-recovery.
-const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(180);
 
 // ===== Shared setup =====
 
@@ -235,19 +231,7 @@ async fn setup(variant: Variant, info: &TestEnvironmentInfo) -> Option<FailoverC
 
     // Start from a healthy cluster: each test crashes an instance, so a later
     // test can otherwise begin against a half-recovered one.
-    let instance_ids: Vec<String> = info
-        .database_info
-        .instances
-        .iter()
-        .map(|i| i.instance_id.clone())
-        .collect();
-    util.wait_until_cluster_available().await;
-    if let Err(e) = util
-        .make_sure_instances_up(&instance_ids, CLUSTER_READY_TIMEOUT)
-        .await
-    {
-        panic!("cluster was not healthy before the test started: {e}");
-    }
+    wait_for_healthy_cluster(&util, info).await;
 
     // Tests share one Toxiproxy daemon, so clear any blocks an earlier test
     // left behind; a half-blocked network looks like a wrapper bug.
@@ -334,24 +318,6 @@ fn assert_outcome(
     }
 }
 
-/// Index of the instance with the given id in the (non-proxied) instance list.
-fn instance_index(info: &TestEnvironmentInfo, instance_id: &str) -> usize {
-    info.database_info
-        .instances
-        .iter()
-        .position(|i| i.instance_id.eq_ignore_ascii_case(instance_id))
-        .unwrap_or_else(|| panic!("instance '{instance_id}' not in database info"))
-}
-
-/// The proxied instance endpoint for `instance_id`. Failover tests connect to a
-/// named instance because the cluster endpoint adds a DNS indirection: the host
-/// changes even when the same node is re-elected, which makes any "did the host
-/// change?" assertion meaningless.
-fn instance_target(info: &TestEnvironmentInfo, instance_id: &str) -> Target {
-    Target::from_proxy_instance(info, instance_index(info, instance_id))
-        .expect("proxied instance target")
-}
-
 /// Resolve the current writer and open a connection to its proxied instance
 /// endpoint. Returns the writer id, which every caller asserts against.
 async fn open_on_writer(
@@ -360,7 +326,7 @@ async fn open_on_writer(
     extra: &[(&str, &str)],
 ) -> (String, FoApp, FoConn) {
     let writer = ctx.util.writer_instance_id().await.expect("writer id");
-    let target = instance_target(info, &writer);
+    let target = proxied_instance_target(info, &writer);
     let (app, conn) = open(ctx, &target, extra).await;
     (writer, app, conn)
 }
@@ -428,7 +394,7 @@ pub async fn fail_from_reader_to_writer(variant: Variant) {
         .random_reader_instance_id()
         .await
         .expect("reader id");
-    let target = instance_target(&info, &reader);
+    let target = proxied_instance_target(&info, &reader);
     let (_app, mut conn) = open(&ctx, &target, &[]).await;
     let sql = liveness_sql(&info);
 
@@ -795,7 +761,7 @@ pub async fn connect_failover_disabled_by_default_fails_normally(variant: Varian
     };
 
     let down = ctx.util.writer_instance_id().await.expect("writer id");
-    let target = instance_target(&info, &down);
+    let target = proxied_instance_target(&info, &down);
     ctx.registry
         .disable_connectivity(&down)
         .await
@@ -845,7 +811,7 @@ pub async fn read_only_error_in_strict_writer_mode_fails_over_to_writer(
         .random_reader_instance_id()
         .await
         .expect("reader id");
-    let target = instance_target(&info, &reader);
+    let target = proxied_instance_target(&info, &reader);
     let props = ctx.variant.mode_props(Mode::StrictWriter);
     let (_app, mut conn) = open(&ctx, &target, &props).await;
     let sql = liveness_sql(&info);
@@ -959,7 +925,7 @@ pub async fn reader_failover_lands_on_a_different_reader(variant: Variant) {
 
     // Connect to one reader, in a mode that must stay on readers.
     let reader = readers[0].clone();
-    let target = instance_target(&info, &reader);
+    let target = proxied_instance_target(&info, &reader);
     let mut props = ctx.variant.mode_props(Mode::StrictReader);
     props.push(("failoverTimeoutMs", SLOW_FAILOVER_TIMEOUT_MS));
     let (_app, mut conn) = open(&ctx, &target, &props).await;
