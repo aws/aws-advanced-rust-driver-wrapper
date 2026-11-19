@@ -42,16 +42,12 @@ impl Dialect for MultiAzClusterMysqlDialect {
         if !table_and_topology_exist {
             return Ok(false);
         }
+        // `SHOW VARIABLES` returns one `(Variable_name, Value)` row; the value is column 1.
         match executor.query_rows(RDS_MYSQL_REPORT_HOST_QUERY).await {
-            Ok(rows) => match rows.get(1).and_then(|column| {
-                column.first().map(|sql_value| match sql_value {
-                    SqlValue::Text(report_host) => !report_host.is_empty(),
-                    _ => false,
-                })
-            }) {
-                Some(res) => Ok(res),
-                None => Ok(false),
-            },
+            Ok(rows) => Ok(matches!(
+                rows.first().and_then(|row| row.get(1)),
+                Some(SqlValue::Text(report_host)) if !report_host.is_empty()
+            )),
             Err(_) => Ok(false),
         }
     }

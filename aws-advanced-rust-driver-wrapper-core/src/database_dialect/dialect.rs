@@ -1201,8 +1201,59 @@ mod tests {
         // The global tables exist but span one region, so the global dialect does not match.
         mock.expect_query_int().returning(|_| Ok(Some(1)));
         mock.expect_query_string().returning(|_| Ok(None));
+        // No `report_host` row, so the Multi-AZ cluster dialect does not match.
+        mock.expect_query_rows().returning(|_| Ok(vec![]));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
+    }
+
+    fn report_host_row(value: &str) -> Vec<SqlValue> {
+        vec![
+            SqlValue::Text("report_host".to_string()),
+            SqlValue::Text(value.to_string()),
+        ]
+    }
+
+    #[rstest]
+    #[case::report_host_set(Ok(vec![report_host_row("10.0.0.1")]), true)]
+    #[case::report_host_empty(Ok(vec![report_host_row("")]), false)]
+    #[case::report_host_null(
+        Ok(vec![vec![SqlValue::Text("report_host".to_string()), SqlValue::Null]]),
+        false
+    )]
+    #[case::no_rows(Ok(vec![]), false)]
+    #[case::query_fails(
+        Err(
+            crate::errors::plugin_error::DriverError::without_info(std::io::Error::other(
+                "connection reset"
+            ),)
+        ),
+        false
+    )]
+    #[tokio::test]
+    async fn test_multi_az_cluster_mysql_is_dialect_reads_report_host_value(
+        #[case] report_host: Result<Vec<Vec<SqlValue>>, crate::errors::plugin_error::DriverError>,
+        #[case] expected: bool,
+    ) {
+        let dialect = DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().times(2).returning(|_| Ok(true));
+        let mut report_host = Some(report_host);
+        mock.expect_query_rows()
+            .times(1)
+            .returning(move |_| report_host.take().expect("query_rows called once"));
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
+    }
+
+    #[tokio::test]
+    async fn test_multi_az_cluster_mysql_is_dialect_short_circuits_without_topology_table() {
+        let dialect = DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(false));
+        mock.expect_query_rows().times(0);
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(false)));
     }
 
     #[tokio::test]
