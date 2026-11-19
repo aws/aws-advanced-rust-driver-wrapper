@@ -1016,52 +1016,180 @@ mod tests {
         assert!(!result);
     }
 
-    #[tokio::test]
-    async fn test_rds_mysql_is_dialect_short_circuits_on_wrong_version() {
-        let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
+    /// One `SHOW VARIABLES` row: `(Variable_name, Value)`.
+    fn show_variable_row(name: &str, value: SqlValue) -> Vec<SqlValue> {
+        vec![SqlValue::Text(name.to_string()), value]
+    }
+
+    fn text(value: &str) -> SqlValue {
+        SqlValue::Text(value.to_string())
+    }
+
+    /// Mock answering the RDS MySQL detection queries. `report_host` of `None` asserts the
+    /// query is never sent.
+    fn mock_for_rds_mysql(
+        version_comment: Vec<Vec<SqlValue>>,
+        report_host: Option<Vec<Vec<SqlValue>>>,
+    ) -> MockQueryExecutor {
+        use crate::database_dialect::constants::{
+            RDS_MYSQL_REPORT_HOST_QUERY, RDS_MYSQL_VERSION_CHECK_QUERY,
+        };
         let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
+        mock.expect_query_rows()
+            .withf(|sql| sql == RDS_MYSQL_VERSION_CHECK_QUERY)
             .times(1)
-            .returning(|_| Ok(Some("MySQL Community Server".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(!result);
+            .return_once(move |_| Ok(version_comment));
+        match report_host {
+            Some(rows) => {
+                mock.expect_query_rows()
+                    .withf(|sql| sql == RDS_MYSQL_REPORT_HOST_QUERY)
+                    .times(1)
+                    .return_once(move |_| Ok(rows));
+            }
+            None => {
+                mock.expect_query_rows()
+                    .withf(|sql| sql == RDS_MYSQL_REPORT_HOST_QUERY)
+                    .times(0);
+            }
+        }
+        mock
+    }
+
+    #[rstest]
+    #[case::rds_mysql(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        Some(vec![show_variable_row("report_host", text(""))]),
+        true
+    )]
+    #[case::report_host_null(
+        vec![show_variable_row("version_comment", text("source distribution"))],
+        Some(vec![show_variable_row("report_host", SqlValue::Null)]),
+        true
+    )]
+    #[case::report_host_set_on_multi_az_cluster(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        Some(vec![show_variable_row("report_host", text("10.0.0.1"))]),
+        false
+    )]
+    #[case::report_host_row_absent(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        Some(vec![]),
+        false
+    )]
+    #[case::community_mysql(
+        vec![show_variable_row("version_comment", text("MySQL Community Server (GPL)"))],
+        None,
+        false
+    )]
+    #[case::invalid_version_comment(
+        vec![show_variable_row("version_comment", text("Invalid"))],
+        None,
+        false
+    )]
+    #[case::version_comment_null(
+        vec![show_variable_row("version_comment", SqlValue::Null)],
+        None,
+        false
+    )]
+    #[case::version_comment_row_absent(vec![], None, false)]
+    #[tokio::test]
+    async fn test_rds_mysql_is_dialect_reads_show_variables_values(
+        #[case] version_comment: Vec<Vec<SqlValue>>,
+        #[case] report_host: Option<Vec<Vec<SqlValue>>>,
+        #[case] expected: bool,
+    ) {
+        let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
+        let mut mock = mock_for_rds_mysql(version_comment, report_host);
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
     }
 
     #[tokio::test]
-    async fn test_rds_mysql_is_dialect_succeeds_when_all_checks_pass() {
+    async fn test_rds_mysql_is_dialect_propagates_a_connection_failure() {
         let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
         let mut mock = MockQueryExecutor::new();
-        let mut call_count = 0;
-        mock.expect_query_string().times(2).returning(move |_| {
-            call_count += 1;
-            if call_count == 1 {
-                Ok(Some("Source distribution".to_string()))
-            } else {
-                Ok(Some(String::new()))
-            }
+        mock.expect_query_rows().times(1).returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
         });
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(result);
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(result.is_err());
+    }
+
+    /// From a plain MySQL starting point (an IP or custom DNS name), an RDS MySQL instance
+    /// resolves to the RDS dialect once the Aurora, global and Multi-AZ checks fail.
+    #[tokio::test]
+    async fn test_try_upgrade_from_mysql_to_rds_mysql() {
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = mock_for_rds_mysql(
+            vec![show_variable_row(
+                "version_comment",
+                text("Source distribution"),
+            )],
+            Some(vec![show_variable_row("report_host", text(""))]),
+        );
+        mock.expect_check_exists().returning(|_| Ok(false));
+        let result = dialect.try_upgrade(&mut mock).await;
+        assert!(matches!(
+            result,
+            Ok(DatabaseDialect::RdsMysql(RdsMysqlDialect))
+        ));
+    }
+
+    #[rstest]
+    #[case::community_mysql(
+        vec![show_variable_row("version_comment", text("MySQL Community Server (GPL)"))],
+        true
+    )]
+    #[case::mixed_case(
+        vec![show_variable_row("version_comment", text("mysql community server"))],
+        true
+    )]
+    #[case::mariadb(
+        vec![show_variable_row("version_comment", text("MariaDB Server"))],
+        false
+    )]
+    #[case::invalid_version_comment(
+        vec![show_variable_row("version_comment", text("Invalid"))],
+        false
+    )]
+    #[case::rds_build(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        false
+    )]
+    #[case::version_comment_null(
+        vec![show_variable_row("version_comment", SqlValue::Null)],
+        false
+    )]
+    #[case::no_rows(vec![], false)]
+    #[tokio::test]
+    async fn test_mysql_is_dialect_reads_version_comment_value(
+        #[case] version_comment: Vec<Vec<SqlValue>>,
+        #[case] expected: bool,
+    ) {
+        use crate::database_dialect::constants::MYSQL_VERSION_QUERY;
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_rows()
+            .withf(|sql| sql == MYSQL_VERSION_QUERY)
+            .times(1)
+            .return_once(move |_| Ok(version_comment));
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
     }
 
     #[tokio::test]
-    async fn test_mysql_is_dialect_returns_true_for_mysql_version() {
+    async fn test_mysql_is_dialect_propagates_a_connection_failure() {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
-            .returning(|_| Ok(Some("MySQL Community Server - GPL".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(result);
-    }
-
-    #[tokio::test]
-    async fn test_mysql_is_dialect_returns_false_for_non_mysql_version() {
-        let dialect = DatabaseDialect::Mysql(MysqlDialect);
-        let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
-            .returning(|_| Ok(Some("MariaDB Server".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(!result);
+        mock.expect_query_rows().times(1).returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
+        });
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
