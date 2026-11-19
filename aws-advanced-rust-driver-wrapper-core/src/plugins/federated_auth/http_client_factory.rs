@@ -34,7 +34,7 @@ const MAX_REDIRECTS: usize = 50;
 
 /// Bounds for both HTTP timeouts, in milliseconds.
 const MIN_TIMEOUT_MS: u64 = 1;
-const MAX_TIMEOUT_MS: u64 = 600_000;
+pub(crate) const MAX_TIMEOUT_MS: u64 = 600_000;
 const TOTAL_TIMEOUT_FACTOR: u64 = 5;
 
 pub(crate) fn get_http_client(

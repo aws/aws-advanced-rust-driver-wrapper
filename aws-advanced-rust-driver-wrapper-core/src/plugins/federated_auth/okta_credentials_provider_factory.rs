@@ -68,14 +68,15 @@ impl CredentialsProviderFactory for OktaCredentialsProviderFactory {
 
 impl OktaCredentialsProviderFactory {
     async fn get_saml_assertion(&self, props: &Properties) -> Result<String, PluginError> {
-        let idp_host =
-            saml_utils::normalize_host(IDP_ENDPOINT.get_string(props).unwrap_or_default())
-                .ok_or_else(|| {
-                    PluginError::configuration(format!(
-                        "The '{}' property is not a valid host.",
-                        IDP_ENDPOINT.name
-                    ))
-                })?;
+        // Checked before the credentials are sent to Okta.
+        if APP_ID.get_string(props).is_none_or(str::is_empty) {
+            return Err(PluginError::configuration(format!(
+                "The '{}' property is required by the {} plugin.",
+                APP_ID.name,
+                okta_auth_plugin::PLUGIN_CODE
+            )));
+        }
+        let idp_host = saml_utils::idp_host(IDP_ENDPOINT.get_string(props))?;
 
         let require_https = IDP_REQUIRE_HTTPS.get_bool(props);
         let session_token = self
@@ -124,9 +125,11 @@ impl OktaCredentialsProviderFactory {
         require_https: bool,
     ) -> Result<String, PluginError> {
         let endpoint = format!(
-            "{}://{}/api/v1/authn",
-            saml_utils::idp_scheme(require_https),
-            IDP_ENDPOINT.get_string(props).unwrap_or_default()
+            "{}/api/v1/authn",
+            saml_utils::idp_base_url(
+                IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+                require_https
+            )
         );
         saml_utils::validate_url(&endpoint, idp_host, require_https)?;
 
@@ -161,7 +164,8 @@ impl OktaCredentialsProviderFactory {
         idp_host: &str,
         require_https: bool,
     ) -> Result<Client, PluginError> {
-        let (socket_timeout_ms, connect_timeout_ms) = http_timeouts(props);
+        let (socket_timeout_ms, connect_timeout_ms) =
+            http_timeouts(okta_auth_plugin::PLUGIN_CODE, props);
         get_http_client(
             okta_auth_plugin::PLUGIN_CODE,
             socket_timeout_ms,
@@ -178,9 +182,11 @@ impl OktaCredentialsProviderFactory {
 
 fn saml_url(props: &Properties) -> String {
     format!(
-        "{}://{}/app/{OKTA_AWS_APP_NAME}/{}/sso/saml",
-        saml_utils::idp_scheme(IDP_REQUIRE_HTTPS.get_bool(props)),
-        IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+        "{}/app/{OKTA_AWS_APP_NAME}/{}/sso/saml",
+        saml_utils::idp_base_url(
+            IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+            IDP_REQUIRE_HTTPS.get_bool(props)
+        ),
         APP_ID.get_string(props).unwrap_or_default()
     )
 }
@@ -219,25 +225,38 @@ fn extract_session_token(body: &str) -> Result<String, PluginError> {
         return Ok(token.to_string());
     }
 
-    // Okta answers a step-up challenge with 200 and a status instead of a token,
-    // so the status is the only thing that explains the failure.
-    Err(PluginError::configuration(match status_of(&response) {
-        Some(status) => format!(
+    // Okta answers 200 with a transaction status when the user must act before a
+    // token is issued, so the status is the only explanation.
+    if let Some(status) = response.get("status").and_then(|s| s.as_str()) {
+        return Err(PluginError::configuration(format!(
             "The session token request to Okta returned status '{status}' instead of a session \
-             token. Multi-factor authentication is not supported."
-        ),
-        None => "Invalid response from the session token request to Okta: no 'sessionToken' \
-                 field."
-            .to_string(),
-    }))
+             token. {}",
+            status_remedy(status)
+        )));
+    }
+
+    Err(PluginError::configuration(
+        match response.get("errorCode").and_then(|c| c.as_str()) {
+            Some(code) => {
+                format!("The session token request to Okta failed with error code '{code}'.")
+            }
+            None => "Invalid response from the session token request to Okta: no \
+                     'sessionToken' field."
+                .to_string(),
+        },
+    ))
 }
 
-/// Read Okta's `status`, or its `errorCode` when the response is an error object.
-fn status_of(response: &serde_json::Value) -> Option<&str> {
-    response
-        .get("status")
-        .or_else(|| response.get("errorCode"))
-        .and_then(|value| value.as_str())
+/// What the user can do about an Okta transaction status.
+fn status_remedy(status: &str) -> &'static str {
+    match status {
+        s if s.starts_with("MFA_") => "Multi-factor authentication is not supported.",
+        "LOCKED_OUT" => "The Okta user is locked out. Unlock the user in Okta and try again.",
+        "PASSWORD_EXPIRED" | "PASSWORD_WARN" | "PASSWORD_RESET" => {
+            "The Okta user's password must be changed. Change it in Okta and try again."
+        }
+        _ => "The plugin cannot complete this step of the Okta sign-in.",
+    }
 }
 
 /// Read the `SAMLResponse` value out of the SSO response by its `name` attribute.
@@ -306,6 +325,17 @@ mod tests {
         );
     }
 
+    #[rstest]
+    fn saml_url_keeps_a_scheme_in_the_endpoint() {
+        let mut props = Properties::new();
+        props.set("idpEndpoint", "https://example.okta.com");
+        props.set("appId", "0oa1b2c3d4");
+        assert_eq!(
+            saml_url(&props),
+            "https://example.okta.com/app/amazon_aws/0oa1b2c3d4/sso/saml"
+        );
+    }
+
     // ─── extract_session_token ──────────────────────────────────────────────
 
     #[rstest]
@@ -340,11 +370,54 @@ mod tests {
     }
 
     #[rstest]
+    #[case::locked_out("LOCKED_OUT", "locked out")]
+    #[case::password_expired("PASSWORD_EXPIRED", "password must be changed")]
+    #[case::password_warn("PASSWORD_WARN", "password must be changed")]
+    #[case::password_reset("PASSWORD_RESET", "password must be changed")]
+    #[case::mfa_enroll("MFA_ENROLL", "Multi-factor authentication is not supported")]
+    #[case::other("RECOVERY", "cannot complete this step")]
+    fn session_token_explains_the_okta_status(#[case] status: &str, #[case] remedy: &str) {
+        let err = extract_session_token(&format!(r#"{{"status":"{status}"}}"#))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(status), "message: {err}");
+        assert!(err.contains(remedy), "message: {err}");
+        if !status.starts_with("MFA_") {
+            assert!(!err.contains("Multi-factor"), "message: {err}");
+        }
+    }
+
+    #[rstest]
     fn session_token_names_the_okta_error_code() {
         let err = extract_session_token(r#"{"errorCode":"E0000047"}"#)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("E0000047"), "message: {err}");
+        assert!(err.contains("error code 'E0000047'"), "message: {err}");
+        assert!(!err.contains("Multi-factor"), "message: {err}");
+    }
+
+    // ─── get_saml_assertion ─────────────────────────────────────────────────
+
+    #[rstest]
+    #[case::missing(None)]
+    #[case::empty(Some(""))]
+    #[tokio::test]
+    async fn a_missing_app_id_fails_before_any_request(#[case] app_id: Option<&str>) {
+        let mut props = Properties::new();
+        // Unresolvable, so reaching the network would fail with a different error.
+        props.set("idpEndpoint", "okta.invalid");
+        if let Some(app_id) = app_id {
+            props.set("appId", app_id);
+        }
+        let err = OktaCredentialsProviderFactory
+            .get_saml_assertion(&props)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("'appId' property is required by the okta plugin"),
+            "message: {err}"
+        );
     }
 
     // ─── extract_saml_response ──────────────────────────────────────────────

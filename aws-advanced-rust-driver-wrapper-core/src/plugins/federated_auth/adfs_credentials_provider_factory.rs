@@ -76,17 +76,11 @@ impl CredentialsProviderFactory for AdfsCredentialsProviderFactory {
 
 impl AdfsCredentialsProviderFactory {
     async fn get_saml_assertion(&self, props: &Properties) -> Result<String, PluginError> {
-        let idp_host =
-            saml_utils::normalize_host(IDP_ENDPOINT.get_string(props).unwrap_or_default())
-                .ok_or_else(|| {
-                    PluginError::configuration(format!(
-                        "The '{}' property is not a valid host.",
-                        IDP_ENDPOINT.name
-                    ))
-                })?;
+        let idp_host = saml_utils::idp_host(IDP_ENDPOINT.get_string(props))?;
 
         let require_https = IDP_REQUIRE_HTTPS.get_bool(props);
-        let (socket_timeout_ms, connect_timeout_ms) = http_timeouts(props);
+        let (socket_timeout_ms, connect_timeout_ms) =
+            http_timeouts(federated_auth_plugin::PLUGIN_CODE, props);
         let client = get_http_client(
             federated_auth_plugin::PLUGIN_CODE,
             socket_timeout_ms,
@@ -193,9 +187,11 @@ fn post_action_failed(summary: &ResponseSummary) -> String {
 
 fn sign_in_page_url(props: &Properties) -> String {
     format!(
-        "{}://{}:{}/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp={}",
-        saml_utils::idp_scheme(IDP_REQUIRE_HTTPS.get_bool(props)),
-        IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+        "{}:{}/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp={}",
+        saml_utils::idp_base_url(
+            IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+            IDP_REQUIRE_HTTPS.get_bool(props)
+        ),
         IDP_PORT.get_string(props).unwrap_or_default(),
         RELAYING_PARTY_ID.get_string(props).unwrap_or_default()
     )
@@ -203,9 +199,11 @@ fn sign_in_page_url(props: &Properties) -> String {
 
 fn form_action_url(props: &Properties, action: &str) -> String {
     format!(
-        "{}://{}:{}{action}",
-        saml_utils::idp_scheme(IDP_REQUIRE_HTTPS.get_bool(props)),
-        IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+        "{}:{}{action}",
+        saml_utils::idp_base_url(
+            IDP_ENDPOINT.get_string(props).unwrap_or_default(),
+            IDP_REQUIRE_HTTPS.get_bool(props)
+        ),
         IDP_PORT.get_string(props).unwrap_or_default()
     )
 }
@@ -448,6 +446,19 @@ mod tests {
             "https://ec2amaz-ab3cdef.example.com:443/adfs/ls/?id=1"
         );
     }
+    /// The reported failure: `https://http://adfs.example.com:443/...`.
+    #[rstest]
+    fn both_urls_keep_a_scheme_in_the_endpoint() {
+        let mut props = props();
+        props.set("idpEndpoint", "http://adfs.example.com");
+        props.set("idpRequireHttps", "false");
+        assert!(sign_in_page_url(&props).starts_with("http://adfs.example.com:443/adfs/ls/"));
+        assert_eq!(
+            form_action_url(&props, "/adfs/ls/?id=1"),
+            "http://adfs.example.com:443/adfs/ls/?id=1"
+        );
+    }
+
     #[rstest]
     fn both_urls_are_built_over_http_when_the_requirement_is_off() {
         let mut props = props();
