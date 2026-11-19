@@ -19,6 +19,7 @@ use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::Dialect;
 use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
+use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
@@ -58,6 +59,7 @@ impl Dialect for MysqlDialect {
         &[
             DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
             DatabaseDialect::AuroraMysql(AuroraMysqlDialect),
+            DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect),
             DatabaseDialect::RdsMysql(RdsMysqlDialect),
         ]
     }

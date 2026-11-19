@@ -389,10 +389,14 @@ pub async fn writer_failover_on_query(variant: Variant) {
         .fetch_instance_id(sql)
         .await
         .expect("instance-id query on the failed-over connection");
-    assert!(
-        !landed.eq_ignore_ascii_case(&original_writer),
-        "failover stayed on the crashed writer '{original_writer}'"
-    );
+    // On a Multi-AZ DB cluster the crash is a temporary network outage, so the
+    // writer does not change and reconnecting to it is the correct outcome.
+    if !ctx.is_maz_cluster {
+        assert!(
+            !landed.eq_ignore_ascii_case(&original_writer),
+            "failover stayed on the crashed writer '{original_writer}'"
+        );
+    }
     assert!(
         aurora_util::verify_writer(&ctx.util, &landed).await,
         "instance '{landed}' is not the cluster writer after failover"

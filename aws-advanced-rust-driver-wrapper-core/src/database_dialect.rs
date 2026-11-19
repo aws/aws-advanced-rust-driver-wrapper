@@ -26,6 +26,8 @@ pub(crate) mod constants;
 pub mod dialect_trait;
 pub(crate) mod global_aurora_mysql_dialect;
 pub(crate) mod global_aurora_pg_dialect;
+pub(crate) mod multi_az_cluster_mysql_dialect;
+pub(crate) mod multi_az_cluster_pg_dialect;
 pub(crate) mod mysql_dialect;
 pub(crate) mod pg_dialect;
 pub(crate) mod rds_mysql_dialect;

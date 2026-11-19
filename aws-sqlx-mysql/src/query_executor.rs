@@ -19,16 +19,47 @@
 //! Converts `sqlx::Error` to `DriverError` internally via `sqlx_driver_error`.
 
 use async_trait::async_trait;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::TopologyInfo;
+use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
 use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
     ProbeOutcome, QueryExecutor, SqlValue, classify_probe_failure,
 };
 use aws_advanced_rust_driver_wrapper_core::errors::sql_state;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec};
-use aws_advanced_rust_driver_wrapper_core::{DriverError, ErrorInfo, HostSpecBuilder, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{
+    DriverError, ErrorInfo, HostAvailability, HostSpecBuilder, PluginError,
+};
 use jiff::Timestamp;
-use sqlx::Row;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
 use sqlx::types::time::PrimitiveDateTime;
+use sqlx::{Column, Row};
+
+/// Position of the column named `name`, matched case-insensitively.
+///
+/// Name lookup through `Row::try_get` fails on prepared `SHOW` statements such as
+/// `SHOW REPLICA STATUS`: the server reports no columns when the statement is
+/// prepared, so sqlx has no name map, even though each row carries its columns.
+fn column_index(row: &MySqlRow, name: &str) -> Result<usize, sqlx::Error> {
+    row.columns()
+        .iter()
+        .position(|c| c.name().eq_ignore_ascii_case(name))
+        .ok_or_else(|| sqlx::Error::ColumnNotFound(name.to_string()))
+}
+
+/// Read a server-id column as a string. Depending on the server version and the
+/// query, MySQL reports server ids as unsigned or signed integers, or as text.
+fn get_id_string<I>(row: &MySqlRow, index: I) -> Result<String, sqlx::Error>
+where
+    I: sqlx::ColumnIndex<MySqlRow> + Copy,
+{
+    if let Ok(id) = row.try_get::<u64, _>(index) {
+        return Ok(id.to_string());
+    }
+    if let Ok(id) = row.try_get::<i64, _>(index) {
+        return Ok(id.to_string());
+    }
+    row.try_get::<String, _>(index)
+}
 
 /// Decode a single column into a `SqlValue` by attempting typed decodes in order.
 /// MySQL returns boolean-style columns as integers, so integers are captured as
@@ -146,6 +177,25 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         }
     }
 
+    async fn check_writer_id_exists(
+        &mut self,
+        sql: &str,
+        dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        match dialect_type {
+            DatabaseDialectType::MultiAzClusterMysql(_) => {
+                // `SHOW REPLICA STATUS` returns a row only on a reader, so the row's
+                // presence is the answer; its columns are not needed.
+                let row = sqlx::query(sql)
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(sqlx_driver_error)?;
+                Ok(row.is_some())
+            }
+            _ => self.check_exists(sql).await,
+        }
+    }
+
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
         let rows = sqlx::query(sql)
             .fetch_all(&mut *self.conn)
@@ -191,7 +241,8 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
             .map_err(sqlx_driver_error)?;
         match rows.first() {
             Some(row) => {
-                let col0: String = row.try_get(0).map_err(sqlx_driver_error)?;
+                // Column 0 is a host id, which a Multi-AZ DB cluster reports as an integer.
+                let col0 = get_id_string(row, 0).map_err(sqlx_driver_error)?;
                 let col1: String = row.try_get(1).map_err(sqlx_driver_error)?;
                 Ok(Some((col0, col1)))
             }
@@ -212,60 +263,116 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
 
     async fn query_topology(
         &mut self,
-        sql: &str,
+        topology_info: TopologyInfo,
         instance_host_pattern: &str,
         default_port: u16,
+        dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(topology_info.topology_query)
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
-            let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
-            let cpu_utilization: f32 = row
-                .try_get::<Option<f32>, _>(2)
-                .map_err(sqlx_driver_error)?
-                .unwrap_or(0.0);
-            let replica_lag: f32 = row
-                .try_get::<Option<f32>, _>(3)
-                .map_err(sqlx_driver_error)?
-                .unwrap_or(0.0);
-            let last_update_time: Timestamp = row
-                .try_get::<Option<PrimitiveDateTime>, _>(4)
-                .ok()
-                .flatten()
-                .and_then(|dt| {
-                    // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
-                    Timestamp::from_nanosecond(dt.assume_utc().unix_timestamp_nanos()).ok()
-                })
-                .unwrap_or_else(|| {
-                    log::warn!(
-                        "Failed to parse last_update_time for server_id='{}'; using Timestamp::now()",
-                        server_id
-                    );
-                    Timestamp::now()
-                });
-            let host = instance_host_pattern.replace('?', &server_id);
-            let role = if is_writer {
-                HostRole::Writer
-            } else {
-                HostRole::Reader
-            };
-            let weight = (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+        match dialect_type {
+            DatabaseDialectType::MultiAzClusterMysql(host_id_query) => {
+                let row = sqlx::query(topology_info.writer_id_query)
+                    .fetch_optional(&mut *self.conn)
+                    .await
+                    .map_err(sqlx_driver_error)?;
+                let writer_id = row
+                    .map(|r| {
+                        column_index(&r, "Source_Server_Id").and_then(|i| get_id_string(&r, i))
+                    })
+                    .transpose()
+                    .map_err(sqlx_driver_error)?;
+                let writer_id = match writer_id {
+                    Some(id) if !id.is_empty() => Some(id),
+                    _ => self
+                        .query_string_pair(host_id_query)
+                        .await?
+                        .map(|(id, _)| id),
+                };
 
-            let host_spec = HostSpecBuilder::new()
-                .host(host)
-                .host_id(server_id)
-                .port(default_port)
-                .role(role)
-                .weight(weight)
-                .last_update_time(last_update_time)
-                .build()
-                .expect("host is always set");
+                for row in &rows {
+                    let endpoint: String = row.try_get(1).map_err(sqlx_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
+                    let instance_name: &str =
+                        &endpoint[0..endpoint.find(".").ok_or_else(|| {
+                            DriverError::without_info(PluginError::from(format!(
+                                "Endpoint malformed: could not extract instance name from {}",
+                                endpoint
+                            )))
+                        })?]; // "instance-name"
+                    let host_id = get_id_string(row, 0).map_err(sqlx_driver_error)?; // "1034958454"
+                    let is_writer = Some(host_id.clone()) == writer_id;
+                    let host = instance_host_pattern.replace('?', instance_name);
 
-            hosts.push(host_spec);
+                    let host_spec: HostSpec = HostSpecBuilder::new()
+                        .host_id(host_id)
+                        .host(host)
+                        .port(default_port)
+                        .role(if is_writer {
+                            HostRole::Writer
+                        } else {
+                            HostRole::Reader
+                        })
+                        .availability(HostAvailability::Available)
+                        .weight(0)
+                        .last_update_time(Timestamp::now())
+                        .build()
+                        .expect("host is always set");
+
+                    hosts.push(host_spec);
+                }
+            }
+            _ => {
+                for row in &rows {
+                    let server_id: String = row.try_get(0).map_err(sqlx_driver_error)?;
+                    let is_writer: bool = row.try_get(1).map_err(sqlx_driver_error)?;
+                    let cpu_utilization: f32 = row
+                        .try_get::<Option<f32>, _>(2)
+                        .map_err(sqlx_driver_error)?
+                        .unwrap_or(0.0);
+                    let replica_lag: f32 = row
+                        .try_get::<Option<f32>, _>(3)
+                        .map_err(sqlx_driver_error)?
+                        .unwrap_or(0.0);
+                    let last_update_time: Timestamp = row
+                        .try_get::<Option<PrimitiveDateTime>, _>(4)
+                        .ok()
+                        .flatten()
+                        .and_then(|dt| {
+                            // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
+                            Timestamp::from_nanosecond(dt.assume_utc().unix_timestamp_nanos()).ok()
+                        })
+                        .unwrap_or_else(|| {
+                            log::warn!(
+                                "Failed to parse last_update_time for server_id='{}'; using Timestamp::now()",
+                                server_id
+                            );
+                            Timestamp::now()
+                        });
+                    let host = instance_host_pattern.replace('?', &server_id);
+                    let role = if is_writer {
+                        HostRole::Writer
+                    } else {
+                        HostRole::Reader
+                    };
+                    let weight =
+                        (replica_lag.round() as i64) * 100 + (cpu_utilization.round() as i64);
+
+                    let host_spec = HostSpecBuilder::new()
+                        .host(host)
+                        .host_id(server_id)
+                        .port(default_port)
+                        .role(role)
+                        .weight(weight)
+                        .last_update_time(last_update_time)
+                        .build()
+                        .expect("host is always set");
+
+                    hosts.push(host_spec);
+                }
+            }
         }
         Ok(hosts)
     }

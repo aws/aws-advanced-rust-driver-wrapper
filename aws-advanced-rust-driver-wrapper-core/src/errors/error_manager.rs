@@ -39,10 +39,12 @@ fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
         DatabaseDialect::Pg(_)
         | DatabaseDialect::AuroraPg(_)
         | DatabaseDialect::GlobalAuroraPg(_)
+        | DatabaseDialect::MultiAzClusterPg(_)
         | DatabaseDialect::RdsPg(_) => &PgErrorHandler,
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
         | DatabaseDialect::GlobalAuroraMysql(_)
+        | DatabaseDialect::MultiAzClusterMysql(_)
         | DatabaseDialect::RdsMysql(_) => &MySqlErrorHandler,
         DatabaseDialect::Unknown => &PgErrorHandler, // TODO: proper handler for unknown dialect
     }

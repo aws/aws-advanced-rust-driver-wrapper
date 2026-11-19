@@ -134,6 +134,8 @@ pub enum HostListProviderType {
     Rds,
     /// Dynamic cross-region topology discovery for Aurora Global Databases.
     GlobalAurora,
+    /// Dynamic topology discovery for multi-AZ clusters.
+    MultiAzCluster,
 }
 
 /// Internal trait for dialect implementations.
