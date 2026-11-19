@@ -21,7 +21,7 @@ use crate::database_dialect::dialect_trait::Dialect;
 use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
 use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
-use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
 
@@ -30,10 +30,14 @@ pub struct MysqlDialect;
 
 impl Dialect for MysqlDialect {
     async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
-        match executor.query_string(MYSQL_VERSION_QUERY).await? {
-            Some(version) => Ok(version.to_lowercase().contains("mysql")),
-            None => Ok(false),
-        }
+        // `SHOW VARIABLES` returns `(Variable_name, Value)` rows; the value is column 1.
+        let rows = executor.query_rows(MYSQL_VERSION_QUERY).await?;
+        Ok(rows.iter().any(|row| {
+            matches!(
+                row.get(1),
+                Some(SqlValue::Text(comment)) if comment.to_lowercase().contains("mysql")
+            )
+        }))
     }
 
     async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {

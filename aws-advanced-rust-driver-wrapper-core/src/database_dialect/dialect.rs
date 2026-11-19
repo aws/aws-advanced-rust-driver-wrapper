@@ -1137,24 +1137,59 @@ mod tests {
         ));
     }
 
+    #[rstest]
+    #[case::community_mysql(
+        vec![show_variable_row("version_comment", text("MySQL Community Server (GPL)"))],
+        true
+    )]
+    #[case::mixed_case(
+        vec![show_variable_row("version_comment", text("mysql community server"))],
+        true
+    )]
+    #[case::mariadb(
+        vec![show_variable_row("version_comment", text("MariaDB Server"))],
+        false
+    )]
+    #[case::invalid_version_comment(
+        vec![show_variable_row("version_comment", text("Invalid"))],
+        false
+    )]
+    #[case::rds_build(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        false
+    )]
+    #[case::version_comment_null(
+        vec![show_variable_row("version_comment", SqlValue::Null)],
+        false
+    )]
+    #[case::no_rows(vec![], false)]
     #[tokio::test]
-    async fn test_mysql_is_dialect_returns_true_for_mysql_version() {
+    async fn test_mysql_is_dialect_reads_version_comment_value(
+        #[case] version_comment: Vec<Vec<SqlValue>>,
+        #[case] expected: bool,
+    ) {
+        use crate::database_dialect::constants::MYSQL_VERSION_QUERY;
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
-            .returning(|_| Ok(Some("MySQL Community Server - GPL".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(result);
+        mock.expect_query_rows()
+            .withf(|sql| sql == MYSQL_VERSION_QUERY)
+            .times(1)
+            .return_once(move |_| Ok(version_comment));
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
     }
 
     #[tokio::test]
-    async fn test_mysql_is_dialect_returns_false_for_non_mysql_version() {
+    async fn test_mysql_is_dialect_propagates_a_connection_failure() {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
-            .returning(|_| Ok(Some("MariaDB Server".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(!result);
+        mock.expect_query_rows().times(1).returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
+        });
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
