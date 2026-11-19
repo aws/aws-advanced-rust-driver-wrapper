@@ -27,15 +27,15 @@ jobs:
       with:
         tool: cargo-msrv
     - name: Verify MSRV of aws-advanced-rust-driver-wrapper-core
-      run: cargo msrv verify --path aws-advanced-rust-driver-wrapper-core
+      run: cargo msrv verify --path aws-advanced-rust-driver-wrapper-core --all-features
     - name: Verify MSRV of aws-sqlx-mysql
-      run: cargo msrv verify --path aws-sqlx-mysql
+      run: cargo msrv verify --path aws-sqlx-mysql --all-features
     - name: Verify MSRV of aws-sqlx-postgres
-      run: cargo msrv verify --path aws-sqlx-postgres
+      run: cargo msrv verify --path aws-sqlx-postgres --all-features
     - name: Verify MSRV of aws-tokio-postgres
-      run: cargo msrv verify --path aws-tokio-postgres
+      run: cargo msrv verify --path aws-tokio-postgres --all-features
     - name: Verify MSRV of aws-deadpool
-      run: cargo msrv verify --path aws-deadpool
+      run: cargo msrv verify --path aws-deadpool --all-features
 
   build:
 
