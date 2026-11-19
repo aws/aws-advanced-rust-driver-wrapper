@@ -40,4 +40,4 @@ jobs:
       - name: Check formatting of aws-deadpool
         run: cargo fmt --check -p aws-deadpool
       - name: Publish crates
-      - run: cargo publish --dry-run
+        run: cargo publish --dry-run
