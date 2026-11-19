@@ -321,7 +321,7 @@ impl FailoverCore {
         err
     }
 
-    /// Fail over while opening a connection and return the new connection as the
+    /// Failover while opening a connection and return the new connection as the
     /// opened one. The open pipeline's caller registers it.
     async fn connect_by_failover<D, P>(
         &self,
