@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 use crate::{PluginError, SessionStateMutable, states::session_state::SessionState};
 use async_trait::async_trait;
 use std::future::Future;
@@ -26,16 +27,17 @@ use std::pin::Pin;
 /// `&mut dyn SessionStateMutable` directly — see [`SessionStateMutable`].
 pub type SessionStateConnection<'a> = &'a mut dyn SessionStateMutable;
 
+/// Future returned by a [`SessionStateFn`]. Resolves to `true` when the handler applied
+/// the session state itself, which skips the default handling.
+pub type SessionStateFnFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 /// Custom session-state handler. Returns a future because applying session state to a
 /// real connection is I/O. Resolves to `true` when it handled the transfer itself, which
 /// skips the default handling.
 pub type SessionStateFn = Box<
     dyn Send
         + Sync
-        + for<'a> Fn(
-            &'a SessionState,
-            SessionStateConnection<'a>,
-        ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>,
+        + for<'a> Fn(&'a SessionState, SessionStateConnection<'a>) -> SessionStateFnFuture<'a>,
 >;
 
 #[async_trait]
