@@ -322,7 +322,8 @@ impl FailoverCore {
     }
 
     /// Failover while opening a connection and return the new connection as the
-    /// opened one. The open pipeline's caller registers it.
+    /// opened one. The failover target is recorded as the routed host so the open
+    /// pipeline's caller registers the connection against the host it reached.
     async fn connect_by_failover<D, P>(
         &self,
         scope: &FailoverScope,
@@ -335,7 +336,8 @@ impl FailoverCore {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let (conn, _host_spec) = scope.failover(plugins, plugin_service, props, ctx).await?;
+        let (conn, host_spec) = scope.failover(plugins, plugin_service, props, ctx).await?;
+        plugin_service.set_routed_host_spec(Some(host_spec));
         // Consumes the in-transaction flag and logs the switch; the open call
         // itself succeeds with the new connection.
         let _ = self.return_failover_success(plugin_service);

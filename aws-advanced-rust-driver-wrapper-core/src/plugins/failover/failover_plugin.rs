@@ -520,8 +520,9 @@ mod tests {
         );
         assert_eq!(env.unread_roles(), 0, "the new writer's role is verified");
         assert_eq!(
-            env.holder.current_host().expect("a host is attached").host,
-            INSTANCE_2
+            env.holder.routed_host_spec().map(|h| h.host),
+            Some(INSTANCE_2.to_string()),
+            "the connection is registered against the new writer"
         );
     }
 
