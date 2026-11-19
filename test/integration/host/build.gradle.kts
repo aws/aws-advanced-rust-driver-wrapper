@@ -48,7 +48,7 @@ dependencies {
     testImplementation("software.amazon.awssdk:secretsmanager:2.31.64")
     testImplementation("org.apache.poi:poi-ooxml:6.0.0")
     testImplementation("org.slf4j:slf4j-simple:2.0.20")
-    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.14.2")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
     testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.21.1")
     testImplementation("io.opentelemetry:opentelemetry-sdk:1.67.0")
     testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.67.0")
