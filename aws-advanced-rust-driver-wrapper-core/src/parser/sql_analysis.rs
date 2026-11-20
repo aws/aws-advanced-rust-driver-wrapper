@@ -56,7 +56,7 @@ use sqlparser::tokenizer::{Token, Tokenizer};
 /// Returns one [`StatementType`] per statement. See the module docs for the
 /// exact return/failure contract.
 pub fn classify_statements(sql: &str, family: DatabaseFamily) -> Vec<StatementType> {
-    analyze_parsed(sql, family, parse_statements(sql, family).as_deref()).0
+    analyze_parsed(parse_statements(sql, family).as_deref()).0
 }
 
 /// Parse `sql` into statements under the given database family.
@@ -77,14 +77,7 @@ pub fn parse_statements(sql: &str, family: DatabaseFamily) -> Option<Vec<Stateme
 /// `parsed` is the result of [`parse_statements`] for the same `sql`, so a
 /// caller that also walks the statements for other purposes parses only once.
 /// Returns the same `(statement_types, for_update)` as [`analyze_sql`].
-///
-/// `_sql` and `_family` are unused; they stay in the signature so existing
-/// callers keep compiling.
-pub fn analyze_parsed(
-    _sql: &str,
-    _family: DatabaseFamily,
-    parsed: Option<&[Statement]>,
-) -> (Vec<StatementType>, bool) {
+pub fn analyze_parsed(parsed: Option<&[Statement]>) -> (Vec<StatementType>, bool) {
     match parsed {
         // Empty or comment-only input tokenizes to zero statements.
         Some([]) => (vec![StatementType::Unknown], false),
@@ -247,7 +240,7 @@ fn set_expr_is_write(body: &SetExpr) -> bool {
 /// `for_update` is `true` when a single parsed query carries a lock clause (see
 /// [`has_lock_clause`] for the parser limitation on `FOR NO KEY UPDATE` etc.).
 pub fn analyze_sql(sql: &str, family: DatabaseFamily) -> (Vec<StatementType>, bool) {
-    analyze_parsed(sql, family, parse_statements(sql, family).as_deref())
+    analyze_parsed(parse_statements(sql, family).as_deref())
 }
 
 /// Whether `sql` contains a row-locking clause (`FOR UPDATE` / `FOR SHARE`).

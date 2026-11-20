@@ -159,7 +159,7 @@ impl SqlParserPlugin {
 fn analyze_single(sql: &str, family: DatabaseFamily, mode: WriteMappingMode) -> SqlContext {
     let clean = clean_sql(sql);
     let parsed = parse_statements(clean.as_deref().unwrap_or(sql), family);
-    let (statement_types, for_update) = analyze_parsed(sql, family, parsed.as_deref());
+    let (statement_types, for_update) = analyze_parsed(parsed.as_deref());
     let write = analyze_write_parsed(sql, clean, parsed.as_deref(), mode);
     SqlContext {
         statement_types: Some(statement_types),
@@ -193,7 +193,7 @@ fn analyze_each(sql: &str, family: DatabaseFamily, mode: WriteMappingMode) -> Sq
     for segment in segments {
         let clean = clean_sql(segment);
         let parsed = parse_statements(clean.as_deref().unwrap_or(segment), family);
-        let (types, locks) = analyze_parsed(segment, family, parsed.as_deref());
+        let (types, locks) = analyze_parsed(parsed.as_deref());
         statement_types.extend(types);
         for_update |= lone && locks;
         let write = analyze_write_parsed(segment, clean, parsed.as_deref(), mode);
