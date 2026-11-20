@@ -78,6 +78,6 @@ jobs:
           draft: true
           name: "AWS Advanced Rust Wrapper - v${{ env.RELEASE_VERSION }}"
           bodyFile: RELEASE_DETAILS.md
-          artifacts: ./target/*.crate
+          artifacts: ./target/package/*.crate
           token: ${{ secrets.GITHUB_TOKEN }}
 
