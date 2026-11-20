@@ -28,20 +28,14 @@
 //! - Successful parse of N statements → `Vec` of length N.
 //! - A parsed-but-unsupported statement → [`StatementType::Unknown`] at its position.
 //! - Empty / comment-only input → `vec![Unknown]`.
-//! - Any parser error → `vec![Unknown]`, **except** a lone PostgreSQL `ABORT` (see
-//!   below). A later invalid statement fails the whole batch → `vec![Unknown]`
-//!   (no partial results).
+//! - Any parser error → `vec![Unknown]`. A later invalid statement fails the whole
+//!   batch → `vec![Unknown]` (no partial results).
 //!
 //! `Unknown` is only ever a classifier *result*; **consumers** decide routing
 //! (conservatively: `Write`/`Unknown`/multi-statement → writer). The classifier
 //! never converts `Unknown` to `Write`.
 //!
-//! ## Known sqlparser 0.62 gaps
-//! - `ABORT` (PG synonym for `ROLLBACK`) does not parse. A **narrow, token-aware,
-//!   Postgres-only** fallback classifies a *lone* `ABORT` (optionally with
-//!   comments/whitespace and a trailing `;`) as [`StatementType::TransactionControl`].
-//!   Anything else — `ABORT; DELETE ...`, `START nonsense`, MySQL `ABORT` — stays
-//!   `Unknown`.
+//! ## Known sqlparser gaps
 //! - `FOR NO KEY UPDATE` / `FOR KEY SHARE` (PG) and `LOCK IN SHARE MODE` (MySQL) do
 //!   not parse → `Unknown`; consumers route them to the writer, which is
 //!   routing-equivalent to the intended `Write` (safe, documented).
@@ -82,11 +76,13 @@ pub fn parse_statements(sql: &str, family: DatabaseFamily) -> Option<Vec<Stateme
 ///
 /// `parsed` is the result of [`parse_statements`] for the same `sql`, so a
 /// caller that also walks the statements for other purposes parses only once.
-/// `sql` is consulted only when `parsed` is `None`, to rescue a lone PostgreSQL
-/// `ABORT`. Returns the same `(statement_types, for_update)` as [`analyze_sql`].
+/// Returns the same `(statement_types, for_update)` as [`analyze_sql`].
+///
+/// `_sql` and `_family` are unused; they stay in the signature so existing
+/// callers keep compiling.
 pub fn analyze_parsed(
-    sql: &str,
-    family: DatabaseFamily,
+    _sql: &str,
+    _family: DatabaseFamily,
     parsed: Option<&[Statement]>,
 ) -> (Vec<StatementType>, bool) {
     match parsed {
@@ -97,40 +93,7 @@ pub fn analyze_parsed(
             let for_update = matches!(stmts, [Statement::Query(q)] if query_has_lock(q));
             (statement_types, for_update)
         }
-        // Parse failure: only a lone Postgres ABORT is rescued; everything else is Unknown.
-        None => (vec![abort_fallback(sql, family)], false),
-    }
-}
-
-/// On parse failure, recognise a *lone* PostgreSQL `ABORT` — which sqlparser 0.62
-/// cannot parse — as transaction control.
-///
-/// Token-aware and comment-aware: accepts `ABORT` optionally surrounded by
-/// comments/whitespace with an optional trailing `;`, in the Postgres dialect only.
-/// Everything else (`ABORT; DELETE ...`, `START nonsense`, MySQL `ABORT`, ...) → `Unknown`.
-fn abort_fallback(sql: &str, family: DatabaseFamily) -> StatementType {
-    if family != DatabaseFamily::Postgres {
-        return StatementType::Unknown;
-    }
-    let mut tokenizer = Tokenizer::new(&PostgreSqlDialect {}, sql);
-    let Ok(tokens) = tokenizer.tokenize() else {
-        return StatementType::Unknown;
-    };
-    // Drop whitespace and comments (both are `Token::Whitespace` in sqlparser).
-    let significant: Vec<Token> = tokens
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_)))
-        .collect();
-
-    let is_lone_abort = matches!(
-        significant.as_slice(),
-        [Token::Word(w)] | [Token::Word(w), Token::SemiColon]
-            if w.value.eq_ignore_ascii_case("ABORT")
-    );
-    if is_lone_abort {
-        StatementType::TransactionControl
-    } else {
-        StatementType::Unknown
+        None => (vec![StatementType::Unknown], false),
     }
 }
 
@@ -214,7 +177,7 @@ fn classify_statement(stmt: &Statement) -> StatementType {
         | Statement::DropConnector { .. }
         | Statement::DropSecret { .. } => Write,
 
-        // Transaction control (BEGIN/START/COMMIT/ROLLBACK/END; ABORT via fallback).
+        // Transaction control (BEGIN/START/COMMIT/ROLLBACK/END; ABORT parses as ROLLBACK).
         Statement::StartTransaction { .. }
         | Statement::Commit { .. }
         | Statement::Rollback { .. } => TransactionControl,
@@ -398,16 +361,17 @@ mod tests {
     #[case::commit(Postgres, "COMMIT", vec![TransactionControl])]
     #[case::rollback(Postgres, "ROLLBACK", vec![TransactionControl])]
     #[case::end(Postgres, "END", vec![TransactionControl])]
-    // --- ABORT fallback: only a lone Postgres ABORT is rescued ---
+    // --- ABORT (PG synonym for ROLLBACK) ---
     #[case::abort(Postgres, "ABORT", vec![TransactionControl])]
     #[case::abort_semicolon(Postgres, "ABORT;", vec![TransactionControl])]
     #[case::abort_lowercase(Postgres, "abort", vec![TransactionControl])]
     #[case::abort_commented(Postgres, "/* c */ ABORT /* d */", vec![TransactionControl])]
-    // NOT rescued: trailing statement must not be hidden
-    #[case::abort_then_delete(Postgres, "ABORT; DELETE FROM users", vec![Unknown])]
-    // NOT rescued: MySQL has no ABORT synonym
-    #[case::abort_mysql(Mysql, "ABORT", vec![Unknown])]
-    // NOT rescued: other malformed transaction-prefix SQL
+    #[case::abort_transaction(Postgres, "ABORT TRANSACTION", vec![TransactionControl])]
+    // A trailing statement is classified on its own, not hidden behind ABORT.
+    #[case::abort_then_delete(Postgres, "ABORT; DELETE FROM users", vec![TransactionControl, Write])]
+    // The parser accepts ABORT in every dialect; MySQL rejects it at execution.
+    #[case::abort_mysql(Mysql, "ABORT", vec![TransactionControl])]
+    // --- Malformed transaction-prefix SQL ---
     #[case::start_nonsense(Postgres, "START nonsense", vec![Unknown])]
     #[case::begin_then_garbage(Postgres, "BEGIN; this is not sql", vec![Unknown])]
     // --- Session control ---
