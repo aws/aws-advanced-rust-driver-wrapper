@@ -196,6 +196,9 @@ public class AuroraTestUtility {
 
     switch (deployment) {
       case AURORA:
+      case AURORA_GLOBAL:
+        // The primary region of a global database is an ordinary Aurora cluster. It is promoted
+        // into a global cluster afterwards, which is what creates the second region.
         createAuroraCluster(
             username, password, dbName, identifier, region, engine, instanceClass,
             version, clusterParameterGroupName, numInstances);
@@ -404,6 +407,7 @@ public class AuroraTestUtility {
             .allocatedStorage(DEFAULT_ALLOCATED_STORAGE)
             .dbClusterInstanceClass(instanceClass)
             .storageType(DEFAULT_STORAGE_TYPE)
+            .enableIAMDatabaseAuthentication(true)
             .iops(DEFAULT_IOPS);
 
     rdsClient.createDBCluster(clusterBuilder.build());
@@ -669,6 +673,9 @@ public class AuroraTestUtility {
   public void deleteCluster(String identifier, DatabaseEngineDeployment deployment, boolean waitForCompletion) {
     switch (deployment) {
       case AURORA:
+      case AURORA_GLOBAL:
+        // A global database's regional members are ordinary Aurora clusters once detached from
+        // the global cluster, which is what the caller must do first.
         this.deleteAuroraCluster(identifier, waitForCompletion);
         break;
       case RDS_MULTI_AZ_CLUSTER:
@@ -676,6 +683,87 @@ public class AuroraTestUtility {
         break;
       default:
         throw new UnsupportedOperationException(deployment.toString());
+    }
+  }
+
+  /** How long to wait between delete attempts, for both instances and clusters. */
+  private static final int DELETE_POLL_SECONDS = 30;
+  /** Attempts the cluster delete gets, spaced by {@link #DELETE_POLL_SECONDS}. */
+  private static final int CLUSTER_DELETE_ATTEMPTS = 10;
+  /** How long one instance gets to reach a state RDS will accept a delete in. */
+  private static final int INSTANCE_DELETE_TIMEOUT_MINUTES = 15;
+
+  /**
+   * Issue the delete for one instance, waiting out any state that forbids it.
+   *
+   * <p>A rejected attempt is retried rather than dropped. An instance fresh out of a failover is
+   * rebooting rather than available, and the last instance of a cluster that still has a replica
+   * cluster is refused until that replica is gone — the latter arrives as a <em>cluster</em> state
+   * error even though a single instance was the target.
+   */
+  private void deleteInstanceUntilAccepted(String instanceId) {
+    final long deadline =
+        System.nanoTime() + TimeUnit.MINUTES.toNanos(INSTANCE_DELETE_TIMEOUT_MINUTES);
+
+    while (true) {
+      try {
+        rdsClient.deleteDBInstance(
+            DeleteDbInstanceRequest.builder()
+                .dbInstanceIdentifier(instanceId)
+                .skipFinalSnapshot(true)
+                .build());
+        return;
+      } catch (DbInstanceNotFoundException ex) {
+        return;
+      } catch (InvalidDbInstanceStateException | InvalidDbClusterStateException ex) {
+        // The same error covers "already deleting", which needs nothing more, and "busy with
+        // something else", which needs another attempt. Only the status tells them apart.
+        if (isInstanceDeletingOrGone(instanceId)) {
+          return;
+        }
+        if (System.nanoTime() >= deadline) {
+          LOGGER.warning("Instance '" + instanceId + "' never reached a state its delete would "
+              + "be accepted in, so the cluster delete is expected to fail: " + ex.getMessage());
+          return;
+        }
+        LOGGER.info("Instance '" + instanceId + "' cannot be deleted yet; retrying.");
+        sleepSeconds(DELETE_POLL_SECONDS);
+      } catch (Exception ex) {
+        LOGGER.warning("Error deleting instance '" + instanceId + "': " + ex);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Whether the instance is already being deleted, or is gone.
+   *
+   * <p>Queries RDS directly rather than through {@code getDBInstance}, which fails the test when
+   * it cannot read the instance — not what a teardown step wants when the instance disappearing
+   * is the outcome it is hoping for.
+   */
+  private boolean isInstanceDeletingOrGone(String instanceId) {
+    try {
+      DescribeDbInstancesResponse response =
+          rdsClient.describeDBInstances((builder) -> builder.dbInstanceIdentifier(instanceId));
+      // An empty list means gone, which `allMatch` already reports as true.
+      return response.dbInstances().stream()
+          .allMatch(instance -> "deleting".equalsIgnoreCase(instance.dbInstanceStatus()));
+    } catch (DbInstanceNotFoundException ex) {
+      return true;
+    } catch (Exception ex) {
+      LOGGER.finest("Could not read the state of instance '" + instanceId + "': " + ex);
+      return false;
+    }
+  }
+
+  /** Sleep, turning an interrupt into an unchecked failure so teardown signatures stay unchanged. */
+  private void sleepSeconds(int seconds) {
+    try {
+      TimeUnit.SECONDS.sleep(seconds);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new RuntimeException(ex);
     }
   }
 
@@ -692,23 +780,14 @@ public class AuroraTestUtility {
     }
     List<DBClusterMember> members = dbCluster.dbClusterMembers();
 
-    // Tear down instances
+    // Tear down instances. The cluster delete below cannot succeed while the cluster still
+    // holds an instance that is not itself deleting, so each delete is pressed until accepted.
     for (DBClusterMember member : members) {
-      try {
-        rdsClient.deleteDBInstance(
-            DeleteDbInstanceRequest.builder()
-                .dbInstanceIdentifier(member.dbInstanceIdentifier())
-                .skipFinalSnapshot(true)
-                .build());
-      } catch (Exception ex) {
-        LOGGER.finest("Error deleting instance '"
-            + member.dbInstanceIdentifier() + "' of Aurora cluster: " + ex.getMessage());
-        // Ignore this error and continue with other instances
-      }
+      deleteInstanceUntilAccepted(member.dbInstanceIdentifier());
     }
 
     // Tear down cluster
-    int remainingAttempts = 5;
+    int remainingAttempts = CLUSTER_DELETE_ATTEMPTS;
     while (--remainingAttempts > 0) {
       try {
         DeleteDbClusterResponse response = rdsClient.deleteDBCluster(
@@ -716,13 +795,20 @@ public class AuroraTestUtility {
         if (response.sdkHttpResponse().isSuccessful()) {
           break;
         }
-        TimeUnit.SECONDS.sleep(30);
+        TimeUnit.SECONDS.sleep(DELETE_POLL_SECONDS);
 
       } catch (DbClusterNotFoundException ex) {
         // ignore
         return;
       } catch (InvalidDbClusterStateException ex) {
-        throw new RuntimeException("Error deleting db cluster " + identifier, ex);
+        // The instances are on their way out but have not gone yet. This is the condition the
+        // retry above exists for, so spend the attempts before reporting a leak.
+        if (remainingAttempts <= 1) {
+          throw new RuntimeException("Error deleting db cluster " + identifier, ex);
+        }
+        LOGGER.warning(
+            "Cluster " + identifier + " is not ready to be deleted yet: " + ex.getMessage());
+        sleepSeconds(DELETE_POLL_SECONDS);
       } catch (Exception ex) {
         LOGGER.warning("Error deleting db cluster " + identifier + ": " + ex);
         return;
@@ -962,6 +1048,10 @@ public class AuroraTestUtility {
         return request.getFeatures().contains(TestEnvironmentFeatures.BLUE_GREEN_DEPLOYMENT)
             ? "db.r7g.2xlarge"
             : "db.r5.large";
+      case AURORA_GLOBAL:
+        // The same class both regions' instances use. Blue/green never combines with a global
+        // database, so the larger class that pairing needs does not apply.
+        return "db.r5.large";
       case RDS:
       case RDS_MULTI_AZ_INSTANCE:
       case RDS_MULTI_AZ_CLUSTER:
@@ -1242,9 +1332,8 @@ public class AuroraTestUtility {
     return dbCluster.dbClusterMembers();
   }
 
-  // Attempt to run a query after the instance is down.
-  // This should initiate the driver failover, first query after a failover
-  // should always throw with the expected error message.
+  // Attempt to run a query after the instance is down. This initiates the driver failover; the
+  // first query after a failover always throws with the expected error message.
   public void assertFirstQueryThrows(Connection connection, Class<? extends SQLException> expectedSQLExceptionClass) {
     assertThrows(
         expectedSQLExceptionClass,
@@ -1406,6 +1495,7 @@ public class AuroraTestUtility {
   protected String getInstanceIdSql(DatabaseEngine databaseEngine, DatabaseEngineDeployment deployment) {
     switch (deployment) {
       case AURORA:
+      case AURORA_GLOBAL:
         switch (databaseEngine) {
           case MYSQL:
             return "SELECT @@aurora_server_id as id";
@@ -1768,6 +1858,238 @@ public class AuroraTestUtility {
         throw new RuntimeException(
             "Unable to delete Blue/Green Deployment after waiting for 120 minutes");
       }
+    }
+  }
+
+  /**
+   * Returns the ARN of a regional cluster, which is how every global-cluster operation identifies
+   * its members.
+   *
+   * @param clusterId the regional cluster identifier
+   * @return the cluster ARN
+   */
+  public String getClusterArn(final String clusterId) {
+    DBCluster cluster = getClusterInfo(clusterId);
+    if (cluster == null) {
+      throw new RuntimeException("Cluster not found: " + clusterId);
+    }
+    return cluster.dbClusterArn();
+  }
+
+  /**
+   * Promotes an existing regional cluster into a new Aurora global cluster, making it the global
+   * cluster's writer member.
+   *
+   * <p>Sends no engine, engine version, database name or encryption setting: RDS rejects any of
+   * them alongside a source cluster, because it takes all four from that cluster.
+   *
+   * @param globalClusterId   the global cluster identifier to create
+   * @param sourceClusterArn  the ARN of the regional cluster to promote
+   */
+  public void createGlobalCluster(String globalClusterId, String sourceClusterArn) {
+    rdsClient.createGlobalCluster(
+        CreateGlobalClusterRequest.builder()
+            .globalClusterIdentifier(globalClusterId)
+            .sourceDBClusterIdentifier(sourceClusterArn)
+            .build());
+  }
+
+  public boolean doesGlobalClusterExist(final String globalClusterId) {
+    return describeGlobalCluster(globalClusterId) != null;
+  }
+
+  /**
+   * Returns the global cluster, or null when it does not exist.
+   *
+   * @param globalClusterId the global cluster identifier
+   * @return the global cluster, or null
+   */
+  public @Nullable GlobalCluster describeGlobalCluster(final String globalClusterId) {
+    try {
+      DescribeGlobalClustersResponse response =
+          rdsClient.describeGlobalClusters(
+              DescribeGlobalClustersRequest.builder()
+                  .globalClusterIdentifier(globalClusterId)
+                  .build());
+      return response.globalClusters().isEmpty() ? null : response.globalClusters().get(0);
+    } catch (GlobalClusterNotFoundException ex) {
+      return null;
+    }
+  }
+
+  /**
+   * Waits until the global cluster reports {@code available}.
+   *
+   * @param globalClusterId the global cluster identifier
+   * @param timeoutMinutes  how long to wait
+   */
+  public void waitUntilGlobalClusterAvailable(String globalClusterId, int timeoutMinutes)
+      throws InterruptedException {
+    final long waitTillNanoTime = System.nanoTime() + TimeUnit.MINUTES.toNanos(timeoutMinutes);
+    while (System.nanoTime() < waitTillNanoTime) {
+      GlobalCluster globalCluster = describeGlobalCluster(globalClusterId);
+      if (globalCluster != null && "available".equalsIgnoreCase(globalCluster.status())) {
+        LOGGER.finest("Global cluster " + globalClusterId + " is available");
+        return;
+      }
+      LOGGER.finest("Global cluster status (waiting): "
+          + (globalCluster == null ? "not found" : globalCluster.status()));
+      TimeUnit.SECONDS.sleep(15);
+    }
+    throw new RuntimeException("Global cluster " + globalClusterId
+        + " did not become available within " + timeoutMinutes + " minutes.");
+  }
+
+  /**
+   * Returns the global cluster's own endpoint, which resolves to whichever region currently holds
+   * the writer.
+   *
+   * @param globalClusterId the global cluster identifier
+   * @return the endpoint, or null when this global cluster published none
+   */
+  public @Nullable String getGlobalClusterEndpoint(final String globalClusterId) {
+    GlobalCluster globalCluster = describeGlobalCluster(globalClusterId);
+    return globalCluster == null ? null : globalCluster.endpoint();
+  }
+
+  /**
+   * Creates a secondary-region member of an existing global cluster, plus its instances.
+   *
+   * <p>Must be called on a utility bound to the secondary region, since {@code CreateDBCluster}
+   * is regional. No master credentials are passed: a secondary member inherits them from the
+   * global cluster and rejects its own.
+   *
+   * @param secondaryClusterId the cluster identifier to create in this utility's region
+   * @param globalClusterId    the global cluster to join
+   * @param engine             the engine, which must match the global cluster's
+   * @param engineVersion      the engine version, which must match the global cluster's
+   * @param instanceClass      the instance class for the cluster's instances
+   * @param numInstances       how many instances to create
+   * @throws InterruptedException if the instances do not come up in time
+   */
+  public void createSecondaryCluster(
+      String secondaryClusterId,
+      String globalClusterId,
+      String engine,
+      String engineVersion,
+      String instanceClass,
+      int numInstances)
+      throws InterruptedException {
+    rdsClient.createDBCluster(
+        CreateDbClusterRequest.builder()
+            .dbClusterIdentifier(secondaryClusterId)
+            .globalClusterIdentifier(globalClusterId)
+            .engine(engine)
+            .engineVersion(engineVersion)
+            .enableIAMDatabaseAuthentication(true)
+            .storageEncrypted(true)
+            // A cross-region member of an encrypted global cluster needs a key in its own region;
+            // the source cluster's key is not reachable from here.
+            .kmsKeyId("alias/aws/rds")
+            .tags(this.getTag())
+            .build());
+
+    for (int i = 1; i <= numInstances; i++) {
+      rdsClient.createDBInstance(
+          CreateDbInstanceRequest.builder()
+              .dbClusterIdentifier(secondaryClusterId)
+              .dbInstanceIdentifier(secondaryClusterId + "-" + i)
+              .dbInstanceClass(instanceClass)
+              .engine(engine)
+              .engineVersion(engineVersion)
+              .publiclyAccessible(true)
+              .tags(this.getTag())
+              .build());
+    }
+
+    final RdsWaiter waiter = rdsClient.waiter();
+    WaiterResponse<DescribeDbInstancesResponse> waiterResponse =
+        waiter.waitUntilDBInstanceAvailable(
+            (requestBuilder) ->
+                requestBuilder.filters(
+                    Filter.builder().name("db-cluster-id").values(secondaryClusterId).build()),
+            (configurationBuilder) ->
+                configurationBuilder.maxAttempts(480).waitTimeout(Duration.ofMinutes(240)));
+
+    if (waiterResponse.matched().exception().isPresent()) {
+      throw new InterruptedException(
+          "Secondary cluster " + secondaryClusterId + " instances did not become available.");
+    }
+  }
+
+  /**
+   * Detaches a regional cluster from its global cluster, leaving it standalone.
+   *
+   * <p>Required before either can be deleted: RDS refuses to delete a global cluster that still
+   * has members, and refuses to delete a member while the global cluster holds it.
+   *
+   * @param globalClusterId the global cluster identifier
+   * @param clusterArn      the ARN of the member to detach
+   */
+  public void removeClusterFromGlobalCluster(String globalClusterId, String clusterArn) {
+    try {
+      rdsClient.removeFromGlobalCluster(
+          RemoveFromGlobalClusterRequest.builder()
+              .globalClusterIdentifier(globalClusterId)
+              .dbClusterIdentifier(clusterArn)
+              .build());
+    } catch (GlobalClusterNotFoundException | DbClusterNotFoundException ex) {
+      // Already gone; nothing to detach.
+    }
+  }
+
+  /**
+   * Waits until {@code clusterArn} is no longer a member of the global cluster.
+   *
+   * <p>{@code RemoveFromGlobalCluster} returns before the membership change is visible, and RDS
+   * refuses to delete a cluster it still considers attached. The global cluster's member list is
+   * the authoritative signal: the member cluster's own status stays {@code available} throughout
+   * the detach.
+   *
+   * @param globalClusterId the global cluster identifier
+   * @param clusterArn      the ARN of the member being detached
+   * @param timeoutMinutes  how long to wait
+   * @return true once the member is gone, false if it was still attached at the deadline
+   */
+  public boolean waitUntilClusterDetached(
+      String globalClusterId, String clusterArn, int timeoutMinutes) throws InterruptedException {
+    final long waitTillNanoTime = System.nanoTime() + TimeUnit.MINUTES.toNanos(timeoutMinutes);
+    while (System.nanoTime() < waitTillNanoTime) {
+      GlobalCluster globalCluster = describeGlobalCluster(globalClusterId);
+      if (globalCluster == null) {
+        return true;
+      }
+      boolean stillAttached = false;
+      for (GlobalClusterMember member : globalCluster.globalClusterMembers()) {
+        if (clusterArn.equals(member.dbClusterArn())) {
+          stillAttached = true;
+          break;
+        }
+      }
+      if (!stillAttached) {
+        LOGGER.finest("Cluster " + clusterArn + " is no longer a member of " + globalClusterId);
+        return true;
+      }
+      TimeUnit.SECONDS.sleep(5);
+    }
+    LOGGER.warning("Cluster " + clusterArn + " was still a member of " + globalClusterId
+        + " after " + timeoutMinutes + " minutes; the deletions that follow will likely fail.");
+    return false;
+  }
+
+  /**
+   * Deletes an empty global cluster. Detach every member first.
+   *
+   * @param globalClusterId the global cluster identifier
+   */
+  public void deleteGlobalCluster(String globalClusterId) {
+    try {
+      rdsClient.deleteGlobalCluster(
+          DeleteGlobalClusterRequest.builder()
+              .globalClusterIdentifier(globalClusterId)
+              .build());
+    } catch (GlobalClusterNotFoundException ex) {
+      // Already gone.
     }
   }
 

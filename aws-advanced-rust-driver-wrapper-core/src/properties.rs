@@ -24,19 +24,20 @@ use std::fmt;
 
 /// Driver-agnostic property bag parsed from a connection string.
 ///
-/// Mirrors Java's `Properties` usage: a flat `HashMap<String, String>` that
-/// `WrapperProperty` constants read from with typed accessors.
+/// A flat `HashMap<String, String>` that `WrapperProperty` constants read from
+/// with typed accessors.
 #[derive(Clone, Default)]
 pub struct Properties {
     inner: HashMap<String, String>,
 }
 
-/// Property names whose values are secrets and must never be rendered.
+/// Property names whose values must never be rendered: a credential, or an
+/// identifier that locates one.
 ///
 /// Matched whole-key, not by substring: `iamTokenExpiration` and
 /// `iamAccessTokenPropertyName` both contain "token" but are not secrets, and
 /// masking the latter would hide where the auth token was routed.
-pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword"];
+pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword", "secretsManagerSecretId"];
 
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -88,7 +89,7 @@ impl Properties {
 
 /// A known wrapper property definition with name, default, description, and optional choices.
 ///
-/// Mirrors Java's `AwsWrapperProperty`. Use the typed accessors (`get_string`, `get_bool`, etc.)
+/// Use the typed accessors (`get_string`, `get_bool`, etc.)
 /// to read values from a `Properties` bag with fallback to the default.
 #[derive(Debug, Clone)]
 pub struct WrapperProperty {

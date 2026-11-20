@@ -23,11 +23,16 @@
 
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+use crate::database_dialect::constants::{
+    MULTI_AZ_CLUSTER_MYSQL_INSTANCE_ID_QUERY, MULTI_AZ_CLUSTER_PG_INSTANCE_ID_QUERY,
+};
 use crate::database_dialect::dialect_trait::{
     BlueGreenInfo, Dialect, GlobalTopologyInfo, HostListProviderType, TopologyInfo,
 };
 use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
 use crate::database_dialect::global_aurora_pg_dialect::GlobalAuroraPgDialect;
+use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
+use crate::database_dialect::multi_az_cluster_pg_dialect::MultiAzClusterPgDialect;
 use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
@@ -49,10 +54,12 @@ macro_rules! delegate {
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*),
+            DatabaseDialect::MultiAzClusterPg(d) => d.$method($($arg),*),
             DatabaseDialect::Mysql(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::MultiAzClusterMysql(d) => d.$method($($arg),*),
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
             }
@@ -68,10 +75,12 @@ macro_rules! delegate_async {
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::MultiAzClusterPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::MultiAzClusterMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
             }
@@ -81,20 +90,31 @@ macro_rules! delegate_async {
 
 // ─── DatabaseDialect Enum ────────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatabaseDialectType {
+    MultiAzClusterPg(&'static str),
+    MultiAzClusterMysql(&'static str),
+    NonMultiAzCluster,
+}
+
 /// Database dialect — provides engine-specific queries, probing logic, and configuration.
 ///
 /// Each variant wraps a zero-sized dialect struct that implements the `Dialect` trait.
 /// Methods are delegated via macro to the inner struct.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DatabaseDialect {
     Pg(PgDialect),
     AuroraPg(AuroraPgDialect),
     GlobalAuroraPg(GlobalAuroraPgDialect),
     RdsPg(RdsPgDialect),
+    MultiAzClusterPg(MultiAzClusterPgDialect),
     Mysql(MysqlDialect),
     AuroraMysql(AuroraMysqlDialect),
     GlobalAuroraMysql(GlobalAuroraMysqlDialect),
     RdsMysql(RdsMysqlDialect),
+    MultiAzClusterMysql(MultiAzClusterMysqlDialect),
+
     /// Placeholder for unidentified database engines.
     ///
     /// Used transiently during dialect resolution when the host URL doesn't match
@@ -142,6 +162,17 @@ impl DatabaseDialect {
     }
 
     // ─── Pure methods (no I/O) ───
+    pub fn dialect_type(&self) -> DatabaseDialectType {
+        match self {
+            DatabaseDialect::MultiAzClusterPg(_) => {
+                DatabaseDialectType::MultiAzClusterPg(MULTI_AZ_CLUSTER_PG_INSTANCE_ID_QUERY)
+            }
+            DatabaseDialect::MultiAzClusterMysql(_) => {
+                DatabaseDialectType::MultiAzClusterMysql(MULTI_AZ_CLUSTER_MYSQL_INSTANCE_ID_QUERY)
+            }
+            _ => DatabaseDialectType::NonMultiAzCluster,
+        }
+    }
 
     /// Default port for this database engine.
     pub fn default_port(&self) -> u16 {
@@ -157,10 +188,12 @@ impl DatabaseDialect {
             return &[
                 Self::GlobalAuroraPg(GlobalAuroraPgDialect),
                 Self::AuroraPg(AuroraPgDialect),
+                Self::MultiAzClusterPg(MultiAzClusterPgDialect),
                 Self::RdsPg(RdsPgDialect),
                 Self::Pg(PgDialect),
                 Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
                 Self::AuroraMysql(AuroraMysqlDialect),
+                Self::MultiAzClusterMysql(MultiAzClusterMysqlDialect),
                 Self::RdsMysql(RdsMysqlDialect),
                 Self::Mysql(MysqlDialect),
             ];
@@ -272,10 +305,14 @@ impl DatabaseDialect {
             "aurora-pg" => Some(Self::AuroraPg(AuroraPgDialect)),
             "global-aurora-pg" => Some(Self::GlobalAuroraPg(GlobalAuroraPgDialect)),
             "rds-pg" => Some(Self::RdsPg(RdsPgDialect)),
+            "rds-multi-az-pg-cluster" => Some(Self::MultiAzClusterPg(MultiAzClusterPgDialect)),
             "mysql" => Some(Self::Mysql(MysqlDialect)),
             "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
             "global-aurora-mysql" => Some(Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect)),
             "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
+            "rds-multi-az-mysql-cluster" => {
+                Some(Self::MultiAzClusterMysql(MultiAzClusterMysqlDialect))
+            }
             _ => None,
         }
     }
@@ -289,10 +326,12 @@ impl DatabaseDialect {
             "aurora-pg",
             "global-aurora-pg",
             "rds-pg",
+            "rds-multi-az-pg-cluster",
             "mysql",
             "aurora-mysql",
             "global-aurora-mysql",
             "rds-mysql",
+            "rds-multi-az-mysql-cluster",
         ]
     }
 
@@ -303,10 +342,12 @@ impl DatabaseDialect {
             Self::AuroraPg(_) => "aurora-pg",
             Self::GlobalAuroraPg(_) => "global-aurora-pg",
             Self::RdsPg(_) => "rds-pg",
+            Self::MultiAzClusterPg(_) => "rds-multi-az-pg-cluster",
             Self::Mysql(_) => "mysql",
             Self::AuroraMysql(_) => "aurora-mysql",
             Self::GlobalAuroraMysql(_) => "global-aurora-mysql",
             Self::RdsMysql(_) => "rds-mysql",
+            Self::MultiAzClusterMysql(_) => "rds-multi-az-mysql-cluster",
             Self::Unknown => "unknown",
         }
     }
@@ -975,52 +1016,180 @@ mod tests {
         assert!(!result);
     }
 
-    #[tokio::test]
-    async fn test_rds_mysql_is_dialect_short_circuits_on_wrong_version() {
-        let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
+    /// One `SHOW VARIABLES` row: `(Variable_name, Value)`.
+    fn show_variable_row(name: &str, value: SqlValue) -> Vec<SqlValue> {
+        vec![SqlValue::Text(name.to_string()), value]
+    }
+
+    fn text(value: &str) -> SqlValue {
+        SqlValue::Text(value.to_string())
+    }
+
+    /// Mock answering the RDS MySQL detection queries. `report_host` of `None` asserts the
+    /// query is never sent.
+    fn mock_for_rds_mysql(
+        version_comment: Vec<Vec<SqlValue>>,
+        report_host: Option<Vec<Vec<SqlValue>>>,
+    ) -> MockQueryExecutor {
+        use crate::database_dialect::constants::{
+            RDS_MYSQL_REPORT_HOST_QUERY, RDS_MYSQL_VERSION_CHECK_QUERY,
+        };
         let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
+        mock.expect_query_rows()
+            .withf(|sql| sql == RDS_MYSQL_VERSION_CHECK_QUERY)
             .times(1)
-            .returning(|_| Ok(Some("MySQL Community Server".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(!result);
+            .return_once(move |_| Ok(version_comment));
+        match report_host {
+            Some(rows) => {
+                mock.expect_query_rows()
+                    .withf(|sql| sql == RDS_MYSQL_REPORT_HOST_QUERY)
+                    .times(1)
+                    .return_once(move |_| Ok(rows));
+            }
+            None => {
+                mock.expect_query_rows()
+                    .withf(|sql| sql == RDS_MYSQL_REPORT_HOST_QUERY)
+                    .times(0);
+            }
+        }
+        mock
+    }
+
+    #[rstest]
+    #[case::rds_mysql(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        Some(vec![show_variable_row("report_host", text(""))]),
+        true
+    )]
+    #[case::report_host_null(
+        vec![show_variable_row("version_comment", text("source distribution"))],
+        Some(vec![show_variable_row("report_host", SqlValue::Null)]),
+        true
+    )]
+    #[case::report_host_set_on_multi_az_cluster(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        Some(vec![show_variable_row("report_host", text("10.0.0.1"))]),
+        false
+    )]
+    #[case::report_host_row_absent(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        Some(vec![]),
+        false
+    )]
+    #[case::community_mysql(
+        vec![show_variable_row("version_comment", text("MySQL Community Server (GPL)"))],
+        None,
+        false
+    )]
+    #[case::invalid_version_comment(
+        vec![show_variable_row("version_comment", text("Invalid"))],
+        None,
+        false
+    )]
+    #[case::version_comment_null(
+        vec![show_variable_row("version_comment", SqlValue::Null)],
+        None,
+        false
+    )]
+    #[case::version_comment_row_absent(vec![], None, false)]
+    #[tokio::test]
+    async fn test_rds_mysql_is_dialect_reads_show_variables_values(
+        #[case] version_comment: Vec<Vec<SqlValue>>,
+        #[case] report_host: Option<Vec<Vec<SqlValue>>>,
+        #[case] expected: bool,
+    ) {
+        let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
+        let mut mock = mock_for_rds_mysql(version_comment, report_host);
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
     }
 
     #[tokio::test]
-    async fn test_rds_mysql_is_dialect_succeeds_when_all_checks_pass() {
+    async fn test_rds_mysql_is_dialect_propagates_a_connection_failure() {
         let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
         let mut mock = MockQueryExecutor::new();
-        let mut call_count = 0;
-        mock.expect_query_string().times(2).returning(move |_| {
-            call_count += 1;
-            if call_count == 1 {
-                Ok(Some("Source distribution".to_string()))
-            } else {
-                Ok(Some(String::new()))
-            }
+        mock.expect_query_rows().times(1).returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
         });
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(result);
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(result.is_err());
+    }
+
+    /// From a plain MySQL starting point (an IP or custom DNS name), an RDS MySQL instance
+    /// resolves to the RDS dialect once the Aurora, global and Multi-AZ checks fail.
+    #[tokio::test]
+    async fn test_try_upgrade_from_mysql_to_rds_mysql() {
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = mock_for_rds_mysql(
+            vec![show_variable_row(
+                "version_comment",
+                text("Source distribution"),
+            )],
+            Some(vec![show_variable_row("report_host", text(""))]),
+        );
+        mock.expect_check_exists().returning(|_| Ok(false));
+        let result = dialect.try_upgrade(&mut mock).await;
+        assert!(matches!(
+            result,
+            Ok(DatabaseDialect::RdsMysql(RdsMysqlDialect))
+        ));
+    }
+
+    #[rstest]
+    #[case::community_mysql(
+        vec![show_variable_row("version_comment", text("MySQL Community Server (GPL)"))],
+        true
+    )]
+    #[case::mixed_case(
+        vec![show_variable_row("version_comment", text("mysql community server"))],
+        true
+    )]
+    #[case::mariadb(
+        vec![show_variable_row("version_comment", text("MariaDB Server"))],
+        false
+    )]
+    #[case::invalid_version_comment(
+        vec![show_variable_row("version_comment", text("Invalid"))],
+        false
+    )]
+    #[case::rds_build(
+        vec![show_variable_row("version_comment", text("Source distribution"))],
+        false
+    )]
+    #[case::version_comment_null(
+        vec![show_variable_row("version_comment", SqlValue::Null)],
+        false
+    )]
+    #[case::no_rows(vec![], false)]
+    #[tokio::test]
+    async fn test_mysql_is_dialect_reads_version_comment_value(
+        #[case] version_comment: Vec<Vec<SqlValue>>,
+        #[case] expected: bool,
+    ) {
+        use crate::database_dialect::constants::MYSQL_VERSION_QUERY;
+        let dialect = DatabaseDialect::Mysql(MysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_rows()
+            .withf(|sql| sql == MYSQL_VERSION_QUERY)
+            .times(1)
+            .return_once(move |_| Ok(version_comment));
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
     }
 
     #[tokio::test]
-    async fn test_mysql_is_dialect_returns_true_for_mysql_version() {
+    async fn test_mysql_is_dialect_propagates_a_connection_failure() {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
-            .returning(|_| Ok(Some("MySQL Community Server - GPL".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(result);
-    }
-
-    #[tokio::test]
-    async fn test_mysql_is_dialect_returns_false_for_non_mysql_version() {
-        let dialect = DatabaseDialect::Mysql(MysqlDialect);
-        let mut mock = MockQueryExecutor::new();
-        mock.expect_query_string()
-            .returning(|_| Ok(Some("MariaDB Server".to_string())));
-        let result = dialect.is_dialect(&mut mock).await.unwrap();
-        assert!(!result);
+        mock.expect_query_rows().times(1).returning(|_| {
+            Err(crate::errors::plugin_error::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
+        });
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
@@ -1066,6 +1235,7 @@ mod tests {
         // RdsPg reads (rds_tools, aurora_stat_utils); aurora_stat_utils present rules it out.
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
     }
@@ -1094,6 +1264,7 @@ mod tests {
         mock.expect_query_int().returning(|_| Ok(Some(1)));
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(true)]]));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraPg(AuroraPgDialect));
     }
@@ -1106,6 +1277,7 @@ mod tests {
         mock.expect_query_bool().returning(|_| Ok(Some(false)));
         mock.expect_query_rows()
             .returning(|_| Ok(vec![vec![SqlValue::Bool(true), SqlValue::Bool(false)]]));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::RdsPg(RdsPgDialect));
     }
@@ -1115,6 +1287,7 @@ mod tests {
         let dialect = DatabaseDialect::Pg(PgDialect);
         let mut mock = mock_for_pg_objects(false, false, false);
         mock.expect_query_bool().returning(|_| Ok(Some(false)));
+        mock.expect_query_string().returning(|_| Ok(None));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::Pg(PgDialect));
     }
@@ -1150,10 +1323,65 @@ mod tests {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_check_exists().returning(|_| Ok(true));
+        mock.expect_check_writer_id_exists()
+            .returning(|_, _| Ok(true));
+        mock.expect_query_rows().returning(|_| Ok(vec![]));
         // The global tables exist but span one region, so the global dialect does not match.
         mock.expect_query_int().returning(|_| Ok(Some(1)));
+        mock.expect_query_string().returning(|_| Ok(None));
+        // No `report_host` row, so the Multi-AZ cluster dialect does not match.
+        mock.expect_query_rows().returning(|_| Ok(vec![]));
         let result = dialect.try_upgrade(&mut mock).await.unwrap();
         assert_eq!(result, DatabaseDialect::AuroraMysql(AuroraMysqlDialect));
+    }
+
+    fn report_host_row(value: &str) -> Vec<SqlValue> {
+        vec![
+            SqlValue::Text("report_host".to_string()),
+            SqlValue::Text(value.to_string()),
+        ]
+    }
+
+    #[rstest]
+    #[case::report_host_set(Ok(vec![report_host_row("10.0.0.1")]), true)]
+    #[case::report_host_empty(Ok(vec![report_host_row("")]), false)]
+    #[case::report_host_null(
+        Ok(vec![vec![SqlValue::Text("report_host".to_string()), SqlValue::Null]]),
+        false
+    )]
+    #[case::no_rows(Ok(vec![]), false)]
+    #[case::query_fails(
+        Err(
+            crate::errors::plugin_error::DriverError::without_info(std::io::Error::other(
+                "connection reset"
+            ),)
+        ),
+        false
+    )]
+    #[tokio::test]
+    async fn test_multi_az_cluster_mysql_is_dialect_reads_report_host_value(
+        #[case] report_host: Result<Vec<Vec<SqlValue>>, crate::errors::plugin_error::DriverError>,
+        #[case] expected: bool,
+    ) {
+        let dialect = DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().times(2).returning(|_| Ok(true));
+        let mut report_host = Some(report_host);
+        mock.expect_query_rows()
+            .times(1)
+            .returning(move |_| report_host.take().expect("query_rows called once"));
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(is_dialect) if is_dialect == expected));
+    }
+
+    #[tokio::test]
+    async fn test_multi_az_cluster_mysql_is_dialect_short_circuits_without_topology_table() {
+        let dialect = DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists().returning(|_| Ok(false));
+        mock.expect_query_rows().times(0);
+        let result = dialect.is_dialect(&mut mock).await;
+        assert!(matches!(result, Ok(false)));
     }
 
     #[tokio::test]

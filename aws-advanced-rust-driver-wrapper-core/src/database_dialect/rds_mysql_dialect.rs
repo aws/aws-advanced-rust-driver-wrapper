@@ -17,7 +17,8 @@ use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::constants::*;
 use crate::database_dialect::dialect_trait::{BlueGreenInfo, Dialect};
 use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDialect;
-use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
+use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostRole;
 
@@ -26,18 +27,22 @@ pub struct RdsMysqlDialect;
 
 impl Dialect for RdsMysqlDialect {
     async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
-        match executor.query_string(RDS_MYSQL_VERSION_CHECK_QUERY).await? {
-            Some(version) => {
-                if !version.eq_ignore_ascii_case("Source distribution") {
-                    return Ok(false);
-                }
-            }
-            None => return Ok(false),
+        // `SHOW VARIABLES` returns `(Variable_name, Value)` rows; the value is column 1.
+        let version_comment = executor.query_rows(RDS_MYSQL_VERSION_CHECK_QUERY).await?;
+        let is_rds_build = matches!(
+            version_comment.first().and_then(|row| row.get(1)),
+            Some(SqlValue::Text(comment)) if comment.eq_ignore_ascii_case("Source distribution")
+        );
+        if !is_rds_build {
+            return Ok(false);
         }
-        match executor.query_string(RDS_MYSQL_REPORT_HOST_QUERY).await? {
-            Some(report_host) => Ok(report_host.is_empty()),
-            None => Ok(true),
-        }
+        // RDS MySQL leaves `report_host` empty; a Multi-AZ DB cluster sets it.
+        let report_host = executor.query_rows(RDS_MYSQL_REPORT_HOST_QUERY).await?;
+        Ok(match report_host.first().and_then(|row| row.get(1)) {
+            Some(SqlValue::Null) => true,
+            Some(SqlValue::Text(host)) => host.is_empty(),
+            _ => false,
+        })
     }
 
     async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
@@ -63,6 +68,7 @@ impl Dialect for RdsMysqlDialect {
         &[
             DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect),
             DatabaseDialect::AuroraMysql(AuroraMysqlDialect),
+            DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect),
         ]
     }
 

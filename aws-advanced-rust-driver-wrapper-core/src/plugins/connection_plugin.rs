@@ -17,7 +17,7 @@
 //! Each plugin declares which methods it subscribes to via `subscribed_methods()`.
 //! The plugin chain calls only subscribed plugins for a given method name.
 //! Plugins receive a "next" callable to delegate downstream, enabling
-//! pre/post hooks, short-circuiting, and error interception (like JDBC).
+//! pre/post hooks, short-circuiting, and error interception.
 //!
 //! All services are accessed through `PipelineContext` passed at call time,
 //! eliminating the need for plugins to store `Arc` references.
@@ -32,20 +32,19 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::host_info::{HostRole, HostSpec};
-use crate::host_list_provider::HostListProviderService;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::blue_green_plugin::BlueGreenPlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
+use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
 use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::SqlParserPlugin;
-use crate::properties::Properties;
 use enumset::EnumSet;
 use std::any::Any;
 use std::collections::HashMap;
@@ -102,6 +101,7 @@ macro_rules! delegate {
             ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::GdbFailoverPlugin(d) => d.$method($($arg),*),
             #[cfg(any(feature = "federated-auth", feature = "okta"))]
             ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "iam")]
@@ -123,6 +123,7 @@ macro_rules! delegate_async {
             ConnectionPlugin::AwsSecretsManagerPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::DefaultConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::FailoverPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::GdbFailoverPlugin(d) => d.$method($($arg),*).await,
             #[cfg(any(feature = "federated-auth", feature = "okta"))]
             ConnectionPlugin::SamlAuthPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "iam")]
@@ -138,12 +139,14 @@ macro_rules! delegate_async {
 
 // ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
 
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum ConnectionPlugin {
     #[cfg(feature = "aws-secrets-manager")]
     AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
+    GdbFailoverPlugin(GdbFailoverPlugin),
     /// Both SAML codes — `federatedAuth` and `okta` — resolve to this one plugin;
     /// the Identity Provider is a field on it.
     #[cfg(any(feature = "federated-auth", feature = "okta"))]
@@ -184,6 +187,7 @@ pub enum PluginType {
     SecretsManager,
     Default,
     Failover,
+    GdbFailover,
     InitialConnection,
     #[cfg(feature = "iam")]
     IamAuth,
@@ -200,6 +204,7 @@ impl ConnectionPlugin {
     /// string codes, shared by the registry, weight map, and `plugin_code()`.
     pub const INITIAL_CONNECTION_CODE: &'static str = "initialConnection";
     pub const FAILOVER_CODE: &'static str = "failover";
+    pub const GDB_FAILOVER_CODE: &'static str = "gdbFailover";
     pub const BLUE_GREEN_CODE: &'static str = "bg";
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
@@ -223,6 +228,7 @@ impl ConnectionPlugin {
             ConnectionPlugin::AwsSecretsManagerPlugin(_) => PluginType::SecretsManager,
             ConnectionPlugin::DefaultConnectionPlugin(_) => PluginType::Default,
             ConnectionPlugin::FailoverPlugin(_) => PluginType::Failover,
+            ConnectionPlugin::GdbFailoverPlugin(_) => PluginType::GdbFailover,
             ConnectionPlugin::InitialConnectionPlugin(_) => PluginType::InitialConnection,
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(_) => PluginType::IamAuth,
@@ -244,6 +250,7 @@ impl ConnectionPlugin {
             ConnectionPlugin::AwsSecretsManagerPlugin(_) => Some(Self::AWS_SECRETS_MANAGER_CODE),
             ConnectionPlugin::DefaultConnectionPlugin(_) => None,
             ConnectionPlugin::FailoverPlugin(_) => Some(Self::FAILOVER_CODE),
+            ConnectionPlugin::GdbFailoverPlugin(_) => Some(Self::GDB_FAILOVER_CODE),
             #[cfg(feature = "iam")]
             ConnectionPlugin::IamAuthPlugin(_) => Some(Self::IAM_CODE),
             #[cfg(any(feature = "federated-auth", feature = "okta"))]
@@ -359,24 +366,6 @@ impl ConnectionPlugin {
             role,
             strategy,
             ctx
-        )
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn init_host_provider(
-        &mut self,
-        initial_url: &str,
-        props: &Properties,
-        host_list_provider_service: &'static dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        delegate!(
-            self,
-            init_host_provider,
-            initial_url,
-            props,
-            host_list_provider_service,
-            init_host_provider_func
         )
     }
 

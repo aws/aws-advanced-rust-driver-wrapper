@@ -23,8 +23,10 @@
 //! - For service stubs (`StorageService`, `MonitorService`, `EventPublisher`),
 //!   the concrete no-op implementations can be used directly in tests — no mocking needed.
 
-use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::database_dialect::TopologyInfo;
+use crate::database_dialect::dialect::DatabaseDialectType;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
 use crate::errors::plugin_error::DriverError;
@@ -38,13 +40,28 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 pub struct MockWrapper {
     inner: Vec<u8>,
+    transaction_state: TransactionState,
 }
 
 impl MockWrapper {
     pub fn new() -> Self {
-        Self { inner: Vec::new() }
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::None,
+        }
+    }
+
+    /// A wrapper that reports an open transaction, so tests can drive the
+    /// mid-transaction paths through the plugin service.
+    pub fn in_transaction() -> Self {
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::Active,
+        }
     }
 }
+
+impl SessionStateMutable for MockWrapper {}
 
 impl ClientWrapper for MockWrapper {
     type Inner = Vec<u8>;
@@ -52,10 +69,14 @@ impl ClientWrapper for MockWrapper {
         &mut self.inner
     }
     fn transaction_state(&self) -> TransactionState {
-        TransactionState::None
+        self.transaction_state
+    }
+    fn set_transaction_state(&mut self, state: TransactionState) {
+        self.transaction_state = state;
     }
     fn rollback(&mut self) -> crate::client_wrapper::RollbackFuture<'_> {
-        unimplemented!("MockWrapper::rollback")
+        self.transaction_state = TransactionState::None;
+        Box::pin(async { Ok(()) })
     }
 }
 #[derive(Debug, Clone)]
@@ -67,6 +88,13 @@ pub struct MockExecutor;
 impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         todo!("MockExecutor::check_exists")
+    }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        todo!("MockExecutor::check_writer_id_exists")
     }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         todo!("MockExecutor::query_bool")
@@ -88,9 +116,10 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
     }
     async fn query_topology(
         &mut self,
-        _sql: &str,
+        _topology_info: TopologyInfo,
         _pattern: &str,
         _port: u16,
+        _dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
         todo!("MockExecutor::query_topology")
     }
@@ -182,6 +211,13 @@ impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         Ok(true)
     }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        Ok(true)
+    }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         Ok(self.script.lock().unwrap().pop_front())
     }
@@ -202,9 +238,10 @@ impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
     }
     async fn query_topology(
         &mut self,
-        _sql: &str,
+        _topology_info: TopologyInfo,
         _pattern: &str,
         _port: u16,
+        _dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
         Ok(Vec::new())
     }

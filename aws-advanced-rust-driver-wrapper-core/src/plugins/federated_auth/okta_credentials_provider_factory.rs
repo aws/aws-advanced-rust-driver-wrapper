@@ -357,8 +357,8 @@ mod tests {
         );
     }
 
-    /// The reference implementation parses the tag rather than assuming attribute
-    /// order, so a reordered tag must still match.
+    /// The tag is parsed rather than assumed to have a fixed attribute order,
+    /// so a reordered tag must still match.
     #[rstest]
     fn saml_response_is_attribute_order_independent() {
         let body = r#"<input value="assertion-value" name="SAMLResponse" type="hidden"/>"#;

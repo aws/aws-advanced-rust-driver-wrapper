@@ -184,7 +184,8 @@ impl PartialPluginService {
 
     /// Force-refresh the host list with verification and timeout options.
     ///
-    /// Returns `true` if the topology was successfully updated, `false` otherwise.
+    /// Returns `true` when the topology was refreshed, and `false` when no host list provider
+    /// has been set or the topology was not refreshed in time.
     pub async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
@@ -206,7 +207,13 @@ impl PartialPluginService {
             .await;
 
         match result {
-            Ok(updated_hosts) => {
+            Ok(None) => {
+                log::debug!(
+                    "[PartialPluginService] force_refresh_host_list() - topology not refreshed in time"
+                );
+                Ok(false)
+            }
+            Ok(Some(updated_hosts)) => {
                 node_list_diff::update_host_availability(&updated_hosts);
 
                 let current_hosts = self.state.lock().unwrap().hosts.clone();
@@ -310,6 +317,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     fn set_current_connection(
         &self,
         _plugins: &[ConnectionPlugin],
+        _current: &mut D::Wrapper,
         _new_wrapper: D::Wrapper,
         _new_host: HostSpec,
         _skip: Option<PluginType>,
@@ -346,13 +354,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         panic!(
             "PartialPluginService: force_refresh_host_list_with_timeout() is not supported for monitors"
         );
-    }
-
-    fn take_client_wrapper(&self) -> Option<D::Wrapper>
-    where
-        D: DriverDialect + 'static,
-    {
-        panic!("PartialPluginService: take_client_wrapper() is not supported for monitors");
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {

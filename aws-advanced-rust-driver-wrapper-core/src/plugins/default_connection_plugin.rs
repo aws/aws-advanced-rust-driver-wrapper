@@ -17,25 +17,27 @@
 //! For open, connects to the HostSpec it receives (topology is resolved upstream
 //! by the host list provider before the open pipeline runs).
 //! For execute, calls the provided execute_func directly on the wrapper.
-//! Subscribes to all methods ("*"), same as Java's DefaultConnectionPlugin.
+//! Subscribes to all methods ("*").
 //!
 //! This plugin is stateless — all services come from `PipelineContext` at call time.
 
 use std::collections::HashSet;
 
 use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
-use crate::client_wrapper::{ClientWrapper as ClientWrapperTrait, TransactionState};
+use crate::client_wrapper::{
+    ClientWrapper as ClientWrapperTrait, SessionStateMutable, TransactionState,
+};
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
-use crate::host_list_provider::HostListProviderService;
 use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::sql_method_analyzer;
-use crate::{Properties, db_method};
+use crate::timeouts;
 use async_trait::async_trait;
 
 /// Terminal plugin in the chain. Stateless — gets driver dialect and parser
@@ -51,7 +53,8 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         &self.subscribed_methods
     }
 
-    /// Terminal open: ignores open_func (like Java's DefaultConnectionPlugin ignores connectFunc).
+    /// Terminal open: ignores open_func — being last in the chain, there is
+    /// nothing downstream to delegate to.
     /// Builds a connection URL from the HostSpec and Properties, then connects.
     /// After the initial connection, confirms/upgrades the dialect by probing the live connection
     async fn open<D, P>(
@@ -85,7 +88,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] execute() called for method=\"{}\"",
             method_name
         );
@@ -139,7 +142,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             }
         }
 
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] execute() method=\"{}\" done",
             method_name
         );
@@ -160,19 +163,6 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
     {
         self.open_internal(plugins, host_spec, ctx, force_open_func, true)
             .await
-    }
-
-    fn init_host_provider(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        _host_list_provider_service: &dyn HostListProviderService,
-        _init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        // do nothing
-        // It's guaranteed that this plugin is always the last in plugin chain so init_host_provider_func
-        // can be omitted.
-        Ok(())
     }
 
     fn accepts_strategy<D, P>(
@@ -247,16 +237,18 @@ impl DefaultConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        log::debug!(
+        log::trace!(
             "[DefaultConnectionPlugin] open() called for host={}, port={}",
             host_spec.host,
             host_spec.port
         );
 
+        let props = ctx.props();
+        let connect_timeout = timeouts::connect_timeout(&props);
         let url = ctx
             .parser
-            .build_url(&ctx.props(), &host_spec.host, host_spec.port);
-        log::debug!(
+            .build_url(&props, &host_spec.host, host_spec.port);
+        log::trace!(
             "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
         );
         let connect_props = ctx.parser.parse(&url).map_err(|e| {
@@ -265,18 +257,22 @@ impl DefaultConnectionPlugin {
 
         let manager = ctx.connection_provider_manager;
         let mut wrapper = if force {
-            manager
-                .force_connect(ctx.driver_dialect, host_spec, &connect_props)
-                .await?
+            timeouts::with_connect_timeout(
+                connect_timeout,
+                manager.force_connect(ctx.driver_dialect, host_spec, &connect_props),
+            )
+            .await?
         } else {
-            manager
-                .connect(
+            timeouts::with_connect_timeout(
+                connect_timeout,
+                manager.connect(
                     ctx.driver_dialect,
                     ctx.plugin_service.protocol(),
                     host_spec,
                     &connect_props,
-                )
-                .await?
+                ),
+            )
+            .await?
         };
 
         log::debug!(
@@ -286,12 +282,12 @@ impl DefaultConnectionPlugin {
         );
 
         if !ctx.plugin_service.is_dialect_confirmed() {
-            log::debug!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
+            log::trace!("[DefaultConnectionPlugin] open() - querying database to confirm dialect");
             let mut executor = ctx.driver_dialect.query_executor(&mut wrapper);
             ctx.plugin_service
                 .update_dialect(plugins, &mut executor, ctx.core_services.clone())
                 .await?;
-            log::debug!(
+            log::trace!(
                 "[DefaultConnectionPlugin] open() - dialect confirmed: {}",
                 ctx.plugin_service.dialect().code()
             );

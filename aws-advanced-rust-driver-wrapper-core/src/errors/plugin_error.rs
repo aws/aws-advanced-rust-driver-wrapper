@@ -75,6 +75,7 @@ impl std::error::Error for DriverError {
 }
 
 /// Structured error type used across the plugin chain.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum PluginError {
     /// A failover event occurred during the operation.

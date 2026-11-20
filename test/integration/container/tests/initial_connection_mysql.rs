@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Initial connection strategy plugin integration tests (MySQL, Aurora).
+//! Initial connection strategy plugin integration tests (MySQL, Aurora and
+//! Multi-AZ DB cluster).
 //!
-//! Exercises the plugin end to end against a provisioned Aurora MySQL cluster
+//! Exercises the plugin end to end against a provisioned Aurora MySQL or
+//! Multi-AZ DB cluster
 //! through `aws-sqlx-mysql` with `wrapperPlugins=initialConnection`, asserting
 //! both where the connection lands and which host the wrapper registered it
 //! against. The registered host is the instance endpoint when the plugin
@@ -37,7 +39,8 @@
 //! connection on the same `App`.
 //!
 //! Gating: these require `TEST_ENV_INFO_JSON` (host-driven; `common::env_info`
-//! hard-fails without it) and self-gate to Aurora MySQL. Cases needing readers
+//! hard-fails without it) and self-gate to MySQL on Aurora or a Multi-AZ DB
+//! cluster. Cases needing readers
 //! soft-skip when the environment does not provide them.
 
 mod common;
@@ -45,9 +48,10 @@ mod common;
 use std::collections::HashSet;
 
 use aws_advanced_rust_driver_wrapper_core::HostSpec;
+use aws_rust_integration_tests::aurora_util::AuroraTestUtility;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentInfo, WrapperOpts,
-    sqlx_mysql_url_with_opts,
+    require_deployment_any, sqlx_mysql_url_with_opts,
 };
 use aws_sqlx_mysql::{App, AwsMySqlConnection};
 use sqlx::Row;
@@ -58,7 +62,15 @@ const PLUGIN: &str = "initialConnection";
 const TOPOLOGY_WAIT_MS: &str = "10000";
 
 /// Instance id and read-only flag of the instance the connection is on.
-const LANDING_SQL: &str = "SELECT @@aurora_server_id, @@innodb_read_only";
+fn landing_sql(deployment: DatabaseEngineDeployment) -> &'static str {
+    match deployment {
+        DatabaseEngineDeployment::RdsMultiAzCluster => {
+            "SELECT SUBSTRING_INDEX(endpoint, '.', 1), @@read_only \
+             FROM mysql.rds_topology WHERE id = @@server_id"
+        }
+        _ => "SELECT @@aurora_server_id, @@innodb_read_only",
+    }
+}
 
 /// Where a connection landed.
 struct Landing {
@@ -70,22 +82,22 @@ struct Landing {
     connected_host: String,
 }
 
-/// Gate to Aurora MySQL; soft-skip otherwise. The plugin's cluster-endpoint
-/// substitution only applies to Aurora, and the MySQL CI cells only provision MySQL.
-fn require_aurora_mysql(info: &TestEnvironmentInfo) -> bool {
+/// Gate to MySQL on a deployment with cluster endpoints (Aurora or a Multi-AZ DB
+/// cluster); soft-skip otherwise. The plugin's substitution applies to cluster
+/// endpoints, which a Multi-AZ DB instance does not have.
+fn require_cluster_mysql(info: &TestEnvironmentInfo) -> bool {
     if info.request.engine != DatabaseEngine::Mysql {
         eprintln!("[skip] engine {:?} is not MySQL", info.request.engine);
         return false;
     }
-    if info.request.deployment != DatabaseEngineDeployment::Aurora {
-        eprintln!(
-            "[skip] deployment {:?} is not AURORA; the initial connection strategy plugin's \
-             cluster substitution is Aurora-only",
-            info.request.deployment
-        );
-        return false;
-    }
-    true
+    !require_deployment_any(
+        info,
+        &[
+            DatabaseEngineDeployment::Aurora,
+            DatabaseEngineDeployment::RdsMultiAzCluster,
+        ],
+    )
+    .skip_logged()
 }
 
 /// Plugin options that substitute on the very first connection.
@@ -103,7 +115,12 @@ enum Topology {
     Warm,
 }
 
-async fn landing(target: &Target, opts: &WrapperOpts, topology: Topology) -> Landing {
+async fn landing(
+    info: &TestEnvironmentInfo,
+    target: &Target,
+    opts: &WrapperOpts,
+    topology: Topology,
+) -> Landing {
     let app = App::new();
     let url = sqlx_mysql_url_with_opts(target, opts);
     if topology == Topology::Warm {
@@ -116,11 +133,11 @@ async fn landing(target: &Target, opts: &WrapperOpts, topology: Topology) -> Lan
     let mut conn = AwsMySqlConnection::connect(&app, &url)
         .await
         .expect("sqlx-mysql connect through the wrapper");
-    let row = sqlx::query(LANDING_SQL)
+    let row = sqlx::query(landing_sql(info.request.deployment))
         .fetch_one(&mut conn)
         .await
         .expect("landing query");
-    // `@@innodb_read_only` decodes as an integer (0 or 1).
+    // The read-only flag decodes as an integer (0 or 1).
     let read_only: i64 = row.get(1);
     Landing {
         instance_id: row.get(0),
@@ -137,11 +154,19 @@ fn connected_host(host: Option<HostSpec>) -> String {
 
 /// The current writer's instance id, resolved live from the cluster.
 ///
-/// Which cluster member is the writer is not fixed (Aurora elects it and it can
-/// move), so the provisioning order in `database_info` cannot be trusted.
-/// Connect to the cluster (writer) endpoint, which routes to the writer, and
-/// read its instance id.
+/// Which cluster member is the writer is not fixed (it is elected and can move),
+/// so the provisioning order in `database_info` cannot be trusted. On Aurora,
+/// connect to the cluster (writer) endpoint, which routes to the writer, and read
+/// its instance id. On a Multi-AZ DB cluster, ask the RDS API.
 async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
+    if info.request.deployment == DatabaseEngineDeployment::RdsMultiAzCluster {
+        return AuroraTestUtility::new(info)
+            .await
+            .expect("build the RDS test utility")
+            .writer_instance_id()
+            .await
+            .expect("writer instance id from the RDS API");
+    }
     let target = Target::from_env_info(info).expect("cluster endpoint target");
     let app = App::new();
     let mut conn =
@@ -202,13 +227,13 @@ fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
 #[tokio::test]
 async fn writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
-    if !require_aurora_mysql(&info) {
+    if !require_cluster_mysql(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = landing(&target, &substituting_opts(), Topology::Warm).await;
+    let landing = landing(&info, &target, &substituting_opts(), Topology::Warm).await;
     assert!(!landing.is_reader, "should be on the writer");
     assert_eq!(landing.instance_id, writer_id);
     assert_eq!(
@@ -224,13 +249,13 @@ async fn writer_cluster_substitutes_writer_instance() {
 #[tokio::test]
 async fn writer_cluster_cold_start_keeps_cluster_endpoint() {
     let info = common::env_info();
-    if !require_aurora_mysql(&info) {
+    if !require_cluster_mysql(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = landing(&target, &substituting_opts(), Topology::Cold).await;
+    let landing = landing(&info, &target, &substituting_opts(), Topology::Cold).await;
     assert!(!landing.is_reader, "should be on the writer");
     assert_eq!(landing.instance_id, writer_id);
     assert_eq!(
@@ -245,7 +270,7 @@ async fn writer_cluster_cold_start_keeps_cluster_endpoint() {
 #[tokio::test]
 async fn reader_cluster_substitutes_reader_instance() {
     let info = common::env_info();
-    if !require_aurora_mysql(&info) {
+    if !require_cluster_mysql(&info) {
         return;
     }
     let Some(target) = reader_target(&info) else {
@@ -253,7 +278,7 @@ async fn reader_cluster_substitutes_reader_instance() {
     };
     let writer_id = writer_instance_id(&info).await;
 
-    let landing = landing(&target, &substituting_opts(), Topology::Cold).await;
+    let landing = landing(&info, &target, &substituting_opts(), Topology::Cold).await;
     assert!(landing.is_reader, "should be on a reader");
     assert_ne!(landing.instance_id, writer_id);
     assert!(
@@ -270,7 +295,7 @@ async fn reader_cluster_substitutes_reader_instance() {
 #[tokio::test]
 async fn reader_round_robin_spreads_across_readers() {
     let info = common::env_info();
-    if !require_aurora_mysql(&info) {
+    if !require_cluster_mysql(&info) {
         return;
     }
     let writer_id = writer_instance_id(&info).await;
@@ -287,7 +312,7 @@ async fn reader_round_robin_spreads_across_readers() {
     let attempts = readers.len() * 2;
     let mut seen = HashSet::new();
     for _ in 0..attempts {
-        let landing = landing(&target, &opts, Topology::Cold).await;
+        let landing = landing(&info, &target, &opts, Topology::Cold).await;
         assert!(landing.is_reader, "round-robin should only select readers");
         assert!(
             readers.contains(&landing.connected_host),
@@ -307,13 +332,13 @@ async fn reader_round_robin_spreads_across_readers() {
 #[tokio::test]
 async fn no_substitution_keeps_cluster_endpoint() {
     let info = common::env_info();
-    if !require_aurora_mysql(&info) {
+    if !require_cluster_mysql(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
     let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
 
-    let landing = landing(&target, &opts, Topology::Cold).await;
+    let landing = landing(&info, &target, &opts, Topology::Cold).await;
     assert_eq!(
         landing.connected_host,
         target.host.to_ascii_lowercase(),
@@ -325,7 +350,7 @@ async fn no_substitution_keeps_cluster_endpoint() {
 #[tokio::test]
 async fn instance_endpoint_is_not_substituted() {
     let info = common::env_info();
-    if !require_aurora_mysql(&info) {
+    if !require_cluster_mysql(&info) {
         return;
     }
     let instance = info
@@ -337,7 +362,7 @@ async fn instance_endpoint_is_not_substituted() {
     target.host = instance.host.clone();
     target.port = instance.port;
 
-    let landing = landing(&target, &substituting_opts(), Topology::Cold).await;
+    let landing = landing(&info, &target, &substituting_opts(), Topology::Cold).await;
     assert_eq!(landing.instance_id, instance.instance_id);
     assert_eq!(landing.connected_host, instance.host.to_ascii_lowercase());
 }

@@ -38,9 +38,11 @@ use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
+use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
+use enumset::EnumSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -151,10 +153,6 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait_async!(self, refresh_host_list, plugins, props)
     }
 
-    pub fn take_client_wrapper(&self) -> Option<D::Wrapper> {
-        delegate_trait!(self, take_client_wrapper)
-    }
-
     /// The host the open pipeline actually routed the connection to, if a plugin
     /// substituted the requested host.
     pub fn routed_host_spec(&self) -> Option<HostSpec> {
@@ -195,11 +193,15 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait_async!(self, force_connect, plugins, host_spec, ctx, skip)
     }
 
-    /// Swap the current physical connection for a new one, notifying plugins of
-    /// the change and deciding the fate of the old connection.
+    /// Swap the connection borrowed by the running pipeline for a new one,
+    /// notifying plugins of the change and deciding the fate of the old connection.
+    ///
+    /// `current` is replaced in place; the pipeline stores it back into the
+    /// service when it finishes.
     pub fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
+        current: &mut D::Wrapper,
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
         skip: Option<PluginType>,
@@ -208,10 +210,23 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
             self,
             set_current_connection,
             plugins,
+            current,
             new_wrapper,
             new_host,
             skip
         )
+    }
+
+    /// Register the first connection for this service, notifying plugins with
+    /// [`NodeChangeOptions::InitialConnection`].
+    pub fn set_initial_connection(
+        &self,
+        plugins: &[ConnectionPlugin],
+        wrapper: D::Wrapper,
+        host: HostSpec,
+        skip: Option<PluginType>,
+    ) -> EnumSet<NodeChangeOptions> {
+        full_only!(self, set_initial_connection, plugins, wrapper, host, skip)
     }
 
     // ─── Host topology (PluginServiceTrait) ───
@@ -250,8 +265,8 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Force-refresh the host list, waiting up to `timeout_ms` for the topology monitor to
     /// publish a new topology.
     ///
-    /// Returns `true` when the topology was refreshed, `false` when no host list provider
-    /// has been set, and an error when the wait expired.
+    /// Returns `true` when the topology was refreshed, and `false` when no host list provider
+    /// has been set or the topology was not refreshed in time.
     pub async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],

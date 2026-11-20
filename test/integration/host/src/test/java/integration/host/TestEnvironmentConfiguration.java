@@ -64,10 +64,24 @@ public class TestEnvironmentConfiguration {
   public boolean testBlueGreenOnly =
       Boolean.parseBoolean(System.getProperty("test-bg-only", "false"));
 
+  // Defaults to true: a global database bills for a cluster in every region it spans for the
+  // whole run, so opting in has to be deliberate.
+  public boolean noGlobalDatabase =
+      Boolean.parseBoolean(System.getProperty("test-no-global-database", "true"));
+
   public String includeTags = System.getProperty("test-include-tags");
   public String excludeTags = System.getProperty("test-exclude-tags");
 
   public String rdsDbRegion = System.getenv("RDS_DB_REGION");
+
+  // The second region an AURORA_GLOBAL environment spans. Required for that deployment; the
+  // pairing determines the cross-region latency the tests see, so there is no sensible default.
+  public String gdbSecondaryRegion = System.getenv("GDB_SECONDARY_REGION");
+
+  // With REUSE_RDS_DB, the existing global cluster and its secondary member to reuse. Building a
+  // global database from scratch takes tens of minutes.
+  public String gdbGlobalClusterIdentifier = System.getenv("GDB_GLOBAL_CLUSTER_IDENTIFIER");
+  public String gdbSecondaryClusterIdentifier = System.getenv("GDB_SECONDARY_CLUSTER_IDENTIFIER");
 
   public boolean reuseRdsDb = Boolean.parseBoolean(System.getenv("REUSE_RDS_DB"));
   public String rdsDbName = System.getenv("RDS_DB_NAME"); // "cluster-mysql", "instance-name", "cluster-multi-az-name"
@@ -77,8 +91,7 @@ public class TestEnvironmentConfiguration {
   public String rdsEndpoint =
       System.getenv("RDS_ENDPOINT"); // optional RDS API endpoint override, e.g. "https://rds.us-west-2.amazonaws.com"
 
-  // Expected values: "latest", "default", or engine version, for example, "15.4"
-  // If left as empty, will use default version
+  // "latest", "default", or an engine version such as "15.4"; empty uses the default version.
   public String mysqlVersion =
       System.getenv("MYSQL_VERSION");
   public String pgVersion =

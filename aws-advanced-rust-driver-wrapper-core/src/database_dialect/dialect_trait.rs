@@ -125,6 +125,7 @@ pub struct BlueGreenInfo {
 ///
 /// Returned by `Dialect::host_list_provider_type()`. The `DatabaseDialect` enum
 /// uses this to construct the appropriate provider without needing generics on the trait.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostListProviderType {
     /// Static host list parsed from the connection URL. Used by non-Aurora dialects.
@@ -133,6 +134,8 @@ pub enum HostListProviderType {
     Rds,
     /// Dynamic cross-region topology discovery for Aurora Global Databases.
     GlobalAurora,
+    /// Dynamic topology discovery for multi-AZ clusters.
+    MultiAzCluster,
 }
 
 /// Internal trait for dialect implementations.

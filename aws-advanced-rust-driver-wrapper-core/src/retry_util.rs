@@ -31,7 +31,7 @@ pub(crate) async fn get_writer_connection<D, P>(
     props: &Properties,
     skip: Option<PluginType>,
     verify_role: bool,
-    timeout_duration: Duration,
+    deadline: Instant,
     ctx: &PipelineContext<'_, D, P>,
 ) -> Result<(D::Wrapper, HostSpec), PluginError>
 where
@@ -52,16 +52,24 @@ where
                 let allowed_hosts = plugin_service.hosts(&ctx.core_services);
                 if !utils::contains_host_and_port(allowed_hosts, &writer_candidate.host_and_port())
                 {
-                    //LOGGER.finest(() -> Messages.get("RetryUtil.newWriterNotAllowed",
-                    //    new Object[]{
-                    //        writerCandidate.getUrl(),
-                    //        LogUtils.logTopology(allowedHosts, "")}));
+                    log::debug!(
+                        "failover: the writer {} is not in the allowed host list, so it cannot \
+                         be used; waiting for topology to settle",
+                        writer_candidate.host_and_port()
+                    );
                     return None;
                 }
 
                 Some(HashSet::from([writer_candidate.clone()]))
             } else {
-                //LOGGER.finest(() -> LogUtils.logTopology(updatedHosts, Messages.get("RetryUtil.noWriterHost")));
+                log::trace!(
+                    "failover: no host is roled writer among [{}]; waiting for the election",
+                    updated_hosts
+                        .iter()
+                        .map(|host| host.host_and_port())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
                 None
             }
         },
@@ -71,7 +79,7 @@ where
         } else {
             None
         },
-        timeout_duration,
+        deadline,
         ctx,
     )
     .await
@@ -95,8 +103,10 @@ async fn loop_body<D, P>(
     allowed_hosts: &impl Fn() -> Option<HashSet<HostSpec>>,
     strategy: &str,
     verify_role: &Option<HostRole>,
-    start: &Instant,
-    retry_duration: &Duration,
+    deadline: Instant,
+    // Set once any candidate has been dialled, so an exhausted budget can say
+    // whether it ran out waiting for topology or waiting on hosts that refused.
+    attempted: &mut bool,
     ctx: &PipelineContext<'_, D, P>,
 ) -> Result<LoopResult<D>, PluginError>
 where
@@ -123,11 +133,28 @@ where
         let mut remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts.clone();
 
         if remaining_allowed_hosts.is_empty() {
+            // The common shape right after an election: the host list has been
+            // rebuilt around the new writer and has not yet regained the hosts
+            // this mode accepts. Naming the hosts it does have is what explains
+            // a wait that can run for minutes after the primary region moves.
+            log::trace!(
+                "failover: no host among [{}] is eligible{}; waiting for topology to settle",
+                plugin_service
+                    .all_hosts()
+                    .iter()
+                    .map(|host| host.host_and_port())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                match verify_role {
+                    Some(role) => format!(" as {role:?}"),
+                    None => String::new(),
+                }
+            );
             short_delay().await;
             return Ok(LoopResult::Continue);
         }
 
-        while !remaining_allowed_hosts.is_empty() && start.elapsed() < *retry_duration {
+        while !remaining_allowed_hosts.is_empty() && Instant::now() < deadline {
             // A strategy that can't find a host for the requested conditions
             // leaves `candidate_host` as None and the loop retries.
             let candidate_host = plugin_service
@@ -154,40 +181,60 @@ where
                     verify_role,
                 )
                 .await;
+                *attempted = true;
                 match connection_and_role {
-                    Ok((connection, role)) => {
-                        if verify_role.is_none() || verify_role.unwrap() == role {
-                            let builder = HostSpecBuilder::new();
-                            let updated_host_spec = builder
-                                .copy_from(&candidate_host)
-                                .role(role)
-                                .build()
-                                .unwrap();
-                            // Prevents connection from closing in the finally block
-                            return Ok(LoopResult::Connection(connection, updated_host_spec));
-                        }
+                    Ok((connection, role))
+                        if verify_role.is_none() || verify_role.unwrap() == role =>
+                    {
+                        let builder = HostSpecBuilder::new();
+                        let updated_host_spec = builder
+                            .copy_from(&candidate_host)
+                            // With no role to verify, nothing was queried, so the
+                            // role the host list reported is the best available.
+                            .role(if verify_role.is_some() {
+                                role
+                            } else {
+                                candidate_host.role
+                            })
+                            .build()
+                            .unwrap();
+                        // Prevents connection from closing in the finally block
+                        return Ok(LoopResult::Connection(connection, updated_host_spec));
                     }
-                    Err(_) => {
-                        let _final_candidate_host = candidate_host.clone();
-                        //LOGGER.finest(() -> Messages.get("RetryUtil.exceptionConnectingToWriter",
-                        //    new Object[]{finalCandidateHost.getHost(), ex.getMessage()}));
+                    Ok((_, role)) => {
+                        log::debug!(
+                            "failover: {} reported role {role:?}, but {verify_role:?} is \
+                             required; dropping it",
+                            candidate_host.host_and_port()
+                        );
+                    }
+                    Err(err) => {
+                        log::debug!(
+                            "failover: {} refused a connection ({err}); dropping it",
+                            candidate_host.host_and_port()
+                        );
                     }
                 }
                 // Connection couldn't be opened or the role is not as expected, so the connection is not valid.
                 remaining_allowed_hosts.remove(&candidate_host);
             } else {
-                /*
-                LOGGER.finest(
-                    LogUtils.logTopology(
-                        new ArrayList<>(remainingAllowedHosts),
-                        Messages.get("RetryUtil.candidateNull", new Object[]{verifyRole})));
-                */
+                log::trace!(
+                    "failover: no host among [{}] satisfies {verify_role:?}; refreshing topology",
+                    remaining_allowed_hosts
+                        .iter()
+                        .map(|host| host.host_and_port())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
                 short_delay().await;
                 break; // Exit loop over remainingAllowedHosts and fresh topology
             }
         }
         Ok(LoopResult::Continue)
     } else {
+        // The caller's filter declined to produce a candidate set at all, which
+        // for the writer path means no writer has been elected yet.
+        log::trace!("failover: no candidate host list is available yet; retrying");
         short_delay().await;
         Ok(LoopResult::Continue)
     }
@@ -229,7 +276,9 @@ pub(crate) async fn get_allowed_connection<D, P>(
     allowed_hosts: impl Fn() -> Option<HashSet<HostSpec>>,
     strategy: Option<&str>,
     verify_role: Option<HostRole>,
-    retry_duration: Duration,
+    // Absolute end of the caller's budget, so a phase that ran before this one
+    // has already spent its share.
+    deadline: Instant,
     ctx: &PipelineContext<'_, D, P>,
 ) -> Result<(D::Wrapper, HostSpec), PluginError>
 where
@@ -237,8 +286,8 @@ where
     P: ConnectionStringParser + 'static,
 {
     let strategy = strategy.unwrap_or("random");
+    let mut attempted = false;
 
-    let start = Instant::now();
     loop {
         let res = loop_body(
             plugins,
@@ -248,8 +297,8 @@ where
             &allowed_hosts,
             strategy,
             &verify_role,
-            &start,
-            &retry_duration,
+            deadline,
+            &mut attempted,
             ctx,
         )
         .await?;
@@ -258,7 +307,7 @@ where
             LoopResult::Continue => (),
         }
 
-        if !(start.elapsed() < retry_duration) {
+        if Instant::now() >= deadline {
             break;
         }
     }
@@ -266,7 +315,13 @@ where
     // Exhausted the retry budget without a usable connection. Return the typed
     // Timeout variant so the failover plugin maps it to FailoverError::Failed;
     // a generic error would surface as a non-failover error to callers.
-    Err(PluginError::timeout(
-        "timed out while establishing a connection",
-    ))
+    //
+    // The two exhaustion causes need different responses, so they are reported
+    // differently: a budget spent before any host was dialled means the earlier
+    // phase consumed it, not that the hosts are unreachable.
+    Err(PluginError::timeout(if attempted {
+        "every candidate refused a connection before the failover budget ran out"
+    } else {
+        "the failover budget was spent before any host could be attempted"
+    }))
 }

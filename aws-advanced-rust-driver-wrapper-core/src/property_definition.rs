@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Known wrapper property definitions — mirrors Java's `PropertyDefinition`.
+//! Known wrapper property definitions.
 //!
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
@@ -41,6 +41,9 @@ use crate::plugins::federated_auth::properties::{
     APP_ID, DB_USER, HTTP_CLIENT_CONNECT_TIMEOUT, HTTP_CLIENT_SOCKET_TIMEOUT, IAM_IDP_ARN,
     IAM_ROLE_ARN, IAM_TOKEN_EXPIRATION, IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD,
     IDP_PORT, IDP_REQUIRE_HTTPS, IDP_USERNAME, RELAYING_PARTY_ID, SSL_INSECURE,
+};
+use crate::plugins::gdb::gdb_failover_plugin::{
+    ACTIVE_HOME_FAILOVER_MODE, FAILOVER_HOME_REGION, INACTIVE_HOME_FAILOVER_MODE,
 };
 use crate::plugins::iam::properties::{
     IAM_ACCESS_TOKEN_PROPERTY_NAME, IAM_DEFAULT_PORT, IAM_EXPIRATION, IAM_HOST, IAM_REGION,
@@ -107,17 +110,19 @@ pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
      MySQL only.",
 );
 
-pub const LOGIN_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("loginTimeout", None, "Login timeout in msec");
-
-pub const CONNECT_TIMEOUT: WrapperProperty =
-    WrapperProperty::new("connectTimeout", None, "Socket connect timeout in msec");
-
-pub const TCP_KEEP_ALIVE: WrapperProperty = WrapperProperty::with_choices(
-    "tcpKeepAlive",
-    Some("false"),
-    "Enable or disable TCP keep-alive probe",
-    &["true", "false"],
+pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
+    "connectTimeout",
+    None,
+    "Connect timeout in msec for every connection the wrapper opens. Unset or 0 \
+     disables the timeout. Topology monitors default to 5000 and blue/green status \
+     monitors to 10000.",
+);
+pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
+    "socketTimeout",
+    None,
+    "Socket timeout in msec for topology and blue/green monitor queries. Unset or 0 \
+     disables the timeout. Topology monitors default to 5000 and blue/green status \
+     monitors to 10000.",
 );
 
 pub const TRANSFER_SESSION_STATE_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
@@ -212,9 +217,8 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     AUTO_SORT_PLUGIN_ORDER.name,
     PROFILE_NAME.name,
     DIALECT.name,
-    LOGIN_TIMEOUT.name,
     CONNECT_TIMEOUT.name,
-    TCP_KEEP_ALIVE.name,
+    SOCKET_TIMEOUT.name,
     TRANSFER_SESSION_STATE_ON_SWITCH.name,
     RESET_SESSION_STATE_ON_CLOSE.name,
     ROLLBACK_ON_SWITCH.name,
@@ -287,6 +291,11 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     FAILOVER_READER_HOST_SELECTOR_STRATEGY.name,
     ENABLE_CONNECT_FAILOVER.name,
     SKIP_FAILOVER_ON_INTERRUPTED_THREAD.name,
+    // Global database failover plugin config. Shares the failover plugin's timeout
+    // and reader-selection strategy, declared above.
+    FAILOVER_HOME_REGION.name,
+    ACTIVE_HOME_FAILOVER_MODE.name,
+    INACTIVE_HOME_FAILOVER_MODE.name,
     // Aurora stale-DNS helper, reached through the failover plugin.
     SKIP_INACTIVE_WRITER_CLUSTER_CHECK.name,
     // Client-side KMS column encryption config. Listed unconditionally: a build
@@ -344,6 +353,7 @@ mod tests {
         assert!(is_wrapper_only("wrapperPlugins"));
         assert!(is_wrapper_only("clusterId"));
         assert!(is_wrapper_only("connectTimeout"));
+        assert!(is_wrapper_only("socketTimeout"));
     }
 
     #[test]
@@ -395,6 +405,7 @@ mod tests {
     #[test]
     fn failover_properties_are_wrapper_only() {
         use crate::plugins::failover::failover_plugin as fo;
+        use crate::plugins::gdb::gdb_failover_plugin as gdb;
         use crate::plugins::stale_dns::aurora_stale_dns_helper as dns;
 
         let props: Vec<&WrapperProperty> = vec![
@@ -404,6 +415,9 @@ mod tests {
             &fo::ENABLE_CONNECT_FAILOVER,
             &fo::SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
             &dns::SKIP_INACTIVE_WRITER_CLUSTER_CHECK,
+            &gdb::FAILOVER_HOME_REGION,
+            &gdb::ACTIVE_HOME_FAILOVER_MODE,
+            &gdb::INACTIVE_HOME_FAILOVER_MODE,
         ];
 
         for p in props {
@@ -544,7 +558,7 @@ mod tests {
 
         // Only mutated when a plugin feature is on.
         #[allow(unused_mut)]
-        let mut props = vec![&PASSWORD];
+        let mut props = vec![&PASSWORD, &SECRET_ID];
         #[cfg(any(feature = "federated-auth", feature = "okta"))]
         props.push(&crate::plugins::federated_auth::base_saml_auth_plugin::IDP_PASSWORD);
 

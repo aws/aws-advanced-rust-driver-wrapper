@@ -17,7 +17,7 @@
 //! Each plugin declares which methods it subscribes to via `subscribed_methods()`.
 //! The plugin chain calls only subscribed plugins for a given method name.
 //! Plugins receive a "next" callable to delegate downstream, enabling
-//! pre/post hooks, short-circuiting, and error interception (like JDBC).
+//! pre/post hooks, short-circuiting, and error interception.
 //!
 //! All services are accessed through `PipelineContext` passed at call time,
 //! eliminating the need for plugins to store `Arc` references.
@@ -34,9 +34,8 @@ use enumset::EnumSet;
 
 use crate::{
     AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
-    PluginError, Properties,
+    PluginError,
     db_method::DBMethod,
-    host_list_provider::HostListProviderService,
     node_change_options::NodeChangeOptions,
     old_connection_suggested_action::OldConnectionSuggestedAction,
     plugins::{ExecuteFunc, OpenFunc, connection_plugin::ConnectionPlugin as ConnectionPluginEnum},
@@ -44,7 +43,7 @@ use crate::{
 
 /// Plugin interface for the connection plugin chain.
 ///
-/// Mirrors Java's `ConnectionPlugin` with two pipelines:
+/// Two pipelines:
 /// - `open`: creates a new `ClientWrapper` (connection establishment)
 /// - `execute`: runs an operation on an existing `ClientWrapper` (ownership-passing)
 ///
@@ -134,16 +133,6 @@ pub trait ConnectionPlugin: Send + Sync {
         Err(PluginError::configuration(
             "get_host_spec_by_strategy_from_hosts is not supported by this plugin.",
         ))
-    }
-
-    fn init_host_provider(
-        &mut self,
-        _initial_url: &str,
-        _props: &Properties,
-        _host_list_provider_service: &'static dyn HostListProviderService,
-        init_host_provider_func: &dyn Fn() -> Result<(), PluginError>,
-    ) -> Result<(), PluginError> {
-        init_host_provider_func()
     }
 
     fn notify_connection_changed(

@@ -22,6 +22,7 @@
 
 use async_trait::async_trait;
 
+use crate::database_dialect::dialect::DatabaseDialectType;
 use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 
@@ -79,6 +80,7 @@ const OBJECT_ABSENT_SQLSTATES: &[&str] = &[
 ];
 
 /// How a failed existence probe should be interpreted.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeOutcome {
     /// The object is absent. The probe's answer is a plain "no".
@@ -125,6 +127,19 @@ pub trait QueryExecutor: Send {
     /// a negative answer.
     async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError>;
 
+    /// Execute a writer ID query and return true if it returns at least one row.
+    /// Writer ID queries are dialect dependent.
+    ///
+    /// A query that fails because the object it probes for is absent or unusable
+    /// returns `Ok(false)`, judged by [`classify_probe_failure`]. Any other failure is
+    /// returned as an error, so callers are not left treating a broken connection as
+    /// a negative answer.
+    async fn check_writer_id_exists(
+        &mut self,
+        sql: &str,
+        dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError>;
+
     /// Execute a query and return the first column of the first row as a boolean.
     /// Returns `Ok(None)` if the query returns no rows.
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError>;
@@ -154,14 +169,16 @@ pub trait QueryExecutor: Send {
     /// Execute a topology query and parse results into HostSpec entries.
     ///
     /// # Arguments
-    /// * `sql` — the topology SQL query (from `TopologyDialect::topology_query()`)
+    /// * `topology_info` — topology info containing the topology SQL query and writer ID SQL query
     /// * `instance_host_pattern` — pattern for constructing hostnames (e.g., `?.cluster-xyz.us-east-1.rds.amazonaws.com`)
     /// * `default_port` — default port to use if not specified in the topology result
+    /// * `dialect_type` — database dialect type used to create hosts
     async fn query_topology(
         &mut self,
-        sql: &str,
+        topology_info: crate::database_dialect::TopologyInfo,
         instance_host_pattern: &str,
         default_port: u16,
+        dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError>;
 }
 

@@ -40,12 +40,15 @@ pub trait HostListProvider: Send + Sync {
     async fn force_refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError>;
 
     /// Force a topology refresh with verification and timeout options.
+    ///
+    /// Returns `None` when no topology is available: the wait expired, or a zero timeout
+    /// found nothing stored yet.
     async fn force_refresh_with_timeout(
         &self,
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Vec<HostSpec>, PluginError>;
+    ) -> Result<Option<Vec<HostSpec>>, PluginError>;
 
     /// Get the cluster identifier for this provider.
     fn cluster_id(&self) -> &str;

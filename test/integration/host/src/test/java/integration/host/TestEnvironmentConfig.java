@@ -99,6 +99,12 @@ public class TestEnvironmentConfig implements AutoCloseable {
 
   private AuroraTestUtility auroraUtil;
 
+  // The secondary region of an AURORA_GLOBAL environment, and a utility bound to it; null for
+  // every other deployment. Separate because RDS and EC2 clients are built per region.
+  private AuroraTestUtility secondaryAuroraUtil;
+  private String secondaryRdsDbName;
+  private String secondaryRdsDbDomain;
+
   private TestEnvironmentConfig(TestEnvironmentRequest request) {
     this.info.setRequest(request);
   }
@@ -132,6 +138,7 @@ public class TestEnvironmentConfig implements AutoCloseable {
         }
         break;
       case AURORA:
+      case AURORA_GLOBAL:
       case RDS_MULTI_AZ_CLUSTER:
       case RDS_MULTI_AZ_INSTANCE:
 
@@ -169,6 +176,7 @@ public class TestEnvironmentConfig implements AutoCloseable {
   private static void authorizeRunnerIpAddress(TestEnvironmentConfig env) {
     DatabaseEngineDeployment deployment = env.info.getRequest().getDatabaseEngineDeployment();
     if (deployment == DatabaseEngineDeployment.AURORA
+        || deployment == DatabaseEngineDeployment.AURORA_GLOBAL
         || deployment == DatabaseEngineDeployment.RDS
         || deployment == DatabaseEngineDeployment.RDS_MULTI_AZ_INSTANCE
         || deployment == DatabaseEngineDeployment.RDS_MULTI_AZ_CLUSTER) {
@@ -264,6 +272,28 @@ public class TestEnvironmentConfig implements AutoCloseable {
           }
           createDbCluster(env);
           configureIamAccess(env);
+          break;
+        case AURORA_GLOBAL:
+          initEnv(env);
+          initSecondaryRegion(env);
+          // Both regions: the secondary region's security group is a separate resource, and a
+          // region that does not allow the runner provisions healthily then times out.
+          authorizeRunnerIpAddress(env);
+          // This method must delete what it created if it throws: try-with-resources never binds
+          // the environment on failure, so close() never runs and nothing else cleans up.
+          boolean provisioned = false;
+          try {
+            createDbCluster(env);
+            // Granted on the primary writer and reaching the secondary by replication, so it
+            // must run before the second region exists: a secondary cluster is read-only.
+            configureIamAccess(env);
+            createGlobalDatabase(env);
+            provisioned = true;
+          } finally {
+            if (!provisioned) {
+              abortGlobalProvisioning(env);
+            }
+          }
           break;
         default:
           throw new NotImplementedException(request.getDatabaseEngineDeployment().toString());
@@ -655,6 +685,147 @@ public class TestEnvironmentConfig implements AutoCloseable {
                         env.awsSessionToken);
   }
 
+  /**
+   * Resolves the secondary region of a global database and builds a utility bound to it. Required
+   * rather than defaulted, because the pairing decides the cross-region latency and replication
+   * lag the tests observe.
+   */
+  private static void initSecondaryRegion(TestEnvironmentConfig env) {
+    if (StringUtils.isNullOrEmpty(config.gdbSecondaryRegion)) {
+      throw new RuntimeException(
+          "Environment variable GDB_SECONDARY_REGION is required for the AURORA_GLOBAL deployment.");
+    }
+    if (config.gdbSecondaryRegion.equalsIgnoreCase(env.info.getRegion())) {
+      throw new RuntimeException(
+          "GDB_SECONDARY_REGION (" + config.gdbSecondaryRegion + ") must differ from the primary "
+              + "region. A global database spanning one region is not a global database.");
+    }
+
+    env.info.setSecondaryRegion(config.gdbSecondaryRegion);
+    env.secondaryAuroraUtil =
+        new AuroraTestUtility(
+            config.gdbSecondaryRegion,
+            env.rdsEndpoint,
+            env.awsAccessKeyId,
+            env.awsSecretAccessKey,
+            env.awsSessionToken);
+
+    LOGGER.info("Global database secondary region: " + config.gdbSecondaryRegion);
+  }
+
+  /**
+   * Promotes the primary cluster into a global cluster and adds a secondary-region member. Runs
+   * after the primary cluster exists, because a global cluster is created <em>from</em> one; the
+   * primary therefore stays the ordinary Aurora cluster every other path already handles.
+   */
+  private static void createGlobalDatabase(TestEnvironmentConfig env) {
+    final String engine = getDbEngine(env.info.getRequest());
+    final String engineVersion = env.info.getDatabaseEngineVersion();
+    final String instanceClass = env.auroraUtil.getDbInstanceClass(env.info.getRequest());
+    final int port = getPort(env.info.getRequest());
+
+    String globalClusterId = config.gdbGlobalClusterIdentifier;
+    if (StringUtils.isNullOrEmpty(globalClusterId)) {
+      globalClusterId = "gdb-" + env.info.getRandomBase();
+    }
+
+    // Recorded before anything is created rather than after, because teardown can only delete
+    // what the info block names, and both waits below can time out once the resources exist.
+    env.info.setGlobalClusterIdentifier(globalClusterId);
+
+    if (env.reuseDb) {
+      if (!env.auroraUtil.doesGlobalClusterExist(globalClusterId)) {
+        // Teardown skips everything when reusing, so provisioning here would leave clusters
+        // running in two regions under a generated name no later run can reuse.
+        throw new RuntimeException(
+            "REUSE_RDS_DB is set but global cluster '" + globalClusterId + "' does not exist. "
+                + "Point GDB_GLOBAL_CLUSTER_IDENTIFIER at an existing global cluster, or unset "
+                + "REUSE_RDS_DB to provision a new one.");
+      }
+      LOGGER.finer("Reusing existing global cluster " + globalClusterId);
+      env.secondaryRdsDbName = config.gdbSecondaryClusterIdentifier;
+      if (StringUtils.isNullOrEmpty(env.secondaryRdsDbName)) {
+        throw new RuntimeException(
+            "GDB_SECONDARY_CLUSTER_IDENTIFIER is required when reusing global cluster "
+                + globalClusterId + ": its secondary member cannot be guessed.");
+      }
+      env.info.setSecondaryClusterIdentifier(env.secondaryRdsDbName);
+    } else {
+      LOGGER.finer("Creating global cluster " + globalClusterId + " from " + env.rdsDbName);
+      env.secondaryRdsDbName = env.rdsDbName + "-secondary";
+      env.info.setSecondaryClusterIdentifier(env.secondaryRdsDbName);
+      env.auroraUtil.createGlobalCluster(
+          globalClusterId, env.auroraUtil.getClusterArn(env.rdsDbName));
+
+      try {
+        env.auroraUtil.waitUntilGlobalClusterAvailable(globalClusterId, 20);
+
+        LOGGER.finer("Creating secondary cluster " + env.secondaryRdsDbName
+            + " in " + env.info.getSecondaryRegion());
+        env.secondaryAuroraUtil.createSecondaryCluster(
+            env.secondaryRdsDbName,
+            globalClusterId,
+            engine,
+            engineVersion,
+            instanceClass,
+            env.numOfInstances);
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        throw new RuntimeException(ex);
+      }
+    }
+
+    // Null on engine versions that publish no global endpoint. Recorded as-is rather than being
+    // treated as an error, so a test that needs it can skip while the rest of the suite runs.
+    final String globalEndpoint = env.auroraUtil.getGlobalClusterEndpoint(globalClusterId);
+    env.info.setGlobalClusterEndpoint(globalEndpoint);
+    LOGGER.finer("Global cluster endpoint: " + globalEndpoint);
+
+    populateSecondaryDatabaseInfo(env, port);
+  }
+
+  /**
+   * Publishes the secondary region's endpoints and instances to the test container.
+   *
+   * <p>The credentials are the primary's, because a secondary member of a global cluster inherits
+   * the master credentials and cannot be given its own.
+   */
+  private static void populateSecondaryDatabaseInfo(TestEnvironmentConfig env, int port) {
+    final List<TestInstanceInfo> instances =
+        env.secondaryAuroraUtil.getTestInstancesInfo(env.secondaryRdsDbName);
+    if (instances.isEmpty()) {
+      throw new RuntimeException(
+          "Failed to get instance information for secondary cluster " + env.secondaryRdsDbName);
+    }
+
+    // The secondary region's instance endpoint suffix, which differs from the primary's. This is
+    // the value the GDB host templates are built from, and it cannot be derived from the primary.
+    final String instanceEndpoint = instances.get(0).getHost();
+    env.secondaryRdsDbDomain = instanceEndpoint.substring(instanceEndpoint.indexOf(".") + 1);
+
+    final TestDatabaseInfo secondary = new TestDatabaseInfo();
+    secondary.setUsername(env.info.getDatabaseInfo().getUsername());
+    secondary.setPassword(env.info.getDatabaseInfo().getPassword());
+    secondary.setDefaultDbName(env.info.getDatabaseInfo().getDefaultDbName());
+    secondary.setClusterEndpoint(
+        env.secondaryRdsDbName + ".cluster-" + env.secondaryRdsDbDomain, port);
+    secondary.setClusterReadOnlyEndpoint(
+        env.secondaryRdsDbName + ".cluster-ro-" + env.secondaryRdsDbDomain, port);
+    secondary.setInstanceEndpointSuffix(env.secondaryRdsDbDomain, port);
+    secondary.getInstances().addAll(instances);
+    env.info.setSecondaryDatabaseInfo(secondary);
+
+    try {
+      env.secondaryAuroraUtil.waitUntilClusterHasRightState(env.secondaryRdsDbName);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new RuntimeException(ex);
+    }
+
+    LOGGER.finer("Secondary cluster " + env.secondaryRdsDbName + " ready with "
+        + instances.size() + " instance(s) in " + env.info.getSecondaryRegion());
+  }
+
   private static void createMultiAzInstance(TestEnvironmentConfig env) {
 
     env.auroraUtil =
@@ -781,6 +952,14 @@ public class TestEnvironmentConfig implements AutoCloseable {
     env.auroraUtil.ec2AuthorizeIP(env.runnerIP);
     LOGGER.finest(String.format("Test runner IP %s authorized. Usage count: %d",
         env.runnerIP, ipAddressUsageRefCount.get()));
+
+    // Once per region, because a security group is regional: a runner not whitelisted in the
+    // secondary region reaches a healthy cluster it cannot connect to.
+    if (env.secondaryAuroraUtil != null) {
+      env.secondaryAuroraUtil.ec2AuthorizeIP(env.runnerIP);
+      LOGGER.finest(String.format("Test runner IP %s authorized in secondary region %s",
+          env.runnerIP, env.info.getSecondaryRegion()));
+    }
   }
 
   private static void deAuthorizeIP(TestEnvironmentConfig env) {
@@ -795,6 +974,14 @@ public class TestEnvironmentConfig implements AutoCloseable {
       env.auroraUtil.ec2DeauthorizesIP(env.runnerIP);
       LOGGER.finest(String.format("Test runner IP %s de-authorized. Usage count: %d",
           env.runnerIP, ipAddressUsageRefCount.get()));
+
+      // Per region too. A rule left behind in the secondary region is invisible from the
+      // primary, and accumulates against that group's rule quota until a later run fails.
+      if (env.secondaryAuroraUtil != null) {
+        env.secondaryAuroraUtil.ec2DeauthorizesIP(env.runnerIP);
+        LOGGER.finest(String.format("Test runner IP %s de-authorized in secondary region %s",
+            env.runnerIP, env.info.getSecondaryRegion()));
+      }
     } else {
       LOGGER.finest("IP usage count: " + ipAddressUsageRefCount.get());
     }
@@ -836,6 +1023,7 @@ public class TestEnvironmentConfig implements AutoCloseable {
   private static String getDbEngine(TestEnvironmentRequest request) {
     switch (request.getDatabaseEngineDeployment()) {
       case AURORA:
+      case AURORA_GLOBAL:
         return getAuroraDbEngine(request);
       case RDS:
       case RDS_MULTI_AZ_CLUSTER:
@@ -1048,6 +1236,78 @@ public class TestEnvironmentConfig implements AutoCloseable {
               PROXY_PORT);
       env.info.getProxyDatabaseInfo().getInstances().add(proxyInstanceInfo);
     }
+
+    if (env.info.getSecondaryDatabaseInfo() != null) {
+      createSecondaryProxyContainers(env, containerHelper, port);
+    }
+  }
+
+  /**
+   * Stands up Toxiproxy containers for the secondary region of a global database, which needs its
+   * own because the tests cut connectivity there: in-region failover runs between two
+   * secondary-region readers, and a region-wide outage takes that region's endpoints down. No
+   * RDS-Proxy-shaped alias, unlike the primary pass — no secondary-region test points at one.
+   */
+  private static void createSecondaryProxyContainers(
+      TestEnvironmentConfig env, ContainerHelper containerHelper, int port) throws IOException {
+
+    final TestDatabaseInfo secondaryReal = env.info.getSecondaryDatabaseInfo();
+
+    final TestProxyDatabaseInfo secondaryProxy = new TestProxyDatabaseInfo();
+    secondaryProxy.setControlPort(PROXY_CONTROL_PORT);
+    secondaryProxy.setUsername(secondaryReal.getUsername());
+    secondaryProxy.setPassword(secondaryReal.getPassword());
+    secondaryProxy.setDefaultDbName(secondaryReal.getDefaultDbName());
+
+    for (TestInstanceInfo instance : secondaryReal.getInstances()) {
+      ToxiproxyContainer container =
+          containerHelper.createProxyContainer(env.network, instance, PROXIED_DOMAIN_NAME_SUFFIX);
+      container.start();
+      env.proxyContainers.add(container);
+
+      final ToxiproxyClient toxiproxyClient =
+          new ToxiproxyClient(container.getHost(), container.getMappedPort(PROXY_CONTROL_PORT));
+      containerHelper.createProxy(toxiproxyClient, instance.getHost(), instance.getPort());
+    }
+
+    if (!StringUtils.isNullOrEmpty(secondaryReal.getClusterEndpoint())) {
+      env.proxyContainers.add(
+          containerHelper.createAndStartProxyContainer(
+              env.network,
+              "proxy-secondary-cluster",
+              secondaryReal.getClusterEndpoint() + PROXIED_DOMAIN_NAME_SUFFIX,
+              secondaryReal.getClusterEndpoint(),
+              port));
+      secondaryProxy.setClusterEndpoint(
+          secondaryReal.getClusterEndpoint() + PROXIED_DOMAIN_NAME_SUFFIX, PROXY_PORT);
+    }
+
+    if (!StringUtils.isNullOrEmpty(secondaryReal.getClusterReadOnlyEndpoint())) {
+      env.proxyContainers.add(
+          containerHelper.createAndStartProxyContainer(
+              env.network,
+              "proxy-secondary-ro-cluster",
+              secondaryReal.getClusterReadOnlyEndpoint() + PROXIED_DOMAIN_NAME_SUFFIX,
+              secondaryReal.getClusterReadOnlyEndpoint(),
+              port));
+      secondaryProxy.setClusterReadOnlyEndpoint(
+          secondaryReal.getClusterReadOnlyEndpoint() + PROXIED_DOMAIN_NAME_SUFFIX, PROXY_PORT);
+    }
+
+    if (!StringUtils.isNullOrEmpty(secondaryReal.getInstanceEndpointSuffix())) {
+      secondaryProxy.setInstanceEndpointSuffix(
+          secondaryReal.getInstanceEndpointSuffix() + PROXIED_DOMAIN_NAME_SUFFIX, PROXY_PORT);
+    }
+
+    for (TestInstanceInfo instanceInfo : secondaryReal.getInstances()) {
+      secondaryProxy.getInstances().add(
+          new TestInstanceInfo(
+              instanceInfo.getInstanceId(),
+              instanceInfo.getHost() + PROXIED_DOMAIN_NAME_SUFFIX,
+              PROXY_PORT));
+    }
+
+    env.info.setSecondaryProxyDatabaseInfo(secondaryProxy);
   }
 
   private static void createTestContainer(TestEnvironmentConfig env) {
@@ -1078,6 +1338,13 @@ public class TestEnvironmentConfig implements AutoCloseable {
     final String kmsKeyArn = System.getenv("AWS_KMS_KEY_ARN");
     if (!StringUtils.isNullOrEmpty(kmsKeyArn)) {
       env.testContainer.withEnv("AWS_KMS_KEY_ARN", kmsKeyArn);
+    }
+
+    // The Rust tests build their logger from RUST_LOG; forward it so a run can be
+    // raised above the default level without changing test code.
+    final String rustLog = System.getenv("RUST_LOG");
+    if (!StringUtils.isNullOrEmpty(rustLog)) {
+      env.testContainer.withEnv("RUST_LOG", rustLog);
     }
 
     if (env.info
@@ -1190,7 +1457,10 @@ public class TestEnvironmentConfig implements AutoCloseable {
       String url;
       switch (deployment) {
         case AURORA:
+        case AURORA_GLOBAL:
         case RDS_MULTI_AZ_CLUSTER:
+          // For a global database, the primary region's writer endpoint — the only place the
+          // IAM-mapped user can be created, since a secondary region is read-only.
           url = String.format(
               "%s%s:%d/%s",
               DriverHelper.getDriverProtocol(env.info.getRequest().getDatabaseEngine()),
@@ -1296,6 +1566,16 @@ public class TestEnvironmentConfig implements AutoCloseable {
         }
         deAuthorizeIP(this);
         break;
+      case AURORA_GLOBAL:
+        deleteGlobalDatabase();
+        // The revoke runs even when the cluster delete fails, and the failure still propagates:
+        // this run's ingress rule exists in two regions and counts against each group's quota.
+        try {
+          deleteDbCluster(false);
+        } finally {
+          deAuthorizeIP(this);
+        }
+        break;
       case RDS_MULTI_AZ_CLUSTER:
         deleteDbCluster(false);
         deAuthorizeIP(this);
@@ -1326,6 +1606,122 @@ public class TestEnvironmentConfig implements AutoCloseable {
       auroraUtil.deleteCluster(
           this.rdsDbName, this.info.getRequest().getDatabaseEngineDeployment(), waitForCompletion);
       LOGGER.finest("Deleted cluster " + this.rdsDbName + ".cluster-" + this.rdsDbDomain);
+    }
+  }
+
+  /**
+   * Deletes whatever a failed global-database provision managed to create. Every step is
+   * best-effort and logged: the exception that brought us here is the one worth reporting.
+   * Revoking the runner IP is balanced here, because the environment's own teardown never runs.
+   */
+  private static void abortGlobalProvisioning(TestEnvironmentConfig env) {
+    LOGGER.warning("Global database provisioning failed; deleting what it created.");
+    try {
+      env.deleteGlobalDatabase();
+    } catch (Exception ex) {
+      LOGGER.warning("Error dismantling the global database while aborting: " + ex);
+    }
+    try {
+      env.deleteDbCluster(false);
+    } catch (Exception ex) {
+      LOGGER.warning("Error deleting the primary cluster while aborting: " + ex);
+    }
+    try {
+      deAuthorizeIP(env);
+    } catch (Exception ex) {
+      LOGGER.warning("Error revoking the runner IP while aborting: " + ex);
+    }
+  }
+
+  /**
+   * Renders an exception with its cause, for teardown logging. Teardown wraps AWS failures in a
+   * {@code RuntimeException} whose message names only the operation, so printing the exception
+   * alone discards the service error that explains the leaked resources.
+   *
+   * @param ex the exception to render
+   * @return the exception, followed by its cause when it has one
+   */
+  private static String describe(final Throwable ex) {
+    return ex.getCause() == null ? ex.toString() : ex + ", caused by: " + ex.getCause();
+  }
+
+  /**
+   * Dismantles the global database, leaving the primary cluster standalone for the ordinary
+   * cluster teardown to delete. The order is forced: RDS refuses to delete a global cluster that
+   * still has members, and refuses to delete a member while the global cluster holds it. Every
+   * step is best-effort and logged, so one failure does not leave the rest billing in two regions.
+   */
+  private void deleteGlobalDatabase() {
+    if (this.reuseDb) {
+      return;
+    }
+
+    final String globalClusterId = this.info.getGlobalClusterIdentifier();
+    if (StringUtils.isNullOrEmpty(globalClusterId)) {
+      // Provisioning failed before the global cluster existed; the primary cluster teardown that
+      // follows is all there is to do.
+      return;
+    }
+
+    final String secondaryClusterId = this.info.getSecondaryClusterIdentifier();
+    if (!StringUtils.isNullOrEmpty(secondaryClusterId) && this.secondaryAuroraUtil != null) {
+      try {
+        // The ARN is read before the detach, because it is also what confirms the detach
+        // afterwards and the cluster may be gone by the time that check runs.
+        final String secondaryArn = this.secondaryAuroraUtil.getClusterArn(secondaryClusterId);
+        LOGGER.finest("Detaching secondary cluster " + secondaryClusterId
+            + " from global cluster " + globalClusterId);
+        this.auroraUtil.removeClusterFromGlobalCluster(globalClusterId, secondaryArn);
+        // The detach is asynchronous, and a cluster RDS still considers attached cannot be
+        // deleted; without this barrier every later teardown step is refused in turn.
+        this.auroraUtil.waitUntilClusterDetached(globalClusterId, secondaryArn, 10);
+      } catch (Exception ex) {
+        LOGGER.warning("Error detaching secondary cluster " + secondaryClusterId
+            + ": " + describe(ex));
+      }
+
+      try {
+        // Waited out, because the primary's last instance cannot be deleted while a replica
+        // cluster still exists. Dropping global-cluster membership does not end that
+        // relationship; only the secondary actually going away does.
+        LOGGER.finest("Deleting secondary cluster " + secondaryClusterId);
+        this.secondaryAuroraUtil.deleteCluster(
+            secondaryClusterId, DatabaseEngineDeployment.AURORA_GLOBAL, true);
+      } catch (Exception ex) {
+        LOGGER.warning("Error deleting secondary cluster " + secondaryClusterId
+            + ": " + describe(ex));
+      }
+    }
+
+    try {
+      final String primaryArn = this.auroraUtil.getClusterArn(this.rdsDbName);
+      LOGGER.finest("Detaching primary cluster " + this.rdsDbName
+          + " from global cluster " + globalClusterId);
+      this.auroraUtil.removeClusterFromGlobalCluster(globalClusterId, primaryArn);
+      // Same barrier as the secondary: the global cluster cannot be deleted while RDS still
+      // lists this member.
+      this.auroraUtil.waitUntilClusterDetached(globalClusterId, primaryArn, 10);
+    } catch (Exception ex) {
+      LOGGER.warning("Error detaching primary cluster " + this.rdsDbName
+          + ": " + describe(ex));
+    }
+
+    try {
+      LOGGER.finest("Deleting global cluster " + globalClusterId);
+      this.auroraUtil.deleteGlobalCluster(globalClusterId);
+    } catch (Exception ex) {
+      LOGGER.warning("Error deleting global cluster " + globalClusterId
+          + ": " + describe(ex));
+    }
+
+    // Detaching leaves the primary in `modifying`, where a delete is refused outright rather
+    // than retried, and the caller deletes this cluster next.
+    try {
+      LOGGER.finest("Waiting for primary cluster " + this.rdsDbName + " to settle after detaching");
+      this.auroraUtil.waitUntilClusterHasRightState(this.rdsDbName);
+    } catch (Exception ex) {
+      LOGGER.warning("Primary cluster " + this.rdsDbName
+          + " did not settle after detaching: " + describe(ex));
     }
   }
 

@@ -17,11 +17,11 @@
 //! Parity with the Postgres IAM suite for the one Rust MySQL driver. The Java host
 //! creates the IAM user with `IDENTIFIED WITH AWSAuthenticationPlugin`, so RDS
 //! answers with an auth switch to `mysql_clear_password` — hence
-//! `allowsCleartextPassword` in the URL the harness builds. (The Java suite disables
-//! all IAM tests for MariaDB, which cannot be made to use cleartext at all.)
+//! `allowsCleartextPassword` in the URL the harness builds. MariaDB is not
+//! covered: it cannot be made to use cleartext at all.
 //!
 //! Requires the `IAM` feature; cells without it soft-skip, which libtest reports as
-//! PASSED. See `iam_postgres.rs` for the cases that were not ported and why.
+//! PASSED. See `iam_postgres.rs` for the cases neither suite covers and why.
 
 mod common;
 
@@ -29,6 +29,7 @@ use aws_advanced_rust_driver_wrapper_core::App;
 use aws_rust_integration_tests::{
     AwsIamProps, BoxError, DatabaseEngine, Target, TestEnvironmentInfo, assert_rejected_by_server,
     assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username, require_engine,
+    require_single_region_target,
 };
 use aws_sqlx_mysql::AwsMySqlConnection;
 
@@ -37,7 +38,10 @@ const ANY_PASSWORD: &str = "anypassword";
 
 /// Everything an IAM case needs, or `None` when the environment does not apply.
 fn iam_setup(info: &TestEnvironmentInfo) -> Option<Target> {
-    if require_engine(info, DatabaseEngine::Mysql).skip_logged() || !iam_enabled(info) {
+    if require_engine(info, DatabaseEngine::Mysql).skip_logged()
+        || require_single_region_target(info).skip_logged()
+        || !iam_enabled(info)
+    {
         return None;
     }
     Some(Target::from_env_info(info).expect("resolve target"))

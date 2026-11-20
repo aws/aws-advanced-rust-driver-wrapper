@@ -592,7 +592,7 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        _is_initial_connection: bool,
+        is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -601,10 +601,6 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
     {
         let url_type = rds_utils::identify_rds_type(&host_spec.host);
         let props = ctx.props();
-        // The current host is registered together with the connection, and only after the
-        // open pipeline returns, so an absent current host means no connection exists yet.
-        // A reconnect that left no current host registered would read as initial.
-        let is_initial_connection = ctx.plugin_service.current_host().is_none();
 
         let writer = ctx.plugin_service.writer();
         let writer_host = writer.as_ref().map(|host| host.host.as_str());
@@ -826,7 +822,7 @@ impl Default for InitialConnectionPlugin {
 impl InitialConnectionPlugin {
     pub fn new() -> Self {
         Self {
-            subscribed_methods: HashSet::from([db_method::INIT_HOST_PROVIDER, db_method::OPEN]),
+            subscribed_methods: HashSet::from([db_method::OPEN]),
         }
     }
 
@@ -940,8 +936,9 @@ impl InitialConnectionPlugin {
             Ok(true) => true,
             Ok(false) => {
                 log::debug!(
-                    "[InitialConnectionPlugin] no host list provider is set; keeping the \
-                     connection opened through the requested endpoint"
+                    "[InitialConnectionPlugin] no cluster topology within {} ms; keeping the \
+                     connection opened through the requested endpoint",
+                    wait_ms
                 );
                 false
             }
@@ -1012,6 +1009,7 @@ mod tests {
     use crate::host_list_provider::topology_utils::TopologyUtils;
     use crate::host_list_provider::traits::HostListProvider;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::property_definition;
     use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
     use rstest::rstest;
     use std::collections::VecDeque;
@@ -1757,7 +1755,7 @@ mod tests {
                 &env.plugins,
                 &host(INSTANCE_1, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -1790,7 +1788,7 @@ mod tests {
             props.set("host", url_host);
             props.set("port", "5432");
             // Pin the dialect so resolution never depends on the shared endpoint cache.
-            props.set("wrapper_dialect", "aurora-pg");
+            props.set(property_definition::DIALECT.name, "aurora-pg");
             // The retry window only has to be long enough that a test expecting a second
             // pass reliably gets one on a loaded machine; the loop returns as soon as it
             // succeeds, so a generous window costs nothing. Tests that assert on the
@@ -1941,12 +1939,17 @@ mod tests {
             _props: &Properties,
             verify_writer: bool,
             timeout_ms: u64,
-        ) -> Result<Vec<HostSpec>, PluginError> {
+        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
             self.wait_calls
                 .lock()
                 .unwrap()
                 .push((verify_writer, timeout_ms));
-            self.outcome()
+            // An expired wait is reported as no topology, as the real providers do.
+            match self.outcome() {
+                Ok(hosts) => Ok(Some(hosts)),
+                Err(PluginError::Timeout(_)) => Ok(None),
+                Err(e) => Err(e),
+            }
         }
 
         fn cluster_id(&self) -> &str {
@@ -1977,11 +1980,10 @@ mod tests {
     }
 
     #[test]
-    fn subscribes_to_open_and_init_host_provider() {
+    fn subscribes_to_open() {
         let plugin = InitialConnectionPlugin::new();
         let methods = ConnectionPluginTrait::subscribed_methods(&plugin);
         assert!(methods.contains(&db_method::OPEN));
-        assert!(methods.contains(&db_method::INIT_HOST_PROVIDER));
         // force_open belongs to monitors, which must not be re-routed.
         assert!(!methods.contains(&db_method::FORCE_OPEN));
         assert!(!methods.contains(&db_method::ALL));
@@ -1999,7 +2001,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2021,7 +2023,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2049,7 +2051,7 @@ mod tests {
                 &env.plugins,
                 &host(host_name, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2062,10 +2064,8 @@ mod tests {
     #[tokio::test]
     async fn non_initial_connections_pass_through() {
         let env = Env::new(WRITER_CLUSTER, []).topology(cluster_topology());
-        // A registered current host marks this as a reconnection rather than the first
-        // connection, which disables both substitution and verification.
-        env.holder
-            .set_current_host(host(INSTANCE_1, HostRole::Writer));
+        // A reconnection rather than the first connection, which disables both
+        // substitution and verification.
         let ctx = env.ctx();
         let log = OpenLog::always_ok();
         let terminal_fn = terminal(Arc::clone(&log));
@@ -2097,7 +2097,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2123,7 +2123,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2147,7 +2147,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2171,7 +2171,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2193,7 +2193,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2215,7 +2215,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2243,7 +2243,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2270,7 +2270,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2291,7 +2291,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2312,7 +2312,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2338,7 +2338,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2367,7 +2367,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2392,7 +2392,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2420,7 +2420,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2453,7 +2453,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2487,7 +2487,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2511,7 +2511,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;

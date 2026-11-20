@@ -97,8 +97,7 @@ impl AwsSecretsManagerPlugin {
 
     /// Inject the resolved credentials in-place so downstream plugins (e.g.
     /// `DefaultConnectionPlugin`) build the connection URL with them. Uses the
-    /// same `with_props_mut` pipeline seam as the IAM plugin. Mirrors Java's
-    /// `applySecretToProperties`.
+    /// same `with_props_mut` pipeline seam as the IAM plugin.
     fn apply_secret<D, P>(ctx: &PipelineContext<'_, D, P>, secret: &Secret)
     where
         D: DriverDialect,
@@ -129,7 +128,7 @@ impl AwsSecretsManagerPlugin {
         // Resolve credentials (cache hit, stale-serve + background refresh, or
         // synchronous fetch on a miss). `was_fetched()` is true only when the
         // credentials came fresh from the service; a cache hit (fresh or stale)
-        // returns false. This mirrors Java's `secretWasFetched`.
+        // returns false.
         let outcome = core.update_secret(&ctx.core_services, false).await?;
         Self::apply_secret(ctx, outcome.secret());
         let secret_was_fetched = outcome.was_fetched();
@@ -143,7 +142,7 @@ impl AwsSecretsManagerPlugin {
                 // Retry once only when the failure is a login error AND the
                 // credentials we used came from the cache (not freshly fetched).
                 // A freshly-fetched secret that still fails to log in is not
-                // retried. Mirrors Java's `isLoginException && !secretWasFetched`.
+                // retried.
                 let is_login_error =
                     ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login;
                 if !is_login_error || secret_was_fetched {
@@ -152,7 +151,7 @@ impl AwsSecretsManagerPlugin {
 
                 // Login failed with cached credentials: force a re-fetch and
                 // retry once. Only retry if the forced fetch actually produced
-                // fresh credentials, matching Java's guarded retry.
+                // fresh credentials.
                 log::debug!(
                     "[AwsSecretsManagerPlugin] login failed with cached credentials; \
                      re-fetching the secret and retrying"
@@ -458,7 +457,7 @@ mod tests {
     }
 
     /// Login failure with cached credentials triggers a forced re-fetch and a
-    /// successful retry. Mirrors Java's `isLoginException && !secretWasFetched`.
+    /// successful retry.
     #[tokio::test]
     async fn login_failure_with_cached_secret_refetches_and_retries() {
         let fetcher = Arc::new(SequenceFetcher::new([

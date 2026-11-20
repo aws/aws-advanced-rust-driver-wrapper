@@ -1,0 +1,174 @@
+name: Run Aurora Global Database Integration Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      secondaryRegion:
+        description: 'Secondary region for the global database. Defaults to the GDB_SECONDARY_REGION secret.'
+        required: false
+        default: ''
+  schedule:
+    # Mondays at 04:00 UTC. Weekly rather than daily for the cost reason above, and on Monday
+    # because the other two suites run Tue-Sat — nothing else provisions clusters that day.
+    - cron: '0 4 * * 1'
+
+permissions:
+  id-token: write   # required for requesting the OIDC JWT for AWS credentials
+  contents: read    # required for actions/checkout
+
+# Queue rather than cancel, and for a stronger reason than the other suites: a cancelled global
+# run leaves clusters and security group rules behind in TWO regions, and the leftovers in the
+# secondary region are invisible to anything that only looks at the primary.
+concurrency:
+  group: gdb-integration-test
+  cancel-in-progress: false
+
+jobs:
+  run-gdb-integration-tests:
+    name: Run GDB Integration Tests (${{ matrix.task }})
+    runs-on: ubuntu-latest
+    # Far longer than the single-region suites. Creating the primary cluster, promoting it to a
+    # global cluster, building a second region and then tearing all of it down takes well over an
+    # hour before any test runs.
+    timeout-minutes: 240
+    strategy:
+      # One cell's failure says nothing about the others', and each run costs too much to repeat
+      # just to learn what the rest would have done.
+      fail-fast: false
+      matrix:
+        # Keyed on the Gradle task, not the engine. Each cell enables exactly one driver, and
+        # Postgres has two of them, so an engine-keyed matrix leaves a driver with no cell at all.
+        task:
+          - test-gdb-aurora-pg
+          - test-gdb-aurora-pg-sqlx
+          - test-gdb-aurora-mysql
+    steps:
+      - name: 'Clone repository'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Reclaim preinstalled tooling up front. The test container links every integration test
+      # binary statically, with full debuginfo, which exhausts the ~14 GB `ubuntu-latest` disk
+      # part-way through the build. Freeing space here keeps the compile from starving.
+      - name: 'Free disk space'
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: 'Set up JDK 17'
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: "corretto"
+          java-version: 17
+
+      - name: 'Set up Rust toolchain'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - name: 'Cache Rust build'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: test/integration/container
+
+      - name: 'Resolve the secondary region'
+        id: params
+        # Resolved in a step rather than only in the input default, because workflow_dispatch
+        # input defaults are empty when the trigger is a schedule.
+        run: |
+          set -uo pipefail
+          SECONDARY_REGION="${{ github.event.inputs.secondaryRegion }}"
+          if [ -z "${SECONDARY_REGION}" ]; then
+            SECONDARY_REGION="${{ secrets.GDB_SECONDARY_REGION }}"
+          fi
+          if [ -z "${SECONDARY_REGION}" ]; then
+            echo "::error::No secondary region. Set the GDB_SECONDARY_REGION secret or pass the secondaryRegion input." >&2
+            exit 1
+          fi
+          if [ "${SECONDARY_REGION}" = "${{ secrets.AWS_DEFAULT_REGION }}" ]; then
+            echo "::error::The secondary region must differ from the primary region (${SECONDARY_REGION})." >&2
+            exit 1
+          fi
+          echo "secondaryRegion=${SECONDARY_REGION}" >> $GITHUB_OUTPUT
+
+      - name: 'Configure AWS credentials'
+        id: creds
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ secrets.AWS_DEPLOY_ROLE }}
+          role-session-name: rust_gdb_integration_test
+          # The maximum, and a global run needs it: provisioning and tearing down two regions
+          # takes hours before and after the tests themselves.
+          role-duration-seconds: 21600
+          aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
+          output-credentials: true
+
+      - name: 'Run GDB integration tests'
+        run: |
+          cd test/integration/host
+          ./gradlew --no-parallel --no-daemon ${{ matrix.task }} --info
+        env:
+          RDS_DB_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          GDB_SECONDARY_REGION: ${{ steps.params.outputs.secondaryRegion }}
+          AWS_ACCESS_KEY_ID: ${{ steps.creds.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.creds.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.creds.outputs.aws-session-token }}
+          PG_VERSION: "default"
+          MYSQL_VERSION: "default"
+
+      - name: 'Archive results'
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gdb-integration-report-${{ matrix.task }}
+          path: ./test/integration/host/build/reports
+          retention-days: 5
+
+      - name: 'Remove GitHub Action IP from both regions'
+        if: always()
+        # Once per region, because a security group is regional. A global run whitelists this
+        # runner in the primary region and in the secondary, so revoking only the primary leaves a
+        # rule behind — and those accumulate against the per-group rule quota until a later run
+        # fails with an error that points at the security group rather than at whoever left them.
+        run: |
+          set -uo pipefail
+          RUNNER_IP=""
+          for attempt in 1 2 3 4 5; do
+            if RUNNER_IP=$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]'); then
+              break
+            fi
+            echo "Attempt ${attempt} to resolve the runner public IP failed; retrying in 5s" >&2
+            RUNNER_IP=""
+            sleep 5
+          done
+
+          if [ -z "${RUNNER_IP}" ]; then
+            echo "::error::Could not determine the runner public IP. Any security group ingress rule for this run was NOT revoked in either region and must be removed manually." >&2
+            exit 1
+          fi
+
+          failed=0
+          for region in "${{ secrets.AWS_DEFAULT_REGION }}" "${{ steps.params.outputs.secondaryRegion }}"; do
+            if [ -z "${region}" ]; then
+              continue
+            fi
+            # Every region is attempted even if an earlier one fails, so one failure cannot leave
+            # the remaining region's rule behind.
+            if err=$(aws ec2 revoke-security-group-ingress \
+                --region "${region}" \
+                --group-name default \
+                --protocol all \
+                --port 0-65535 \
+                --cidr "${RUNNER_IP}/32" 2>&1); then
+              echo "Revoked ingress for ${RUNNER_IP}/32 in ${region}"
+            elif printf '%s' "${err}" | grep -q 'InvalidPermission.NotFound'; then
+              echo "No ingress rule for ${RUNNER_IP}/32 in ${region}; nothing to revoke."
+            else
+              echo "::error::Failed to revoke ingress for ${RUNNER_IP}/32 in ${region}: ${err}" >&2
+              failed=1
+            fi
+          done
+          exit "${failed}"

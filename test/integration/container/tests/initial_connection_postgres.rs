@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Initial connection strategy plugin integration tests (PostgreSQL, Aurora).
+//! Initial connection strategy plugin integration tests (PostgreSQL, Aurora and
+//! Multi-AZ DB cluster).
 //!
-//! Exercises the plugin end to end against a provisioned Aurora cluster:
+//! Exercises the plugin end to end against a provisioned Aurora or Multi-AZ DB
+//! cluster:
 //! connecting through the wrapper with `wrapperPlugins=initialConnection` and
 //! asserting both where the connection lands and which host the wrapper
 //! registered it against. The registered host is the instance endpoint when the
@@ -37,7 +39,8 @@
 //! connection on the same `App`.
 //!
 //! Gating: these require `TEST_ENV_INFO_JSON` (host-driven; `common::env_info`
-//! hard-fails without it) and self-gate to Aurora PG. Cases needing readers
+//! hard-fails without it) and self-gate to PG on Aurora or a Multi-AZ DB
+//! cluster. Cases needing readers
 //! soft-skip when the environment does not provide them.
 
 mod common;
@@ -45,9 +48,11 @@ mod common;
 use std::collections::HashSet;
 
 use aws_advanced_rust_driver_wrapper_core::HostSpec;
+use aws_rust_integration_tests::aurora_util::AuroraTestUtility;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentInfo, WrapperOpts,
-    instance_id_sql, rustls_config, sqlx_pg_url_with_opts, tokio_conn_str_with_opts,
+    instance_id_sql, require_deployment_any, rustls_config, sqlx_pg_url_with_opts,
+    tokio_conn_str_with_opts,
 };
 use aws_sqlx_postgres::AwsPgConnection;
 use aws_tokio_postgres::{App, AwsGenericClient, connect};
@@ -66,22 +71,22 @@ struct Landing {
     connected_host: String,
 }
 
-/// Gate to Aurora PG; soft-skip otherwise. The plugin's cluster-endpoint
-/// substitution only applies to Aurora, and the PG CI cells only provision PG.
-fn require_aurora_pg(info: &TestEnvironmentInfo) -> bool {
+/// Gate to PG on a deployment with cluster endpoints (Aurora or a Multi-AZ DB
+/// cluster); soft-skip otherwise. The plugin's substitution applies to cluster
+/// endpoints, which a Multi-AZ DB instance does not have.
+fn require_cluster_pg(info: &TestEnvironmentInfo) -> bool {
     if info.request.engine != DatabaseEngine::Pg {
         eprintln!("[skip] engine {:?} is not PG", info.request.engine);
         return false;
     }
-    if info.request.deployment != DatabaseEngineDeployment::Aurora {
-        eprintln!(
-            "[skip] deployment {:?} is not AURORA; the initial connection strategy plugin's \
-             cluster substitution is Aurora-only",
-            info.request.deployment
-        );
-        return false;
-    }
-    true
+    !require_deployment_any(
+        info,
+        &[
+            DatabaseEngineDeployment::Aurora,
+            DatabaseEngineDeployment::RdsMultiAzCluster,
+        ],
+    )
+    .skip_logged()
 }
 
 /// Plugin options that substitute on the very first connection.
@@ -106,7 +111,7 @@ async fn tokio_landing(
     topology: Topology,
 ) -> Landing {
     let sql = instance_id_sql(info.request.engine, info.request.deployment)
-        .expect("Aurora PG has an instance-id query");
+        .expect("cluster deployments have an instance-id query");
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
     let app = App::new();
     let conn_str = tokio_conn_str_with_opts(target, opts);
@@ -135,7 +140,7 @@ async fn sqlx_landing(
 ) -> Landing {
     use sqlx::Row;
     let sql = instance_id_sql(info.request.engine, info.request.deployment)
-        .expect("Aurora PG has an instance-id query");
+        .expect("cluster deployments have an instance-id query");
     let app = App::new();
     let url = sqlx_pg_url_with_opts(target, opts);
     if topology == Topology::Warm {
@@ -171,11 +176,20 @@ const AURORA_PG_WRITER_ID_SQL: &str =
 
 /// The current writer's instance id, resolved live from the cluster.
 ///
-/// Which cluster member is the writer is not fixed (Aurora elects it and it can
-/// move), so the provisioning order in `database_info` cannot be trusted. Query
-/// it over a plain connection to the cluster endpoint instead.
+/// Which cluster member is the writer is not fixed (it is elected and can move),
+/// so the provisioning order in `database_info` cannot be trusted. On Aurora,
+/// query it over a plain connection to the cluster endpoint. A Multi-AZ DB
+/// cluster has no equivalent of `aurora_replica_status()`, so ask the RDS API.
 async fn writer_instance_id(info: &TestEnvironmentInfo) -> String {
     use sqlx::Row;
+    if info.request.deployment == DatabaseEngineDeployment::RdsMultiAzCluster {
+        return AuroraTestUtility::new(info)
+            .await
+            .expect("build the RDS test utility")
+            .writer_instance_id()
+            .await
+            .expect("writer instance id from the RDS API");
+    }
     let target = Target::from_env_info(info).expect("cluster endpoint target");
     let app = App::new();
     let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url_with_opts(&target, &no_plugins()))
@@ -237,7 +251,7 @@ fn reader_target(info: &TestEnvironmentInfo) -> Option<Target> {
 #[tokio::test]
 async fn tokio_writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
@@ -255,7 +269,7 @@ async fn tokio_writer_cluster_substitutes_writer_instance() {
 #[tokio::test]
 async fn sqlx_writer_cluster_substitutes_writer_instance() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
@@ -276,7 +290,7 @@ async fn sqlx_writer_cluster_substitutes_writer_instance() {
 #[tokio::test]
 async fn sqlx_writer_cluster_cold_start_keeps_cluster_endpoint() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
@@ -298,7 +312,7 @@ async fn sqlx_writer_cluster_cold_start_keeps_cluster_endpoint() {
 #[tokio::test]
 async fn tokio_reader_cluster_substitutes_reader_instance() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let Some(target) = reader_target(&info) else {
@@ -319,7 +333,7 @@ async fn tokio_reader_cluster_substitutes_reader_instance() {
 #[tokio::test]
 async fn sqlx_reader_cluster_substitutes_reader_instance() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let Some(target) = reader_target(&info) else {
@@ -345,7 +359,7 @@ async fn sqlx_reader_cluster_substitutes_reader_instance() {
 #[tokio::test]
 async fn sqlx_reader_round_robin_spreads_across_readers() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let writer_id = writer_instance_id(&info).await;
@@ -383,7 +397,7 @@ async fn sqlx_reader_round_robin_spreads_across_readers() {
 #[tokio::test]
 async fn tokio_no_substitution_keeps_cluster_endpoint() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
@@ -400,7 +414,7 @@ async fn tokio_no_substitution_keeps_cluster_endpoint() {
 #[tokio::test]
 async fn sqlx_no_substitution_keeps_cluster_endpoint() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
@@ -418,7 +432,7 @@ async fn sqlx_no_substitution_keeps_cluster_endpoint() {
 #[tokio::test]
 async fn sqlx_instance_endpoint_is_not_substituted() {
     let info = common::env_info();
-    if !require_aurora_pg(&info) {
+    if !require_cluster_pg(&info) {
         return;
     }
     let instance = info
