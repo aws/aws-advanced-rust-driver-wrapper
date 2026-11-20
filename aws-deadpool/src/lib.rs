@@ -19,6 +19,15 @@
 //! This crate is deadpool-specific but datasource-generic: it plugs a native
 //! `deadpool` pool into the frozen `ConnectionProvider` seam. It depends only on
 //! the core crate and `deadpool`, never on a driver crate.
+//!
+//! # Session state
+//!
+//! A pooled `connect()` can return a physical connection another caller used
+//! before. Recycle rolls back any open transaction (and on MySQL restores
+//! autocommit), but other session settings changed with raw SQL persist across
+//! checkouts: `SET ROLE`, `search_path`, `application_name`, MySQL user
+//! variables, and so on. Code that changes privilege or schema settings should
+//! reset them before returning the connection, for example with `RESET ROLE`.
 
 pub mod connection_provider;
 pub mod guard_adapter;

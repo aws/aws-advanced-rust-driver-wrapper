@@ -27,9 +27,8 @@
 //! Part 2 — sequential reuse: connect/query/drop several times on the same
 //! profile. Each reconnect reuses the shared per-host pool.
 //!
-//! Part 3 — recycle proof: session state set on one connection is gone after it
-//! is returned and reacquired (3a), and a connection left mid-transaction is
-//! rolled back and reusable on the next checkout (3b).
+//! Part 3 - recycle proof: a connection left mid-transaction is rolled back and
+//! reusable on the next checkout.
 //!
 //! Part 4 — concurrent use: run several `connect_with_profile` calls at once on
 //! the shared profile; all succeed against the one shared pool.
@@ -143,58 +142,21 @@ async fn main() -> Result<(), PluginError> {
         "Part 2 (sequential reuse): {CYCLES} pooled connect/drop cycles reused the shared pool"
     );
 
-    // ── Part 3: recycle proof — session reset and tx rollback across reconnects. ──
+    // Part 3: recycle proof, tx rollback across reconnects.
     // Sequential connect/drop cycles reacquire the same pooled physical
-    // connection, so recycle (RESET ALL / ROLLBACK) is observable.
+    // connection, so recycle's ROLLBACK is observable.
     println!("Part 3 (recycle proof) for host {host}:{port}");
 
-    // 3a. Session state set on client A must be gone on client B.
-    let mut client_a = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
-    client_a
-        .batch_execute("SET application_name = 'pool_probe'")
-        .await?;
-    let set_value: String = client_a
-        .query_one("SHOW application_name", &[])
-        .await?
-        .get(0);
-    if set_value != "pool_probe" {
-        return Err(PluginError::configuration(
-            "failed to set session application_name",
-        ));
-    }
-    drop(client_a); // recycle runs on return
-
-    let mut client_b = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
-    let after_reset: String = client_b
-        .query_one("SHOW application_name", &[])
-        .await?
-        .get(0);
-    let reset_ok = after_reset != "pool_probe";
-    println!(
-        "Part 3a session reset: {}",
-        if reset_ok {
-            "PASS - session state cleared on recycle"
-        } else {
-            "FAIL - session state leaked across reconnect"
-        }
-    );
-    if !reset_ok {
-        return Err(PluginError::configuration(
-            "session state leaked across pooled reconnect",
-        ));
-    }
-    drop(client_b);
-
-    // 3b. A connection left mid-transaction is rolled back and reusable.
+    // A connection left mid-transaction is rolled back and reusable.
     let mut client_c = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
     client_c.batch_execute("BEGIN").await?;
-    drop(client_c); // recycle runs ROLLBACK
+    drop(client_c); // the next checkout's recycle runs ROLLBACK
 
     let mut client_d = connect_with_profile(&app, &conn_str, tls.clone(), PROFILE_NAME).await?;
     let one: i32 = client_d.query_one("SELECT 1", &[]).await?.get(0);
     let tx_ok = one == 1;
     println!(
-        "Part 3b tx rollback: {}",
+        "Part 3 tx rollback: {}",
         if tx_ok {
             "PASS - connection reusable after uncommitted tx"
         } else {

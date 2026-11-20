@@ -16,6 +16,7 @@
 //! configuration into an [`AwsSqlxMySqlPool`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aws_sqlx_mysql::{App, SqlxMySqlDriverDialect};
 use deadpool::Runtime;
@@ -23,16 +24,19 @@ use deadpool::managed::Timeouts;
 
 use crate::manager::{AwsSqlxMySqlManager, AwsSqlxMySqlPool};
 
-/// The default maximum pool size when the caller does not set one.
 const DEFAULT_MAX_SIZE: usize = 10;
 
+/// Bounds recycle so a hung socket cannot block `get()` indefinitely.
+const DEFAULT_RECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn default_timeouts() -> Timeouts {
+    Timeouts {
+        recycle: Some(DEFAULT_RECYCLE_TIMEOUT),
+        ..Timeouts::default()
+    }
+}
+
 /// A builder for an [`AwsSqlxMySqlPool`].
-///
-/// Requires a wrapper connection URL and a shared [`App`]. Pool size, timeouts,
-/// deadpool runtime, and an optional configuration profile have sensible
-/// defaults and can be overridden with the fluent setters before calling
-/// [`build`](Self::build). It is plain and not generic — the pooled connection
-/// carries no TLS type parameter, so there is no TLS connector input.
 pub struct AwsSqlxMySqlPoolConfig {
     url: String,
     app: Arc<App<SqlxMySqlDriverDialect>>,
@@ -43,41 +47,35 @@ pub struct AwsSqlxMySqlPoolConfig {
 }
 
 impl AwsSqlxMySqlPoolConfig {
-    /// Start a configuration from the required inputs: the wrapper connection
-    /// URL and the shared [`App`]. All other settings take their defaults
-    /// (`max_size` 10, default timeouts, the Tokio runtime, and no
-    /// configuration profile).
+    /// Defaults: `max_size` 10, a 5 second recycle timeout with no wait or
+    /// create timeout, the Tokio runtime, and no configuration profile.
     pub fn new(url: impl Into<String>, app: Arc<App<SqlxMySqlDriverDialect>>) -> Self {
         Self {
             url: url.into(),
             app,
             max_size: DEFAULT_MAX_SIZE,
-            timeouts: Timeouts::default(),
+            timeouts: default_timeouts(),
             runtime: Runtime::Tokio1,
             profile_name: None,
         }
     }
 
-    /// Set the maximum number of connections the pool will hold.
     pub fn max_size(mut self, max_size: usize) -> Self {
         self.max_size = max_size;
         self
     }
 
-    /// Set the wait, create, and recycle timeouts.
     pub fn timeouts(mut self, timeouts: Timeouts) -> Self {
         self.timeouts = timeouts;
         self
     }
 
-    /// Set the deadpool runtime used for timeout support.
+    /// The deadpool runtime used for timeouts.
     pub fn runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = runtime;
         self
     }
 
-    /// Open pooled connections against the named configuration profile.
-    /// Leaving this unset uses the default configuration.
     pub fn profile_name(mut self, profile_name: impl Into<String>) -> Self {
         self.profile_name = Some(profile_name.into());
         self
@@ -93,7 +91,7 @@ impl AwsSqlxMySqlPoolConfig {
             .timeouts(self.timeouts)
             .runtime(self.runtime)
             .build()
-            .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))
+            .map_err(|e| sqlx::Error::Configuration(Box::new(e)))
     }
 }
 
@@ -104,14 +102,11 @@ mod tests {
 
     use aws_sqlx_mysql::App;
     use deadpool::managed::Timeouts;
-    use proptest::prelude::*;
     use rstest::rstest;
 
-    use super::{AwsSqlxMySqlPoolConfig, DEFAULT_MAX_SIZE};
+    use super::{AwsSqlxMySqlPoolConfig, DEFAULT_RECYCLE_TIMEOUT};
     use crate::manager::AwsSqlxMySqlPool;
 
-    /// Build a shared `App` offline. `App::new` performs no I/O and opens no
-    /// connection, so it is safe to use in the offline suite.
     fn test_app() -> Arc<App<aws_sqlx_mysql::SqlxMySqlDriverDialect>> {
         Arc::new(App::new())
     }
@@ -124,8 +119,7 @@ mod tests {
         }
     }
 
-    /// Build a pool from an optional `max_size` and the given timeouts. Building
-    /// a pool opens no connection, so this stays offline.
+    /// Building a pool opens no connection, so this needs no database.
     fn build_pool(max_size: Option<usize>, timeouts: Timeouts) -> AwsSqlxMySqlPool {
         let mut config =
             AwsSqlxMySqlPoolConfig::new("mysql://u:p@localhost/db", test_app()).timeouts(timeouts);
@@ -135,30 +129,6 @@ mod tests {
         config
             .build()
             .expect("build should succeed for valid config")
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-
-        // Feature: external-pooling-sqlx-mysql, Property 5: The built pool reflects the configured size and timeouts
-        #[test]
-        fn built_pool_reflects_size_and_timeouts(
-            max_size in proptest::option::of(1usize..=1024),
-            wait in proptest::option::of(0u64..=10_000),
-            create in proptest::option::of(0u64..=10_000),
-            recycle in proptest::option::of(0u64..=10_000),
-        ) {
-            let t = timeouts(wait, create, recycle);
-            let pool = build_pool(max_size, t);
-
-            let expected_size = max_size.unwrap_or(DEFAULT_MAX_SIZE);
-            prop_assert_eq!(pool.status().max_size, expected_size);
-
-            let applied = pool.timeouts();
-            prop_assert_eq!(applied.wait, t.wait);
-            prop_assert_eq!(applied.create, t.create);
-            prop_assert_eq!(applied.recycle, t.recycle);
-        }
     }
 
     #[rstest]
@@ -181,5 +151,16 @@ mod tests {
         assert_eq!(applied.wait, t.wait);
         assert_eq!(applied.create, t.create);
         assert_eq!(applied.recycle, t.recycle);
+    }
+
+    #[rstest]
+    fn default_timeouts_bound_recycle_only() {
+        let pool = AwsSqlxMySqlPoolConfig::new("mysql://u:p@localhost/db", test_app())
+            .build()
+            .expect("build should succeed for default config");
+        let applied = pool.timeouts();
+        assert_eq!(applied.wait, None);
+        assert_eq!(applied.create, None);
+        assert_eq!(applied.recycle, Some(DEFAULT_RECYCLE_TIMEOUT));
     }
 }

@@ -1295,14 +1295,13 @@ dependencies = [
 
 [[package]]
 name = "deadpool-aws-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-tokio-postgres",
  "deadpool",
  "dotenvy",
  "env_logger",
  "log",
- "proptest",
  "rstest",
  "rustls 0.23.45",
  "rustls-pemfile",
@@ -1314,11 +1313,13 @@ dependencies = [
 
 [[package]]
 name = "deadpool-aws-sqlx-mysql"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-sqlx-mysql",
  "deadpool",
- "proptest",
+ "dotenvy",
+ "env_logger",
+ "log",
  "rstest",
  "sqlx",
  "tokio",
@@ -1326,11 +1327,13 @@ dependencies = [
 
 [[package]]
 name = "deadpool-aws-sqlx-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-sqlx-postgres",
  "deadpool",
- "proptest",
+ "dotenvy",
+ "env_logger",
+ "log",
  "rstest",
  "sqlx",
  "tokio",

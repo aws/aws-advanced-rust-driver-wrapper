@@ -1,15 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // Licensed under the Apache License, Version 2.0 (the "License").
 
-//! An external, user-controlled connection pool for the `aws-tokio-postgres`
-//! wrapper client [`AwsClient`], built on `deadpool`'s generic `managed`
-//! module.
-//!
-//! The pool manages [`AwsClient`] values rather than raw `tokio_postgres`
-//! clients, so every connection the pool opens runs the full wrapper plugin
-//! chain (IAM authentication, failover, topology discovery, and so on).
-//! Callers get deadpool's checkout/return ergonomics with full wrapper
-//! behavior.
+//! A `deadpool` pool of [`AwsClient`] values. Every pooled connection runs
+//! the full wrapper plugin chain.
 //!
 //! [`AwsClient`]: aws_tokio_postgres::AwsClient
 //!
@@ -33,7 +26,6 @@
 //!     .build()?;
 //!
 //! let mut client = pool.get().await?;
-//! // Call AwsClient methods directly on the checked-out object.
 //! # let _ = &mut client;
 //! # Ok(())
 //! # }
@@ -43,6 +35,10 @@
 
 mod config;
 mod manager;
+
+/// Re-exported so callers can name `Timeouts`, `Runtime`, `PoolError`, and
+/// hooks without a matching direct dependency.
+pub use deadpool;
 
 pub use config::AwsPostgresPoolConfig;
 pub use manager::{AwsPostgresManager, AwsPostgresPool};
