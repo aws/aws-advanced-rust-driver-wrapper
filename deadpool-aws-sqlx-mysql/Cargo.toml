@@ -38,7 +38,7 @@ log = "0.4"
 # re-exports. sqlx::Error, sqlx::query, and the sqlx::Executor trait are not
 # re-exported there, so depend on sqlx directly, version-aligned with
 # aws-sqlx-mysql ("0.8") to avoid two diverging sqlx versions.
-sqlx = { version = "0.8", features = ["runtime-tokio", "mysql"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "mysql"] }
 
 [dev-dependencies]
 rstest = "0.28"
