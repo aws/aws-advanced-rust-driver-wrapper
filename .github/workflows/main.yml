@@ -38,6 +38,10 @@ jobs:
       run: cargo msrv verify --path aws-deadpool
     - name: Verify MSRV of deadpool-aws-postgres
       run: cargo msrv verify --path deadpool-aws-postgres
+    - name: Verify MSRV of deadpool-aws-sqlx-mysql
+      run: cargo msrv verify --path deadpool-aws-sqlx-mysql
+    - name: Verify MSRV of deadpool-aws-sqlx-postgres
+      run: cargo msrv verify --path deadpool-aws-sqlx-postgres
 
   build:
 
@@ -95,6 +99,14 @@ jobs:
       run: cargo test -p deadpool-aws-postgres --verbose --all-features
     - name: Check formatting of deadpool-aws-postgres
       run: cargo fmt --check -p deadpool-aws-postgres
+    - name: Run deadpool-aws-sqlx-mysql tests
+      run: cargo test -p deadpool-aws-sqlx-mysql --verbose --all-features
+    - name: Check formatting of deadpool-aws-sqlx-mysql
+      run: cargo fmt --check -p deadpool-aws-sqlx-mysql
+    - name: Run deadpool-aws-sqlx-postgres tests
+      run: cargo test -p deadpool-aws-sqlx-postgres --verbose --all-features
+    - name: Check formatting of deadpool-aws-sqlx-postgres
+      run: cargo fmt --check -p deadpool-aws-sqlx-postgres
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
     # The coverage build compiles the whole workspace into its own

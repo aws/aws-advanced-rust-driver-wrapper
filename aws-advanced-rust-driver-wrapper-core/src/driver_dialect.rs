@@ -141,8 +141,12 @@ pub trait PooledDialect: DriverDialect {
 
     /// Prepare a pooled unit for reuse on its next checkout.
     ///
-    /// Performs a liveness check, resets session state to the as-opened baseline,
-    /// and rolls back any active transaction.
+    /// Performs a liveness check, rolls back any active transaction, and resets
+    /// state the wrapper tracks (such as autocommit) to its as-opened value.
+    /// Session settings changed with raw SQL persist across checkouts.
+    // TODO: restore tracked read-only, isolation, and schema state once the
+    // session state service applies it to the server. Use per-attribute
+    // statements, not `RESET ALL`, so application settings persist.
     fn recycle_pooled(conn: &mut Self::Pooled) -> RecyclePooledFuture<'_>;
 
     /// Project a pooled unit to a mutable reference to its inner connection.
