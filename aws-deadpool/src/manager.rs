@@ -121,7 +121,7 @@ impl<D: PooledDialect> Manager for WrapperManager<D> {
         conn: &mut D::Pooled,
         _metrics: &Metrics,
     ) -> RecycleResult<PluginError> {
-        // Delegate liveness check + session reset to the dialect; a failure means
+        // Delegate liveness check + rollback to the dialect; a failure means
         // deadpool discards the connection.
         D::recycle_pooled(conn).await.map_err(RecycleError::Backend)
     }

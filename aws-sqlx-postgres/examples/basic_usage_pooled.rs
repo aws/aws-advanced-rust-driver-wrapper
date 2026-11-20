@@ -26,9 +26,8 @@
 //! Part 2 — sequential reuse: connect/query/drop several times on the same
 //! profile. Each reconnect reuses the shared per-host pool.
 //!
-//! Part 3 — recycle proof: session state set on one connection is gone after it
-//! is returned and reacquired (3a), and a connection left mid-transaction is
-//! rolled back and reusable on the next checkout (3b).
+//! Part 3 - recycle proof: a connection left mid-transaction is rolled back and
+//! reusable on the next checkout.
 //!
 //! Part 4 — concurrent use: run several `connect_with_profile` calls at once on
 //! the shared profile; all succeed against the one shared pool.
@@ -106,46 +105,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "Part 2 (sequential reuse): {CYCLES} pooled connect/drop cycles reused the shared pool"
     );
 
-    // ── Part 3: recycle proof — session reset and tx rollback across reconnects. ──
+    // Part 3: recycle proof, tx rollback across reconnects.
     // Sequential connect/drop cycles reacquire the same pooled physical
-    // connection, so recycle (RESET ALL / ROLLBACK) is observable.
+    // connection, so recycle's ROLLBACK is observable.
     println!("Part 3 (recycle proof) for host {host}:{port}");
 
-    // 3a. Session state set on conn A must be gone on conn B.
-    let mut conn_a = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
-    sqlx::query("SET application_name = 'pool_probe'")
-        .execute(&mut conn_a)
-        .await?;
-    let set_value: String = sqlx::query_scalar("SHOW application_name")
-        .fetch_one(&mut conn_a)
-        .await?;
-    if set_value != "pool_probe" {
-        return Err("Part 3a: failed to set session application_name".into());
-    }
-    drop(conn_a); // recycle runs on return
-
-    let mut conn_b = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
-    let after_reset: String = sqlx::query_scalar("SHOW application_name")
-        .fetch_one(&mut conn_b)
-        .await?;
-    let reset_ok = after_reset != "pool_probe";
-    println!(
-        "Part 3a session reset: {}",
-        if reset_ok {
-            "PASS - session state cleared on recycle"
-        } else {
-            "FAIL - session state leaked across reconnect"
-        }
-    );
-    if !reset_ok {
-        return Err("Part 3a: session state leaked across pooled reconnect".into());
-    }
-    drop(conn_b);
-
-    // 3b. A connection left mid-transaction is rolled back and reusable.
+    // A connection left mid-transaction is rolled back and reusable.
     let mut conn_c = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     sqlx::query("BEGIN").execute(&mut conn_c).await?;
-    drop(conn_c); // recycle runs ROLLBACK
+    drop(conn_c); // the next checkout's recycle runs ROLLBACK
 
     let mut conn_d = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
     let one: i32 = sqlx::query_scalar("SELECT 1")
@@ -153,7 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .await?;
     let tx_ok = one == 1;
     println!(
-        "Part 3b tx rollback: {}",
+        "Part 3 tx rollback: {}",
         if tx_ok {
             "PASS - connection reusable after uncommitted tx"
         } else {
@@ -161,7 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     );
     if !tx_ok {
-        return Err("Part 3b: connection unusable after pooled tx rollback".into());
+        return Err("Part 3: connection unusable after pooled tx rollback".into());
     }
     drop(conn_d);
 

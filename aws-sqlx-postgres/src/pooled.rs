@@ -61,27 +61,14 @@ impl PooledDialect for SqlxPgDriverDialect {
                 return Err(PluginError::configuration("pooled connection is closed"));
             }
 
-            // Roll back any active transaction. Harmless when none is active, so
-            // an error here is logged and reset continues. The liveness check
-            // below discards the connection if it died.
-            if let Err(err) = conn.execute("ROLLBACK").await {
+            // Roll back any active transaction. With none active Postgres emits
+            // a warning, not an error, so a failure means the transaction state
+            // is unknown and the connection is discarded. A successful rollback
+            // also proves the connection is still alive.
+            conn.execute("ROLLBACK").await.map(drop).map_err(|err| {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
-            }
-
-            // Reset session state to the as-opened baseline. RESET ALL restores
-            // every SET-able session variable to the server/session defaults.
-            if let Err(err) = conn.execute("RESET ALL").await {
-                log::warn!("RESET ALL during pooled connection recycle failed: {err}");
-            }
-
-            // Re-check liveness after the resets; discard if it died.
-            if conn.ping().await.is_err() {
-                return Err(PluginError::configuration(
-                    "pooled connection died during reset",
-                ));
-            }
-
-            Ok(())
+                PluginError::from(sqlx_driver_error(err))
+            })
         })
     }
 
