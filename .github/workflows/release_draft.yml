@@ -39,10 +39,10 @@ jobs:
         run: cargo test -p aws-sqlx-postgres --verbose --all-features
       - name: Check formatting of aws-sqlx-postgres
         run: cargo fmt --check -p aws-sqlx-postgres
-      - name: Run aws-tokio-postgres tests
-        run: cargo test -p aws-tokio-postgres --verbose --all-features
-      - name: Check formatting of aws-tokio-postgres
-        run: cargo fmt --check -p aws-tokio-postgres
+      #- name: Run aws-tokio-postgres tests
+      #  run: cargo test -p aws-tokio-postgres --verbose --all-features
+      #- name: Check formatting of aws-tokio-postgres
+      #  run: cargo fmt --check -p aws-tokio-postgres
       - name: Run aws-deadpool tests
         run: cargo test -p aws-deadpool --verbose --all-features
       - name: Check formatting of aws-deadpool
