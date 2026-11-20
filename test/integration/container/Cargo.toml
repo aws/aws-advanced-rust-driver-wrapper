@@ -109,7 +109,7 @@ aws-sdk-rds = "1"
 tokio-util = { version = "0.7", features = ["rt"] }
 
 # Synchronization (Mutex without async, used for result collection).
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Native TLS (used by the blue_green test for direct non-wrapper connections).
 native-tls = "0.2"
