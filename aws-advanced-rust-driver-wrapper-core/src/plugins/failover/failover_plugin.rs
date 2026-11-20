@@ -153,6 +153,7 @@ impl ConnectionPlugin for FailoverPlugin {
 mod tests {
     use super::*;
     use crate::HostRole;
+    use crate::client_wrapper::ClientWrapper;
     use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::failover_error::FailoverError;
     use crate::plugins::failover::failover_mode::FailoverMode;
@@ -519,8 +520,9 @@ mod tests {
         );
         assert_eq!(env.unread_roles(), 0, "the new writer's role is verified");
         assert_eq!(
-            env.holder.current_host().expect("a host is attached").host,
-            INSTANCE_2
+            env.holder.routed_host_spec().map(|h| h.host),
+            Some(INSTANCE_2.to_string()),
+            "the connection is registered against the new writer"
         );
     }
 
@@ -582,6 +584,51 @@ mod tests {
         assert_eq!(provider.wait_calls(), vec![(true, 1000)]);
         // No connection was opened, so the scripted role answer was never read.
         assert_eq!(env.unread_roles(), 1);
+    }
+
+    /// A successful failover swaps the new connection into the wrapper the call
+    /// carries, so the pipeline stores the new connection, and moves the current
+    /// host to the new writer.
+    #[tokio::test]
+    async fn writer_failover_replaces_the_carried_connection() {
+        let env = PluginEnv::new(WRITER_CLUSTER, [false])
+            .topology(two_host_topology())
+            .provider(StagedProvider::fetching(vec![
+                host(INSTANCE_1, HostRole::Reader),
+                host(INSTANCE_2, HostRole::Writer),
+            ]))
+            .connected(INSTANCE_1, HostRole::Writer, false);
+        let plugin = initialized(&env);
+        let ran = Arc::new(Mutex::new(false));
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+        let mut failed = MockWrapper::new();
+        failed.inner_mut().push(1);
+
+        let (mut wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            failed,
+            &method,
+            &env.ctx(),
+            execute_terminal(Err(driver_error(SQL_STATE_NETWORK)), Arc::clone(&ran)),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PluginError::Failover(FailoverError::Success { .. }))
+            ),
+            "{result:?}"
+        );
+        assert!(
+            wrapper.inner_mut().is_empty(),
+            "the failed connection is replaced by the new one"
+        );
+        assert_eq!(
+            env.holder.current_host().map(|h| h.host),
+            Some(INSTANCE_2.to_string())
+        );
     }
 
     #[tokio::test]
