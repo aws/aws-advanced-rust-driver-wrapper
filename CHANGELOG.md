@@ -8,5 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 The Amazon Web Services (AWS) Advanced Rust Wrapper allows an application to take advantage of the features of clustered Aurora databases.
 
+test
+
 [1.0.0]: https://github.com/aws/aws-advanced-rust-driver-wrapper/releases/tag/1.0.0
 
