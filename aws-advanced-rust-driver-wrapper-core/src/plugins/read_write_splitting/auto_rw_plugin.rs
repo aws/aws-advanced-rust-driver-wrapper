@@ -19,8 +19,8 @@
 //! [`RwSplitEngine`] with the `auto` seam bundle.
 //!
 //! Stage 0/1 scope: this is a **pass-through** that constructs the engine and declares
-//! its subscription set but relies on the trait's default `open`/`execute`
-//! implementations — it makes no routing decisions and switches no connections yet.
+//! its subscription set. `open` builds the engine's seam bundle from the connection's
+//! properties and then delegates; `execute` makes no routing decisions yet.
 //! Routing (Stage 3+), switching (Stage 5), and caching (Stage 6) are added in later
 //! stages. Keeping the skeleton inert here makes each behavioral stage independently
 //! reviewable.
@@ -33,7 +33,9 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
+use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{
     AnyResult, ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc,
 };
@@ -51,14 +53,11 @@ pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "autoReadWriteSplitting";
 /// impls are needed; equality compares the configured seam bundle (the engine's runtime
 /// routing state is ignored — see [`RwSplitEngine`]).
 ///
-/// The engine is boxed so this plugin stays small as a `ConnectionPlugin` enum variant:
-/// the nine-seam `RwSplitHelpers` bundle it carries is large, and keeping it inline
-/// would bloat every enum value (clippy's `large_enum_variant`). Boxing moves that
-/// weight to the heap; the enum variant becomes a pointer plus the method set.
+/// The engine is held inline; it boxes its large seam bundle itself.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AutoReadWriteSplittingPlugin {
     subscribed_methods: HashSet<&'static str>,
-    engine: Box<RwSplitEngine>,
+    engine: RwSplitEngine,
 }
 
 impl Default for AutoReadWriteSplittingPlugin {
@@ -68,14 +67,15 @@ impl Default for AutoReadWriteSplittingPlugin {
 }
 
 impl AutoReadWriteSplittingPlugin {
-    /// Build the plugin, assembling the `auto` engine.
+    /// Build the plugin with an `auto` engine.
     ///
-    /// Prop-free so it matches the plugin-registry factory signature; configuration is
-    /// read from the `PipelineContext` at call time in later stages.
+    /// Prop-free so it matches the plugin-registry factory signature. The engine builds
+    /// its seam bundle from the connection's properties (`PipelineContext::props`) on
+    /// the first call.
     pub fn new() -> Self {
         Self {
             subscribed_methods: subscribed_method_names(),
-            engine: Box::new(RwSplitEngine::auto()),
+            engine: RwSplitEngine::auto(),
         }
     }
 
@@ -107,22 +107,44 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         &self.subscribed_methods
     }
 
+    /// Build the engine's seam bundle from this connection's properties, then open
+    /// through the rest of the chain. The initial connection always comes through here,
+    /// so the bundle exists before any statement runs.
+    ///
+    // TODO(Stage 7): verify the initial connection's role with the bundle's
+    //   `initial_connection_handler`.
+    async fn open<D, P>(
+        &self,
+        _plugins: &[ConnectionPluginEnum],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        _is_initial_connection: bool,
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.engine.helpers_for(ctx);
+        open_func(host_spec).await
+    }
+
     /// Stage 2 scope: `execute` only exercises the connection-swap *mechanism*. In a
     /// normal build it is a pure pass-through (no routing logic exists yet). Under test,
     /// a forced-switch target on the engine drives a switch so the ownership handoff can
     /// be verified end-to-end through `run_execute`.
     ///
     // TODO(Stage 3): resolve the target role from the engine's routing signal and log
-    //   the decision (no switch yet) — replacing the test-only forced-target hook.
-    // TODO(Stage 5): open the target via the plugin chain (`connect`) rather than the
-    //   dialect directly, gated by the switch gate and preceded by the topology refresh.
+    //   the decision (no switch yet) — replacing the test-only forced-target hook. Read
+    //   the bundle with `self.engine.helpers_for(ctx)`, which also covers a connection
+    //   that did not pass through this plugin's `open`.
+    // TODO(Stage 5): gate the switch with the switch gate and refresh the topology first.
     // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle.
-    // TODO(Stage 7): override `open` to verify the initial connection's role.
     async fn execute<'a, D, P>(
         &'a self,
-        _plugins: &[ConnectionPluginEnum],
-        wrapper: D::Wrapper,
-        method: &DBMethod,
+        plugins: &[ConnectionPluginEnum],
+        mut wrapper: D::Wrapper,
+        _method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
     ) -> (D::Wrapper, Result<AnyResult, PluginError>)
@@ -131,28 +153,16 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        if let Some(target) = self.pending_switch_target() {
-            // Open the replacement connection. Stage 2 uses the dialect directly; Stage 5
-            // replaces this with the plugin-chain `connect` (see engine TODOs).
-            match ctx.driver_dialect.create_client_wrapper(&ctx.props()).await {
-                Ok(new_wrapper) => {
-                    let outcome =
-                        self.engine
-                            .switch_connection::<D, P>(wrapper, new_wrapper, &target, ctx);
-                    // Returning `new_wrapper` is what makes it the current connection:
-                    // `with_client_wrapper_async` stores back exactly what we return.
-                    // `old_wrapper` is dropped here until Stage 6 adds sticky caching.
-                    let _ = outcome.old_wrapper;
-                    return execute_func(outcome.new_wrapper).await;
-                }
-                Err(error) => {
-                    // Could not open the target; keep running on the current connection.
-                    log::debug!("[AutoRwSplit] switch skipped, open failed: {error}");
-                }
-            }
+        if let Some(target) = self.pending_switch_target()
+            && let Err(error) = self
+                .engine
+                .switch_connection(plugins, &mut wrapper, &target, ctx)
+                .await
+        {
+            // Could not open the target; keep running on the current connection.
+            log::debug!("[AutoRwSplit] switch skipped, open failed: {error}");
         }
 
-        let _ = method;
         execute_func(wrapper).await
     }
 }
@@ -166,7 +176,6 @@ mod tests {
         let plugin = AutoReadWriteSplittingPlugin::new();
         let methods = plugin.subscribed_methods();
         // Lifecycle hooks.
-        assert!(methods.contains(crate::db_method::INIT_HOST_PROVIDER));
         assert!(methods.contains(crate::db_method::OPEN));
         assert!(methods.contains(crate::db_method::NOTIFY_CONNECTION_CHANGED));
         // A representative execute-family method.
@@ -195,77 +204,42 @@ mod tests {
 
     // ─── Stage 2: connection-swap mechanism ──────────────────────────────────
 
-    use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
-    use crate::connection_provider::ConnectionProviderManager;
-    use crate::core_services_container::CoreServicesContainer;
-    use crate::driver_dialect::DatabaseFamily;
-    use crate::host_info::{HostRole, HostSpec};
+    use crate::host_info::HostRole;
     use crate::plugins::connection_plugin::ConnectionPlugin;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
-    use crate::properties::Properties;
-    use crate::tests::mock::{MockDialect, MockParser};
+    use crate::tests::mock::{MockWrapper, ScriptedDialect};
+    use crate::tests::plugin_env::{PluginEnv, host};
     use crate::{ClientWrapper, db_method};
-    use std::sync::Arc;
-
+    use std::future::Future;
+    use std::pin::Pin;
     const TAG_OLD: &[u8] = b"old-connection";
 
-    fn host(name: &str, role: HostRole) -> HostSpec {
-        HostSpec::new(name.to_string(), name.to_string(), 5432, role, 0)
+    /// A [`PluginEnv`] whose chain is the Auto plugin plus the terminal.
+    struct Env(PluginEnv);
+
+    impl std::ops::Deref for Env {
+        type Target = PluginEnv;
+        fn deref(&self) -> &PluginEnv {
+            &self.0
+        }
     }
 
-    /// Owns everything a `PipelineContext` borrows for these tests.
-    struct Env {
-        holder: PluginServiceHolder<MockDialect>,
-        dialect: MockDialect,
-        parser: MockParser,
-        core: Arc<CoreServicesContainer>,
-        providers: ConnectionProviderManager<MockDialect>,
-        plugins: Vec<ConnectionPlugin>,
-        props: Properties,
+    impl std::ops::DerefMut for Env {
+        fn deref_mut(&mut self) -> &mut PluginEnv {
+            &mut self.0
+        }
     }
 
     impl Env {
+        /// The dialect is pinned (`aurora-pg`), so opening a connection runs no dialect
+        /// detection queries.
         fn new() -> Self {
-            let mut props = Properties::new();
-            props.set("host", "writer.example.com");
-            props.set("port", "5432");
-
-            let service = PluginService::<MockDialect>::new(
-                props.clone(),
-                "mock://writer.example.com:5432".to_string(),
-                DatabaseFamily::Postgres,
-                None,
-            )
-            .unwrap();
-
-            Self {
-                holder: PluginServiceHolder::Full(service),
-                dialect: MockDialect,
-                parser: MockParser,
-                core: Arc::new(CoreServicesContainer::new()),
-                providers: ConnectionProviderManager::new(),
-                // The Auto plugin plus a terminal; DefaultConnectionPlugin is the terminal.
-                plugins: vec![
-                    ConnectionPlugin::AutoReadWriteSplittingPlugin(
-                        AutoReadWriteSplittingPlugin::new(),
-                    ),
-                    ConnectionPlugin::DefaultConnectionPlugin(DefaultConnectionPlugin::new()),
-                ],
-                props,
-            }
-        }
-
-        fn ctx(&self) -> PipelineContext<'_, MockDialect, MockParser> {
-            PipelineContext::new(
-                self.props.clone(),
-                &self.dialect,
-                &self.parser,
-                &self.holder,
-                Arc::clone(&self.core),
-                &self.providers,
-                #[cfg(feature = "iam")]
-                None,
-            )
+            let mut env = PluginEnv::new("writer.example.com", []);
+            env.plugins = vec![
+                ConnectionPlugin::AutoReadWriteSplittingPlugin(AutoReadWriteSplittingPlugin::new()),
+                ConnectionPlugin::DefaultConnectionPlugin(DefaultConnectionPlugin::new()),
+            ];
+            Self(env)
         }
 
         /// The Auto plugin instance living in the chain.
@@ -278,16 +252,17 @@ mod tests {
 
         /// Seed the service with a tagged initial ("old") connection on the writer, so a
         /// later switch can be observed replacing it.
-        fn seed_old_connection(&self) {
+        async fn seed_old_connection(&self) {
             let mut old = crate::tests::mock::MockWrapper::new();
             old.inner_mut().extend_from_slice(TAG_OLD);
-            // No existing connection → initial-connection branch installs it as current.
-            let _ = self.holder.set_current_connection(
-                &self.plugins,
-                old,
-                host("writer.example.com", HostRole::Writer),
-                None,
-            );
+            self.holder
+                .set_initial_connection(
+                    &self.plugins,
+                    old,
+                    host("writer.example.com", HostRole::Writer),
+                    None,
+                )
+                .await;
         }
 
         /// The identity tag of the current connection, read via the wrapper's inner bytes.
@@ -300,11 +275,12 @@ mod tests {
 
     /// Driving `run_execute` while a switch is forced must leave the NEWLY opened
     /// connection current (not the old one), with `current_host` updated and the split
-    /// flag set — proving the returned wrapper is what the pipeline stores back.
+    /// flag set: the target is opened through the chain and replaces the wrapper the
+    /// pipeline carries, which the pipeline then stores back.
     #[tokio::test]
     async fn forced_switch_makes_the_new_connection_current() {
         let env = Env::new();
-        env.seed_old_connection();
+        env.seed_old_connection().await;
 
         // Sanity: the old, tagged connection is current and we are not yet splitting.
         assert_eq!(env.current_tag(), TAG_OLD);
@@ -355,12 +331,46 @@ mod tests {
         );
     }
 
+    /// The engine's seam bundle comes from the connection's properties, read on the first
+    /// `open`, not from defaults fixed at construction.
+    #[tokio::test]
+    async fn open_builds_the_seam_bundle_from_the_connection_properties() {
+        let mut env = Env::new();
+        env.props.set(
+            "readerHostSelectorStrategy",
+            crate::host_selector::STRATEGY_ROUND_ROBIN,
+        );
+        assert!(env.auto_plugin().engine().helpers().is_none());
+
+        let ctx = env.ctx();
+        let terminal: Box<OpenFunc<'static, ScriptedDialect>> = Box::new(|_host: &HostSpec| {
+            Box::pin(async { Ok(MockWrapper::new()) })
+                as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+        });
+        env.auto_plugin()
+            .open(
+                &env.plugins,
+                &host("writer.example.com", HostRole::Writer),
+                &ctx,
+                true,
+                &*terminal,
+            )
+            .await
+            .expect("open succeeds");
+
+        let helpers = env.auto_plugin().engine().helpers().expect("built on open");
+        assert_eq!(
+            helpers.initial_connection_handler.reader_strategy(),
+            crate::host_selector::STRATEGY_ROUND_ROBIN
+        );
+    }
+
     /// With no forced switch, `execute` is a pure pass-through: the original connection
     /// stays current and no split is flagged.
     #[tokio::test]
     async fn without_a_forced_switch_execute_passes_through() {
         let env = Env::new();
-        env.seed_old_connection();
+        env.seed_old_connection().await;
 
         let ctx = env.ctx();
         let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);

@@ -31,10 +31,11 @@
 //! actual cached-wrapper reuse (Option B's connection swap) is handled through call-time
 //! state. See the module deferral notes.
 //!
-//! TODO(Stage 5/6): implement cached-wrapper reuse. Option B swaps the in-flight owned
-//! wrapper and returns the new one from `execute`; the sticky `D::Wrapper` connections
-//! are held through call-time `PluginService` state (not stored on this non-generic
-//! context). The host specs tracked here are what the engine keys that reuse on.
+//! TODO(Stage 5/6): implement cached-wrapper reuse. A switch replaces the in-flight
+//! owned wrapper in place (`PluginService::set_current_connection`); the sticky
+//! `D::Wrapper` connections are held through call-time `PluginService` state (not
+//! stored on this non-generic context). The host specs tracked here are what the engine
+//! keys that reuse on.
 
 use crate::host_info::HostSpec;
 

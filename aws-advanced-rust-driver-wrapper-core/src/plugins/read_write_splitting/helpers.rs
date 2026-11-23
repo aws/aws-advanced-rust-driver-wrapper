@@ -30,6 +30,9 @@ use super::seams::{
 };
 
 /// Immutable bundle of the nine seams for a read/write splitting assembly.
+///
+/// Every seam is required, so a variant's factory builds the bundle as a struct
+/// literal: a missing seam is a compile error rather than a runtime panic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RwSplitHelpers {
     pub role_classifier: RoleClassifierSeam,
@@ -43,174 +46,40 @@ pub struct RwSplitHelpers {
     pub connection_update_policy: ConnectionUpdatePolicySeam,
 }
 
-impl RwSplitHelpers {
-    /// Start a builder. All nine seams must be supplied before [`Builder::build`].
-    pub fn builder() -> Builder {
-        Builder::default()
-    }
-}
-
-/// Builder for [`RwSplitHelpers`]. Each setter takes an enum seam; [`build`](Builder::build)
-/// panics if any seam is missing, which can only happen through a programming error in a
-/// variant's factory (never from user input).
-#[derive(Default)]
-pub struct Builder {
-    role_classifier: Option<RoleClassifierSeam>,
-    routing_signal: Option<RoutingSignalSeam>,
-    switch_gate: Option<SwitchGateSeam>,
-    topology_refresher: Option<TopologyRefresherSeam>,
-    writer_resolver: Option<WriterResolverSeam>,
-    reader_resolver: Option<ReaderResolverSeam>,
-    cache_policy: Option<ConnectionCachePolicySeam>,
-    initial_connection_handler: Option<InitialConnectionHandlerSeam>,
-    connection_update_policy: Option<ConnectionUpdatePolicySeam>,
-}
-
-impl Builder {
-    pub fn role_classifier(mut self, v: RoleClassifierSeam) -> Self {
-        self.role_classifier = Some(v);
-        self
-    }
-
-    pub fn routing_signal(mut self, v: RoutingSignalSeam) -> Self {
-        self.routing_signal = Some(v);
-        self
-    }
-
-    pub fn switch_gate(mut self, v: SwitchGateSeam) -> Self {
-        self.switch_gate = Some(v);
-        self
-    }
-
-    pub fn topology_refresher(mut self, v: TopologyRefresherSeam) -> Self {
-        self.topology_refresher = Some(v);
-        self
-    }
-
-    pub fn writer_resolver(mut self, v: WriterResolverSeam) -> Self {
-        self.writer_resolver = Some(v);
-        self
-    }
-
-    pub fn reader_resolver(mut self, v: ReaderResolverSeam) -> Self {
-        self.reader_resolver = Some(v);
-        self
-    }
-
-    pub fn cache_policy(mut self, v: ConnectionCachePolicySeam) -> Self {
-        self.cache_policy = Some(v);
-        self
-    }
-
-    pub fn initial_connection_handler(mut self, v: InitialConnectionHandlerSeam) -> Self {
-        self.initial_connection_handler = Some(v);
-        self
-    }
-
-    pub fn connection_update_policy(mut self, v: ConnectionUpdatePolicySeam) -> Self {
-        self.connection_update_policy = Some(v);
-        self
-    }
-
-    /// Finalize the bundle.
-    ///
-    /// # Panics
-    /// Panics if any of the nine seams was not supplied. This is a build-time wiring
-    /// invariant owned by variant factories, not reachable from user configuration.
-    pub fn build(self) -> RwSplitHelpers {
-        RwSplitHelpers {
-            role_classifier: self
-                .role_classifier
-                .expect("role_classifier seam is required"),
-            routing_signal: self
-                .routing_signal
-                .expect("routing_signal seam is required"),
-            switch_gate: self.switch_gate.expect("switch_gate seam is required"),
-            topology_refresher: self
-                .topology_refresher
-                .expect("topology_refresher seam is required"),
-            writer_resolver: self
-                .writer_resolver
-                .expect("writer_resolver seam is required"),
-            reader_resolver: self
-                .reader_resolver
-                .expect("reader_resolver seam is required"),
-            cache_policy: self.cache_policy.expect("cache_policy seam is required"),
-            initial_connection_handler: self
-                .initial_connection_handler
-                .expect("initial_connection_handler seam is required"),
-            connection_update_policy: self
-                .connection_update_policy
-                .expect("connection_update_policy seam is required"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plugins::read_write_splitting::seams::{
-        ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
-        InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolverSeam,
-        RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SwitchGateSeam,
-        TopologyReaderResolver, TopologyRefresherImpl, TopologyRefresherSeam,
-        TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect,
-        WriterResolverSeam,
+        DefaultCachePolicy, ReadOnlyFlagSignal, RoleBasedUpdatePolicy, TopologyReaderResolver,
+        TopologyRefresherImpl, TopologyRoleClassifier, TopologyWriterResolver,
+        TransactionAwareGate, VerifyRoleOnConnect,
     };
 
-    fn full_builder() -> Builder {
-        RwSplitHelpers::builder()
-            .role_classifier(RoleClassifierSeam::Topology(TopologyRoleClassifier))
-            .routing_signal(RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal))
-            .switch_gate(SwitchGateSeam::TransactionAware(TransactionAwareGate::new(
-                false, false,
-            )))
-            .topology_refresher(TopologyRefresherSeam::Topology(TopologyRefresherImpl))
-            .writer_resolver(WriterResolverSeam::Topology(TopologyWriterResolver))
-            .reader_resolver(ReaderResolverSeam::Topology(TopologyReaderResolver::new(
-                "random",
-            )))
-            .cache_policy(ConnectionCachePolicySeam::Default(
-                DefaultCachePolicy::from_millis(0),
-            ))
-            .initial_connection_handler(InitialConnectionHandlerSeam::VerifyRole(
+    fn helpers() -> RwSplitHelpers {
+        RwSplitHelpers {
+            role_classifier: RoleClassifierSeam::Topology(TopologyRoleClassifier),
+            routing_signal: RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
+            switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(false, false)),
+            topology_refresher: TopologyRefresherSeam::Topology(TopologyRefresherImpl),
+            writer_resolver: WriterResolverSeam::Topology(TopologyWriterResolver),
+            reader_resolver: ReaderResolverSeam::Topology(TopologyReaderResolver::new("random")),
+            cache_policy: ConnectionCachePolicySeam::Default(DefaultCachePolicy::from_millis(0)),
+            initial_connection_handler: InitialConnectionHandlerSeam::VerifyRole(
                 VerifyRoleOnConnect::new("random", true),
-            ))
-            .connection_update_policy(ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy))
+            ),
+            connection_update_policy: ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy),
+        }
     }
 
     #[test]
-    fn build_succeeds_when_all_seams_present() {
-        let helpers = full_builder().build();
-        assert_eq!(helpers.reader_resolver.name(), "TopologyReaderResolver");
+    fn bundle_holds_the_supplied_seams() {
+        assert_eq!(helpers().reader_resolver.name(), "TopologyReaderResolver");
     }
 
     #[test]
-    fn built_bundle_is_equatable_and_cloneable() {
+    fn bundle_is_equatable_and_cloneable() {
         // Enum dispatch (vs Box<dyn>) gives the bundle Clone/PartialEq/Eq for free.
-        let helpers = full_builder().build();
+        let helpers = helpers();
         assert_eq!(helpers.clone(), helpers);
-    }
-
-    #[test]
-    #[should_panic(expected = "reader_resolver seam is required")]
-    fn build_panics_when_a_seam_is_missing() {
-        // Same as full_builder but without the reader resolver.
-        RwSplitHelpers::builder()
-            .role_classifier(RoleClassifierSeam::Topology(TopologyRoleClassifier))
-            .routing_signal(RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal))
-            .switch_gate(SwitchGateSeam::TransactionAware(TransactionAwareGate::new(
-                false, false,
-            )))
-            .topology_refresher(TopologyRefresherSeam::Topology(TopologyRefresherImpl))
-            .writer_resolver(WriterResolverSeam::Topology(TopologyWriterResolver))
-            .cache_policy(ConnectionCachePolicySeam::Default(
-                DefaultCachePolicy::from_millis(0),
-            ))
-            .initial_connection_handler(InitialConnectionHandlerSeam::VerifyRole(
-                VerifyRoleOnConnect::new("random", true),
-            ))
-            .connection_update_policy(ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy))
-            .build();
     }
 }
