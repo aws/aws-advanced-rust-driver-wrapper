@@ -191,7 +191,7 @@ dependencies = [
  "aws-smithy-types",
  "dashmap",
  "enumset",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "jiff",
  "log",
  "parking_lot 0.13.0",
