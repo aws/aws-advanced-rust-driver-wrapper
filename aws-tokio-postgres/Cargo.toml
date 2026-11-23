@@ -65,6 +65,8 @@ webpki-roots = "1.0"
 # test helper uses it to assert how a parameter serializes on the wire.
 bytes = "1"
 dotenvy = "0.15"
+# Drains a driver row stream in the `execute_with` doc example.
+futures-util = "0.3"
 proptest = "1"
 rstest = "0.28"
 # KMS example and integration test provisioning: a direct KMS SDK client to
