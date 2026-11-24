@@ -75,10 +75,24 @@ jobs:
       - name: Check formatting of crates 
         run: cargo fmt --check -p ${{ matrix.crate }} 
 
+  integration-crate:
+    name: "Integration test crate"
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Cache Rust build
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        workspaces: test/integration/container
+    - name: Run clippy
+      run: cargo clippy --manifest-path test/integration/container/Cargo.toml --all-targets -- -Dwarnings
+    - name: Check formatting
+      run: cargo fmt --check --manifest-path test/integration/container/Cargo.toml
+    - name: Run harness unit tests
+      run: cargo test --manifest-path test/integration/container/Cargo.toml --lib
+
   ubuntu-latest-rust-wrapper-release-gh-draft:
-    needs: 
-      - tests
-      - msrv
+    needs: [tests, msrv, integration-crate]
     name: "Build And Release Draft"
     runs-on: ubuntu-latest
     steps:
