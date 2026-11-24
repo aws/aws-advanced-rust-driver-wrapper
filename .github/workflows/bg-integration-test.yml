@@ -20,14 +20,19 @@ concurrency:
 
 jobs:
   run-bg-integration-tests:
-    name: Run B/G Integration Tests (${{ matrix.driver }})
+    name: Run B/G Integration Tests (${{ matrix.cell }})
     runs-on: ubuntu-latest
     # Provisioning dominates; the test allows 6 min for switchover plus 3 min observation.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        driver: ["tokio-postgres", "sqlx-postgres", "sqlx-mysql"]
+        # sqlx-mysql-auth is the only cell with IAM and Secrets Manager left on.
+        include:
+          - cell: tokio-postgres
+          - cell: sqlx-postgres
+          - cell: sqlx-mysql
+          - cell: sqlx-mysql-auth
     steps:
       - name: 'Clone repository'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +65,7 @@ jobs:
       - name: 'Run blue/green integration tests'
         run: |
           cd test/integration/host
-          ./gradlew --no-parallel --no-daemon test-bgd-aurora-${{ matrix.driver }} --info
+          ./gradlew --no-parallel --no-daemon test-bgd-aurora-${{ matrix.cell }} --info
           # A Test task with no test classes is skipped as NO-SOURCE and still reports
           # BUILD SUCCESSFUL. Fail the job when no JUnit results were written.
           if ! find build/test-results -name '*.xml' -print -quit 2>/dev/null | grep -q .; then
@@ -79,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bg-integration-report-${{ matrix.driver }}
+          name: bg-integration-report-${{ matrix.cell }}
           path: ./test/integration/host/build/reports
           retention-days: 5
 

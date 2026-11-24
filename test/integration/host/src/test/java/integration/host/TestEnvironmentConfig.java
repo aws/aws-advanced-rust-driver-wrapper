@@ -1321,7 +1321,8 @@ public class TestEnvironmentConfig implements AutoCloseable {
         .withNetworkAliases(TEST_CONTAINER_NAME)
         .withNetwork(env.network)
         .withEnv("TEST_ENV_INFO_JSON", getEnvironmentInfoAsString(env))
-        .withEnv("TEST_ENV_DESCRIPTION", env.info.getRequest().getDisplayName());
+        .withEnv("TEST_ENV_DESCRIPTION", env.info.getRequest().getDisplayName())
+        .withEnv("BG_AUTH_MODE", config.blueGreenAuthMode);
 
     if (env.info
         .getRequest()

@@ -127,13 +127,6 @@ pub struct PluginService<D: DriverDialect> {
     /// Set once during container initialization; used when re-creating the host
     /// list provider after dialect upgrades.
     monitoring_connect_fn: Mutex<Option<crate::host_list_provider::MonitoringConnectFn>>,
-    /// Builds the blue/green monitors' connection factories, so those connections
-    /// are opened through the plugin chain and pick up auth plugins.
-    ///
-    /// Set once during container initialization. The blue/green plugin cannot build
-    /// this itself: the plugin chain needs owned handles that a plugin only ever
-    /// borrows from its pipeline context.
-    bg_connect_factory: Mutex<Option<crate::monitoring::blue_green::BlueGreenConnectFactory>>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
@@ -201,7 +194,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             _reset_session_state_on_close: None,
             _transfer_session_state_on_switch: None,
             monitoring_connect_fn: Mutex::new(None),
-            bg_connect_factory: Mutex::new(None),
         })
     }
 
@@ -224,22 +216,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         connect_fn: crate::host_list_provider::MonitoringConnectFn,
     ) {
         *self.monitoring_connect_fn.lock().unwrap() = Some(connect_fn);
-    }
-
-    /// Store the factory the blue/green plugin uses to build its monitors'
-    /// connection factories.
-    pub fn set_bg_connect_factory(
-        &self,
-        factory: crate::monitoring::blue_green::BlueGreenConnectFactory,
-    ) {
-        *self.bg_connect_factory.lock().unwrap() = Some(factory);
-    }
-
-    /// The blue/green monitor connection factory, if one was installed.
-    pub fn bg_connect_factory(
-        &self,
-    ) -> Option<crate::monitoring::blue_green::BlueGreenConnectFactory> {
-        self.bg_connect_factory.lock().unwrap().clone()
     }
 
     // -- Connection state (short locks only) --

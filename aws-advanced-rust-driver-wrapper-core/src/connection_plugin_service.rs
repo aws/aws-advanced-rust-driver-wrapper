@@ -548,17 +548,4 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
             Self::Partial(_) => None,
         }
     }
-
-    /// The blue/green monitor connection factory, if one was installed.
-    ///
-    /// Always `None` for monitors: a monitor's own chain has no handles to hand out,
-    /// and the blue/green plugin does not initialize monitors from one.
-    pub fn bg_connect_factory(
-        &self,
-    ) -> Option<crate::monitoring::blue_green::BlueGreenConnectFactory> {
-        match self {
-            Self::Full(p) => p.bg_connect_factory(),
-            Self::Partial(_) => None,
-        }
-    }
 }

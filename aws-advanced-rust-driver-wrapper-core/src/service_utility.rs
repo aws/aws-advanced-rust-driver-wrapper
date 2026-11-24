@@ -34,6 +34,7 @@ use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::{self, HostListProviderService};
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_open};
+use crate::plugins::connection_plugin::chain_has_blue_green;
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
 use crate::rds_utils;
@@ -130,21 +131,27 @@ where
         credentials_handler.clone(),
     );
 
-    // The blue/green monitors open their own connections and need the same auth as
-    // user connections. Built here because this is where the owned handles a plugin
-    // chain requires exist; the plugin only ever borrows them.
-    plugin_service.set_bg_connect_factory(
-        crate::monitoring::blue_green::MonitorConnectContext::new(
-            Arc::clone(&dialect_arc),
-            Arc::clone(&parser_arc),
-            conn_str.to_string(),
-            configuration_profile.clone(),
-            Arc::clone(&core_services),
-            #[cfg(feature = "iam")]
-            credentials_handler.clone(),
-        )
-        .into_factory(),
-    );
+    // Built here because this is where the owned handles a plugin chain needs exist, and
+    // installed on the shared container under this connection's `bgdId` so every chain
+    // that serves the same deployment resolves the same factory. Only a chain that holds
+    // the plugin installs one, since nothing else reads it.
+    if chain_has_blue_green(&plugins) {
+        core_services.set_bg_connect_factory(
+            crate::plugins::blue_green_plugin::resolve_bgd_id(&props),
+            || {
+                crate::monitoring::blue_green::MonitorConnectContext::new(
+                    Arc::clone(&dialect_arc),
+                    Arc::clone(&parser_arc),
+                    conn_str.to_string(),
+                    configuration_profile.clone(),
+                    Arc::downgrade(&core_services),
+                    #[cfg(feature = "iam")]
+                    credentials_handler.clone(),
+                )
+                .into_factory()
+            },
+        );
+    }
     let provider = host_list_provider::create_host_list_provider(
         dialect_enum,
         &props,

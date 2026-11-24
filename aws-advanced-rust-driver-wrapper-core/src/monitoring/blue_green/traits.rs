@@ -76,8 +76,8 @@ pub trait MonitorConnection: Send + Sync {
 /// Type-erased async connection factory for the blue/green monitor.
 ///
 /// Produces a [`MonitorConnection`] for a given host. Constructed where
-/// `D: DriverDialect` is concrete (see [`make_monitor_connect_fn`]), then
-/// stored as an `Arc` so it can be shared across monitors.
+/// `D: DriverDialect` is concrete, then stored as an `Arc` so it can be shared
+/// across monitors.
 ///
 /// The second argument names the host an authentication token should be generated
 /// for. An address cannot be the name a token is signed for, so a caller dialing one

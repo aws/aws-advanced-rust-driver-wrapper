@@ -184,6 +184,15 @@ pub(crate) fn chain_has_iam_auth(plugins: &[ConnectionPlugin]) -> bool {
     }
 }
 
+/// Whether the blue/green plugin is present in this chain.
+///
+/// The variant is not feature-gated, so this needs no conditional compilation.
+pub(crate) fn chain_has_blue_green(plugins: &[ConnectionPlugin]) -> bool {
+    plugins
+        .iter()
+        .any(|p| matches!(p, ConnectionPlugin::BlueGreenPlugin(_)))
+}
+
 // Used when determining which plugin to skip. We don't need the full plugin.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PluginType {
