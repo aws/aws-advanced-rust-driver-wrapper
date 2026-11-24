@@ -46,9 +46,13 @@ dependencies {
     testImplementation("org.postgresql:postgresql:42.7.14")
     testImplementation("mysql:mysql-connector-java:8.0.30")
     testImplementation("org.mockito:mockito-inline:4.8.0")
-    testImplementation("software.amazon.awssdk:rds:2.31.64")
-    testImplementation("software.amazon.awssdk:ec2:2.31.64")
-    testImplementation("software.amazon.awssdk:secretsmanager:2.31.64")
+    // The BOM keeps every AWS SDK artifact on one version, so the service clients
+    // and the shared SDK core they depend on always match. Add new SDK artifacts
+    // without a version.
+    testImplementation(platform("software.amazon.awssdk:bom:2.59.8"))
+    testImplementation("software.amazon.awssdk:rds")
+    testImplementation("software.amazon.awssdk:ec2")
+    testImplementation("software.amazon.awssdk:secretsmanager")
     testImplementation("org.apache.poi:poi-ooxml:6.0.0")
     testImplementation("org.slf4j:slf4j-simple:2.0.20")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
