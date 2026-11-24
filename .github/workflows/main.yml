@@ -19,12 +19,15 @@ jobs:
   fetch-metadata:
     name: "Fetch cargo metadata"
     runs-on: ubuntu-latest
+    outputs:
+      metadata: ${{ steps.metadata.outputs.metadata }}
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
       - name: Run cargo metadata
+        id: metadata
         run: |
-          echo 'metadata=cargo metadata --format-version=1 --no-deps' >> "$GITHUB_OUTPUT" 
+          echo "metadata=$(cargo metadata --format-version=1 --no-deps)" >> "$GITHUB_OUTPUT" 
 
   msrv:
 
