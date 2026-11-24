@@ -71,28 +71,25 @@ impl PooledDialect for SqlxMySqlDriverDialect {
                 return Err(PluginError::configuration("pooled connection is closed"));
             }
 
-            // Roll back any active transaction. Harmless when none is active, so
-            // an error here is logged and reset continues. The liveness check
-            // below discards the connection if it died.
-            if let Err(err) = conn.execute("ROLLBACK").await {
+            // Roll back any active transaction (a no-op when none is active).
+            // This must succeed before the autocommit reset: switching
+            // autocommit from 0 to 1 implicitly commits an open transaction, so
+            // a failed rollback discards the connection instead of continuing.
+            conn.execute("ROLLBACK").await.map_err(|err| {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
-            }
+                PluginError::from(sqlx_driver_error(err))
+            })?;
 
-            // Reset session state to the as-opened baseline. RESET CONNECTION
-            // clears session variables, temporary tables, and prepared
-            // statements for the current session.
-            if let Err(err) = conn.execute("RESET CONNECTION").await {
-                log::warn!("RESET CONNECTION during pooled connection recycle failed: {err}");
-            }
-
-            // Re-check liveness after the resets; discard if it died.
-            if conn.ping().await.is_err() {
-                return Err(PluginError::configuration(
-                    "pooled connection died during reset",
-                ));
-            }
-
-            Ok(())
+            // Each checkout builds a wrapper that assumes autocommit is on, so a
+            // stale `autocommit = 0` would desync its transaction tracking.
+            // Success also proves the connection is still alive.
+            conn.execute("SET autocommit = 1")
+                .await
+                .map(drop)
+                .map_err(|err| {
+                    log::warn!("autocommit reset during pooled connection recycle failed: {err}");
+                    PluginError::from(sqlx_driver_error(err))
+                })
         })
     }
 

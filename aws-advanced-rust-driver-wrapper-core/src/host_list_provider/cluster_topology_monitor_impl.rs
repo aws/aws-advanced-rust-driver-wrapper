@@ -517,7 +517,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
             return;
         }
         None => match ctx.dialect.topology_info() {
-            Some(info) => Arc::new(AuroraTopologyUtils::new(info)),
+            Some(info) => Arc::new(AuroraTopologyUtils::new(info, ctx.dialect.dialect_type())),
             None => {
                 log::error!(
                     "[{label}] no topology info available for cluster '{}'; \
@@ -1836,6 +1836,7 @@ fn build_monitoring_properties(props: &Properties) -> Properties {
 mod tests {
     use super::*;
     use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+    use crate::database_dialect::dialect::DatabaseDialectType;
     use crate::events::monitor_reset_event::MonitorResetEvent;
     use crate::host_info::HostRole;
     use crate::monitoring::monitor::MonitorState;
@@ -2004,7 +2005,10 @@ mod tests {
         let cluster_id = unique_cluster_id();
         let initial_host_spec = test_host_spec();
         let instance_template = test_instance_template();
-        let topology_utils = AuroraTopologyUtils::new(test_dialect().topology_info().unwrap());
+        let topology_utils = AuroraTopologyUtils::new(
+            test_dialect().topology_info().unwrap(),
+            DatabaseDialectType::NonMultiAzCluster,
+        );
         let request_to_update = AtomicBool::new(false);
         let (topology_watch_tx, _rx) = watch::channel(0u64);
         let topo_ctx = TopologyRefreshContext {

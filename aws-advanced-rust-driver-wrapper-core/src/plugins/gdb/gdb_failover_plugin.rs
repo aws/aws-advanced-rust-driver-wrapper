@@ -602,23 +602,22 @@ mod tests {
 
     // ─── Failover outcomes ───────────────────────────────────────────────────
 
-    async fn run_failover(plugin: &GdbFailoverPlugin, env: &PluginEnv) -> PluginError {
+    /// Run the scope's failover. Returns the host it connected to, or the error
+    /// that stopped it.
+    async fn run_failover(
+        plugin: &GdbFailoverPlugin,
+        env: &PluginEnv,
+    ) -> Result<HostSpec, PluginError> {
         plugin
             .scope
-            .failover(
-                &plugin.core,
-                &env.plugins,
-                &env.holder,
-                &env.props,
-                &env.ctx(),
-            )
+            .failover(&env.plugins, &env.holder, &env.props, &env.ctx())
             .await
-            .expect_err("failover always reports through Err, success included")
+            .map(|(_conn, host_spec)| host_spec)
     }
 
-    fn failed_cause(err: &PluginError) -> String {
-        match err {
-            PluginError::Failover(FailoverError::Failed { cause }) => cause.to_string(),
+    fn failed_cause(outcome: &Result<HostSpec, PluginError>) -> String {
+        match outcome {
+            Err(PluginError::Failover(FailoverError::Failed { cause })) => cause.to_string(),
             other => panic!("expected a failed failover, got {other:?}"),
         }
     }
@@ -644,9 +643,9 @@ mod tests {
         ]));
         let plugin = initialized(&env);
 
-        let err = run_failover(&plugin, &env).await;
+        let outcome = run_failover(&plugin, &env).await;
 
-        assert!(failed_cause(&err).contains("no writer"), "{err}");
+        assert!(failed_cause(&outcome).contains("no writer"), "{outcome:?}");
     }
 
     #[tokio::test]
@@ -711,16 +710,10 @@ mod tests {
             )]));
         let plugin = initialized(&env);
 
-        let err = run_failover(&plugin, &env).await;
+        let landed = run_failover(&plugin, &env)
+            .await
+            .expect("a successful failover returns the host it connected to");
 
-        assert!(
-            matches!(err, PluginError::Failover(FailoverError::Success { .. })),
-            "{err:?}"
-        );
-        let landed = env
-            .holder
-            .current_host()
-            .expect("a successful failover attaches a connection");
         assert_eq!(landed.host, EAST_WRITER);
         assert_eq!(landed.role, HostRole::Writer);
     }

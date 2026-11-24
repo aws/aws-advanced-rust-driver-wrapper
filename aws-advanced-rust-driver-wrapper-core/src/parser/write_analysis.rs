@@ -36,9 +36,9 @@ use crate::parser::sql_analysis::parse_statements;
 use crate::parser::sql_context::AnalysisLimitation;
 use sqlparser::ast::{
     Assignment, AssignmentTarget, BinaryOperator, CopySource, Delete, Expr, FromTable, Ident,
-    Insert, JoinConstraint, JoinOperator, Merge, MergeAction, MergeInsertKind, ObjectName,
-    OnConflictAction, OnInsert, Query, Select, SetExpr, Statement, TableFactor, TableObject,
-    TableWithJoins, Update, UpdateTableFromKind, Value, Values,
+    InTarget, Insert, JoinConstraint, JoinOperator, Merge, MergeAction, MergeInsertKind,
+    MergeUpdateKind, ObjectName, OnConflictAction, OnInsert, Query, Select, SetExpr, Statement,
+    TableFactor, TableObject, TableWithJoins, Update, UpdateTableFromKind, Value, Values,
 };
 use std::collections::HashMap;
 
@@ -532,7 +532,13 @@ impl Walker {
             }
             match &clause.action {
                 MergeAction::Update(update) => {
-                    self.assignments(&table, alias.as_deref(), &update.assignments, &scope);
+                    match &update.kind {
+                        MergeUpdateKind::Set(assignments) => {
+                            self.assignments(&table, alias.as_deref(), assignments, &scope);
+                        }
+                        // `UPDATE SET *` writes every source column without naming any.
+                        MergeUpdateKind::Wildcard => self.columns_not_established(Some(&table)),
+                    }
                     for predicate in [&update.update_predicate, &update.delete_predicate]
                         .into_iter()
                         .flatten()
@@ -550,7 +556,7 @@ impl Walker {
                         _ => self.columns_not_established(Some(&table)),
                     }
                 }
-                MergeAction::Delete { .. } => {}
+                MergeAction::Delete { .. } | MergeAction::DoNothing { .. } => {}
             }
         }
     }
@@ -595,11 +601,18 @@ impl Walker {
             | Expr::IsNotDistinctFrom(left, right)
             | Expr::AnyOp { left, right, .. }
             | Expr::AllOp { left, right, .. } => self.comparison(left, right, scope),
-            Expr::InList { expr, list, .. } => {
-                for item in list {
-                    self.comparison(expr, item, scope);
+            Expr::In { expr, target, .. } => match target {
+                InTarget::List(list) => {
+                    for item in list {
+                        self.comparison(expr, item, scope);
+                    }
                 }
-            }
+                InTarget::Subquery(subquery) => {
+                    self.compare(expr, scope);
+                    self.query(subquery, Some(scope));
+                }
+                InTarget::Unnest(_) | InTarget::Table { .. } => {}
+            },
             Expr::Between {
                 expr, low, high, ..
             } => {
@@ -610,10 +623,6 @@ impl Walker {
             | Expr::ILike { expr, pattern, .. }
             | Expr::SimilarTo { expr, pattern, .. } => self.comparison(expr, pattern, scope),
             Expr::Nested(inner) | Expr::UnaryOp { expr: inner, .. } => self.compare(inner, scope),
-            Expr::InSubquery { expr, subquery, .. } => {
-                self.compare(expr, scope);
-                self.query(subquery, Some(scope));
-            }
             Expr::Exists { subquery, .. } | Expr::Subquery(subquery) => {
                 self.query(subquery, Some(scope));
             }
@@ -933,6 +942,12 @@ mod tests {
          WHEN NOT MATCHED THEN INSERT (id, ssn) VALUES ($2, $3)",
         &[(1, "users.ssn"), (2, "users.id"), (3, "users.ssn")]
     )]
+    #[case::merge_do_nothing(
+        "MERGE INTO users u USING staging s ON u.id = s.id \
+         WHEN MATCHED THEN DO NOTHING \
+         WHEN NOT MATCHED THEN INSERT (id, ssn) VALUES ($1, $2)",
+        &[(1, "users.id"), (2, "users.ssn")]
+    )]
     fn maps_bare_placeholders(#[case] sql: &str, #[case] expected: &[(u32, &str)]) {
         let analysis = pg(sql);
         assert_eq!(analysis.param_mapping, mapping(expected), "sql = {sql:?}");
@@ -1009,6 +1024,10 @@ mod tests {
     #[case::merge_insert_without_columns(
         "MERGE INTO users USING staging s ON users.id = s.id \
          WHEN NOT MATCHED THEN INSERT VALUES ($1, $2)"
+    )]
+    #[case::merge_update_wildcard(
+        "MERGE INTO users USING staging s ON users.id = s.id \
+         WHEN MATCHED THEN UPDATE SET *"
     )]
     #[case::copy_from_without_columns("COPY users FROM STDIN")]
     fn unestablished_columns_are_recorded_without_a_mapping(#[case] sql: &str) {

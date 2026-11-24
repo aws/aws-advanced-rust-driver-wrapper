@@ -23,7 +23,7 @@
 use crate::query_executor::sqlx_plugin_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::RollbackFuture;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PooledConn, SessionStateMutable, TransactionState,
+    ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
@@ -34,7 +34,9 @@ pub enum SqlxMySqlConnectionWrapper {
     /// A directly-opened connection: owns the MySqlConnection opened during
     /// construction.
     Direct {
-        conn: MySqlConnection,
+        /// `None` only after `close_connection` took it; that caller disposes of
+        /// the wrapper in the same pipeline call, so nothing observes the hole.
+        conn: Option<MySqlConnection>,
         tx_state: TransactionState,
         auto_commit: bool,
     },
@@ -42,9 +44,9 @@ pub enum SqlxMySqlConnectionWrapper {
     /// `&mut MySqlConnection` and returns the connection on drop.
     ///
     /// `tx_state` is per-checkout transaction bookkeeping the pipeline reads to
-    /// gate in-transaction statements. Recycle-on-checkout rolls back any leftover
-    /// transaction when the connection returns to the pool; this field tracks the
-    /// state only for the lifetime of the current checkout.
+    /// gate in-transaction statements. Recycle rolls back any leftover
+    /// transaction before the connection is handed out again; this field tracks
+    /// the state only for the lifetime of the current checkout.
     Pooled {
         guard: Box<dyn PooledConn<MySqlConnection>>,
         tx_state: TransactionState,
@@ -71,11 +73,32 @@ impl SqlxMySqlConnectionWrapper {
                 MySqlConnection::connect(&url).await?
             };
             Ok(Self::Direct {
-                conn,
+                conn: Some(conn),
                 tx_state: TransactionState::None,
                 auto_commit: true,
             })
         })
+    }
+
+    /// Close the connection gracefully so the server frees its backend at once
+    /// rather than waiting to notice a dropped socket.
+    ///
+    /// The `bool` is whether the connection was taken out of the wrapper; a
+    /// `true` obliges the caller to dispose of it. A pooled checkout is left for
+    /// the pool to reclaim on drop, so nothing is taken and nothing is reported.
+    pub(crate) async fn close_connection(&mut self) -> (bool, Result<(), PluginError>) {
+        match self {
+            Self::Direct { conn, tx_state, .. } => {
+                // The connection is going away, so no transaction survives it.
+                *tx_state = TransactionState::None;
+                let result = match conn.take() {
+                    Some(conn) => conn.close().await.map_err(sqlx_plugin_error),
+                    None => Ok(()),
+                };
+                (true, result)
+            }
+            Self::Pooled { .. } => (false, Ok(())),
+        }
     }
 
     /// Build the `Pooled` variant from a checked-out pool-neutral guard.
@@ -109,7 +132,9 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
 
     fn inner_mut(&mut self) -> &mut Self::Inner {
         match self {
-            Self::Direct { conn, .. } => conn,
+            Self::Direct { conn, .. } => conn
+                .as_mut()
+                .expect("connection used after close; close disposes the wrapper"),
             Self::Pooled { guard, .. } => guard.inner_mut(),
         }
     }
@@ -201,7 +226,8 @@ mod tests {
     fn pooled_set_transaction_state_round_trips() {
         // A pooled connection tracks its own transaction state for the lifetime of
         // the checkout, so the pipeline can gate in-transaction statements. Recycle
-        // rollback cleans up on return; it does not replace this per-checkout state.
+        // rollback cleans up before the next checkout; it does not replace this
+        // per-checkout state.
         let mut wrapper = pooled_wrapper();
         wrapper.set_transaction_state(TransactionState::Active);
         assert_eq!(wrapper.transaction_state(), TransactionState::Active);
@@ -216,6 +242,40 @@ mod tests {
         let repr = format!("{wrapper:?}");
         assert!(repr.contains("SqlxMySqlConnectionWrapper::Pooled"));
         assert!(repr.contains("tx_state"));
+    }
+
+    /// `FakeGuard` panics if dereferenced, so this also proves the checkout is
+    /// never touched; the pool reclaims it on drop.
+    #[tokio::test]
+    async fn close_leaves_a_pooled_checkout_to_the_pool() {
+        let mut wrapper = pooled_wrapper();
+        let (taken, result) = wrapper.close_connection().await;
+        assert!(
+            !taken,
+            "a pooled checkout must not be taken out of the wrapper"
+        );
+        result.expect("closing a pooled connection must not be an error");
+    }
+
+    /// Still reports `taken` with nothing to take: the obligation to dispose of
+    /// the wrapper does not depend on whether a connection was there.
+    #[tokio::test]
+    async fn closing_an_emptied_direct_connection_succeeds() {
+        let mut wrapper = SqlxMySqlConnectionWrapper::Direct {
+            conn: None,
+            tx_state: TransactionState::Active,
+            auto_commit: false,
+        };
+
+        let (taken, result) = wrapper.close_connection().await;
+
+        assert!(taken, "a direct connection obliges the caller to dispose");
+        result.expect("closing an already-closed connection is not an error");
+        assert_eq!(
+            wrapper.transaction_state(),
+            TransactionState::None,
+            "no transaction outlives the connection that carried it"
+        );
     }
 
     // A generic in-memory guard whose inner type stands in for the connection.

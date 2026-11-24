@@ -25,6 +25,8 @@
 
 use crate::client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::database_dialect::TopologyInfo;
+use crate::database_dialect::dialect::DatabaseDialectType;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
 use crate::errors::plugin_error::DriverError;
@@ -87,6 +89,13 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         todo!("MockExecutor::check_exists")
     }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        todo!("MockExecutor::check_writer_id_exists")
+    }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         todo!("MockExecutor::query_bool")
     }
@@ -107,9 +116,10 @@ impl crate::driver_dialect::QueryExecutor for MockExecutor {
     }
     async fn query_topology(
         &mut self,
-        _sql: &str,
+        _topology_info: TopologyInfo,
         _pattern: &str,
         _port: u16,
+        _dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
         todo!("MockExecutor::query_topology")
     }
@@ -152,10 +162,6 @@ impl DriverDialect for MockDialect {
             DBMethod::new(db_method::COMMIT, false, false, false, false),
             DBMethod::new(db_method::ROLLBACK, false, false, false, false),
         ]
-    }
-
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
     }
 
     fn network_bound_methods(&self) -> &'static [&'static str] {
@@ -201,6 +207,13 @@ impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
     async fn check_exists(&mut self, _sql: &str) -> Result<bool, DriverError> {
         Ok(true)
     }
+    async fn check_writer_id_exists(
+        &mut self,
+        _sql: &str,
+        _dialect_type: DatabaseDialectType,
+    ) -> Result<bool, DriverError> {
+        Ok(true)
+    }
     async fn query_bool(&mut self, _sql: &str) -> Result<Option<bool>, DriverError> {
         Ok(self.script.lock().unwrap().pop_front())
     }
@@ -221,9 +234,10 @@ impl crate::driver_dialect::QueryExecutor for ScriptedExecutor {
     }
     async fn query_topology(
         &mut self,
-        _sql: &str,
+        _topology_info: TopologyInfo,
         _pattern: &str,
         _port: u16,
+        _dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
         Ok(Vec::new())
     }
@@ -263,10 +277,6 @@ impl DriverDialect for ScriptedDialect {
             DBMethod::new("commit", false, false, false, false),
             DBMethod::new("rollback", false, false, false, false),
         ]
-    }
-
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new("close", false, false, false, false)]
     }
 
     fn network_bound_methods(&self) -> &'static [&'static str] {

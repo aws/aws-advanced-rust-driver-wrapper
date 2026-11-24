@@ -83,11 +83,16 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
 
-    /// Swap the current physical connection for a new one, notifying plugins of
-    /// the change and deciding the fate of the old connection.
+    /// Swap the connection borrowed by the running pipeline for a new one,
+    /// notifying plugins of the change and deciding the fate of the old connection.
+    ///
+    /// `current` is the wrapper the pipeline is carrying. It is replaced in place,
+    /// so the rest of the chain runs on the new connection and the pipeline stores
+    /// it back into the service when it finishes.
     fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
+        current: &mut D::Wrapper,
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
         skip: Option<PluginType>,
@@ -237,8 +242,4 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         verify_writer: bool,
         timeout_ms: u64,
     ) -> Result<bool, PluginError>;
-
-    fn take_client_wrapper(&self) -> Option<D::Wrapper>
-    where
-        D: DriverDialect + 'static;
 }

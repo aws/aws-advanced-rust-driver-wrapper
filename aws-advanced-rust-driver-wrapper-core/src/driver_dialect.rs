@@ -104,10 +104,6 @@ pub trait DriverDialect: Send + Sync + Clone {
     /// Used by `sql_method_analyzer` to detect transaction-closing calls.
     fn close_transaction_methods(&self) -> Vec<DBMethod>;
 
-    /// Method names that close a SQL object (e.g., "close", "abort").
-    /// Used by `sql_method_analyzer` to detect resource cleanup calls.
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod>;
-
     /// Method names that require a round trip to the server. Plugins that must
     /// observe every network call subscribe to this set plus their own connect
     /// methods, rather than restating the driver's vocabulary themselves.
@@ -141,8 +137,12 @@ pub trait PooledDialect: DriverDialect {
 
     /// Prepare a pooled unit for reuse on its next checkout.
     ///
-    /// Performs a liveness check, resets session state to the as-opened baseline,
-    /// and rolls back any active transaction.
+    /// Performs a liveness check, rolls back any active transaction, and resets
+    /// state the wrapper tracks (such as autocommit) to its as-opened value.
+    /// Session settings changed with raw SQL persist across checkouts.
+    // TODO: restore tracked read-only, isolation, and schema state once the
+    // session state service applies it to the server. Use per-attribute
+    // statements, not `RESET ALL`, so application settings persist.
     fn recycle_pooled(conn: &mut Self::Pooled) -> RecyclePooledFuture<'_>;
 
     /// Project a pooled unit to a mutable reference to its inner connection.

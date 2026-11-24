@@ -121,10 +121,6 @@ where
         ]
     }
 
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
-    }
-
     fn network_bound_methods(&self) -> &'static [&'static str] {
         NETWORK_BOUND_METHODS
     }
@@ -197,17 +193,6 @@ mod tests {
     #[rstest]
     fn close_transaction_methods_count(dialect: TokioDriverDialect<NoTls>) {
         assert_eq!(dialect.close_transaction_methods().len(), 2);
-    }
-
-    // =========================================================================
-    // closing_sql_object_methods
-    // =========================================================================
-
-    #[rstest]
-    fn closing_sql_object_methods_contains_close(dialect: TokioDriverDialect<NoTls>) {
-        let methods = dialect.closing_sql_object_methods();
-        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
-        assert_eq!(names, vec!["close"]);
     }
 
     // =========================================================================

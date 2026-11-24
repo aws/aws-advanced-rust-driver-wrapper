@@ -23,6 +23,13 @@ description = "Integration test package for the AWS Advanced Rust Driver Wrapper
 # main workspace, as it's a test tooling.
 [workspace]
 
+# Every file in tests/ links into its own binary. With full debuginfo each one is
+# hundreds of MB, and together they exhaust the CI runner's disk mid-link (ld dies
+# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 # Shared harness for integration tests.
 [lib]
 name = "aws_rust_integration_tests"
@@ -50,6 +57,12 @@ aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
     "aws-secrets-manager",
     "kms",
 ] }
+deadpool-aws-postgres = { path = "../../../deadpool-aws-postgres" }
+deadpool-aws-sqlx-postgres = { path = "../../../deadpool-aws-sqlx-postgres" }
+deadpool-aws-sqlx-mysql = { path = "../../../deadpool-aws-sqlx-mysql" }
+# For matching `PoolError` variants in the external-pool tests. Same version and
+# features the pool crates already pull in, so no new packages are added.
+deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
 aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
     "iam",
     "aws-secrets-manager",
@@ -109,16 +122,12 @@ aws-sdk-rds = "1"
 tokio-util = { version = "0.7", features = ["rt"] }
 
 # Synchronization (Mutex without async, used for result collection).
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Native TLS (used by the blue_green test for direct non-wrapper connections).
 native-tls = "0.2"
 postgres-native-tls = "0.5"
 
-# Every file in tests/ links into its own binary. With full debuginfo each one is
-# hundreds of MB, and together they exhaust the CI runner's disk mid-link (ld dies
-# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size,
-# and incremental caches only add disk for a one-shot CI build.
-[profile.dev]
-debug = "line-tables-only"
-incremental = false
+[dev-dependencies]
+# Parameterized cases for the external-pool transaction tests.
+rstest = "0.28"

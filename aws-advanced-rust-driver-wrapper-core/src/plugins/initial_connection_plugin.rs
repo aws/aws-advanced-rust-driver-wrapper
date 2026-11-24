@@ -592,7 +592,7 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        _is_initial_connection: bool,
+        is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
@@ -601,10 +601,6 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
     {
         let url_type = rds_utils::identify_rds_type(&host_spec.host);
         let props = ctx.props();
-        // The current host is registered together with the connection, and only after the
-        // open pipeline returns, so an absent current host means no connection exists yet.
-        // A reconnect that left no current host registered would read as initial.
-        let is_initial_connection = ctx.plugin_service.current_host().is_none();
 
         let writer = ctx.plugin_service.writer();
         let writer_host = writer.as_ref().map(|host| host.host.as_str());
@@ -1759,7 +1755,7 @@ mod tests {
                 &env.plugins,
                 &host(INSTANCE_1, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2005,7 +2001,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2027,7 +2023,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2055,7 +2051,7 @@ mod tests {
                 &env.plugins,
                 &host(host_name, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2068,10 +2064,8 @@ mod tests {
     #[tokio::test]
     async fn non_initial_connections_pass_through() {
         let env = Env::new(WRITER_CLUSTER, []).topology(cluster_topology());
-        // A registered current host marks this as a reconnection rather than the first
-        // connection, which disables both substitution and verification.
-        env.holder
-            .set_current_host(host(INSTANCE_1, HostRole::Writer));
+        // A reconnection rather than the first connection, which disables both
+        // substitution and verification.
         let ctx = env.ctx();
         let log = OpenLog::always_ok();
         let terminal_fn = terminal(Arc::clone(&log));
@@ -2103,7 +2097,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2129,7 +2123,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2153,7 +2147,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2177,7 +2171,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2199,7 +2193,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2221,7 +2215,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2249,7 +2243,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2276,7 +2270,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2297,7 +2291,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2318,7 +2312,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2344,7 +2338,7 @@ mod tests {
                 &env.plugins,
                 &host(READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2373,7 +2367,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2398,7 +2392,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2426,7 +2420,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2459,7 +2453,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2493,7 +2487,7 @@ mod tests {
                 &env.plugins,
                 &host(WAIT_READER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;
@@ -2517,7 +2511,7 @@ mod tests {
                 &env.plugins,
                 &host(WRITER_CLUSTER, HostRole::Unknown),
                 &ctx,
-                false,
+                true,
                 &*terminal_fn,
             )
             .await;

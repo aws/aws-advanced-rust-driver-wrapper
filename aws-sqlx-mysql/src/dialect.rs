@@ -26,13 +26,21 @@ use aws_advanced_rust_driver_wrapper_core::{
 
 /// Methods on this driver that require a round trip to the server.
 ///
-/// sqlx's `execute`, `execute_many`, `fetch`, `fetch_all`, `fetch_one`, and
-/// `prepare` are provided `Executor` methods that funnel through `fetch_many`
-/// and `fetch_optional`, so those two cover the whole query surface.
+/// sqlx's `execute`, `execute_many`, `fetch`, `fetch_all` and `fetch_one` are
+/// provided `Executor` methods that funnel through `fetch_many` and
+/// `fetch_optional`. `prepare` is not: it delegates to `prepare_with`, which
+/// this crate implements, so it is listed here alongside `describe`.
+///
+/// `ping`, `close` and `clear_cached_statements` are absent deliberately. A
+/// plugin keyed off this list can hold a call back for the whole of a
+/// blue/green switchover: a held probe reports nothing, and an application
+/// freeing what it holds has no stake in the switchover.
 const NETWORK_BOUND_METHODS: &[&str] = &[
     db_method::EXECUTE,
     db_method::FETCH_MANY,
     db_method::FETCH_OPTIONAL,
+    db_method::PREPARE,
+    db_method::DESCRIBE,
     db_method::BEGIN,
     db_method::COMMIT,
     db_method::ROLLBACK,
@@ -92,10 +100,6 @@ impl DriverDialect for SqlxMySqlDriverDialect {
         ]
     }
 
-    fn closing_sql_object_methods(&self) -> Vec<DBMethod> {
-        vec![DBMethod::new(db_method::CLOSE, false, false, false, false)]
-    }
-
     fn network_bound_methods(&self) -> &'static [&'static str] {
         NETWORK_BOUND_METHODS
     }
@@ -133,6 +137,18 @@ mod tests {
         assert!(names.contains(&"execute"));
     }
 
+    /// SQL being prepared has not run, so a prepared `BEGIN` must not mark the
+    /// connection in-transaction and a prepared `COMMIT` must not clear it.
+    #[rstest]
+    fn execute_sql_methods_excludes_non_executing_methods(dialect: SqlxMySqlDriverDialect) {
+        let methods = dialect.execute_sql_methods();
+        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
+        assert!(!names.contains(&"prepare"));
+        assert!(!names.contains(&"describe"));
+        assert!(!names.contains(&"ping"));
+        assert!(!names.contains(&"clear_cached_statements"));
+    }
+
     // =========================================================================
     // open_transaction_methods
     // =========================================================================
@@ -157,13 +173,21 @@ mod tests {
     }
 
     // =========================================================================
-    // closing_sql_object_methods
+    // network_bound_methods
     // =========================================================================
 
     #[rstest]
-    fn closing_sql_object_methods_contains_close(dialect: SqlxMySqlDriverDialect) {
-        let methods = dialect.closing_sql_object_methods();
-        let names: Vec<&str> = methods.iter().map(|m| m.name()).collect();
-        assert_eq!(names, vec!["close"]);
+    fn network_bound_methods_contains_statement_preparation(dialect: SqlxMySqlDriverDialect) {
+        let names = dialect.network_bound_methods();
+        assert!(names.contains(&"prepare"));
+        assert!(names.contains(&"describe"));
+    }
+
+    #[rstest]
+    fn network_bound_methods_excludes_calls_that_must_not_be_held(dialect: SqlxMySqlDriverDialect) {
+        let names = dialect.network_bound_methods();
+        assert!(!names.contains(&"ping"));
+        assert!(!names.contains(&"close"));
+        assert!(!names.contains(&"clear_cached_statements"));
     }
 }

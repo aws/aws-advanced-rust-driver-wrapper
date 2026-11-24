@@ -155,9 +155,8 @@ impl PluginEnv {
         } else {
             MockWrapper::new()
         };
-        let _ = self
-            .holder
-            .set_current_connection(&self.plugins, wrapper, host(name, role), None);
+        self.holder
+            .set_initial_connection(&self.plugins, wrapper, host(name, role), None);
         self
     }
 

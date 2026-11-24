@@ -87,7 +87,7 @@ jiff = { version = "0.2", features = ["serde"] }
 dashmap = "6"
 encoding_rs = { version = "0.8", optional = true }
 log = "0.4"
-parking_lot = "0.12"
+parking_lot = "0.13"
 percent-encoding = "2"
 paste = "1"
 rand = "0.10"
@@ -107,12 +107,12 @@ tokio = { version = "1", features = ["net", "sync", "rt", "time", "macros"] }
 tokio-util = { version = "0.7" }
 url = "2"
 enumset = "1"
-sqlparser = "=0.62.0"
+sqlparser = "=0.64.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 
 [dev-dependencies]
-mockall = "0.14"
+mockall = "0.15"
 proc-macro2 = "1"
 proptest = "1"
 rstest = "0.28"
