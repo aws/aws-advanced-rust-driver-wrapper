@@ -26,6 +26,31 @@ pub struct SessionStateServiceImpl {
     props: Properties,
 }
 
+/// Keep the first setter failure in `first_error` and log any later one, so every field
+/// can be attempted and the caller still learns that applying the session state failed.
+fn keep_first_error(
+    first_error: &mut Option<PluginError>,
+    field: &str,
+    result: Result<(), PluginError>,
+) {
+    if let Err(error) = result {
+        if first_error.is_none() {
+            *first_error = Some(error);
+        } else {
+            log::warn!("[SessionStateService] failed to apply {field}: {error}");
+        }
+    }
+}
+
+/// Log a failure to restore a pristine value. Restoring is best effort: the connection is
+/// about to be closed or returned to its pool, so a failure must not stop the remaining
+/// fields from being restored.
+fn log_restore_failure(field: &str, result: Result<(), PluginError>) {
+    if let Err(error) = result {
+        log::warn!("[SessionStateService] failed to restore the pristine {field}: {error}");
+    }
+}
+
 fn setup_pristine_value<T>(
     reset_state_enabled_setting: bool,
     field: &mut SessionStateField<T>,
@@ -170,56 +195,71 @@ impl SessionStateService for SessionStateServiceImpl {
             }
         }
 
-        if self.session_state.auto_commit.value.is_some() {
+        // Every tracked field is attempted even if an earlier one fails, so the new
+        // connection gets every setting it accepts. The first failure is returned once all
+        // fields have been tried; later failures are logged.
+        let mut first_error = None;
+
+        if let Some(auto_commit) = self.session_state.auto_commit.value {
             self.session_state.auto_commit.reset_pristine_value();
             self.setup_pristine_auto_commit(new_connection);
-            // unwrap is safe because we just checked if the value is_some()
-            new_connection
-                .set_auto_commit(self.session_state.auto_commit.value.unwrap())
-                .await?;
+            keep_first_error(
+                &mut first_error,
+                "auto_commit",
+                new_connection.set_auto_commit(auto_commit).await,
+            );
         }
 
-        if self.session_state.read_only.value.is_some() {
+        if let Some(read_only) = self.session_state.read_only.value {
             self.session_state.read_only.reset_pristine_value();
             self.setup_pristine_read_only(new_connection);
-            // unwrap is safe because we just checked if the value is_some()
-            new_connection
-                .set_read_only(self.session_state.read_only.value.unwrap())
-                .await?;
+            keep_first_error(
+                &mut first_error,
+                "read_only",
+                new_connection.set_read_only(read_only).await,
+            );
         }
 
-        if self.session_state.catalog.value.is_some() {
+        if let Some(catalog) = self.session_state.catalog.value.clone() {
             self.session_state.catalog.reset_pristine_value();
             self.setup_pristine_catalog(new_connection);
-            // unwrap is safe because we just checked if the value is_some()
-            let current_catalog: String = self.session_state.catalog.value.clone().unwrap();
-            if !current_catalog.is_empty() {
-                new_connection.set_catalog(&current_catalog).await?;
+            if !catalog.is_empty() {
+                keep_first_error(
+                    &mut first_error,
+                    "catalog",
+                    new_connection.set_catalog(&catalog).await,
+                );
             }
         }
 
-        if self.session_state.schema.value.is_some() {
+        if let Some(schema) = self.session_state.schema.value.clone() {
             self.session_state.schema.reset_pristine_value();
             self.setup_pristine_schema(new_connection);
-            // unwrap is safe because we just checked if the value is_some()
-            let schema = self.session_state.schema.value.clone().unwrap();
-            new_connection.set_schema(&schema).await?;
+            keep_first_error(
+                &mut first_error,
+                "schema",
+                new_connection.set_schema(&schema).await,
+            );
         }
 
-        if self.session_state.transaction_isolation.value.is_some() {
+        if let Some(level) = self.session_state.transaction_isolation.value {
             self.session_state
                 .transaction_isolation
                 .reset_pristine_value();
             self.setup_pristine_transaction_isolation(new_connection);
-            // unwrap is safe because we just checked if the value is_some()
-            new_connection
-                .set_transaction_isolation(self.session_state.transaction_isolation.value.unwrap())
-                .await?;
+            keep_first_error(
+                &mut first_error,
+                "transaction_isolation",
+                new_connection.set_transaction_isolation(level).await,
+            );
         }
-        Ok(())
+
+        first_error.map_or(Ok(()), Err)
     }
 
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
+    // Best effort, like JDBC: every restorable field is attempted, and a failure is logged
+    // rather than returned, because the connection is about to be closed or pooled.
     async fn apply_pristine_session_state(
         &self,
         connection: &mut dyn SessionStateMutable,
@@ -238,47 +278,40 @@ impl SessionStateService for SessionStateServiceImpl {
         }
 
         if let Some(copy_session_state) = &self.copy_session_state {
-            if copy_session_state.auto_commit.can_restore_pristine() {
-                // unwrap is safe because we just checked can_restore_pristine
-                connection
-                    .set_auto_commit(copy_session_state.auto_commit.pristine_value.unwrap())
-                    .await?;
+            if copy_session_state.auto_commit.can_restore_pristine()
+                && let Some(auto_commit) = copy_session_state.auto_commit.pristine_value
+            {
+                log_restore_failure("auto_commit", connection.set_auto_commit(auto_commit).await);
             }
 
-            if copy_session_state.read_only.can_restore_pristine() {
-                // unwrap is safe because we just checked can_restore_pristine
-                connection
-                    .set_read_only(copy_session_state.read_only.pristine_value.unwrap())
-                    .await?;
+            if copy_session_state.read_only.can_restore_pristine()
+                && let Some(read_only) = copy_session_state.read_only.pristine_value
+            {
+                log_restore_failure("read_only", connection.set_read_only(read_only).await);
             }
 
-            if copy_session_state.catalog.can_restore_pristine() {
-                // unwrap is safe because we just checked can_restore_pristine
-                let catalog = copy_session_state.catalog.pristine_value.clone().unwrap();
-                if !catalog.is_empty() {
-                    connection.set_catalog(&catalog).await?;
-                }
+            if copy_session_state.catalog.can_restore_pristine()
+                && let Some(catalog) = &copy_session_state.catalog.pristine_value
+                && !catalog.is_empty()
+            {
+                log_restore_failure("catalog", connection.set_catalog(catalog).await);
             }
 
-            if copy_session_state.schema.can_restore_pristine() {
-                // unwrap is safe because we just checked can_restore_pristine
-                let schema = copy_session_state.schema.pristine_value.clone().unwrap();
-                connection.set_schema(&schema).await?;
+            if copy_session_state.schema.can_restore_pristine()
+                && let Some(schema) = &copy_session_state.schema.pristine_value
+            {
+                log_restore_failure("schema", connection.set_schema(schema).await);
             }
 
             if copy_session_state
                 .transaction_isolation
                 .can_restore_pristine()
+                && let Some(level) = copy_session_state.transaction_isolation.pristine_value
             {
-                // unwrap is safe because we just checked can_restore_pristine
-                connection
-                    .set_transaction_isolation(
-                        copy_session_state
-                            .transaction_isolation
-                            .pristine_value
-                            .unwrap(),
-                    )
-                    .await?;
+                log_restore_failure(
+                    "transaction_isolation",
+                    connection.set_transaction_isolation(level).await,
+                );
             }
         }
         Ok(())
@@ -318,15 +351,24 @@ mod tests {
             }
             session_state_ready()
         }
+
+        fn set_transaction_isolation(&mut self, level: u32) -> SessionStateFuture<'_> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("transaction_isolation={level}"));
+            session_state_ready()
+        }
     }
 
-    /// A setter failure surfaces from `apply_current_session_state` instead of being
-    /// swallowed, so the caller can decide what to do with a half-applied transfer.
+    /// A setter failure does not stop the remaining fields from being applied, and it
+    /// is still reported, so the caller knows the transfer is incomplete.
     #[tokio::test]
-    async fn a_failing_setter_propagates_out_of_apply() {
+    async fn a_failing_setter_is_reported_after_the_other_fields_are_applied() {
         let mut service = SessionStateServiceImpl::new(Properties::new());
         service.session_state.auto_commit.value = Some(false);
         service.session_state.schema.value = Some("tenant_a".to_string());
+        service.session_state.transaction_isolation.value = Some(8);
 
         let mut conn = RecordingConn {
             fail_schema: true,
@@ -340,12 +382,44 @@ mod tests {
             error.to_string().contains("schema rejected"),
             "unexpected error: {error}"
         );
-        // Fields before the failing one were applied, and the failing one was attempted.
+        // Every field was attempted, including the one after the failing schema.
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
                 "auto_commit=false".to_string(),
-                "schema=tenant_a".to_string()
+                "schema=tenant_a".to_string(),
+                "transaction_isolation=8".to_string(),
+            ]
+        );
+    }
+
+    /// Restoring pristine values is best effort: a failing field is logged, the rest
+    /// are still restored, and the restore itself does not fail.
+    #[tokio::test]
+    async fn a_failing_pristine_restore_does_not_stop_the_other_fields() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        let mut copy = SessionState::default();
+        copy.schema.value = Some("tenant_a".to_string());
+        copy.schema.pristine_value = Some("public".to_string());
+        copy.transaction_isolation.value = Some(8);
+        copy.transaction_isolation.pristine_value = Some(2);
+        service.copy_session_state = Some(copy);
+
+        let mut conn = RecordingConn {
+            fail_schema: true,
+            ..RecordingConn::default()
+        };
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("a failed restore is logged, not returned");
+
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "schema=public".to_string(),
+                "transaction_isolation=2".to_string(),
             ]
         );
     }

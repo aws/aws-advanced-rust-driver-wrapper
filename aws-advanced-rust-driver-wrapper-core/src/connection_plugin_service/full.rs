@@ -429,7 +429,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                     true
                 }
                 Err(error) => {
-                    log::warn!("[PluginService] session state transfer not started: {error}");
+                    log::warn!("[PluginService] session state transfer failed to star: {error}");
                     false
                 }
             }
