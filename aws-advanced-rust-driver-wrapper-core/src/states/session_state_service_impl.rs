@@ -258,7 +258,7 @@ impl SessionStateService for SessionStateServiceImpl {
     }
 
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
-    // Best effort, like JDBC: every restorable field is attempted, and a failure is logged
+    // Best effort, every restorable field is attempted, and a failure is logged
     // rather than returned, because the connection is about to be closed or pooled.
     async fn apply_pristine_session_state(
         &self,
