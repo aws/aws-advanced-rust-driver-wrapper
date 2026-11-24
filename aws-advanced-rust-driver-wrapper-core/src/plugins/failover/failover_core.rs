@@ -113,12 +113,9 @@ impl FailoverCore {
 
     /// Whether `method_name` can be executed directly, bypassing failover.
     ///
-    /// Returns true for close/isClosed/abort, which must work on an already-failed
-    /// connection; false otherwise.
+    /// These must work on an already-failed connection.
     pub(crate) fn can_direct_execute(method_name: &str) -> bool {
-        method_name == db_method::CONNECTION_CLOSE
-            || method_name == db_method::CONNECTION_ISCLOSED
-            || method_name == db_method::CONNECTION_ABORT
+        method_name == db_method::CONNECTION_CLOSE || method_name == db_method::CONNECTION_ISCLOSED
     }
 
     /// Classify the initial endpoint and let `scope` resolve its configuration.
@@ -478,9 +475,7 @@ impl FailoverCore {
         let props = &ctx.props();
 
         if Self::can_direct_execute(method.name()) {
-            if db_method::CONNECTION_CLOSE == method.name()
-                || db_method::CONNECTION_ABORT == method.name()
-            {
+            if db_method::CONNECTION_CLOSE == method.name() {
                 *self.closed_explicitly.lock().unwrap() = true;
             }
             return execute_func(wrapper).await;
