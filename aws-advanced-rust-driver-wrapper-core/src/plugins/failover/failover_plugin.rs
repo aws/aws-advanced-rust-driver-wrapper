@@ -153,7 +153,7 @@ mod tests {
     use super::*;
     use crate::AnyResult;
     use crate::HostRole;
-    use crate::client_wrapper::ClientWrapper;
+    use crate::client_wrapper::{ClientWrapper, TransactionState};
     use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::failover_error::FailoverError;
     use crate::plugins::failover::failover_mode::FailoverMode;
@@ -447,20 +447,32 @@ mod tests {
         );
     }
 
+    /// The failed connection was not in a transaction, so the outcome depends on
+    /// the attached connection's state. `Unknown` counts as in a transaction, and
+    /// the state is cleared either way.
+    #[rstest]
+    #[case::none(TransactionState::None, false)]
+    #[case::active(TransactionState::Active, true)]
+    #[case::unknown(TransactionState::Unknown, true)]
     #[tokio::test]
-    async fn a_transaction_open_on_the_service_also_reports_an_unknown_outcome() {
-        // The failed connection was not in a transaction; the open transaction is
-        // visible only through the attached connection.
+    async fn the_attached_transaction_state_decides_the_outcome(
+        #[case] attached: TransactionState,
+        #[case] expect_unknown: bool,
+    ) {
         let env = PluginEnv::new(WRITER_CLUSTER, [])
-            .connected(INSTANCE_1, HostRole::Writer, true)
+            .connected(INSTANCE_1, HostRole::Writer, false)
             .await;
-        assert!(env.holder.is_in_transaction());
+        env.holder.set_transaction_state(attached);
+        assert_eq!(env.holder.transaction_state(), attached);
 
-        assert!(matches!(
-            FailoverCore::return_failover_success(&env.holder, false),
-            FailoverError::TransactionStateUnknown { .. }
-        ));
-        assert!(!env.holder.is_in_transaction());
+        let outcome = FailoverCore::return_failover_success(&env.holder, false);
+
+        assert_eq!(
+            matches!(outcome, FailoverError::TransactionStateUnknown { .. }),
+            expect_unknown,
+            "unexpected outcome: {outcome:?}"
+        );
+        assert_eq!(env.holder.transaction_state(), TransactionState::None);
     }
 
     // ─── Open pipeline ──────────────────────────────────────────────────────

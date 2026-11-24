@@ -231,8 +231,9 @@ impl FailoverCore {
     where
         D: DriverDialect + 'static,
     {
-        if was_in_transaction || plugin_service.is_in_transaction() {
-            plugin_service.set_in_transaction(false);
+        // `Unknown` counts as in a transaction: the outcome cannot be vouched for.
+        if was_in_transaction || plugin_service.transaction_state() != TransactionState::None {
+            plugin_service.set_transaction_state(TransactionState::None);
             log::info!(
                 "[FailoverPlugin] Transaction resolution unknown. Please re-configure session state if \
                  required and try restarting the transaction."

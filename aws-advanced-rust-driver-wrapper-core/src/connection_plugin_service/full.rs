@@ -663,17 +663,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         log::debug!("[PluginService] force_refresh_host_list() done");
         Ok(true)
     }
-
-    /// Get the current transaction state from the wrapper.
-    pub fn transaction_state(&self) -> TransactionState {
-        self.state
-            .lock()
-            .unwrap()
-            .client_wrapper
-            .as_ref()
-            .map(|w| w.transaction_state())
-            .unwrap_or(TransactionState::None)
-    }
 }
 
 /// Drop guard that restores the wrapper to PluginService if it hasn't been
@@ -936,16 +925,17 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         &self.original_url
     }
 
-    fn is_in_transaction(&self) -> bool {
-        self.transaction_state() == TransactionState::Active
+    fn transaction_state(&self) -> TransactionState {
+        self.state
+            .lock()
+            .unwrap()
+            .client_wrapper
+            .as_ref()
+            .map(|w| w.transaction_state())
+            .unwrap_or(TransactionState::None)
     }
 
-    fn set_in_transaction(&self, in_transaction: bool) {
-        let state = if in_transaction {
-            TransactionState::Active
-        } else {
-            TransactionState::None
-        };
+    fn set_transaction_state(&self, state: TransactionState) {
         self.with_client_wrapper_mut(|w| w.set_transaction_state(state));
     }
 

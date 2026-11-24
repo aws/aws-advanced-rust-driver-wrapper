@@ -387,7 +387,7 @@ impl AwsMySqlConnection {
     /// transaction it lost. A `false` means "not open" or "no longer knowable" —
     /// [`AwsMySqlTransaction::commit`] separates those; this does not.
     pub fn is_in_transaction(&self) -> bool {
-        self.container.plugin_service().is_in_transaction()
+        self.container.plugin_service().transaction_state() == TransactionState::Active
     }
 }
 

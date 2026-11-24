@@ -169,12 +169,12 @@ async fn sqlx_postgres_sql_visibility_transaction_state() {
     // Raw path (Either::Left): the SQL text is the query itself.
     conn.execute("BEGIN").await.expect("raw BEGIN");
     assert!(
-        conn.container().plugin_service().is_in_transaction(),
+        conn.in_transaction(),
         "raw BEGIN must mark the wrapper in-transaction"
     );
     conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
     assert!(
-        !conn.container().plugin_service().is_in_transaction(),
+        !conn.in_transaction(),
         "raw ROLLBACK must clear the in-transaction flag"
     );
 
@@ -185,7 +185,7 @@ async fn sqlx_postgres_sql_visibility_transaction_state() {
         .await
         .expect("execute prepared BEGIN");
     assert!(
-        conn.container().plugin_service().is_in_transaction(),
+        conn.in_transaction(),
         "statement-backed BEGIN must mark the wrapper in-transaction"
     );
     conn.execute("ROLLBACK").await.expect("cleanup ROLLBACK");
@@ -215,12 +215,12 @@ async fn tokio_postgres_sql_visibility_transaction_state() {
     // Raw path: SQL is the &str argument.
     client.execute("BEGIN", &[]).await.expect("raw BEGIN");
     assert!(
-        client.container().plugin_service().is_in_transaction(),
+        client.in_transaction(),
         "raw BEGIN must mark the wrapper in-transaction"
     );
     client.execute("ROLLBACK", &[]).await.expect("raw ROLLBACK");
     assert!(
-        !client.container().plugin_service().is_in_transaction(),
+        !client.in_transaction(),
         "raw ROLLBACK must clear the in-transaction flag"
     );
 
@@ -231,7 +231,7 @@ async fn tokio_postgres_sql_visibility_transaction_state() {
         .await
         .expect("execute prepared BEGIN");
     assert!(
-        client.container().plugin_service().is_in_transaction(),
+        client.in_transaction(),
         "prepared BEGIN must mark the wrapper in-transaction"
     );
     client
@@ -521,13 +521,13 @@ async fn tokio_postgres_failed_begin_batch_is_tracked() {
         .await;
     assert!(result.is_err(), "the batch should fail on division by zero");
     assert!(
-        client.container().plugin_service().is_in_transaction(),
+        client.in_transaction(),
         "the aborted transaction left by the batch should be tracked"
     );
 
     client.batch_execute("ROLLBACK").await.expect("ROLLBACK");
     assert!(
-        !client.container().plugin_service().is_in_transaction(),
+        !client.in_transaction(),
         "ROLLBACK should clear the tracked transaction"
     );
     let count: i64 = client

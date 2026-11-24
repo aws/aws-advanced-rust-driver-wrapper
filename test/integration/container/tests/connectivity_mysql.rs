@@ -103,12 +103,12 @@ async fn sqlx_mysql_sql_visibility_transaction_state() {
 
     conn.execute("BEGIN").await.expect("raw BEGIN");
     assert!(
-        conn.container().plugin_service().is_in_transaction(),
+        conn.in_transaction(),
         "raw BEGIN must mark the wrapper in-transaction"
     );
     conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
     assert!(
-        !conn.container().plugin_service().is_in_transaction(),
+        !conn.in_transaction(),
         "raw ROLLBACK must clear the in-transaction flag"
     );
 }

@@ -514,7 +514,7 @@ pub async fn in_transaction_failover(
     // The post-failover connection must not still be inside a transaction: the
     // wrapper switched connections, so the old transaction cannot carry over.
     assert!(
-        !conn.is_in_transaction(),
+        !conn.in_transaction(),
         "connection is still marked in-transaction after failover"
     );
 
@@ -610,7 +610,7 @@ pub async fn guard_dropped_after_failover_leaves_client_usable(variant: Variant,
 
     assert_outcome(statement, FailoverKind::TransactionStateUnknown);
     assert!(
-        !conn.is_in_transaction(),
+        !conn.in_transaction(),
         "the dropped guard left a transaction tracked on the new connection"
     );
     conn.execute(sql)

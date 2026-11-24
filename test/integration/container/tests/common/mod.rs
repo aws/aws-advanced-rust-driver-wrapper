@@ -425,12 +425,13 @@ where
     T::TlsConnect: Send,
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    /// Whether the wrapper considers this connection inside a transaction.
-    pub fn is_in_transaction(&self) -> bool {
+    /// Whether a transaction may be open on this connection, including one whose
+    /// outcome is unknown after a failover.
+    pub fn in_transaction(&self) -> bool {
         match self {
-            TestConn::SqlxPg(c) => c.container().plugin_service().is_in_transaction(),
-            TestConn::SqlxMysql(c) => c.container().plugin_service().is_in_transaction(),
-            TestConn::TokioPg(c) => c.container().plugin_service().is_in_transaction(),
+            TestConn::SqlxPg(c) => c.in_transaction(),
+            TestConn::SqlxMysql(c) => c.in_transaction(),
+            TestConn::TokioPg(c) => c.in_transaction(),
         }
     }
 

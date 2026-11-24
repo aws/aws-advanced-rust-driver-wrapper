@@ -364,7 +364,7 @@ async fn strict_writer_failover_in_a_transaction_reports_unknown_and_rolls_back(
 
     // The wrapper changed connections, so the old transaction cannot carry over.
     assert!(
-        !conn.is_in_transaction(),
+        !conn.in_transaction(),
         "the connection is still marked in-transaction after failover"
     );
     let count = conn
