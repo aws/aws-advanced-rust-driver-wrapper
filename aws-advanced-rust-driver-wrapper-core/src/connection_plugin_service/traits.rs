@@ -89,7 +89,8 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     /// `current` is the wrapper the pipeline is carrying. It is replaced in place,
     /// so the rest of the chain runs on the new connection and the pipeline stores
     /// it back into the service when it finishes.
-    fn set_current_connection(
+    #[allow(async_fn_in_trait)]
+    async fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
         current: &mut D::Wrapper,

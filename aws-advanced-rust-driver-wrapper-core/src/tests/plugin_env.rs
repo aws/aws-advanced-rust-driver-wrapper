@@ -149,14 +149,19 @@ impl PluginEnv {
     ///
     /// The service reads transaction state off the attached wrapper, so
     /// `in_transaction` is the only way to make it report an open transaction.
-    pub fn connected(self, name: &str, role: HostRole, in_transaction: bool) -> Self {
+    ///
+    /// Async because it goes through the real `set_initial_connection`, which resets
+    /// the session-state service behind its `tokio` mutex. The future must be awaited;
+    /// dropping it unawaited compiles but attaches nothing.
+    pub async fn connected(self, name: &str, role: HostRole, in_transaction: bool) -> Self {
         let wrapper = if in_transaction {
             MockWrapper::in_transaction()
         } else {
             MockWrapper::new()
         };
         self.holder
-            .set_initial_connection(&self.plugins, wrapper, host(name, role), None);
+            .set_initial_connection(&self.plugins, wrapper, host(name, role), None)
+            .await;
         self
     }
 

@@ -13,37 +13,52 @@
 // limitations under the License.
 
 use crate::{PluginError, SessionStateMutable, states::session_state::SessionState};
+use async_trait::async_trait;
+use std::future::Future;
+use std::pin::Pin;
 
-// The session-state machinery operates on `&mut dyn SessionStateMutable` rather than a
-// `ClientWrapper` trait object: `ClientWrapper` has an associated `Inner` type that would
-// have to be named (and pinned) on any trait object, which no concrete wrapper satisfies.
-// Because `SessionStateMutable` has no associated type, every concrete `D::Wrapper`
-// coerces to `&mut dyn SessionStateMutable` directly.
-pub type SessionStateFn =
-    Box<dyn Send + Sync + Fn(&SessionState, &mut dyn SessionStateMutable) -> bool>;
+/// A connection the session-state machinery can read and write session settings on,
+/// without knowing the driver-specific inner connection type.
+///
+/// This is `&mut dyn SessionStateMutable` rather than a `ClientWrapper` trait object:
+/// `ClientWrapper` has an associated `Inner` type that would have to be named (and
+/// pinned) on any trait object, which no concrete wrapper satisfies. Because
+/// `SessionStateMutable` has no associated type, every concrete `D::Wrapper` coerces to
+/// `&mut dyn SessionStateMutable` directly — see [`SessionStateMutable`].
+pub type SessionStateConnection<'a> = &'a mut dyn SessionStateMutable;
 
+/// Future returned by a [`SessionStateFn`]. Resolves to `true` when the handler applied
+/// the session state itself, which skips the default handling.
+pub type SessionStateFnFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
+/// Custom session-state handler. Returns a future because applying session state to a
+/// real connection is I/O. Resolves to `true` when it handled the transfer itself, which
+/// skips the default handling.
+pub type SessionStateFn = Box<
+    dyn Send
+        + Sync
+        + for<'a> Fn(&'a SessionState, SessionStateConnection<'a>) -> SessionStateFnFuture<'a>,
+>;
+
+#[async_trait]
 pub trait SessionStateService {
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError>;
-
     // Complete session transfer process. This method should be called despite whether
     // session transfer is successful or not.
     fn complete(&mut self);
-
     // clear all tracked state
     fn reset(&mut self);
-
     // Apply current session state (of the current connection) to a new connection.
-    fn apply_current_session_state(
+    async fn apply_current_session_state(
         &mut self,
-        connection: &mut dyn SessionStateMutable,
+        connection: SessionStateConnection<'_>,
         transfer_session_state_on_switch: Option<SessionStateFn>,
-    );
-
+    ) -> Result<(), PluginError>;
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
-    fn apply_pristine_session_state(
+    async fn apply_pristine_session_state(
         &self,
-        connection: &mut dyn SessionStateMutable,
+        connection: SessionStateConnection<'_>,
         reset_session_state_on_close: Option<SessionStateFn>,
-    );
+    ) -> Result<(), PluginError>;
 }

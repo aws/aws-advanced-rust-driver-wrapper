@@ -198,7 +198,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     ///
     /// `current` is replaced in place; the pipeline stores it back into the
     /// service when it finishes.
-    pub fn set_current_connection(
+    pub async fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
         current: &mut D::Wrapper,
@@ -206,7 +206,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         new_host: HostSpec,
         skip: Option<PluginType>,
     ) -> ConnectionSwitchResult<D> {
-        delegate_trait!(
+        delegate_trait_async!(
             self,
             set_current_connection,
             plugins,
@@ -219,14 +219,14 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
 
     /// Register the first connection for this service, notifying plugins with
     /// [`NodeChangeOptions::InitialConnection`].
-    pub fn set_initial_connection(
+    pub async fn set_initial_connection(
         &self,
         plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
         host: HostSpec,
         skip: Option<PluginType>,
     ) -> EnumSet<NodeChangeOptions> {
-        full_only!(self, set_initial_connection, plugins, wrapper, host, skip)
+        full_only_async!(self, set_initial_connection, plugins, wrapper, host, skip)
     }
 
     // ─── Host topology (PluginServiceTrait) ───

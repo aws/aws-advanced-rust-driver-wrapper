@@ -225,7 +225,9 @@ where
         connected_host.port,
         connected_host.role
     );
-    plugin_service.set_initial_connection(&plugins, wrapper, connected_host, None);
+    plugin_service
+        .set_initial_connection(&plugins, wrapper, connected_host, None)
+        .await;
     // The routing record has been consumed. Clear it so a later reader cannot mistake a
     // stale entry for a host the open pipeline just routed to.
     holder.set_routed_host_spec(None);

@@ -119,7 +119,13 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
                 ctx.sql,
                 &execute_methods,
             ) {
-                wrapper.set_auto_commit(new_ac);
+                // The statement already succeeded, so a failure to record the new
+                // autocommit value must not turn it into an error: log and carry on.
+                if let Err(error) = wrapper.set_auto_commit(new_ac).await {
+                    log::warn!(
+                        "[DefaultConnectionPlugin] failed to record autocommit={new_ac}: {error}"
+                    );
+                }
             }
 
             if sql_method_analyzer::does_open_transaction(

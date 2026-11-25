@@ -425,11 +425,13 @@ mod tests {
         assert!(!plugin.core.is_in_transaction());
     }
 
-    #[test]
-    fn a_transaction_open_on_the_service_also_reports_an_unknown_outcome() {
+    #[tokio::test]
+    async fn a_transaction_open_on_the_service_also_reports_an_unknown_outcome() {
         // The plugin's own flag is clear here; the open transaction is visible
         // only through the attached connection.
-        let env = PluginEnv::new(WRITER_CLUSTER, []).connected(INSTANCE_1, HostRole::Writer, true);
+        let env = PluginEnv::new(WRITER_CLUSTER, [])
+            .connected(INSTANCE_1, HostRole::Writer, true)
+            .await;
         let plugin = initialized(&env);
         assert!(env.holder.is_in_transaction());
 
@@ -555,7 +557,8 @@ mod tests {
             .topology(two_host_topology())
             .prop("failoverTimeoutMs", "1000")
             .provider(provider.clone())
-            .connected(INSTANCE_1, HostRole::Writer, false);
+            .connected(INSTANCE_1, HostRole::Writer, false)
+            .await;
         let plugin = initialized(&env);
         let ran = Arc::new(Mutex::new(false));
         let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
@@ -595,7 +598,8 @@ mod tests {
                 host(INSTANCE_1, HostRole::Reader),
                 host(INSTANCE_2, HostRole::Writer),
             ]))
-            .connected(INSTANCE_1, HostRole::Writer, false);
+            .connected(INSTANCE_1, HostRole::Writer, false)
+            .await;
         let plugin = initialized(&env);
         let ran = Arc::new(Mutex::new(false));
         let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);

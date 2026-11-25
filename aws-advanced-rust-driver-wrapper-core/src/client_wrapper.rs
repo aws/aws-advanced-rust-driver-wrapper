@@ -25,6 +25,19 @@ use std::pin::Pin;
 /// async-in-trait style and to keep the trait usable behind generic bounds.
 pub type RollbackFuture<'a> = Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
 
+/// Future returned by the [`SessionStateMutable`] setters. Boxed, like [`RollbackFuture`],
+/// so the trait stays object-safe (`&mut dyn SessionStateMutable`) and the `Send` bound is
+/// explicit in the type. A setter may need to run SQL on the connection, which is why it
+/// returns a future and why it can fail.
+pub type SessionStateFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
+
+/// An already-completed, successful [`SessionStateFuture`], for setters with nothing to do
+/// (the trait defaults) or that only update a local flag.
+pub fn session_state_ready<'a>() -> SessionStateFuture<'a> {
+    Box::pin(std::future::ready(Ok(())))
+}
+
 use crate::PluginError;
 
 /// Transaction lifecycle state tracked by driver wrappers.
@@ -56,32 +69,42 @@ pub enum TransactionState {
 // defaults today). Session-state transfer is inert until they do real work and a tracking
 // seam populates `SessionState`.
 pub trait SessionStateMutable: Send {
-    fn set_auto_commit(&mut self, _auto_commit: bool) {}
+    fn set_auto_commit(&mut self, _auto_commit: bool) -> SessionStateFuture<'_> {
+        session_state_ready()
+    }
 
     fn get_auto_commit(&self) -> bool {
         true
     }
 
-    fn set_read_only(&mut self, _read_only: bool) {}
+    fn set_read_only(&mut self, _read_only: bool) -> SessionStateFuture<'_> {
+        session_state_ready()
+    }
 
     fn get_read_only(&self) -> bool {
         false
     }
 
-    fn set_catalog(&mut self, _catalog: &str) {}
+    fn set_catalog<'a>(&'a mut self, _catalog: &'a str) -> SessionStateFuture<'a> {
+        session_state_ready()
+    }
 
     fn get_catalog(&self) -> String {
         String::new()
     }
 
-    fn set_schema(&mut self, _schema: &str) {}
+    fn set_schema<'a>(&'a mut self, _schema: &'a str) -> SessionStateFuture<'a> {
+        session_state_ready()
+    }
 
     fn get_schema(&self) -> String {
         String::new()
     }
 
     // TODO: determine if transaction_isolation should still be a u32 or an enum instead
-    fn set_transaction_isolation(&mut self, _transaction_isolation: u32) {}
+    fn set_transaction_isolation(&mut self, _transaction_isolation: u32) -> SessionStateFuture<'_> {
+        session_state_ready()
+    }
 
     fn get_transaction_isolation(&self) -> u32 {
         0
