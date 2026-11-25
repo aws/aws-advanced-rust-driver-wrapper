@@ -441,21 +441,27 @@ fn names_encrypted_table(sql: &str, is_encrypted: impl Fn(&str) -> bool) -> bool
 ///
 /// A marker this wrapper does not write (markers 7â€“13 and 99) has no wire type
 /// and is refused with [`RowError::Encryption`] carrying
-/// `UnsupportedTypeMarker`, rather than decoded wrongly. A `FromSql` decode
-/// failure of genuine plaintext (an ordinary type mismatch, like reading a
-/// `STRING` marker as `i32`) surfaces as the driver error `FromSql` produced.
+/// `UnsupportedTypeMarker`, rather than decoded wrongly. A Rust type that does
+/// not accept the marker's wire type (like reading a `STRING` marker as `i32`)
+/// is refused with [`RowError::Decode`] carrying a `WrongType`, before any bytes
+/// are read; `from_sql` alone does not check the type and would reinterpret
+/// bytes of a matching length.
 #[cfg(feature = "kms")]
 fn decode_plaintext<'a, T>(marker: TypeMarker, plaintext: &'a [u8]) -> Result<T, RowError>
 where
     T: FromSql<'a>,
 {
     use aws_advanced_rust_driver_wrapper_core::EncryptionError;
+    use tokio_postgres::types::WrongType;
 
     let Some(wire_ty) = crate::encode_probe::wire_type(marker) else {
         return Err(RowError::Encryption(
             EncryptionError::UnsupportedTypeMarker(marker.as_byte()),
         ));
     };
+    if !T::accepts(&wire_ty) {
+        return Err(RowError::Decode(Box::new(WrongType::new::<T>(wire_ty))));
+    }
     T::from_sql(&wire_ty, plaintext).map_err(RowError::Decode)
 }
 
@@ -699,12 +705,55 @@ mod decode_tests {
         }
     }
 
-    #[test]
-    fn decode_type_mismatch_surfaces_a_decode_error() {
-        // A STRING marker's bytes read as i32 is an ordinary type mismatch.
-        let (marker, bytes) = encode_param(&"not-an-int".to_string()).unwrap();
-        let bytes = bytes.unwrap();
-        let err = decode_plaintext::<i32>(marker, &bytes).unwrap_err();
-        assert!(matches!(err, RowError::Decode(_)));
+    /// Asserts `result` is a `WrongType` decode error, not a reinterpreted value.
+    fn assert_wrong_type<T: std::fmt::Debug>(result: Result<T, RowError>) {
+        match result {
+            Err(RowError::Decode(e)) => assert!(
+                e.downcast_ref::<tokio_postgres::types::WrongType>()
+                    .is_some(),
+                "expected WrongType, got {e}"
+            ),
+            other => panic!("expected a WrongType decode error, got {other:?}"),
+        }
+    }
+
+    // Each string has exactly the byte width of the target type, so a decode that
+    // skipped the type check would reinterpret the bytes rather than fail.
+    #[rstest]
+    #[case::four_bytes_as_i32("abcd")]
+    #[case::ten_bytes_as_i32("not-an-int")]
+    fn decode_string_as_i32_is_wrong_type(#[case] value: &str) {
+        let (marker, bytes) = encode_param(&value.to_string()).unwrap();
+        assert_wrong_type(decode_plaintext::<i32>(marker, &bytes.unwrap()));
+    }
+
+    #[rstest]
+    fn decode_string_as_f32_is_wrong_type() {
+        let (marker, bytes) = encode_param(&"abcd".to_string()).unwrap();
+        assert_wrong_type(decode_plaintext::<f32>(marker, &bytes.unwrap()));
+    }
+
+    #[rstest]
+    fn decode_eight_byte_string_as_i64_is_wrong_type() {
+        let (marker, bytes) = encode_param(&"abcdefgh".to_string()).unwrap();
+        assert_wrong_type(decode_plaintext::<i64>(marker, &bytes.unwrap()));
+    }
+
+    #[rstest]
+    fn decode_eight_byte_string_as_f64_is_wrong_type() {
+        let (marker, bytes) = encode_param(&"abcdefgh".to_string()).unwrap();
+        assert_wrong_type(decode_plaintext::<f64>(marker, &bytes.unwrap()));
+    }
+
+    #[rstest]
+    fn decode_integer_as_string_is_wrong_type() {
+        let (marker, bytes) = encode_param(&1_633_837_924i32).unwrap();
+        assert_wrong_type(decode_plaintext::<String>(marker, &bytes.unwrap()));
+    }
+
+    #[rstest]
+    fn decode_i32_as_f32_is_wrong_type() {
+        let (marker, bytes) = encode_param(&7i32).unwrap();
+        assert_wrong_type(decode_plaintext::<f32>(marker, &bytes.unwrap()));
     }
 }
