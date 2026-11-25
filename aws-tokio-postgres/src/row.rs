@@ -411,12 +411,11 @@ impl Row {
             DecryptedValue::Plaintext(marker, plaintext) => {
                 decode_plaintext::<T>(*marker, plaintext)
             }
-            // A SQL NULL, or stored bytes returned undecrypted after a failed
-            // integrity check when unverified data is allowed, is read through
-            // the driver so the caller's type decodes it exactly as it would.
-            DecryptedValue::Null | DecryptedValue::Unverified => {
-                self.inner.try_get(ordinal).map_err(RowError::Driver)
-            }
+            DecryptedValue::Null => decode_null::<T>(self.inner.columns()[ordinal].type_()),
+            // Stored bytes returned undecrypted after a failed integrity check
+            // (unverified data allowed) are read through the driver as the raw
+            // stored column.
+            DecryptedValue::Unverified => self.inner.try_get(ordinal).map_err(RowError::Driver),
             DecryptedValue::Failed(e) => Err(RowError::Encryption(e.clone())),
         }
     }
@@ -463,6 +462,20 @@ where
         return Err(RowError::Decode(Box::new(WrongType::new::<T>(wire_ty))));
     }
     T::from_sql(&wire_ty, plaintext).map_err(RowError::Decode)
+}
+
+/// Decodes a SQL NULL in an encrypted column.
+///
+/// A NULL is stored unencrypted, so it carries no type marker, and the stored
+/// column type (bytea) says nothing about the type it was written as. The
+/// caller's type is therefore not checked against `stored_ty`: any `Option<T>`
+/// reads `None`, and a non-`Option` type fails with `WasNull`.
+#[cfg(feature = "kms")]
+fn decode_null<'a, T>(stored_ty: &tokio_postgres::types::Type) -> Result<T, RowError>
+where
+    T: FromSql<'a>,
+{
+    T::from_sql_null(stored_ty).map_err(RowError::Decode)
 }
 
 impl fmt::Debug for Row {
@@ -749,6 +762,40 @@ mod decode_tests {
     fn decode_integer_as_string_is_wrong_type() {
         let (marker, bytes) = encode_param(&1_633_837_924i32).unwrap();
         assert_wrong_type(decode_plaintext::<String>(marker, &bytes.unwrap()));
+    }
+
+    // Every Option type reads a NULL encrypted cell as None, whatever type the
+    // non-NULL values were written as, so one Rust type reads the whole column.
+    #[rstest]
+    fn decode_null_reads_none_for_any_option_type() {
+        let bytea = tokio_postgres::types::Type::BYTEA;
+        assert_eq!(decode_null::<Option<String>>(&bytea).unwrap(), None);
+        assert_eq!(decode_null::<Option<i32>>(&bytea).unwrap(), None);
+        assert_eq!(decode_null::<Option<f64>>(&bytea).unwrap(), None);
+        assert_eq!(decode_null::<Option<bool>>(&bytea).unwrap(), None);
+        assert_eq!(decode_null::<Option<Vec<u8>>>(&bytea).unwrap(), None);
+    }
+
+    #[rstest]
+    fn decode_null_into_a_non_option_type_is_was_null() {
+        let bytea = tokio_postgres::types::Type::BYTEA;
+        match decode_null::<String>(&bytea) {
+            Err(RowError::Decode(e)) => assert!(
+                e.downcast_ref::<tokio_postgres::types::WasNull>().is_some(),
+                "expected WasNull, got {e}"
+            ),
+            other => panic!("expected a WasNull decode error, got {other:?}"),
+        }
+    }
+
+    // The same Option<String> reads both a NULL cell and a non-NULL one.
+    #[rstest]
+    fn option_string_reads_both_null_and_non_null_cells() {
+        let (marker, bytes) = encode_param(&"111-11-1111".to_string()).unwrap();
+        let value: Option<String> = decode_plaintext(marker, &bytes.unwrap()).unwrap();
+        assert_eq!(value.as_deref(), Some("111-11-1111"));
+        let null: Option<String> = decode_null(&tokio_postgres::types::Type::BYTEA).unwrap();
+        assert_eq!(null, None);
     }
 
     #[rstest]

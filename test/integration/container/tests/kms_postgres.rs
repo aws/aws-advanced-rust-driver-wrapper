@@ -365,19 +365,33 @@ async fn kms_round_trip() {
         "the wrapper must decrypt the stored value"
     );
 
-    // A NULL in an encrypted column skips decryption and delegates to the raw
-    // bytea column, so it reads back as a bytea-typed None rather than a
-    // decrypted String.
-    let null_value: Option<Vec<u8>> = client
-        .query_one(
-            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
-            &[&"Bob"],
+    // One Option type reads every row of the column: the NULL row and the
+    // non-NULL row both decode as Option<String>.
+    let rows = client
+        .query(
+            &format!("SELECT name, {COLUMN} FROM {TABLE} ORDER BY name"),
+            &[],
         )
         .await
-        .expect("read null failed")
-        .try_get::<_, Option<Vec<u8>>>(COLUMN)
-        .expect("read null column failed");
-    assert_eq!(null_value, None, "a NULL column reads back as None");
+        .expect("read all failed");
+    let values: Vec<(String, Option<String>)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.try_get::<_, String>("name").expect("read name failed"),
+                row.try_get::<_, Option<String>>(COLUMN)
+                    .expect("read encrypted column as Option<String> failed"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            ("Alice".to_string(), Some(secret.to_string())),
+            ("Bob".to_string(), None),
+        ],
+        "a NULL row reads None and a non-NULL row reads its value through the same type"
+    );
 
     // The stored bytes are ciphertext at rest over the plain connection.
     let stored: Vec<u8> = plain
