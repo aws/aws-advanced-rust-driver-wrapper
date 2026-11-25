@@ -452,12 +452,16 @@ where
 
     /// Maps an exhausted or non-retryable KMS failure to a key management error.
     ///
-    /// A retryable kind reaching this point ran out of attempts and surfaces as
-    /// [`KeyManagementError::Throttled`]; a non-retryable kind surfaces as a hard
-    /// [`KeyManagementError::Kms`] failure.
+    /// Only a throttling failure that ran out of attempts surfaces as
+    /// [`KeyManagementError::Throttled`]. Any other retryable failure that ran out
+    /// (a connection failure, a server error) surfaces as
+    /// [`KeyManagementError::Kms`] carrying the last failure, and a non-retryable
+    /// failure surfaces as [`KeyManagementError::Kms`] unchanged.
     fn terminal_error(&self, err: KmsCallError) -> KeyManagementError {
-        if retry::is_retryable(&err.failure) {
+        if retry::is_throttling(&err.failure) {
             KeyManagementError::Throttled
+        } else if retry::is_retryable(&err.failure) {
+            KeyManagementError::Kms(format!("retries exhausted: {}", err.message))
         } else {
             KeyManagementError::Kms(err.message)
         }

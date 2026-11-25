@@ -434,12 +434,44 @@ async fn retries_a_rate_limited_request() {
     assert_eq!(mgr.kms_client.decrypt_calls(), 2);
 }
 
+// Exhausting retries on anything but throttling reports the last real failure,
+// so an unreachable endpoint is not misreported as throttling.
+#[rstest::rstest]
+#[case::networking(KmsFailure::Networking)]
+#[case::server_error(KmsFailure::HttpStatus(503))]
+#[case::internal_code(KmsFailure::Code(KmsErrorCode::KmsInternal))]
 #[tokio::test(start_paused = true)]
-async fn retries_a_networking_failure() {
+async fn exhausted_non_throttling_failure_reports_the_last_failure(#[case] failure: KmsFailure) {
     let kms = MockKms::new().with_decrypt(vec![
-        Outcome::Fail(KmsFailure::Networking),
-        Outcome::Fail(KmsFailure::Networking),
-        Outcome::Fail(KmsFailure::Networking),
+        Outcome::Fail(failure.clone()),
+        Outcome::Fail(failure.clone()),
+        Outcome::Fail(failure),
+    ]);
+    let mut mgr = manager(kms, MockStorage::new(), 2);
+
+    let err = mgr
+        .decrypt_data_key(&encrypted(b"blob"), None)
+        .await
+        .unwrap_err();
+    match err {
+        KeyManagementError::Kms(message) => {
+            assert_eq!(message, "retries exhausted: scripted failure");
+        }
+        other => panic!("expected Kms, got {other:?}"),
+    }
+    assert_eq!(mgr.kms_client.decrypt_calls(), 3);
+}
+
+#[rstest::rstest]
+#[case::throttling_code(KmsFailure::Code(KmsErrorCode::Throttling))]
+#[case::limit_exceeded(KmsFailure::Code(KmsErrorCode::LimitExceeded))]
+#[case::too_many_requests(KmsFailure::HttpStatus(429))]
+#[tokio::test(start_paused = true)]
+async fn exhausted_throttling_reports_throttled(#[case] failure: KmsFailure) {
+    let kms = MockKms::new().with_decrypt(vec![
+        Outcome::Fail(failure.clone()),
+        Outcome::Fail(failure.clone()),
+        Outcome::Fail(failure),
     ]);
     let mut mgr = manager(kms, MockStorage::new(), 2);
 
@@ -449,6 +481,22 @@ async fn retries_a_networking_failure() {
         .unwrap_err();
     assert!(matches!(err, KeyManagementError::Throttled));
     assert_eq!(mgr.kms_client.decrypt_calls(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn non_retryable_failure_reports_its_message_without_retrying() {
+    let kms = MockKms::new().with_decrypt(vec![Outcome::Fail(KmsFailure::HttpStatus(400))]);
+    let mut mgr = manager(kms, MockStorage::new(), 2);
+
+    let err = mgr
+        .decrypt_data_key(&encrypted(b"blob"), None)
+        .await
+        .unwrap_err();
+    match err {
+        KeyManagementError::Kms(message) => assert_eq!(message, "scripted failure"),
+        other => panic!("expected Kms, got {other:?}"),
+    }
+    assert_eq!(mgr.kms_client.decrypt_calls(), 1);
 }
 
 #[tokio::test(start_paused = true)]

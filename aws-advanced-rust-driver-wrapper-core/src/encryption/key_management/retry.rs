@@ -93,6 +93,16 @@ pub fn is_retryable(failure: &KmsFailure) -> bool {
     }
 }
 
+/// Whether `failure` means KMS throttled the request: a throttling or
+/// limit-exceeded code, or HTTP 429.
+pub fn is_throttling(failure: &KmsFailure) -> bool {
+    matches!(
+        failure,
+        KmsFailure::Code(KmsErrorCode::Throttling | KmsErrorCode::LimitExceeded)
+            | KmsFailure::HttpStatus(429)
+    )
+}
+
 /// The delay before retry attempt `attempt` (zero-based).
 ///
 /// The delay is `base * 2^attempt`, adjusted by up to a quarter in either
@@ -144,6 +154,20 @@ mod tests {
     #[case(KmsFailure::Other, false)]
     fn classifies_failures(#[case] failure: KmsFailure, #[case] expected: bool) {
         assert_eq!(is_retryable(&failure), expected);
+    }
+
+    #[rstest]
+    #[case(KmsFailure::Code(KmsErrorCode::Throttling), true)]
+    #[case(KmsFailure::Code(KmsErrorCode::LimitExceeded), true)]
+    #[case(KmsFailure::HttpStatus(429), true)]
+    #[case(KmsFailure::Networking, false)]
+    #[case(KmsFailure::HttpStatus(503), false)]
+    #[case(KmsFailure::Code(KmsErrorCode::KmsInternal), false)]
+    #[case(KmsFailure::Code(KmsErrorCode::ServiceUnavailable), false)]
+    #[case(KmsFailure::HttpStatus(400), false)]
+    #[case(KmsFailure::Other, false)]
+    fn identifies_throttling(#[case] failure: KmsFailure, #[case] expected: bool) {
+        assert_eq!(is_throttling(&failure), expected);
     }
 
     #[rstest]
