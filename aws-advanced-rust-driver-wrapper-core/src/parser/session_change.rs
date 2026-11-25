@@ -173,6 +173,9 @@ fn changes_from_statement(
                 .map(Field::cleared)
                 .into_iter()
                 .collect(),
+            // Restores the session user; changes none of the tracked settings. Matched
+            // explicitly (not with `_`) so a new `Reset` variant is a compile error.
+            Reset::SessionAuthorization => Vec::new(),
         },
         (
             Statement::Discard {
@@ -428,6 +431,7 @@ mod tests {
     #[case::search_path_default("SET search_path TO DEFAULT", vec![Schema(None)])]
     #[case::reset_search_path("RESET search_path", vec![Schema(None)])]
     #[case::reset_all("RESET ALL", vec![ResetServerSettings])]
+    #[case::reset_session_authorization("RESET SESSION AUTHORIZATION", vec![])]
     #[case::discard_all("DISCARD ALL", vec![ResetServerSettings])]
     #[case::discard_plans("DISCARD PLANS", vec![])]
     #[case::characteristics_isolation(

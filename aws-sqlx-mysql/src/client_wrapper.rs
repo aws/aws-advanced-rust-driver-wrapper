@@ -266,7 +266,10 @@ mod tests {
         let mut wrapper = SqlxMySqlConnectionWrapper::Direct {
             conn: None,
             tx_state: TransactionState::Active,
-            auto_commit: false,
+            session_values: SessionValues {
+                auto_commit: Some(false),
+                ..SessionValues::default()
+            },
         };
 
         let (taken, result) = wrapper.close_connection().await;
