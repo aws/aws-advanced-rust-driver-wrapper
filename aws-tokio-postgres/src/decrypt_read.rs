@@ -24,8 +24,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use aws_advanced_rust_driver_wrapper_core::{
-    ColumnEncryptionConfig, EncryptionError, EncryptionServices, ResultKeyCache, TypeMarker,
-    UnverifiedAction, build_result_keys, decrypt, peek_value_key_id, unverified_action,
+    AuditOp, ColumnEncryptionConfig, EncryptionError, EncryptionServices, ResultKeyCache,
+    TypeMarker, UnverifiedAction, build_result_keys, decrypt, peek_value_key_id, unverified_action,
 };
 use tokio_postgres::Row;
 use zeroize::Zeroizing;
@@ -50,27 +50,36 @@ pub(crate) type DecryptedRow = Vec<Option<DecryptedValue>>;
 
 /// The encrypted columns of one result and the data keys needed to decrypt
 /// them. Lives only for the duration of [`decrypt_result`].
-struct ResultDecryptor {
+///
+/// `on_decrypt` is called once for every cell that decrypts successfully, with
+/// that column's configuration; production passes it to the audit logger.
+struct ResultDecryptor<A> {
     /// 0-based column ordinal to its encryption configuration.
     encrypted: HashMap<usize, ColumnEncryptionConfig>,
     /// Data keys the result needs, keyed by `key_storage.id`.
     keys: Arc<ResultKeyCache>,
     /// Whether an integrity failure returns the stored bytes undecrypted.
     return_unverified_data: bool,
+    on_decrypt: A,
 }
 
-impl ResultDecryptor {
+impl<A> ResultDecryptor<A>
+where
+    A: Fn(&ColumnEncryptionConfig),
+{
     /// Builds a decryptor over a result's encrypted columns and the data keys
     /// they need.
     fn new(
         encrypted: HashMap<usize, ColumnEncryptionConfig>,
         keys: Arc<ResultKeyCache>,
         return_unverified_data: bool,
+        on_decrypt: A,
     ) -> Self {
         Self {
             encrypted,
             keys,
             return_unverified_data,
+            on_decrypt,
         }
     }
 
@@ -110,11 +119,22 @@ impl ResultDecryptor {
             // ciphertext; treat it as a failed integrity check.
             Err(_) => return self.failure(EncryptionError::HmacVerificationFailed),
         };
+        self.decrypt_stored(ordinal, raw.as_deref())
+    }
+
+    /// Decrypts a stored bytea value (`None` for SQL NULL) at `ordinal`,
+    /// reporting each successful decrypt to `on_decrypt`.
+    fn decrypt_stored(&self, ordinal: usize, raw: Option<&[u8]>) -> DecryptedValue {
         let Some(raw) = raw else {
             return DecryptedValue::Null;
         };
-        match self.decrypt(ordinal, &raw) {
-            Ok((marker, plaintext)) => DecryptedValue::Plaintext(marker, plaintext),
+        match self.decrypt(ordinal, raw) {
+            Ok((marker, plaintext)) => {
+                if let Some(config) = self.encrypted.get(&ordinal) {
+                    (self.on_decrypt)(config);
+                }
+                DecryptedValue::Plaintext(marker, plaintext)
+            }
             Err(e) => self.failure(e),
         }
     }
@@ -183,7 +203,20 @@ pub(crate) async fn decrypt_result(
         .collect();
     let keys = build_result_keys(enc, &encrypted_columns, &peeked).await?;
 
-    let decryptor = ResultDecryptor::new(encrypted, keys, enc.return_unverified_data());
+    let audit = enc.audit();
+    let decryptor = ResultDecryptor::new(
+        encrypted,
+        keys,
+        enc.return_unverified_data(),
+        |config: &ColumnEncryptionConfig| {
+            audit.record(
+                AuditOp::Decrypt,
+                &config.column_identifier(),
+                config.algorithm,
+                config.key_id,
+            );
+        },
+    );
 
     let column_count = first.len();
     let decrypted = rows
@@ -208,6 +241,8 @@ mod tests {
     use super::*;
     use aws_advanced_rust_driver_wrapper_core::{EncryptionAlgorithm, KeyMetadata, encrypt};
     use jiff::Timestamp;
+    use rstest::rstest;
+    use std::sync::Mutex;
 
     const DK1: [u8; 32] = [0x11; 32];
     const HK1: [u8; 32] = [0x22; 32];
@@ -239,7 +274,17 @@ mod tests {
         config: ColumnEncryptionConfig,
         keys: Vec<(i32, [u8; 32], [u8; 32])>,
         return_unverified_data: bool,
-    ) -> ResultDecryptor {
+    ) -> ResultDecryptor<impl Fn(&ColumnEncryptionConfig)> {
+        recording_decryptor(config, keys, return_unverified_data, Arc::default())
+    }
+
+    /// Like [`decryptor`], recording the key id of every reported decrypt.
+    fn recording_decryptor(
+        config: ColumnEncryptionConfig,
+        keys: Vec<(i32, [u8; 32], [u8; 32])>,
+        return_unverified_data: bool,
+        recorded: Arc<Mutex<Vec<i32>>>,
+    ) -> ResultDecryptor<impl Fn(&ColumnEncryptionConfig)> {
         let mut encrypted = HashMap::new();
         encrypted.insert(0usize, config);
         let mut cache: ResultKeyCache = HashMap::new();
@@ -249,7 +294,47 @@ mod tests {
                 (Zeroizing::new(dk.to_vec()), Zeroizing::new(hk.to_vec())),
             );
         }
-        ResultDecryptor::new(encrypted, Arc::new(cache), return_unverified_data)
+        ResultDecryptor::new(
+            encrypted,
+            Arc::new(cache),
+            return_unverified_data,
+            move |c: &ColumnEncryptionConfig| recorded.lock().unwrap().push(c.key_id),
+        )
+    }
+
+    #[rstest]
+    #[case::decrypted(Some(payload(1, &DK1, &HK1)), vec![1])]
+    #[case::null(None, vec![])]
+    #[case::failed_integrity(Some(payload(1, &DK2, &HK2)), vec![])]
+    fn decrypt_reports_only_successful_decrypts(
+        #[case] raw: Option<Vec<u8>>,
+        #[case] expected: Vec<i32>,
+    ) {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let d = recording_decryptor(
+            config_for(1),
+            vec![(1, DK1, HK1)],
+            false,
+            Arc::clone(&recorded),
+        );
+        let _ = d.decrypt_stored(0, raw.as_deref());
+        assert_eq!(*recorded.lock().unwrap(), expected);
+    }
+
+    #[rstest]
+    fn decrypt_reports_once_per_cell() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let d = recording_decryptor(
+            config_for(1),
+            vec![(1, DK1, HK1)],
+            false,
+            Arc::clone(&recorded),
+        );
+        let raw = payload(1, &DK1, &HK1);
+        for _ in 0..3 {
+            let _ = d.decrypt_stored(0, Some(&raw));
+        }
+        assert_eq!(*recorded.lock().unwrap(), vec![1, 1, 1]);
     }
 
     fn payload(key_id: u32, data_key: &[u8; 32], hmac_key: &[u8; 32]) -> Vec<u8> {
