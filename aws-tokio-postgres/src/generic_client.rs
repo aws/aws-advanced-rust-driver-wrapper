@@ -41,6 +41,12 @@ use aws_advanced_rust_driver_wrapper_core::Error;
 ///
 /// A bare native `tokio_postgres::Statement` is still accepted, but it exposes no
 /// SQL (`sql()` is `None`), because the driver keeps no recoverable text for it.
+///
+/// ## Connection changes
+/// The plugin pipeline may replace the underlying connection between calls
+/// (read/write splitting, failover). An [`AwsStatement`] prepared on an earlier
+/// connection is prepared again on the current one before it runs. A bare native
+/// `Statement` cannot be, so executing it after a connection change fails.
 #[async_trait]
 pub trait AwsGenericClient: Send {
     /// Like [`tokio_postgres::Client::execute`].

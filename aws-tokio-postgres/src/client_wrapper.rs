@@ -29,6 +29,7 @@ use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::postgres;
 use aws_advanced_rust_driver_wrapper_core::{
     AbandonSignal, ClientWrapper, Error, PooledConn, SessionStateMutable, TransactionState,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
 
@@ -70,6 +71,8 @@ pub enum TokioPgClientWrapper {
         connection_task: ConnectionTask,
         tx_state: TransactionState,
         session_values: SessionValues,
+        /// Identifies this connection; see `TokioPgClientWrapper::connection_id`.
+        connection_id: u64,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut tokio_postgres::Client` and returns the connection on drop.
@@ -77,7 +80,17 @@ pub enum TokioPgClientWrapper {
         guard: Box<dyn PooledConn<tokio_postgres::Client>>,
         tx_state: TransactionState,
         session_values: SessionValues,
+        /// Identifies this checkout; see `TokioPgClientWrapper::connection_id`.
+        connection_id: u64,
     },
+}
+
+/// Source of [`TokioPgClientWrapper::connection_id`] values. Process-wide, so no two
+/// wrappers ever share an id.
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_connection_id() -> u64 {
+    NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 impl TokioPgClientWrapper {
@@ -98,6 +111,7 @@ impl TokioPgClientWrapper {
             connection_task: ConnectionTask::new(connection_handle),
             tx_state: TransactionState::None,
             session_values: SessionValues::default(),
+            connection_id: next_connection_id(),
         })
     }
 
@@ -107,6 +121,25 @@ impl TokioPgClientWrapper {
             guard,
             tx_state: TransactionState::None,
             session_values: SessionValues::default(),
+            connection_id: next_connection_id(),
+        }
+    }
+
+    /// An id unique to this wrapper within the process.
+    ///
+    /// A prepared statement is bound to the connection it was prepared on. When the
+    /// plugin pipeline replaces the connection (read/write splitting, failover), the
+    /// new wrapper has a different id, which is how an [`AwsStatement`] knows it must
+    /// be prepared again before it runs. A pooled wrapper gets a new id per checkout,
+    /// even when the pool hands back the same physical connection; that only costs
+    /// one extra prepare.
+    ///
+    /// [`AwsStatement`]: crate::AwsStatement
+    pub(crate) fn connection_id(&self) -> u64 {
+        match self {
+            Self::Direct { connection_id, .. } | Self::Pooled { connection_id, .. } => {
+                *connection_id
+            }
         }
     }
 
@@ -272,6 +305,21 @@ mod tests {
 
         wrapper.set_transaction_state(TransactionState::None);
         assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn every_wrapper_gets_a_distinct_connection_id() {
+        let a = pooled_wrapper();
+        let b = pooled_wrapper();
+        assert_ne!(a.connection_id(), b.connection_id());
+    }
+
+    #[test]
+    fn connection_id_is_stable_for_a_wrapper() {
+        let mut wrapper = pooled_wrapper();
+        let id = wrapper.connection_id();
+        wrapper.set_transaction_state(TransactionState::Active);
+        assert_eq!(wrapper.connection_id(), id);
     }
 
     #[test]

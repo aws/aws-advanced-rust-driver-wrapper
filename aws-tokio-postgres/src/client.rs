@@ -9,7 +9,7 @@ use crate::query_executor::pg_wrapper_error;
 use crate::row::{EncryptionHandle, Row};
 use crate::statement::{
     AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
-    prepared_statement, seed_prepared_analysis,
+    prepared_handle, prepared_statement, seed_prepared_analysis,
 };
 use crate::transaction::AwsTransaction;
 use crate::transaction_builder::AwsTransactionBuilder;
@@ -342,9 +342,13 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().execute(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. If the
+                    // connection changed since, the statement is prepared again on it first.
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().execute(s, &bound.as_refs()).await
+                        match prepared_handle(statement, s, &mut w).await {
+                            Ok(s) => w.inner_mut().execute(&s, &bound.as_refs()).await,
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -391,9 +395,13 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().query(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. If the
+                    // connection changed since, the statement is prepared again on it first.
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().query(s, &bound.as_refs()).await
+                        match prepared_handle(statement, s, &mut w).await {
+                            Ok(s) => w.inner_mut().query(&s, &bound.as_refs()).await,
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -442,9 +450,13 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().query_one(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. If the
+                    // connection changed since, the statement is prepared again on it first.
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().query_one(s, &bound.as_refs()).await
+                        match prepared_handle(statement, s, &mut w).await {
+                            Ok(s) => w.inner_mut().query_one(&s, &bound.as_refs()).await,
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -497,9 +509,13 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().query_opt(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. If the
+                    // connection changed since, the statement is prepared again on it first.
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().query_opt(s, &bound.as_refs()).await
+                        match prepared_handle(statement, s, &mut w).await {
+                            Ok(s) => w.inner_mut().query_opt(&s, &bound.as_refs()).await,
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -516,7 +532,7 @@ where
         let ctx_ref = &ctx;
         // The terminal returns the exact SQL it prepared so the handle is paired
         // with that text rather than a second computation from the context.
-        let (statement, effective) = run_execute(
+        let (statement, connection_id, effective) = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::PREPARE, false, false, false, false),
@@ -524,17 +540,24 @@ where
                 // A prepared statement's SQL is fixed server-side, so the rewrite
                 // has to happen here: the server never parses annotated SQL.
                 let effective = effective_prepare_sql(ctx_ref, query);
+                // The handle is bound to this connection; record which one it is.
+                let connection_id = w.connection_id();
                 let r = w
                     .inner_mut()
                     .prepare(&effective)
                     .await
-                    .map(|statement| (statement, effective))
+                    .map(|statement| (statement, connection_id, effective))
                     .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
         .await?;
-        Ok(prepared_statement(&ctx, statement, effective))
+        Ok(prepared_statement(
+            &ctx,
+            statement,
+            connection_id,
+            effective,
+        ))
     }
 
     async fn prepare_typed(
@@ -544,23 +567,30 @@ where
     ) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
-        let (statement, effective) = run_execute(
+        let (statement, connection_id, effective) = run_execute(
             self.container.plugins(),
             ctx_ref,
             &DBMethod::new(db_method::PREPARE_TYPED, false, false, false, false),
             move |mut w| async move {
                 let effective = effective_prepare_sql(ctx_ref, query);
+                // The handle is bound to this connection; record which one it is.
+                let connection_id = w.connection_id();
                 let r = w
                     .inner_mut()
                     .prepare_typed(&effective, parameter_types)
                     .await
-                    .map(|statement| (statement, effective))
+                    .map(|statement| (statement, connection_id, effective))
                     .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
         .await?;
-        Ok(prepared_statement(&ctx, statement, effective))
+        Ok(prepared_statement(
+            &ctx,
+            statement,
+            connection_id,
+            effective,
+        ))
     }
 
     async fn batch_execute(&mut self, query: &str) -> Result<(), Error> {

@@ -27,40 +27,81 @@
 //! (when available) and produces a [`ToAwsStatementType`] the wrapper runs
 //! through tokio's own API.
 //!
-//! Scope: SQL visibility only. [`AwsStatement`] stores no connection identity and
-//! performs no re-preparation. Moving execution to a different physical
-//! connection (failover / read-write splitting) invalidates the native handle;
-//! recovering from that (generation tracking + re-prepare from `sql`) is owned by
-//! that later work, which builds on the `sql` field this type retains.
+//! A native handle is bound to the connection it was prepared on. The plugin
+//! pipeline can replace that connection between prepare and execute (read/write
+//! splitting, failover), and running the old handle on the new connection fails.
+//! [`AwsStatement`] therefore remembers which connection each handle belongs to
+//! (by [`TokioPgClientWrapper::connection_id`]) and, when it is executed on a
+//! different connection, prepares itself again there from `sql` with the original
+//! parameter types. The new handle is cached, so this happens at most once per
+//! connection. A bare native `Statement` carries neither its SQL nor its
+//! connection, so it cannot be recovered this way.
 
+use crate::client_wrapper::TokioPgClientWrapper;
 use aws_advanced_rust_driver_wrapper_core::{
-    ConnectionStringParser, DriverDialect, PipelineContext, SqlContext,
+    ClientWrapper, ConnectionStringParser, DriverDialect, PipelineContext, SqlContext,
 };
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio_postgres::Statement;
 
 /// A prepared statement plus the SQL that was prepared and the parameter mapping
 /// established for it.
+///
+/// Executing it through the wrapper always uses a handle prepared on the
+/// connection it runs on: if the pipeline has moved to a different connection
+/// since the statement was prepared, it is prepared again there first. Clones
+/// share those re-prepared handles.
 #[derive(Debug, Clone)]
 pub struct AwsStatement {
+    /// The handle from the original prepare, kept for [`statement`](Self::statement).
     statement: Statement,
     sql: String,
     param_mapping: Option<HashMap<u32, String>>,
+    /// The handle for the connection the statement last ran on.
+    handles: Arc<HandleCache<Statement>>,
 }
 
 impl AwsStatement {
-    /// Pair a native prepared statement with the SQL actually sent to the server
-    /// and the parameter mapping recorded while preparing it.
+    /// Pair a native prepared statement with the connection it was prepared on, the
+    /// SQL actually sent to the server, and the parameter mapping recorded while
+    /// preparing it.
     pub(crate) fn new(
         statement: Statement,
+        connection_id: u64,
         sql: impl Into<String>,
         param_mapping: Option<HashMap<u32, String>>,
     ) -> Self {
         Self {
+            handles: Arc::new(HandleCache::new(connection_id, statement.clone())),
             statement,
             sql: sql.into(),
             param_mapping,
         }
+    }
+
+    /// The native handle to run this statement with on `wrapper`'s connection.
+    ///
+    /// Returns the cached handle when it belongs to that connection. Otherwise
+    /// prepares the statement there from [`sql`](Self::sql) with the original
+    /// parameter types, caches the new handle, and returns it.
+    pub(crate) async fn handle_for(
+        &self,
+        wrapper: &mut TokioPgClientWrapper,
+    ) -> Result<Statement, tokio_postgres::Error> {
+        let connection_id = wrapper.connection_id();
+        if let Some(handle) = self.handles.get(connection_id) {
+            return Ok(handle);
+        }
+        log::debug!(
+            "[AwsStatement] connection changed since prepare; preparing again on connection {connection_id}"
+        );
+        let handle = wrapper
+            .inner_mut()
+            .prepare_typed(&self.sql, self.statement.params())
+            .await?;
+        self.handles.store(connection_id, handle.clone());
+        Ok(handle)
     }
 
     /// The SQL this statement was prepared from, as the server received it: any
@@ -75,9 +116,61 @@ impl AwsStatement {
         self.param_mapping.as_ref()
     }
 
-    /// The underlying native prepared statement.
+    /// The native handle from the original prepare.
+    ///
+    /// This handle is bound to the connection the statement was first prepared on.
+    /// After the wrapper changes connection (read/write splitting, failover), it is
+    /// no longer valid on the current one. Execute the `AwsStatement` itself, which
+    /// prepares again when needed, rather than this handle.
     pub fn statement(&self) -> &Statement {
         &self.statement
+    }
+}
+
+/// One cached value tagged with the connection it belongs to.
+///
+/// Generic so the cache logic can be tested without a native `Statement`, which
+/// cannot be built without a server. The lock is held only to read or replace the
+/// slot, never across an `.await`.
+#[derive(Debug)]
+struct HandleCache<H> {
+    slot: Mutex<(u64, H)>,
+}
+
+impl<H: Clone> HandleCache<H> {
+    fn new(connection_id: u64, handle: H) -> Self {
+        Self {
+            slot: Mutex::new((connection_id, handle)),
+        }
+    }
+
+    /// The cached handle, if it belongs to `connection_id`.
+    fn get(&self, connection_id: u64) -> Option<H> {
+        let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        (slot.0 == connection_id).then(|| slot.1.clone())
+    }
+
+    /// Replace the cached handle with one for `connection_id`.
+    fn store(&self, connection_id: u64, handle: H) {
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = (connection_id, handle);
+    }
+}
+
+/// The native handle to execute `statement` with on `wrapper`.
+///
+/// For an [`AwsStatement`], a handle valid on `wrapper`'s connection (prepared
+/// again if the connection changed). For anything else, `native` unchanged.
+pub(crate) async fn prepared_handle<T>(
+    statement: &T,
+    native: &Statement,
+    wrapper: &mut TokioPgClientWrapper,
+) -> Result<Statement, tokio_postgres::Error>
+where
+    T: ?Sized + ToAwsStatement,
+{
+    match statement.as_aws_statement() {
+        Some(prepared) => prepared.handle_for(wrapper).await,
+        None => Ok(native.clone()),
     }
 }
 
@@ -140,6 +233,7 @@ where
 pub(crate) fn prepared_statement<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     statement: Statement,
+    connection_id: u64,
     effective_sql: String,
 ) -> AwsStatement
 where
@@ -147,7 +241,7 @@ where
     P: ConnectionStringParser,
 {
     let param_mapping = ctx.sql_context().param_mapping;
-    AwsStatement::new(statement, effective_sql, param_mapping)
+    AwsStatement::new(statement, connection_id, effective_sql, param_mapping)
 }
 
 /// The tokio-executable form of a [`ToAwsStatement`]: a prepared handle or raw SQL.
@@ -179,6 +273,14 @@ pub trait ToAwsStatement: Sync + Send {
         None
     }
 
+    /// This value as an [`AwsStatement`], if it is one. The wrapper uses it to
+    /// prepare the statement again when the connection has changed since it was
+    /// prepared. Anything else runs as [`to_aws_statement`](Self::to_aws_statement)
+    /// describes.
+    fn as_aws_statement(&self) -> Option<&AwsStatement> {
+        None
+    }
+
     /// The tokio-executable form used to actually run the statement.
     fn to_aws_statement(&self) -> ToAwsStatementType<'_>;
 }
@@ -201,6 +303,11 @@ impl ToAwsStatement for String {
     }
 }
 
+/// A bare native handle runs as is. It is bound to the connection it was prepared
+/// on and carries neither its SQL nor that connection, so the wrapper cannot
+/// prepare it again: after the wrapper changes connection (read/write splitting,
+/// failover), executing it fails. Prefer executing the [`AwsStatement`] returned by
+/// the wrapper's `prepare`, which recovers from a connection change.
 impl ToAwsStatement for Statement {
     fn sql(&self) -> Option<&str> {
         None
@@ -216,6 +323,9 @@ impl ToAwsStatement for AwsStatement {
     }
     fn param_mapping(&self) -> Option<&HashMap<u32, String>> {
         self.param_mapping.as_ref()
+    }
+    fn as_aws_statement(&self) -> Option<&AwsStatement> {
+        Some(self)
     }
     fn to_aws_statement(&self) -> ToAwsStatementType<'_> {
         ToAwsStatementType::Statement(&self.statement)
@@ -387,5 +497,33 @@ mod tests {
         );
 
         assert!(ctx.sql_context().param_mapping.is_none());
+    }
+
+    #[test]
+    fn handle_cache_returns_the_handle_for_its_own_connection() {
+        let cache = HandleCache::new(7, "s1");
+        assert_eq!(cache.get(7), Some("s1"));
+    }
+
+    #[test]
+    fn handle_cache_has_nothing_for_another_connection() {
+        // The trigger for preparing again: the statement now runs elsewhere.
+        let cache = HandleCache::new(7, "s1");
+        assert_eq!(cache.get(8), None);
+    }
+
+    #[test]
+    fn handle_cache_store_replaces_the_handle_and_its_connection() {
+        let cache = HandleCache::new(7, "s1");
+        cache.store(8, "s2");
+        assert_eq!(cache.get(8), Some("s2"));
+        assert_eq!(cache.get(7), None, "the old connection's handle is gone");
+    }
+
+    #[test]
+    fn unprepared_statements_are_not_aws_statements() {
+        let owned = "SELECT 1".to_owned();
+        assert!(ToAwsStatement::as_aws_statement("SELECT 1").is_none());
+        assert!(ToAwsStatement::as_aws_statement(&owned).is_none());
     }
 }
