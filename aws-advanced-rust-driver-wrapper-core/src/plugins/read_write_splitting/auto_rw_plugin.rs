@@ -254,15 +254,16 @@ mod tests {
             self.seed_old(MockWrapper::in_transaction()).await;
         }
 
-        async fn seed_old(&self, mut old: MockWrapper) {
+        async fn seed_old(&self, old: MockWrapper) {
+            self.seed_old_on(old, host("writer.example.com", HostRole::Writer))
+                .await;
+        }
+
+        /// Seed a tagged initial ("old") connection on `current_host`.
+        async fn seed_old_on(&self, mut old: MockWrapper, current_host: HostSpec) {
             old.inner_mut().extend_from_slice(TAG_OLD);
             self.holder
-                .set_initial_connection(
-                    &self.plugins,
-                    old,
-                    host("writer.example.com", HostRole::Writer),
-                    None,
-                )
+                .set_initial_connection(&self.plugins, old, current_host, None)
                 .await;
         }
 
@@ -478,6 +479,108 @@ mod tests {
             !env.auto_plugin()
                 .engine()
                 .with_state(|s| s.is_in_read_write_split())
+        );
+    }
+
+    /// A read while already on a reader stays put, even when the reader strategy would
+    /// pick a different reader: the already-on-target check is by role, not by host.
+    #[tokio::test]
+    async fn read_on_a_reader_stays_on_it() {
+        // The only reader the selector can pick is reader-1; the current connection is on
+        // reader-2. A host match would switch, the role check must not.
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Reader),
+        ]);
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("reader-2.example.com", HostRole::Reader),
+        )
+        .await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(4u8))
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 4);
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "already on a reader, so no switch"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "reader-2.example.com"
+        );
+    }
+
+    /// A write while on a reader switches to the writer: the role check only skips the
+    /// switch when the current host already has the target role.
+    #[tokio::test]
+    async fn write_on_a_reader_switches_to_the_writer() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("reader-1.example.com", HostRole::Reader),
+        )
+        .await;
+
+        let ctx = env.ctx();
+        // No routing hint → SQL signal falls back to Writer.
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(5u8))
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 5);
+        assert_ne!(
+            env.current_tag(),
+            TAG_OLD,
+            "writer connection must be current"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    /// A read on a host whose role is unknown (e.g. opened through a cluster endpoint)
+    /// is not treated as already on a reader, so it switches to a reader.
+    #[tokio::test]
+    async fn read_on_an_unknown_role_host_switches_to_a_reader() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("cluster.example.com", HostRole::Unknown),
+        )
+        .await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(6u8))
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 6);
+        assert_ne!(
+            env.current_tag(),
+            TAG_OLD,
+            "reader connection must be current"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().role,
+            HostRole::Reader,
+            "current host must be a reader"
         );
     }
 

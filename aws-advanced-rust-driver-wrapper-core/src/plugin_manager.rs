@@ -45,7 +45,9 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{
     AnyResult, ConnectionPlugin, ExecuteFunc, ExecuteOutput, PluginType,
 };
-use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
+use crate::plugins::connection_plugin_chain_builder::{
+    ConnectionPluginChainBuilder, enforce_plugin_ordering,
+};
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::properties::Properties;
 use crate::sql_method_analyzer;
@@ -92,6 +94,9 @@ pub fn build_plugin_chain<D>(
         plugins.push(ConnectionPlugin::DefaultConnectionPlugin(
             DefaultConnectionPlugin::new(),
         ));
+        // Same dependency checks as the property path (`get_plugins`), so a profile
+        // cannot build a chain whose consumers run without the SQL parser ahead of them.
+        enforce_plugin_ordering(&plugins)?;
         plugins
     } else {
         builder.get_plugins(props, network_bound_methods)?
@@ -1418,5 +1423,34 @@ mod tests {
             .expect("connected");
         assert_eq!(auto_commit, Some(true));
         assert_eq!(transaction_state, TransactionState::None);
+    }
+
+    /// The profile path enforces the same plugin dependencies as the property path:
+    /// a profile with `autoReadWriteSplitting` but no `sqlParser` is rejected.
+    #[test]
+    fn build_plugin_chain_with_profile_rejects_rw_split_without_sql_parser() {
+        use crate::plugins::read_write_splitting::auto_rw_plugin::AutoReadWriteSplittingPlugin;
+
+        let profile = Builder::<MockDialect, _>::new()
+            .name("rw-without-parser".to_string())
+            .plugin_factories(vec![Box::new(|_| {
+                Ok(ConnectionPlugin::AutoReadWriteSplittingPlugin(
+                    AutoReadWriteSplittingPlugin::new(),
+                ))
+            })])
+            .build()
+            .unwrap();
+
+        let props = Properties::new();
+        let err = build_plugin_chain(&props, Some(&profile), &[])
+            .expect_err("the chain must be rejected");
+
+        assert!(
+            matches!(err, PluginError::Configuration(_)),
+            "expected a configuration error, got: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("autoReadWriteSplitting"), "{message}");
+        assert!(message.contains("sqlParser"), "{message}");
     }
 }

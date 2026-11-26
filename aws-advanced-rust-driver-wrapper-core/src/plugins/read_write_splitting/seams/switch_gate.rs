@@ -67,7 +67,8 @@ impl SwitchGateSeam {
 /// Mirrors the JDBC `TransactionAwareGate`: a switch is always refused while a
 /// transaction is open (JDBC's `isInTransaction()` pin — unconditional, no flag), so an
 /// in-progress transaction is never stranded on the connection being switched away from.
-/// `pin_on_autocommit_off` additionally refuses while autocommit is off; it is opt-in
+/// `pin_on_autocommit_off` additionally refuses a switch to a reader while autocommit is
+/// off (a switch to the writer is still allowed); it is opt-in
 /// because it depends on session-state tracking that is not wired yet.
 //
 // TODO(bound-statement rerouting): JDBC's gate also consults `honorKeepHint` to decide
@@ -93,16 +94,19 @@ impl TransactionAwareGate {
 }
 
 impl SwitchGate for TransactionAwareGate {
-    fn can_switch(&self, _desired: TargetRole, cx: SwitchContext) -> bool {
+    fn can_switch(&self, desired: TargetRole, cx: SwitchContext) -> bool {
         // Always refuse the switch while a transaction is active, so it is never stranded
         // on the connection being switched away from (JDBC pins unconditionally here).
         if cx.in_transaction {
             return false;
         }
-        // Autocommit-off pinning is opt-in and depends on session-state tracking that is
-        // not wired yet; `cx.autocommit_off` is always false today, so this is a no-op
-        // until that lands.
-        if self.pin_on_autocommit_off && cx.autocommit_off {
+        // Autocommit-off pinning is opt-in and never blocks a switch to the writer: a
+        // write issued with autocommit off must still reach the writer, otherwise it runs
+        // on a read-only reader and fails (e.g. MySQL error 1290 on a `--super-read-only`
+        // reader). It depends on session-state
+        // tracking that is not wired yet; `cx.autocommit_off` is always false today, so
+        // this is a no-op until that lands.
+        if self.pin_on_autocommit_off && cx.autocommit_off && desired != TargetRole::Writer {
             return false;
         }
         true
@@ -147,5 +151,34 @@ mod tests {
         };
         assert!(!no_autocommit_pin.can_switch(TargetRole::Reader, cx));
         assert!(!no_autocommit_pin.can_switch(TargetRole::Writer, cx));
+    }
+
+    #[test]
+    fn autocommit_off_pin_blocks_switch_to_a_reader() {
+        let cx = SwitchContext {
+            autocommit_off: true,
+            ..SwitchContext::default()
+        };
+        assert!(!gate().can_switch(TargetRole::Reader, cx));
+    }
+
+    #[test]
+    fn autocommit_off_pin_does_not_block_switch_to_the_writer() {
+        let cx = SwitchContext {
+            autocommit_off: true,
+            ..SwitchContext::default()
+        };
+        assert!(gate().can_switch(TargetRole::Writer, cx));
+    }
+
+    #[test]
+    fn autocommit_off_is_ignored_when_the_pin_is_disabled() {
+        let no_autocommit_pin = TransactionAwareGate::new(false);
+        let cx = SwitchContext {
+            autocommit_off: true,
+            ..SwitchContext::default()
+        };
+        assert!(no_autocommit_pin.can_switch(TargetRole::Reader, cx));
+        assert!(no_autocommit_pin.can_switch(TargetRole::Writer, cx));
     }
 }

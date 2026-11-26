@@ -86,8 +86,7 @@ impl ConnectionPluginChainBuilder {
             DefaultConnectionPlugin::new(),
         ));
 
-        #[cfg(feature = "kms")]
-        enforce_kms_ordering(&plugins)?;
+        enforce_plugin_ordering(&plugins)?;
 
         Ok(plugins)
     }
@@ -194,35 +193,50 @@ impl ConnectionPluginChainBuilder {
     }
 }
 
-/// Verify the KMS encryption plugin runs after the SQL parser.
+/// Verify that plugins which consume another plugin's output run after it.
 ///
-/// The KMS plugin consumes the parser's analysis, so when the chain contains it
-/// the parser must be present and positioned ahead of it. Auto-sort already
-/// orders them this way via the weight map; this guards the cases where
-/// auto-sort is off or the parser was never configured. The parser is not added
-/// automatically — a misconfiguration fails with a configuration error naming
-/// both plugin codes.
-#[cfg(feature = "kms")]
-fn enforce_kms_ordering(plugins: &[ConnectionPlugin]) -> Result<(), PluginError> {
-    use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+/// Both the KMS encryption plugin and the auto read/write splitting plugin consume
+/// the SQL parser's analysis (the `SqlContext`), so when the chain contains either
+/// of them the parser must be present and positioned ahead of it. Auto-sort already
+/// orders them this way via the weight map; this guards the cases where auto-sort is
+/// off, the chain comes from a configuration profile, or the parser was never
+/// configured. The parser is not added automatically — a misconfiguration fails with
+/// a configuration error naming both plugin codes.
+pub(crate) fn enforce_plugin_ordering(plugins: &[ConnectionPlugin]) -> Result<(), PluginError> {
+    use crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE;
     use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
-    let kms_pos = plugins
-        .iter()
-        .position(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE));
-    let Some(kms_pos) = kms_pos else {
+    #[cfg(feature = "kms")]
+    {
+        use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+        require_ahead(plugins, KMS_ENCRYPTION_PLUGIN_CODE, SQL_PARSER_PLUGIN_CODE)?;
+    }
+    require_ahead(
+        plugins,
+        AUTO_READ_WRITE_SPLITTING_CODE,
+        SQL_PARSER_PLUGIN_CODE,
+    )?;
+    Ok(())
+}
+
+/// Require that, if the `dependent` plugin is in the chain, the `dependency` plugin is
+/// also present and ordered ahead of it. A chain without `dependent` always passes.
+fn require_ahead(
+    plugins: &[ConnectionPlugin],
+    dependent: &str,
+    dependency: &str,
+) -> Result<(), PluginError> {
+    let position = |code: &str| plugins.iter().position(|p| p.plugin_code() == Some(code));
+
+    let Some(dependent_pos) = position(dependent) else {
         return Ok(());
     };
 
-    let parser_pos = plugins
-        .iter()
-        .position(|p| p.plugin_code() == Some(SQL_PARSER_PLUGIN_CODE));
-
-    match parser_pos {
-        Some(parser_pos) if parser_pos < kms_pos => Ok(()),
+    match position(dependency) {
+        Some(dependency_pos) if dependency_pos < dependent_pos => Ok(()),
         _ => Err(PluginError::configuration(format!(
-            "{KMS_ENCRYPTION_PLUGIN_CODE} requires {SQL_PARSER_PLUGIN_CODE} to be present and \
-             ordered ahead of it in the plugin chain"
+            "{dependent} requires {dependency} to be present and ordered ahead of it in the \
+             plugin chain"
         ))),
     }
 }
@@ -444,6 +458,82 @@ mod tests {
             "Second plugin should be InitialConnectionPlugin, got: {}",
             debug_str
         );
+    }
+
+    mod rw_split_ordering {
+        use super::*;
+        use crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE;
+        use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
+
+        fn error_message(result: Result<Vec<ConnectionPlugin>, PluginError>) -> String {
+            let err = result.expect_err("chain build should fail");
+            assert!(
+                matches!(err, PluginError::Configuration(_)),
+                "expected a configuration error, got: {err:?}"
+            );
+            err.to_string()
+        }
+
+        #[test]
+        fn fails_when_sql_parser_is_absent() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "autoReadWriteSplitting");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let message = error_message(builder.get_plugins(&props, &[]));
+            assert!(
+                message.contains(AUTO_READ_WRITE_SPLITTING_CODE),
+                "{message}"
+            );
+            assert!(message.contains(SQL_PARSER_PLUGIN_CODE), "{message}");
+        }
+
+        #[test]
+        fn fails_when_rw_split_is_ordered_before_sql_parser_with_auto_sort_off() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "autoReadWriteSplitting,sqlParser");
+            props.set("autoSortWrapperPluginOrder", "false");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let message = error_message(builder.get_plugins(&props, &[]));
+            assert!(
+                message.contains(AUTO_READ_WRITE_SPLITTING_CODE),
+                "{message}"
+            );
+            assert!(message.contains(SQL_PARSER_PLUGIN_CODE), "{message}");
+        }
+
+        #[test]
+        fn succeeds_when_sql_parser_is_ahead_with_auto_sort_off() {
+            let mut props = Properties::new();
+            props.set("wrapperPlugins", "sqlParser,autoReadWriteSplitting");
+            props.set("autoSortWrapperPluginOrder", "false");
+            let builder = ConnectionPluginChainBuilder::new();
+
+            let plugins = builder
+                .get_plugins(&props, &[])
+                .expect("chain builds with the parser ahead");
+            assert!(matches!(plugins[0], ConnectionPlugin::SqlParserPlugin(_)));
+            assert!(matches!(
+                plugins[1],
+                ConnectionPlugin::AutoReadWriteSplittingPlugin(_)
+            ));
+        }
+
+        #[test]
+        fn require_ahead_passes_when_the_dependent_is_absent() {
+            let plugins = vec![ConnectionPlugin::DefaultConnectionPlugin(
+                DefaultConnectionPlugin::new(),
+            )];
+            assert!(
+                require_ahead(
+                    &plugins,
+                    AUTO_READ_WRITE_SPLITTING_CODE,
+                    SQL_PARSER_PLUGIN_CODE
+                )
+                .is_ok()
+            );
+        }
     }
 
     #[cfg(feature = "kms")]

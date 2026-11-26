@@ -258,8 +258,9 @@ impl RwSplitEngine {
     ///
     /// Returns whether the connection was switched. No switch happens when the call has
     /// no routing decision, the switch gate vetoes it (an open transaction), the topology
-    /// refresh fails, there is no target host, `current` is already on the target host,
-    /// or the target cannot be opened. In all those cases `current` is left unchanged.
+    /// refresh fails, `current` is already on a host with the target role, there is no
+    /// target host, `current` is already on the target host, or the target cannot be
+    /// opened. In all those cases `current` is left unchanged.
     ///
     /// `current` is `None` when the connection the pipeline carried was already closed;
     /// it is then treated as not being in a transaction.
@@ -315,20 +316,35 @@ impl RwSplitEngine {
             }
         }
 
-        // 4. Resolve the concrete target host.
+        // 4. Already on a host with the target role? Nothing to do. This is
+        //    a role check, not a host match: a read already running on some reader stays
+        //    there even if the reader strategy would pick a different one.
+        let current_host = ctx.plugin_service.current_host();
+        if let Some(current_host) = current_host.as_ref() {
+            let already_on_role = match role {
+                TargetRole::Reader => helpers.role_classifier.is_reader(current_host),
+                TargetRole::Writer => helpers.role_classifier.is_writer(current_host),
+                TargetRole::Keep | TargetRole::NoDecision => false,
+            };
+            if already_on_role {
+                return false;
+            }
+        }
+
+        // 5. Resolve the concrete target host.
         let Some(target_host) = self.resolve_target_host(plugins, role, ctx) else {
             log::debug!("[RwSplit] perform_switch() - no target host for {role:?}, staying put");
             return false;
         };
 
-        // 5. Already on the target host? Nothing to do. Comparing the resolved host (not
-        //    just the role) is what makes a writer-fallback for a read a no-op when we are
-        //    already on that writer.
-        if ctx.plugin_service.current_host().as_ref() == Some(&target_host) {
+        // 6. Already on the resolved host? Nothing to do. This backstops the role check
+        //    for the cases it cannot see: a read that falls back to the writer while we
+        //    are already on that writer, and a current host whose role is unknown.
+        if current_host.as_ref() == Some(&target_host) {
             return false;
         }
 
-        // 6. Open the target and switch to it. On failure, keep the current connection.
+        // 7. Open the target and switch to it. On failure, keep the current connection.
         match self
             .switch_connection(plugins, current, &target_host, ctx)
             .await
