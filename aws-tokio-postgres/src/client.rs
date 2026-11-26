@@ -176,8 +176,9 @@ where
 
     /// Checks that the connection is still usable with a minimal round trip.
     ///
-    /// Failover does not intercept it, so the result reflects this
-    /// connection's real state.
+    /// Routed through the plugin chain like any other call, so a probe that
+    /// fails on a broken connection lets failover replace it instead of only
+    /// reporting the failure.
     pub async fn check_connection(&mut self) -> Result<(), PluginError> {
         let ctx = self.container.pipeline_context();
         run_execute(
