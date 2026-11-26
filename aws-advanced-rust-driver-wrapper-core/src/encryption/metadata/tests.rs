@@ -35,10 +35,6 @@ struct MockExecutor {
     rows: Vec<MetadataRow>,
     oids: HashMap<(String, String), Vec<(u32, i16)>>,
     resolve_calls: Arc<AtomicU32>,
-    /// Relation name → the views defined directly over it.
-    views: HashMap<String, Vec<String>>,
-    /// When set, the view lookup fails.
-    views_fail: bool,
 }
 
 impl MockExecutor {
@@ -56,19 +52,6 @@ impl MockExecutor {
             .entry((table.to_string(), column.to_string()))
             .or_default()
             .push((oid, column_id));
-        self
-    }
-
-    fn with_view(mut self, over: &str, view: &str) -> Self {
-        self.views
-            .entry(over.to_string())
-            .or_default()
-            .push(view.to_string());
-        self
-    }
-
-    fn with_failing_view_lookup(mut self) -> Self {
-        self.views_fail = true;
         self
     }
 }
@@ -90,83 +73,6 @@ impl MetadataQueryExecutor for MockExecutor {
             .cloned()
             .unwrap_or_default())
     }
-
-    async fn dependent_views(
-        &mut self,
-        relations: &[String],
-    ) -> Result<Vec<String>, MetadataError> {
-        if self.views_fail {
-            return Err(MetadataError::Query("view lookup failed".to_string()));
-        }
-        Ok(relations
-            .iter()
-            .flat_map(|r| self.views.get(r).cloned().unwrap_or_default())
-            .collect())
-    }
-}
-
-/// Loads `executor` into a fresh manager.
-async fn loaded(executor: MockExecutor) -> MetadataManager {
-    let manager = manager();
-    let mut executor = executor;
-    manager.load_all_metadata(&mut executor).await.unwrap();
-    manager
-}
-
-#[tokio::test]
-async fn views_over_an_encrypted_table_are_found_directly_and_through_views() {
-    let executor = MockExecutor::new()
-        .with_row(row("users", "ssn", AES_256_GCM))
-        .with_oid("users", "ssn", 16384, 2)
-        .with_view("users", "v_users")
-        .with_view("v_users", "v_users_recent")
-        .with_view("orders", "v_orders");
-    let manager = loaded(executor).await;
-
-    assert!(manager.any_views_over_encrypted_tables());
-    assert_eq!(
-        manager.views_named([
-            "select",
-            "ssn",
-            "from",
-            "v_users_recent",
-            "v_orders",
-            "v_users"
-        ]),
-        vec!["v_users_recent".to_string(), "v_users".to_string()]
-    );
-}
-
-#[tokio::test]
-async fn a_failed_view_lookup_does_not_fail_the_load() {
-    let executor = MockExecutor::new()
-        .with_row(row("users", "ssn", AES_256_GCM))
-        .with_oid("users", "ssn", 16384, 2)
-        .with_failing_view_lookup();
-    let manager = loaded(executor).await;
-
-    assert!(manager.is_column_encrypted("users", "ssn"));
-    assert!(!manager.any_views_over_encrypted_tables());
-}
-
-#[tokio::test]
-async fn views_are_not_looked_up_without_encrypted_columns() {
-    // The lookup would fail; with no encrypted table it is never called.
-    let manager = loaded(MockExecutor::new().with_failing_view_lookup()).await;
-    assert!(!manager.any_views_over_encrypted_tables());
-    assert!(manager.views_named(["users"]).is_empty());
-}
-
-#[tokio::test]
-async fn a_view_cycle_terminates() {
-    let executor = MockExecutor::new()
-        .with_row(row("users", "ssn", AES_256_GCM))
-        .with_oid("users", "ssn", 16384, 2)
-        .with_view("users", "a")
-        .with_view("a", "b")
-        .with_view("b", "a");
-    let manager = loaded(executor).await;
-    assert_eq!(manager.views_named(["a", "b"]), vec!["a", "b"]);
 }
 
 /// A fixed timestamp for metadata rows, so configurations compare equal.

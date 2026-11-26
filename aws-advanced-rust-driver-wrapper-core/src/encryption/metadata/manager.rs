@@ -14,7 +14,7 @@
 
 //! The metadata manager and the executor abstraction it loads through.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
@@ -181,47 +181,6 @@ pub trait MetadataQueryExecutor {
         table: &str,
         column: &str,
     ) -> impl std::future::Future<Output = Result<Vec<(u32, i16)>, MetadataError>> + Send;
-
-    /// The names of the views (plain or materialized) defined directly over any
-    /// of `relations`, matched by name across all schemas. The default finds
-    /// none, for an executor with no catalog to ask.
-    fn dependent_views(
-        &mut self,
-        _relations: &[String],
-    ) -> impl std::future::Future<Output = Result<Vec<String>, MetadataError>> + Send {
-        async { Ok(Vec::new()) }
-    }
-}
-
-/// How many levels of views over views the view lookup follows.
-const MAX_VIEW_DEPTH: usize = 8;
-
-/// Every view built over `tables`, directly or through other views. A lookup
-/// failure is logged and ends the search: the view list only drives a
-/// warning, so it never fails the metadata load.
-async fn views_over(
-    executor: &mut impl MetadataQueryExecutor,
-    tables: HashSet<String>,
-) -> HashSet<String> {
-    let mut views = HashSet::new();
-    let mut frontier: Vec<String> = tables.into_iter().collect();
-    for _ in 0..MAX_VIEW_DEPTH {
-        if frontier.is_empty() {
-            break;
-        }
-        let found = match executor.dependent_views(&frontier).await {
-            Ok(found) => found,
-            Err(e) => {
-                log::warn!("could not list views over encrypted tables: {e}");
-                break;
-            }
-        };
-        frontier = found
-            .into_iter()
-            .filter(|view| views.insert(view.clone()))
-            .collect();
-    }
-    views
 }
 
 /// The `encryption_metadata` LEFT JOIN `key_storage` query. The schema name is
@@ -247,10 +206,6 @@ struct MetadataIndex {
     by_name: HashMap<String, ColumnEncryptionConfig>,
     /// `(table_oid, column_id)` → configuration.
     by_oid: HashMap<(u32, i16), ColumnEncryptionConfig>,
-    /// Names of views built over a table with encrypted columns. Views are not
-    /// supported: they are tracked only so a statement naming one is warned
-    /// about.
-    views: HashSet<String>,
 }
 
 /// Holds which columns are encrypted and how, indexed by name and by catalog OID.
@@ -323,18 +278,7 @@ impl MetadataManager {
             }
         }
 
-        let tables: HashSet<String> = by_name.values().map(|c| c.table_name.clone()).collect();
-        let views = if tables.is_empty() {
-            HashSet::new()
-        } else {
-            views_over(executor, tables).await
-        };
-
-        let new_index = MetadataIndex {
-            by_name,
-            by_oid,
-            views,
-        };
+        let new_index = MetadataIndex { by_name, by_oid };
         *self.index.write().expect("metadata index lock poisoned") = new_index;
         *self
             .last_loaded
@@ -405,33 +349,6 @@ impl MetadataManager {
             .read()
             .expect("metadata index lock poisoned")
             .by_name
-            .is_empty()
-    }
-
-    /// The views over an encrypted table that `words` name, deduplicated in
-    /// first-seen order. `words` are identifier words of a statement, folded
-    /// the way relation names are stored.
-    pub fn views_named<'w>(&self, words: impl IntoIterator<Item = &'w str>) -> Vec<String> {
-        let index = self.index.read().expect("metadata index lock poisoned");
-        if index.views.is_empty() {
-            return Vec::new();
-        }
-        let mut named: Vec<String> = Vec::new();
-        for word in words {
-            if index.views.contains(word) && !named.iter().any(|v| v == word) {
-                named.push(word.to_string());
-            }
-        }
-        named
-    }
-
-    /// Whether any view over an encrypted table is known.
-    pub fn any_views_over_encrypted_tables(&self) -> bool {
-        !self
-            .index
-            .read()
-            .expect("metadata index lock poisoned")
-            .views
             .is_empty()
     }
 }

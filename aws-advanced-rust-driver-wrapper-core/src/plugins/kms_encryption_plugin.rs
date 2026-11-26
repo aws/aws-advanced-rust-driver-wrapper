@@ -23,6 +23,11 @@
 //!
 //! The write-side encryption is layered on top in a later change; for now
 //! `execute` initializes once and passes through after the backstop.
+//!
+//! Views are not supported. A column read through a view is not matched to its
+//! base table's encryption metadata, so it is returned as stored ciphertext, and
+//! a write through a view is not encrypted by the wrapper. Read and write the
+//! base table directly.
 
 use std::collections::HashSet;
 
@@ -181,10 +186,6 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             return execute_func(wrapper).await;
         }
 
-        if let Some(sql) = ctx.sql {
-            warn_on_views(sql, services);
-        }
-
         let analysis = ctx.sql_context();
         let plan = match plan_substitution(&analysis, ctx.param_encoder(), services).await {
             Ok(plan) => plan,
@@ -195,32 +196,6 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             ctx.set_parameter_substitution(plan);
         }
         execute_func(wrapper).await
-    }
-}
-
-/// Warns about every view over an encrypted table that `sql` names. Views are
-/// not supported: a value read through one is returned as stored ciphertext,
-/// and a value written through one is not encrypted by the wrapper.
-fn warn_on_views(sql: &str, services: &EncryptionServices) {
-    for view in views_named_in(sql, services) {
-        log::warn!(
-            "statement uses view {view}, which is built over a table with encrypted columns; \
-             views are not supported, so values read through it are returned as stored \
-             ciphertext and values written through it are not encrypted"
-        );
-    }
-}
-
-/// The views over an encrypted table that `sql` names. Only tokenizes the
-/// statement when such a view exists.
-fn views_named_in(sql: &str, services: &EncryptionServices) -> Vec<String> {
-    let metadata = services.metadata();
-    if !metadata.any_views_over_encrypted_tables() {
-        return Vec::new();
-    }
-    match crate::parser::sql_analysis::identifier_words(sql) {
-        Some(words) => metadata.views_named(words.iter().map(String::as_str)),
-        None => Vec::new(),
     }
 }
 
@@ -536,8 +511,6 @@ mod tests {
     struct MockMetaExecutor {
         rows: Vec<MetadataRow>,
         oids: HashMap<(String, String), Vec<(u32, i16)>>,
-        /// Relation name → views defined directly over it.
-        views: HashMap<String, Vec<String>>,
     }
 
     impl MockMetaExecutor {
@@ -584,40 +557,6 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
-
-        async fn dependent_views(
-            &mut self,
-            relations: &[String],
-        ) -> Result<Vec<String>, MetadataError> {
-            Ok(relations
-                .iter()
-                .flat_map(|r| self.views.get(r).cloned().unwrap_or_default())
-                .collect())
-        }
-    }
-
-    #[rstest::rstest]
-    #[case::read("SELECT ssn FROM v_users", vec!["v_users"])]
-    #[case::write("INSERT INTO v_users (ssn) VALUES ($1)", vec!["v_users"])]
-    #[case::schema_qualified("SELECT * FROM public.v_users", vec!["v_users"])]
-    #[case::base_table("SELECT ssn FROM users", vec![])]
-    #[case::other_view("SELECT * FROM v_orders", vec![])]
-    #[tokio::test]
-    async fn statement_naming_a_view_over_an_encrypted_table_is_detected(
-        #[case] sql: &str,
-        #[case] expected: Vec<&str>,
-    ) {
-        let mut executor = MockMetaExecutor::default().with_column("users", "ssn", 1);
-        executor
-            .views
-            .insert("users".to_string(), vec!["v_users".to_string()]);
-        let services = EncryptionServices::new(
-            test_config(),
-            metadata_with(executor).await,
-            Box::new(InMemoryDataKeySource::new()),
-            AuditLogger::new(false),
-        );
-        assert_eq!(views_named_in(sql, &services), expected);
     }
 
     /// Builds a metadata manager pre-populated with the executor's scripted
