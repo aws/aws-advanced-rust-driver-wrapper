@@ -181,6 +181,10 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             return execute_func(wrapper).await;
         }
 
+        if let Some(sql) = ctx.sql {
+            warn_on_views(sql, services);
+        }
+
         let analysis = ctx.sql_context();
         let plan = match plan_substitution(&analysis, ctx.param_encoder(), services).await {
             Ok(plan) => plan,
@@ -191,6 +195,32 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
             ctx.set_parameter_substitution(plan);
         }
         execute_func(wrapper).await
+    }
+}
+
+/// Warns about every view over an encrypted table that `sql` names. Views are
+/// not supported: a value read through one is returned as stored ciphertext,
+/// and a value written through one is not encrypted by the wrapper.
+fn warn_on_views(sql: &str, services: &EncryptionServices) {
+    for view in views_named_in(sql, services) {
+        log::warn!(
+            "statement uses view {view}, which is built over a table with encrypted columns; \
+             views are not supported, so values read through it are returned as stored \
+             ciphertext and values written through it are not encrypted"
+        );
+    }
+}
+
+/// The views over an encrypted table that `sql` names. Only tokenizes the
+/// statement when such a view exists.
+fn views_named_in(sql: &str, services: &EncryptionServices) -> Vec<String> {
+    let metadata = services.metadata();
+    if !metadata.any_views_over_encrypted_tables() {
+        return Vec::new();
+    }
+    match crate::parser::sql_analysis::identifier_words(sql) {
+        Some(words) => metadata.views_named(words.iter().map(String::as_str)),
+        None => Vec::new(),
     }
 }
 
@@ -422,6 +452,21 @@ fn refuse_unsafe_shapes(
                     );
                 }
             }
+            // A computed select-list item over an encrypted column is evaluated
+            // by the server on ciphertext, and the result column carries no
+            // base column to decrypt. The statement runs; warn that the value
+            // returned is not the decrypted column.
+            AnalysisLimitation::ColumnReadThroughExpression { column } => {
+                if let Some((table, column_name)) = split_table_column(column)
+                    && metadata.is_column_encrypted(table, column_name)
+                {
+                    log::warn!(
+                        "encrypted column {column} is used in an expression or set operation \
+                         in the select list; the server computes that value from ciphertext, \
+                         so it is returned as computed and not decrypted"
+                    );
+                }
+            }
             // One parameter written to several columns cannot be mapped to a
             // single column; if any target is encrypted, refuse.
             AnalysisLimitation::ParameterWrittenToSeveralColumns { columns, .. } => {
@@ -491,6 +536,8 @@ mod tests {
     struct MockMetaExecutor {
         rows: Vec<MetadataRow>,
         oids: HashMap<(String, String), Vec<(u32, i16)>>,
+        /// Relation name → views defined directly over it.
+        views: HashMap<String, Vec<String>>,
     }
 
     impl MockMetaExecutor {
@@ -537,6 +584,40 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
+
+        async fn dependent_views(
+            &mut self,
+            relations: &[String],
+        ) -> Result<Vec<String>, MetadataError> {
+            Ok(relations
+                .iter()
+                .flat_map(|r| self.views.get(r).cloned().unwrap_or_default())
+                .collect())
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::read("SELECT ssn FROM v_users", vec!["v_users"])]
+    #[case::write("INSERT INTO v_users (ssn) VALUES ($1)", vec!["v_users"])]
+    #[case::schema_qualified("SELECT * FROM public.v_users", vec!["v_users"])]
+    #[case::base_table("SELECT ssn FROM users", vec![])]
+    #[case::other_view("SELECT * FROM v_orders", vec![])]
+    #[tokio::test]
+    async fn statement_naming_a_view_over_an_encrypted_table_is_detected(
+        #[case] sql: &str,
+        #[case] expected: Vec<&str>,
+    ) {
+        let mut executor = MockMetaExecutor::default().with_column("users", "ssn", 1);
+        executor
+            .views
+            .insert("users".to_string(), vec!["v_users".to_string()]);
+        let services = EncryptionServices::new(
+            test_config(),
+            metadata_with(executor).await,
+            Box::new(InMemoryDataKeySource::new()),
+            AuditLogger::new(false),
+        );
+        assert_eq!(views_named_in(sql, &services), expected);
     }
 
     /// Builds a metadata manager pre-populated with the executor's scripted
@@ -968,6 +1049,30 @@ mod tests {
             .await
             .unwrap();
         assert!(plan.is_empty());
+    }
+
+    // A computed read of an encrypted column is warned about, never refused,
+    // and substitutes nothing.
+    #[rstest::rstest]
+    #[case::encrypted("users.ssn")]
+    #[case::unencrypted("users.name")]
+    #[tokio::test]
+    async fn column_read_through_expression_runs_unchanged(#[case] column: &str) {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = SqlContext {
+            statement_types: Some(vec![StatementType::Read]),
+            limitations: Some(vec![AnalysisLimitation::ColumnReadThroughExpression {
+                column: column.to_string(),
+            }]),
+            ..Default::default()
+        };
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .expect("a computed read is not refused");
+        assert!(plan.is_empty());
+        assert!(encoder.encode_calls().is_empty());
     }
 
     #[tokio::test]

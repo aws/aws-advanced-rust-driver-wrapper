@@ -344,6 +344,34 @@ AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f']::pg_cat
             })
             .collect()
     }
+
+    async fn dependent_views(
+        &mut self,
+        relations: &[String],
+    ) -> Result<Vec<String>, MetadataError> {
+        // A view's rewrite rule depends on every relation its definition reads,
+        // so the views over a relation are the rule owners that depend on it.
+        let names = relations
+            .iter()
+            .map(|name| format!("'{}'", sql_escape(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT DISTINCT v.relname::pg_catalog.text \
+FROM pg_catalog.pg_depend d \
+JOIN pg_catalog.pg_rewrite r ON r.oid OPERATOR(pg_catalog.=) d.objid \
+JOIN pg_catalog.pg_class v ON v.oid OPERATOR(pg_catalog.=) r.ev_class \
+JOIN pg_catalog.pg_class t ON t.oid OPERATOR(pg_catalog.=) d.refobjid \
+WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass \
+AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass \
+AND v.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['v', 'm']::pg_catalog.\"char\"[]) \
+AND v.oid OPERATOR(pg_catalog.<>) t.oid \
+AND t.relname OPERATOR(pg_catalog.=) ANY (ARRAY[{names}]::pg_catalog.name[])"
+        );
+        let mut executor = self.dialect.query_executor(&mut self.wrapper);
+        let rows = executor.query_rows(&sql).await.map_err(query_error)?;
+        Ok(rows.iter().map(|row| text_or_empty(row, 0)).collect())
+    }
 }
 
 /// An owning guard that yields a [`WrapperMetadataExecutor`] for one metadata
