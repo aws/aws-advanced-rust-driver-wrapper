@@ -318,7 +318,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     async fn set_current_connection(
         &self,
         _plugins: &[ConnectionPlugin],
-        _current: &mut D::Wrapper,
+        _current: &mut Option<D::Wrapper>,
         _new_wrapper: D::Wrapper,
         _new_host: HostSpec,
         _skip: Option<PluginType>,

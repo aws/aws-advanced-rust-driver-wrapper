@@ -37,9 +37,9 @@ pub mod token_info;
 pub use crate::connection_plugin_service::PluginService;
 pub use crate::plugin_manager::{
     PluginChain, accepts_strategy, build_plugin_chain, get_host_spec_by_strategy_from_hosts,
-    run_execute, run_open,
+    run_execute, run_execute_closing, run_open,
 };
-pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
+pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, ExecuteOutput, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
 pub use initial_connection_plugin::{
     ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,

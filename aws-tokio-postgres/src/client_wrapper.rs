@@ -27,10 +27,39 @@ use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
 use aws_advanced_rust_driver_wrapper_core::states::session_state::IsolationLevel;
 use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::postgres;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
+    AbandonSignal, ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
+
+/// Background task that owns a direct connection's socket.
+///
+/// Dropping a `JoinHandle` detaches the task without stopping it. Normally that
+/// is what we want: once the Client is dropped, the task sends Terminate and
+/// exits on its own. A connection abandoned mid-call may still be waiting on a
+/// reply that a dead socket will never deliver, so in that case the task is
+/// aborted on drop, which closes the socket.
+pub struct ConnectionTask {
+    handle: JoinHandle<()>,
+    abandon: AbandonSignal,
+}
+
+impl ConnectionTask {
+    pub(crate) fn new(handle: JoinHandle<()>) -> Self {
+        Self {
+            handle,
+            abandon: AbandonSignal::new(),
+        }
+    }
+}
+
+impl Drop for ConnectionTask {
+    fn drop(&mut self) {
+        if self.abandon.is_abandoned() {
+            self.handle.abort();
+        }
+    }
+}
 
 /// tokio-postgres client wrapper serving both the direct and pooled paths.
 pub enum TokioPgClientWrapper {
@@ -38,7 +67,7 @@ pub enum TokioPgClientWrapper {
     /// in a background task so the Client stays usable.
     Direct {
         client: tokio_postgres::Client,
-        _connection_handle: JoinHandle<()>,
+        connection_task: ConnectionTask,
         tx_state: TransactionState,
         session_values: SessionValues,
     },
@@ -66,7 +95,7 @@ impl TokioPgClientWrapper {
         });
         Ok(Self::Direct {
             client,
-            _connection_handle: connection_handle,
+            connection_task: ConnectionTask::new(connection_handle),
             tx_state: TransactionState::None,
             session_values: SessionValues::default(),
         })
@@ -173,6 +202,15 @@ impl ClientWrapper for TokioPgClientWrapper {
             Ok(())
         })
     }
+
+    fn abandon_signal(&self) -> Option<AbandonSignal> {
+        match self {
+            Self::Direct {
+                connection_task, ..
+            } => Some(connection_task.abandon.clone()),
+            Self::Pooled { guard, .. } => guard.abandon_signal(),
+        }
+    }
 }
 
 impl std::fmt::Debug for TokioPgClientWrapper {
@@ -242,6 +280,45 @@ mod tests {
         let repr = format!("{wrapper:?}");
         assert!(repr.contains("TokioPgClientWrapper::Pooled"));
         assert!(repr.contains("tx_state"));
+    }
+
+    /// A task that stays pending until dropped, plus a receiver that resolves
+    /// once the task's future is dropped (by abort) or finishes.
+    fn pending_task() -> (ConnectionTask, tokio::sync::oneshot::Receiver<()>) {
+        let (alive_tx, alive_rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            let _alive = alive_tx;
+            std::future::pending::<()>().await;
+        });
+        (ConnectionTask::new(handle), alive_rx)
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn test_connection_task_abandoned_is_aborted_on_drop() {
+        let (task, alive) = pending_task();
+        task.abandon.abandon();
+        drop(task);
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(1), alive).await;
+        assert!(
+            matches!(closed, Ok(Err(_))),
+            "the task should be aborted, dropping its sender"
+        );
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn test_connection_task_not_abandoned_keeps_running_after_drop() {
+        let (task, alive) = pending_task();
+        drop(task);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), alive).await;
+        assert!(waited.is_err(), "a normal drop must not abort the task");
+    }
+
+    #[rstest::rstest]
+    fn test_pooled_abandon_signal_comes_from_guard() {
+        // FakeGuard does not support discard, so the wrapper reports none.
+        assert!(pooled_wrapper().abandon_signal().is_none());
     }
 
     // The `Direct` variant and the pooled `inner_mut()`/`create_pooled`/

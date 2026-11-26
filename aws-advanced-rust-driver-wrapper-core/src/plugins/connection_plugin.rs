@@ -73,22 +73,23 @@ pub type OpenFunc<'a, D> = dyn Fn(
     + Sync
     + 'a;
 
-/// Owned next-callable for the execute pipeline. Takes owned Wrapper, returns
-/// (Wrapper, Result) — the wrapper is always returned so the connection is never lost.
+/// Result of an execute step: the wrapper handed back alongside the call's result.
+///
+/// The wrapper is `None` only when the call was abandoned (for example by
+/// `socketTimeout`) and its connection was closed; otherwise it is always
+/// returned, even on error.
+pub type ExecuteOutput<D> = (
+    Option<<D as DriverDialect>::Wrapper>,
+    Result<AnyResult, PluginError>,
+);
+
+/// Owned next-callable for the execute pipeline. Takes owned Wrapper and returns
+/// an [`ExecuteOutput`].
 pub type ExecuteFunc<'a, D> = Box<
     dyn FnOnce(
             <D as DriverDialect>::Wrapper,
-        ) -> Pin<
-            Box<
-                dyn Future<
-                        Output = (
-                            <D as DriverDialect>::Wrapper,
-                            Result<AnyResult, PluginError>,
-                        ),
-                    > + Send
-                    + 'a,
-            >,
-        > + Send
+        ) -> Pin<Box<dyn Future<Output = ExecuteOutput<D>> + Send + 'a>>
+        + Send
         + 'a,
 >;
 
@@ -313,8 +314,8 @@ impl ConnectionPlugin {
     }
 
     /// Execute pipeline: run an operation on the existing connection.
-    /// Takes owned wrapper and owned next-function. Always returns the wrapper
-    /// alongside the result so the connection is never lost, even on error.
+    /// Takes owned wrapper and owned next-function, and returns the wrapper
+    /// alongside the result. See [`ExecuteOutput`] for when the wrapper is absent.
     /// Default: delegate to the next plugin via `execute_func`.
     pub(crate) async fn execute<'a, D, P>(
         &'a self,
@@ -323,7 +324,7 @@ impl ConnectionPlugin {
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         D::Wrapper: 'a,

@@ -20,6 +20,8 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Future returned by ClientWrapper::rollback. Boxed to match the crate's
 /// async-in-trait style and to keep the trait usable behind generic bounds.
@@ -147,6 +149,31 @@ pub trait SessionStateMutable: Send {
     }
 }
 
+/// Shared flag that marks a connection as abandoned in the middle of a call.
+///
+/// A call cut off by `socketTimeout` leaves its connection with an unfinished
+/// request and possibly unread replies, so the connection must be closed, not
+/// reused. The pipeline sets the flag before dropping the wrapper, and whatever
+/// owns the socket (a pool guard, a background I/O task) checks it on drop to
+/// close the connection instead of keeping it alive.
+#[derive(Debug, Clone, Default)]
+pub struct AbandonSignal(Arc<AtomicBool>);
+
+impl AbandonSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mark the connection as abandoned.
+    pub fn abandon(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// Driver-specific connection wrapper. Implemented by each driver (sqlx, tokio-postgres).
 /// The inner connection is created when the wrapper is instantiated; access is
 /// via `inner_mut()`, `with_inner()`, or `with_inner_async()`.
@@ -173,6 +200,14 @@ pub trait ClientWrapper: SessionStateMutable + fmt::Debug {
     /// transaction. Runs the driver's real rollback, so it is async and takes
     /// &mut self.
     fn rollback(&mut self) -> RollbackFuture<'_>;
+
+    /// Signal used to close this connection when a call on it is abandoned.
+    ///
+    /// `None` means dropping the wrapper already closes the socket, so no extra
+    /// step is needed.
+    fn abandon_signal(&self) -> Option<AbandonSignal> {
+        None
+    }
 }
 
 #[cfg(test)]

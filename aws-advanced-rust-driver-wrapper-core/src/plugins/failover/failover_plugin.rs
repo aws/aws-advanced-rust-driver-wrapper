@@ -24,11 +24,10 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 
 use crate::{
-    AnyResult, ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError,
-    WrapperProperty,
+    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, WrapperProperty,
     db_method::{self, DBMethod},
     plugins::{
-        ExecuteFunc, OpenFunc,
+        ExecuteFunc, ExecuteOutput, OpenFunc,
         connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
         connection_plugin_trait::ConnectionPlugin,
         failover::{failover_core::FailoverCore, failover_scope::FailoverScope},
@@ -137,7 +136,7 @@ impl ConnectionPlugin for FailoverPlugin {
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -152,6 +151,7 @@ impl ConnectionPlugin for FailoverPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AnyResult;
     use crate::HostRole;
     use crate::client_wrapper::ClientWrapper;
     use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
@@ -543,7 +543,18 @@ mod tests {
                     Ok(()) => Ok(Box::new(()) as AnyResult),
                     Err(error) => Err(error),
                 };
-                (wrapper, result)
+                (Some(wrapper), result)
+            })
+        })
+    }
+
+    /// A terminal execute step that fails with `error` after closing its
+    /// connection, as a call cut off by `socketTimeout` does.
+    fn closing_terminal<'a>(error: PluginError) -> ExecuteFunc<'a, ScriptedDialect> {
+        Box::new(move |wrapper: MockWrapper| {
+            Box::pin(async move {
+                drop(wrapper);
+                (None, Err(error))
             })
         })
     }
@@ -624,9 +635,52 @@ mod tests {
             "{result:?}"
         );
         assert!(
-            wrapper.inner_mut().is_empty(),
+            wrapper
+                .as_mut()
+                .expect("failover installs a connection")
+                .inner_mut()
+                .is_empty(),
             "the failed connection is replaced by the new one"
         );
+        assert_eq!(
+            env.holder.current_host().map(|h| h.host),
+            Some(INSTANCE_2.to_string())
+        );
+    }
+
+    /// A call that closed its connection before failing (a socket timeout)
+    /// carries no wrapper back; failover still installs the new connection.
+    #[tokio::test]
+    async fn writer_failover_after_a_closed_call_installs_the_new_connection() {
+        let env = PluginEnv::new(WRITER_CLUSTER, [false])
+            .topology(two_host_topology())
+            .provider(StagedProvider::fetching(vec![
+                host(INSTANCE_1, HostRole::Reader),
+                host(INSTANCE_2, HostRole::Writer),
+            ]))
+            .connected(INSTANCE_1, HostRole::Writer, false)
+            .await;
+        let plugin = initialized(&env);
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+
+        let (wrapper, result) = ConnectionPlugin::execute(
+            &plugin,
+            &env.plugins,
+            MockWrapper::new(),
+            &method,
+            &env.ctx(),
+            closing_terminal(driver_error(SQL_STATE_NETWORK)),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PluginError::Failover(FailoverError::Success { .. }))
+            ),
+            "{result:?}"
+        );
+        assert!(wrapper.is_some(), "failover installs the new connection");
         assert_eq!(
             env.holder.current_host().map(|h| h.host),
             Some(INSTANCE_2.to_string())

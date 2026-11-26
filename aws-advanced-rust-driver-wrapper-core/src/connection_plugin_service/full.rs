@@ -275,17 +275,22 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     ///
     /// If a plugin called [`request_dispose`](Self::request_dispose) during the
     /// call, the wrapper is dropped rather than restored, which closes the
-    /// underlying connection.
+    /// underlying connection. A closure that returns no wrapper (the call was
+    /// abandoned and its connection closed) leaves nothing to restore.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(D::Wrapper) -> Fut,
-        Fut: Future<Output = (D::Wrapper, R)>,
+        Fut: Future<Output = (Option<D::Wrapper>, R)>,
     {
         let wrapper = self.take_client_wrapper()?;
         // The closure hands back whichever connection the call ended on. A plugin
         // that switched connections mid-call (e.g. failover) replaced the wrapper
         // in place, so this is the new connection and is the one to keep.
         let (wrapper, result) = f(wrapper).await;
+        let Some(wrapper) = wrapper else {
+            log::debug!("PluginService::with_client_wrapper_async(): the call closed its wrapper");
+            return Some(result);
+        };
         if self.dispose_requested() {
             log::debug!("PluginService::with_client_wrapper_async() - disposing wrapper");
             drop(wrapper);
@@ -363,7 +368,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     async fn set_current_connection_impl(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut D::Wrapper,
+        current: &mut Option<D::Wrapper>,
         mut new_wrapper: D::Wrapper,
         new_host: HostSpec,
         skip: Option<PluginType>,
@@ -382,7 +387,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             };
         }
 
-        let _was_in_transaction = current.transaction_state() == TransactionState::Active;
+        let _was_in_transaction = current
+            .as_ref()
+            .is_some_and(|w| w.transaction_state() == TransactionState::Active);
 
         // Transfer tracked session state onto the new connection *before* it is swapped
         // in: the service (not the old connection) is the source of truth, so the old
@@ -412,7 +419,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         };
 
         // Swap the new connection into the pipeline and keep the old one here.
-        let mut old_wrapper = std::mem::replace(current, new_wrapper);
+        new_wrapper.set_transaction_state(TransactionState::None);
+        let old_wrapper = current.replace(new_wrapper);
         {
             let mut state = self.state.lock().unwrap();
             state.current_host = Some(new_host);
@@ -421,15 +429,22 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             state.dispose_reason = None;
         }
 
-        current.set_transaction_state(TransactionState::None);
-
         // TODO: if _was_in_transaction && ROLLBACK_ON_SWITCH, roll back the old
         //       connection (async) before disposing it.
 
         let opinions = plugin_manager::notify_connection_changed(plugins, changes, skip);
 
-        // Wrappers are open until dropped, so the old connection is never
-        // already-closed at this point.
+        // A wrapper is open until dropped, so the old connection is closed only
+        // when the failed call already dropped it.
+        let Some(mut old_wrapper) = old_wrapper else {
+            if session_transfer_started {
+                self.session_state_service.lock().await.complete();
+            }
+            return ConnectionSwitchResult {
+                changes,
+                old_connection: None,
+            };
+        };
         let old_is_closed = false;
         let old_connection = if should_dispose_old_connection(changes, old_is_closed, opinions) {
             // Reset the old connection to its pristine session state before it goes.
@@ -791,7 +806,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     async fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut D::Wrapper,
+        current: &mut Option<D::Wrapper>,
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
         skip: Option<PluginType>,
@@ -1098,7 +1113,8 @@ mod tests {
         let plugins = &env.plugins;
 
         let (changes, parked_mid_call) = service
-            .with_client_wrapper_async(|mut w| async move {
+            .with_client_wrapper_async(|w| async move {
+                let mut w = Some(w);
                 let switch = holder
                     .set_current_connection(
                         plugins,
@@ -1137,7 +1153,7 @@ mod tests {
         let env = PluginEnv::new(OLD_HOST, [])
             .connected(OLD_HOST, HostRole::Writer, false)
             .await;
-        let mut carried = MockWrapper::in_transaction();
+        let mut carried = Some(MockWrapper::in_transaction());
 
         let _ = env
             .holder
@@ -1150,7 +1166,44 @@ mod tests {
             )
             .await;
 
-        assert_eq!(carried.transaction_state(), TransactionState::None);
+        assert_eq!(
+            carried.map(|w| w.transaction_state()),
+            Some(TransactionState::None)
+        );
+    }
+
+    // A call that already closed its connection carries no wrapper; the switch
+    // still installs the new connection and moves the current host.
+    #[tokio::test]
+    async fn switch_without_a_carried_wrapper_installs_the_new_connection() {
+        let env = PluginEnv::new(OLD_HOST, [])
+            .connected(OLD_HOST, HostRole::Writer, false)
+            .await;
+        let service = env.holder.expect_full();
+        let mut carried: Option<MockWrapper> = None;
+
+        let switch = env
+            .holder
+            .set_current_connection(
+                &env.plugins,
+                &mut carried,
+                tagged(2),
+                host(NEW_HOST, HostRole::Writer),
+                None,
+            )
+            .await;
+
+        assert!(
+            switch
+                .changes
+                .contains(NodeChangeOptions::ConnectionObjectChanged)
+        );
+        assert!(switch.old_connection.is_none());
+        assert_eq!(carried.map(|mut w| w.inner_mut().clone()), Some(vec![2]));
+        assert_eq!(
+            service.current_host().map(|h| h.host),
+            Some(NEW_HOST.into())
+        );
     }
 
     // A reconnect made while a pipeline carries the wrapper is not an initial
@@ -1170,9 +1223,9 @@ mod tests {
             )
             .await;
         let mid_call = service
-            .with_client_wrapper_async(
-                |w| async move { (w, service.has_no_registered_connection()) },
-            )
+            .with_client_wrapper_async(|w| async move {
+                (Some(w), service.has_no_registered_connection())
+            })
             .await
             .expect("a connection is attached");
 
@@ -1233,7 +1286,7 @@ mod send_assertions {
     fn set_current_connection_future_is_send(
         service: &PluginService<ScriptedDialect>,
         plugins: &[ConnectionPlugin],
-        current: &mut <ScriptedDialect as DriverDialect>::Wrapper,
+        current: &mut Option<<ScriptedDialect as DriverDialect>::Wrapper>,
         new_wrapper: <ScriptedDialect as DriverDialect>::Wrapper,
         host: HostSpec,
     ) {

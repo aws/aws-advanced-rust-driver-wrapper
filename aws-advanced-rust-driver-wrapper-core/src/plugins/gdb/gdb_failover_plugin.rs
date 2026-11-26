@@ -28,11 +28,10 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 
 use crate::{
-    AnyResult, ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError,
-    WrapperProperty,
+    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, WrapperProperty,
     db_method::{self, DBMethod},
     plugins::{
-        ExecuteFunc, OpenFunc,
+        ExecuteFunc, ExecuteOutput, OpenFunc,
         connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
         connection_plugin_trait::ConnectionPlugin,
         failover::{failover_core::FailoverCore, failover_scope::FailoverScope},
@@ -154,7 +153,7 @@ impl ConnectionPlugin for GdbFailoverPlugin {
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

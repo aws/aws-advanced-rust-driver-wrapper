@@ -48,7 +48,7 @@ use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::sql_context::{AnalysisLimitation, SqlContext};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{
-    AnyResult, ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc,
+    ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc, ExecuteOutput,
 };
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
@@ -159,19 +159,19 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
         if let Err(e) = self.ensure_initialized(ctx).await {
-            return (wrapper, Err(e));
+            return (Some(wrapper), Err(e));
         }
 
         let analysis_present = ctx.sql_context().statement_types.is_some();
         if needs_analysis_backstop(ctx.sql, analysis_present) {
-            return (wrapper, Err(missing_analysis_error()));
+            return (Some(wrapper), Err(missing_analysis_error()));
         }
 
         // Only a call carrying encryption services can encrypt; without them
@@ -189,7 +189,7 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
         let analysis = ctx.sql_context();
         let plan = match plan_substitution(&analysis, ctx.param_encoder(), services).await {
             Ok(plan) => plan,
-            Err(e) => return (wrapper, Err(e)),
+            Err(e) => return (Some(wrapper), Err(e)),
         };
 
         if !plan.is_empty() {

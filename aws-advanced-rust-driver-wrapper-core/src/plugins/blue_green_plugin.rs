@@ -40,7 +40,7 @@ use crate::monitoring::blue_green::{
 };
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
-use crate::plugins::connection_plugin::{AnyResult, ExecuteFunc, OpenFunc, chain_has_iam_auth};
+use crate::plugins::connection_plugin::{ExecuteFunc, ExecuteOutput, OpenFunc, chain_has_iam_auth};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::properties::{Properties, WrapperProperty};
 use crate::rds_utils;
@@ -913,7 +913,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
         _method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -936,7 +936,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
             ctx.plugin_service
                 .request_dispose(STALE_BLUE_CONNECTION_MSG);
             return (
-                wrapper,
+                Some(wrapper),
                 Err(PluginError::configuration(STALE_BLUE_CONNECTION_MSG)),
             );
         }
@@ -1001,7 +1001,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
                             log::warn!(
                                 "[BlueGreenPlugin, bgdId: '{bgd_id}'] switchover suspend timed out: {e}"
                             );
-                            return (wrapper, Err(e));
+                            return (Some(wrapper), Err(e));
                         }
                     }
                 }

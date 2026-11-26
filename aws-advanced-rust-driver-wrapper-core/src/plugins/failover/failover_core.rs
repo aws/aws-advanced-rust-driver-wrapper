@@ -23,13 +23,13 @@
 use std::sync::Mutex;
 
 use crate::{
-    AnyResult, ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec,
+    ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec,
     PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType, TransactionState,
     db_method::{self, DBMethod},
     error_handler::ErrorCategory,
     failover_error::FailoverError,
     plugins::{
-        ExecuteFunc, OpenFunc,
+        ExecuteFunc, ExecuteOutput, OpenFunc,
         connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
         failover::{
             failover_plugin::{
@@ -230,15 +230,18 @@ impl FailoverCore {
     }
 
     /// Abandon the failed connection: record and roll back an open transaction.
-    /// The connection itself is closed when it is swapped out and dropped.
+    /// The connection itself is closed when it is swapped out and dropped. A
+    /// call that already closed its connection leaves nothing to roll back.
     async fn invalidate_current_connection<D>(
         &self,
         plugin_service: &PluginServiceHolder<D>,
-        conn: &mut D::Wrapper,
+        conn: &mut Option<D::Wrapper>,
     ) where
         D: DriverDialect + 'static,
     {
-        if conn.transaction_state() == TransactionState::Active {
+        if let Some(conn) = conn.as_mut()
+            && conn.transaction_state() == TransactionState::Active
+        {
             *self.is_in_transaction.lock().unwrap() = true;
             // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
             // which rolls it back when the old connection closes.
@@ -285,7 +288,7 @@ impl FailoverCore {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-        wrapper: &mut D::Wrapper,
+        wrapper: &mut Option<D::Wrapper>,
         err: PluginError,
     ) -> PluginError
     where
@@ -466,7 +469,7 @@ impl FailoverCore {
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -494,7 +497,9 @@ impl FailoverCore {
                     *self.is_in_transaction.lock().unwrap() = true;
                 }
                 // On a successful failover `w` is replaced by the new connection,
-                // which the pipeline then stores as the current one.
+                // which the pipeline then stores as the current one. `w` is `None`
+                // when the call already closed its connection (e.g. a socket
+                // timeout); failover then installs the new one in its place.
                 let err = self
                     .deal_with_original_error(
                         scope,
