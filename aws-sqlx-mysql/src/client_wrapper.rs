@@ -145,6 +145,17 @@ impl SessionStateMutable for SqlxMySqlConnectionWrapper {
         }
     }
 
+    // MySQL keeps autocommit on the server, so the local flag alone would leave a new
+    // connection auto-committing while the wrapper tracks an open transaction.
+    fn set_auto_commit(&mut self, auto_commit: bool) -> SessionStateFuture<'_> {
+        Box::pin(async move {
+            self.run_session_sql(mysql::set_auto_commit_sql(auto_commit))
+                .await?;
+            self.session_values_mut().auto_commit = Some(auto_commit);
+            Ok(())
+        })
+    }
+
     fn set_read_only(&mut self, read_only: bool) -> SessionStateFuture<'_> {
         Box::pin(async move {
             self.run_session_sql(mysql::set_read_only_sql(read_only))

@@ -108,6 +108,16 @@ pub mod postgres {
 pub mod mysql {
     use super::*;
 
+    /// Turn the session's autocommit on or off. Unlike Postgres, MySQL keeps autocommit
+    /// on the server, so a new connection needs this to match the old one.
+    pub fn set_auto_commit_sql(auto_commit: bool) -> &'static str {
+        if auto_commit {
+            "SET autocommit = 1"
+        } else {
+            "SET autocommit = 0"
+        }
+    }
+
     /// Set the default read-only mode of the session's transactions.
     pub fn set_read_only_sql(read_only: bool) -> &'static str {
         if read_only {
@@ -156,6 +166,12 @@ mod tests {
             mysql::set_transaction_isolation_sql(level),
             format!("SET SESSION TRANSACTION ISOLATION LEVEL {name}")
         );
+    }
+
+    #[test]
+    fn mysql_auto_commit_sql() {
+        assert_eq!(mysql::set_auto_commit_sql(true), "SET autocommit = 1");
+        assert_eq!(mysql::set_auto_commit_sql(false), "SET autocommit = 0");
     }
 
     #[test]

@@ -85,8 +85,10 @@ pub trait SessionStateMutable: Send {
     /// the connection.
     fn session_values_mut(&mut self) -> &mut SessionValues;
 
-    /// Autocommit is a client-side flag with no server-side effect, so the default only
-    /// updates the local value.
+    /// The default only updates the local value, which is right for drivers where
+    /// autocommit is a client-side flag (Postgres has no server-side autocommit). A
+    /// driver whose server keeps autocommit as a session setting (MySQL) overrides this
+    /// to run the statement first.
     fn set_auto_commit(&mut self, auto_commit: bool) -> SessionStateFuture<'_> {
         self.session_values_mut().auto_commit = Some(auto_commit);
         session_state_ready()
