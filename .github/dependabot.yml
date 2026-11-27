@@ -20,6 +20,12 @@ updates:
     target-branch: "main"
     schedule:
       interval: "weekly"
+    groups:
+      # The SDK is versioned through its BOM. Grouping keeps any SDK update in a
+      # single PR, so the artifacts cannot drift apart.
+      aws-sdk-java:
+        patterns:
+          - "software.amazon.awssdk:*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
