@@ -21,7 +21,6 @@
 
 use std::sync::LazyLock;
 
-use async_trait::async_trait;
 use aws_credential_types::provider::SharedCredentialsProvider;
 use regex::Regex;
 
@@ -37,15 +36,14 @@ static CLUSTER_ARN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Looks up the writer member of an Aurora Global Database.
-#[async_trait]
 pub(crate) trait GlobalClusterLookup: Send + Sync {
     /// The ARN of the writer cluster of `global_cluster_id`, or `None` when the
     /// global cluster has no writer member.
-    async fn writer_cluster_arn(
+    fn writer_cluster_arn(
         &self,
         global_cluster_id: &str,
         credentials: SharedCredentialsProvider,
-    ) -> Result<Option<String>, PluginError>;
+    ) -> impl Future<Output = Result<Option<String>, PluginError>> + Send;
 }
 
 /// Looks up the writer with `DescribeGlobalClusters`. Without the `gdb-auth`
@@ -54,7 +52,6 @@ pub(crate) trait GlobalClusterLookup: Send + Sync {
 pub(crate) struct RdsGlobalClusterLookup;
 
 #[cfg(feature = "gdb-auth")]
-#[async_trait]
 impl GlobalClusterLookup for RdsGlobalClusterLookup {
     async fn writer_cluster_arn(
         &self,
@@ -62,7 +59,7 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
         credentials: SharedCredentialsProvider,
     ) -> Result<Option<String>, PluginError> {
         use aws_config::BehaviorVersion;
-        use aws_sdk_rds::error::{DisplayErrorContext, SdkError};
+        use aws_sdk_rds::error::DisplayErrorContext;
 
         // The region comes from the SDK default chain (`AWS_REGION`, the shared
         // config, IMDS). `awsProfile` only selects credentials.
@@ -92,7 +89,7 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
                     DisplayErrorContext(&e),
                     IAM_REGION.name
                 );
-                if matches!(e, SdkError::TimeoutError(_)) {
+                if is_timeout(&e) {
                     PluginError::timeout(message)
                 } else {
                     PluginError::configuration(message)
@@ -104,19 +101,38 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
 }
 
 #[cfg(not(feature = "gdb-auth"))]
-#[async_trait]
 impl GlobalClusterLookup for RdsGlobalClusterLookup {
     async fn writer_cluster_arn(
         &self,
         global_cluster_id: &str,
         _credentials: SharedCredentialsProvider,
     ) -> Result<Option<String>, PluginError> {
-        Err(PluginError::configuration(format!(
-            "'{global_cluster_id}' is an Aurora Global Database writer endpoint, which carries no \
-             region. Set the '{}' property, or enable the `gdb-auth` feature to look the region \
-             up with rds:DescribeGlobalClusters.",
-            IAM_REGION.name
-        )))
+        Err(gdb_auth_required(global_cluster_id))
+    }
+}
+
+/// The error for a global writer endpoint when the `gdb-auth` feature is off.
+fn gdb_auth_required(target: &str) -> PluginError {
+    PluginError::configuration(format!(
+        "'{target}' is an Aurora Global Database writer endpoint, which carries no region. Set \
+         the '{}' property, or enable the `gdb-auth` feature to look the region up with \
+         rds:DescribeGlobalClusters.",
+        IAM_REGION.name
+    ))
+}
+
+/// Whether an SDK call failed because it ran out of time.
+///
+/// A connector timeout arrives as a dispatch failure, not as `TimeoutError`.
+/// Other dispatch failures are not timeouts: the SDK also reports credential,
+/// endpoint and signing failures that way.
+#[cfg(feature = "gdb-auth")]
+fn is_timeout<E, R>(error: &aws_sdk_rds::error::SdkError<E, R>) -> bool {
+    use aws_sdk_rds::error::SdkError;
+    match error {
+        SdkError::TimeoutError(_) => true,
+        SdkError::DispatchFailure(failure) => failure.is_timeout(),
+        _ => false,
     }
 }
 
@@ -149,13 +165,19 @@ pub(crate) fn region_from_cluster_arn(arn: &str) -> Option<&str> {
 /// assume a role to get them can sign the token with them as well.
 pub(crate) async fn get_global_writer_region<F, Fut>(
     host: &str,
-    lookup: &dyn GlobalClusterLookup,
+    lookup: &impl GlobalClusterLookup,
     credentials: F,
 ) -> Result<(String, SharedCredentialsProvider), PluginError>
 where
     F: FnOnce() -> Fut + Send,
     Fut: Future<Output = Result<SharedCredentialsProvider, PluginError>> + Send,
 {
+    // Fail before `credentials` runs: without `gdb-auth` the region cannot be
+    // looked up, and an IdP login or role assumption made only to be discarded
+    // costs a round trip and can count against IdP rate limits.
+    if !cfg!(feature = "gdb-auth") {
+        return Err(gdb_auth_required(host));
+    }
     let global_cluster_id = rds_utils::get_rds_cluster_id(host)
         .ok_or_else(|| iam_auth_utils::region_not_found(host))?;
     let provider = credentials().await?;
@@ -182,6 +204,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     const GLOBAL_HOST: &str = "my-global-db.global-abc123.global.rds.amazonaws.com";
+    #[cfg(feature = "gdb-auth")]
     const WRITER_ARN: &str = "arn:aws:rds:eu-west-2:123456789012:cluster:my-writer";
 
     /// A lookup that returns a fixed result and counts its calls.
@@ -206,6 +229,7 @@ pub(crate) mod tests {
             )))
         }
 
+        #[cfg(feature = "gdb-auth")]
         fn failing(message: &str) -> Self {
             Self {
                 result: Err(message.to_string()),
@@ -214,7 +238,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[async_trait]
     impl GlobalClusterLookup for FakeLookup {
         async fn writer_cluster_arn(
             &self,
@@ -231,6 +254,7 @@ pub(crate) mod tests {
         SharedCredentialsProvider::new(Credentials::new("AKID", "SECRET", None, None, "test"))
     }
 
+    #[cfg(feature = "gdb-auth")]
     async fn resolve(
         host: &str,
         lookup: &FakeLookup,
@@ -273,6 +297,7 @@ pub(crate) mod tests {
 
     // ─── get_global_writer_region ───────────────────────────────────────────
 
+    #[cfg(feature = "gdb-auth")]
     #[tokio::test]
     async fn a_global_host_resolves_to_the_writer_region() {
         let lookup = FakeLookup::returning(Some(WRITER_ARN));
@@ -285,6 +310,7 @@ pub(crate) mod tests {
         assert_eq!(credential_calls, 1);
     }
 
+    #[cfg(feature = "gdb-auth")]
     #[rstest]
     #[case::no_writer(None)]
     #[case::unparseable_arn(Some("not-an-arn"))]
@@ -298,6 +324,7 @@ pub(crate) mod tests {
         assert!(message.contains("iamRegion"));
     }
 
+    #[cfg(feature = "gdb-auth")]
     #[tokio::test]
     async fn a_lookup_error_is_propagated() {
         let lookup = FakeLookup::failing("access denied");
@@ -306,6 +333,7 @@ pub(crate) mod tests {
         assert!(result.err().unwrap().to_string().contains("access denied"));
     }
 
+    #[cfg(feature = "gdb-auth")]
     #[tokio::test]
     async fn a_credentials_error_is_propagated_before_the_lookup() {
         let lookup = FakeLookup::writer_in("eu-west-2");
@@ -329,6 +357,49 @@ pub(crate) mod tests {
 
         assert!(message.contains("gdb-auth"));
         assert!(message.contains("iamRegion"));
+    }
+
+    #[cfg(not(feature = "gdb-auth"))]
+    #[tokio::test]
+    async fn without_the_feature_credentials_are_not_fetched() {
+        let credential_calls = AtomicU32::new(0);
+        let result = get_global_writer_region(GLOBAL_HOST, &RdsGlobalClusterLookup, || async {
+            credential_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(provider())
+        })
+        .await;
+
+        assert!(result.err().unwrap().to_string().contains("gdb-auth"));
+        assert_eq!(credential_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(feature = "gdb-auth")]
+    mod timeout_classification {
+        use super::super::is_timeout;
+        use aws_sdk_rds::error::{ConnectorError, SdkError};
+
+        type Error = SdkError<(), ()>;
+
+        #[test]
+        fn a_timeout_error_is_a_timeout() {
+            assert!(is_timeout(&Error::timeout_error("operation timed out")));
+        }
+
+        #[test]
+        fn a_connector_timeout_is_a_timeout() {
+            let error =
+                Error::dispatch_failure(ConnectorError::timeout("connect timed out".into()));
+            assert!(is_timeout(&error));
+        }
+
+        #[test]
+        fn other_dispatch_failures_are_not_timeouts() {
+            let io = Error::dispatch_failure(ConnectorError::io("connection refused".into()));
+            let other =
+                Error::dispatch_failure(ConnectorError::other("no credentials".into(), None));
+            assert!(!is_timeout(&io));
+            assert!(!is_timeout(&other));
+        }
     }
 
     #[cfg(feature = "gdb-auth")]

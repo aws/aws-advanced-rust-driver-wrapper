@@ -155,7 +155,7 @@ impl IamAuthPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-        lookup: &dyn GlobalClusterLookup,
+        lookup: &impl GlobalClusterLookup,
     ) -> Result<D::Wrapper, PluginError> {
         let storage_service = &ctx.core_services.storage_service;
         let props = ctx.props();
@@ -1015,6 +1015,7 @@ mod tests {
 
     const GLOBAL_HOST: &str = "my-global-db.global-abc123.global.rds.amazonaws.com";
 
+    #[cfg(feature = "gdb-auth")]
     #[rstest]
     #[tokio::test]
     async fn a_global_endpoint_signs_for_the_writer_region() {
@@ -1040,6 +1041,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gdb-auth")]
     /// The lookup credentials are requested for the `iamHost` host and the signing
     /// credentials for the connection host.
     #[rstest]
@@ -1063,6 +1065,7 @@ mod tests {
         assert_eq!(hosts, vec![GLOBAL_HOST, CONNECTION_HOST]);
     }
 
+    #[cfg(feature = "gdb-auth")]
     /// An empty `iamRegion` is not an explicit region, so the lookup still runs.
     #[rstest]
     #[tokio::test]

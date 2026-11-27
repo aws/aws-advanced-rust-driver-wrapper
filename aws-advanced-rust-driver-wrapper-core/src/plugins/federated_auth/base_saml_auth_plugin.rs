@@ -133,7 +133,7 @@ pub(crate) async fn connect_internal<D, P>(
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     connect_func: &OpenFunc<'_, D>,
-    lookup: &dyn GlobalClusterLookup,
+    lookup: &impl GlobalClusterLookup,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -627,7 +627,7 @@ mod tests {
     async fn run_connect_to(
         host: &str,
         factory: &dyn CredentialsProviderFactory,
-        lookup: &dyn GlobalClusterLookup,
+        lookup: &impl GlobalClusterLookup,
         props: Properties,
         core_services: Arc<CoreServicesContainer>,
         open_func: BoxedOpenFunc,
@@ -1275,6 +1275,7 @@ mod tests {
         props
     }
 
+    #[cfg(feature = "gdb-auth")]
     fn global_cache_key_for(db_user: &str) -> String {
         SamlCacheKeyParts {
             plugin_code: TEST_PLUGIN_CODE,
@@ -1291,6 +1292,7 @@ mod tests {
         .to_cache_key()
     }
 
+    #[cfg(feature = "gdb-auth")]
     /// The role is assumed once, without a region, and the token is signed with
     /// those credentials.
     #[rstest]
@@ -1322,6 +1324,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gdb-auth")]
     #[rstest]
     #[tokio::test]
     async fn a_global_endpoint_retry_reuses_the_lookup_credentials() {
