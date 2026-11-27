@@ -30,10 +30,9 @@ iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
 # aws-config / aws-sdk-secretsmanager crates.
 aws-secrets-manager = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
 # Enables client-side KMS column encryption. Pulls in the crypto crates
-# (aes-gcm / aes / hmac / sha2 / zeroize), the KMS SDK, and uuid.
+# (aes-gcm / hmac / sha2 / zeroize), the KMS SDK, and uuid.
 kms = [
     "dep:aes-gcm",
-    "dep:aes",
     "dep:hmac",
     "dep:sha2",
     "dep:zeroize",
@@ -70,15 +69,12 @@ aws-sdk-sts = { version = "1", default-features = false, optional = true, featur
 ] }
 aws-sigv4 = { version = "1", optional = true }
 aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"], optional = true }
-# Client-side KMS column encryption (`kms` feature). The crypto crates are the
-# stable RustCrypto generation that shares `digest` 0.10, so aes-gcm, hmac, and
-# sha2 resolve to one trait set.
-aes-gcm = { version = "0.10", optional = true, features = ["zeroize"] }
-# Wipes the AES round-key schedule when a cipher is dropped; aes-gcm does not
-# enable this itself, so the expanded key would otherwise outlive the data key.
-aes = { version = "0.8", optional = true, features = ["zeroize"] }
-hmac = { version = "0.12", optional = true }
-sha2 = { version = "0.10", optional = true }
+# Client-side KMS column encryption (`kms` feature). hmac and sha2 must move
+# together: both are on `digest` 0.11, so `Hmac<Sha256>` resolves to one trait set.
+# aes-gcm's `zeroize` feature also wipes the AES round-key schedule on drop.
+aes-gcm = { version = "0.11", optional = true, features = ["zeroize"] }
+hmac = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
 zeroize = { version = "1", optional = true }
 aws-sdk-kms = { version = "1", features = ["behavior-version-latest"], optional = true }
 aws-smithy-types = { version = "1", optional = true }
