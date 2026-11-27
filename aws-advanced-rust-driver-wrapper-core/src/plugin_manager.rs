@@ -191,6 +191,9 @@ where
 ///
 /// Takes the wrapper out of PluginService, moves it through the chain, and
 /// puts it back after — regardless of success or failure.
+///
+/// Cancelling the returned future closes the connection. Later calls fail with
+/// a dispose reason saying so, until a new connection is installed.
 pub async fn run_execute<'a, D, P, F, Fut, R>(
     plugins: &'a PluginChain,
     ctx: &'a PipelineContext<'a, D, P>,
@@ -251,8 +254,8 @@ where
     let recorded_switch_counter = undo.as_ref().map(SessionChangeUndo::switch_counter);
     let wrapper_changes: &[SessionChange] = detected.as_ref().map_or(&[], |d| &d.changes);
 
-    // Borrow the wrapper through the combinator.
-    // TODO: Investigate how to add drop guard to `with_client_wrapper_async`
+    // Borrow the wrapper through the combinator. If this future is cancelled,
+    // the combinator records why the connection is gone.
     let outcome = ctx
         .plugin_service
         .with_client_wrapper_async(|mut wrapper| async move {
@@ -858,9 +861,9 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         /// Records, when dropped, whether the abandon signal was already set.
-        struct DropProbe {
-            signal: AbandonSignal,
-            abandoned_at_drop: Arc<AtomicBool>,
+        pub(super) struct DropProbe {
+            pub(super) signal: AbandonSignal,
+            pub(super) abandoned_at_drop: Arc<AtomicBool>,
         }
 
         impl Drop for DropProbe {
@@ -870,17 +873,17 @@ mod tests {
             }
         }
 
-        struct Fixture {
+        pub(super) struct Fixture {
             dialect: MockDialect,
             parser: MockParser,
-            holder: PluginServiceHolder<MockDialect>,
+            pub(super) holder: PluginServiceHolder<MockDialect>,
             cpm: ConnectionProviderManager<MockDialect>,
             props: Properties,
-            plugins: PluginChain,
+            pub(super) plugins: PluginChain,
         }
 
         impl Fixture {
-            fn new(socket_timeout: Option<&str>, with_plugins: bool) -> Self {
+            pub(super) fn new(socket_timeout: Option<&str>, with_plugins: bool) -> Self {
                 let mut props = Properties::new();
                 if let Some(ms) = socket_timeout {
                     props.set("socketTimeout", ms);
@@ -907,14 +910,14 @@ mod tests {
                 }
             }
 
-            async fn install(&self, wrapper: MockWrapper) {
+            pub(super) async fn install(&self, wrapper: MockWrapper) {
                 let host = HostSpec::new("h".into(), "h".into(), 5432, HostRole::Writer, 0);
                 self.holder
                     .set_initial_connection(&self.plugins, wrapper, host, None)
                     .await;
             }
 
-            fn ctx(&self) -> PipelineContext<'_, MockDialect, MockParser> {
+            pub(super) fn ctx(&self) -> PipelineContext<'_, MockDialect, MockParser> {
                 PipelineContext::new(
                     self.props.clone(),
                     &self.dialect,
@@ -928,7 +931,7 @@ mod tests {
             }
         }
 
-        fn method(name: &'static str) -> DBMethod {
+        pub(super) fn method(name: &'static str) -> DBMethod {
             DBMethod::new(name, false, false, false, false)
         }
 
@@ -1056,6 +1059,191 @@ mod tests {
             .await;
             assert!(result.is_ok());
             assert_eq!(fixture.holder.has_client_wrapper(), keep);
+        }
+    }
+
+    mod cancelled_execute {
+        use super::socket_timeout::{DropProbe, Fixture, method};
+        use super::*;
+        use crate::client_wrapper::AbandonSignal;
+        use crate::connection_plugin_service::full::{CANCELLED_CALL_REASON, PANICKED_CALL_REASON};
+        use crate::tests::mock::MockWrapper;
+        use rstest::rstest;
+        use std::panic::AssertUnwindSafe;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Waker};
+
+        #[derive(Debug, Clone, Copy)]
+        enum Cancellation {
+            Timeout,
+            Select,
+        }
+
+        /// Cancel `fut` while it is still pending, the way a caller would.
+        async fn cancel(how: Cancellation, fut: impl Future) {
+            match how {
+                Cancellation::Timeout => {
+                    let timed_out = tokio::time::timeout(Duration::from_millis(20), fut).await;
+                    assert!(timed_out.is_err(), "the call should still be pending");
+                }
+                Cancellation::Select => {
+                    let mut fut = std::pin::pin!(fut);
+                    tokio::select! {
+                        biased;
+                        _ = &mut fut => panic!("the call should still be pending"),
+                        _ = std::future::ready(()) => {}
+                    }
+                }
+            }
+        }
+
+        async fn execute_ok(fixture: &Fixture) -> Result<u8, PluginError> {
+            let ctx = fixture.ctx();
+            run_execute(
+                &fixture.plugins,
+                &ctx,
+                &method(db_method::EXECUTE),
+                |w| async move { (w, Ok(7)) },
+            )
+            .await
+        }
+
+        #[rstest]
+        #[tokio::test]
+        async fn test_run_execute_cancelled_closes_connection_and_reports_reason(
+            #[values(true, false)] with_plugins: bool,
+            #[values(Cancellation::Timeout, Cancellation::Select)] how: Cancellation,
+        ) {
+            let fixture = Fixture::new(None, with_plugins);
+            let signal = AbandonSignal::new();
+            fixture
+                .install(MockWrapper::with_abandon_signal(signal.clone()))
+                .await;
+            let abandoned_at_drop = Arc::new(AtomicBool::new(false));
+            let probe = DropProbe {
+                signal: signal.clone(),
+                abandoned_at_drop: Arc::clone(&abandoned_at_drop),
+            };
+
+            let ctx = fixture.ctx();
+            cancel(
+                how,
+                run_execute::<_, _, _, _, ()>(
+                    &fixture.plugins,
+                    &ctx,
+                    &method(db_method::EXECUTE),
+                    |w| async move {
+                        let _probe = probe;
+                        std::future::pending::<()>().await;
+                        (w, Ok(()))
+                    },
+                ),
+            )
+            .await;
+
+            assert!(
+                abandoned_at_drop.load(Ordering::SeqCst),
+                "the signal must be set before the wrapper is dropped"
+            );
+            let next = execute_ok(&fixture).await;
+            assert!(
+                matches!(&next, Err(PluginError::Configuration(r)) if r == CANCELLED_CALL_REASON),
+                "got {next:?}"
+            );
+
+            // Opening a new connection clears the reason.
+            fixture.install(MockWrapper::new()).await;
+            assert_eq!(execute_ok(&fixture).await.ok(), Some(7));
+            assert!(fixture.holder.dispose_reason().is_none());
+        }
+
+        #[rstest]
+        #[tokio::test]
+        async fn test_run_execute_cancelled_after_mid_call_switch_abandons_switched_in_connection()
+        {
+            let fixture = Fixture::new(None, true);
+            let original_signal = AbandonSignal::new();
+            fixture
+                .install(MockWrapper::with_abandon_signal(original_signal.clone()))
+                .await;
+            let switched_signal = AbandonSignal::new();
+            let abandoned_at_drop = Arc::new(AtomicBool::new(false));
+            let probe = DropProbe {
+                signal: switched_signal.clone(),
+                abandoned_at_drop: Arc::clone(&abandoned_at_drop),
+            };
+            let switched_in = MockWrapper::with_abandon_signal(switched_signal.clone());
+
+            let ctx = fixture.ctx();
+            let fixture_ref = &fixture;
+            cancel(
+                Cancellation::Select,
+                run_execute::<_, _, _, _, ()>(
+                    &fixture.plugins,
+                    &ctx,
+                    &method(db_method::EXECUTE),
+                    |w| async move {
+                        let _probe = probe;
+                        // A plugin (e.g. failover) switches the carried connection.
+                        let mut carried = Some(w);
+                        let new_host =
+                            HostSpec::new("h2".into(), "h2".into(), 5432, HostRole::Writer, 0);
+                        let _ = fixture_ref
+                            .holder
+                            .set_current_connection(
+                                &fixture_ref.plugins,
+                                &mut carried,
+                                switched_in,
+                                new_host,
+                                None,
+                            )
+                            .await;
+                        std::future::pending::<()>().await;
+                        (carried.expect("the switch keeps a carried wrapper"), Ok(()))
+                    },
+                ),
+            )
+            .await;
+
+            assert!(
+                abandoned_at_drop.load(Ordering::SeqCst),
+                "the switched-in connection must be abandoned before it is dropped"
+            );
+            assert!(
+                !original_signal.is_abandoned(),
+                "the connection switched out before the cancel was not in flight"
+            );
+            assert_eq!(
+                fixture.holder.dispose_reason().as_deref(),
+                Some(CANCELLED_CALL_REASON),
+                "the switched-in connection was carried by the cancelled call"
+            );
+        }
+
+        #[rstest]
+        #[tokio::test]
+        async fn test_run_execute_panicked_reports_panic_reason() {
+            let fixture = Fixture::new(None, true);
+            fixture.install(MockWrapper::new()).await;
+
+            let ctx = fixture.ctx();
+            let execute = method(db_method::EXECUTE);
+            let mut call = std::pin::pin!(run_execute::<_, _, _, _, ()>(
+                &fixture.plugins,
+                &ctx,
+                &execute,
+                |_w| async move { panic!("driver call panicked") },
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            let polled = std::panic::catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(&mut cx)));
+            assert!(polled.is_err(), "the call should panic");
+
+            let next = execute_ok(&fixture).await;
+            assert!(
+                matches!(&next, Err(PluginError::Configuration(r)) if r == PANICKED_CALL_REASON),
+                "got {next:?}"
+            );
         }
     }
 
