@@ -22,21 +22,17 @@
 //! connection in the meantime, in which case the recorded values have already been
 //! applied there and are kept.
 
+use crate::client_wrapper::SessionValues;
 use crate::parser::session_change::SessionChange;
 use crate::states::session_state_service::SessionStateService;
 
-/// The tracked values a statement's changes replaced, so they can be put back.
-///
-/// Each field is `None` if the statement did not touch it, and otherwise holds the
-/// tracked value from before the statement (itself `None` if it was untracked).
-#[derive(Debug, Default)]
+/// The tracked values from before and after a statement's changes, so the changes can
+/// be put back.
+#[derive(Debug)]
 pub(crate) struct SessionChangeUndo {
     epoch: u64,
-    auto_commit: Option<Option<bool>>,
-    read_only: Option<Option<bool>>,
-    catalog: Option<Option<String>>,
-    schema: Option<Option<String>>,
-    transaction_isolation: Option<Option<u32>>,
+    before: SessionValues,
+    after: SessionValues,
 }
 
 impl SessionChangeUndo {
@@ -50,71 +46,34 @@ impl SessionChangeUndo {
 /// Record `auto_commit` (if the statement sets it) and `changes` in the service, and
 /// return what is needed to undo them.
 ///
-/// When a statement changes the same field more than once, the undo keeps the value
-/// from before the first change.
+/// The changes are applied with [`SessionValues::record`], the same rules a wrapper
+/// uses for its own connection's values.
 pub(crate) fn record_session_changes(
     service: &mut dyn SessionStateService,
     auto_commit: Option<bool>,
     changes: &[SessionChange],
 ) -> SessionChangeUndo {
-    let mut undo = SessionChangeUndo {
-        epoch: service.transfer_epoch(),
-        ..SessionChangeUndo::default()
-    };
-
+    let before = service.session_values();
+    let mut after = before.clone();
     if let Some(value) = auto_commit {
-        undo.auto_commit
-            .get_or_insert_with(|| service.get_auto_commit());
-        service.set_auto_commit(value);
+        after.auto_commit = Some(value);
     }
+    after.record(changes);
+    service.set_session_values(after.clone());
 
-    for change in changes {
-        match change {
-            SessionChange::ReadOnly(value) => {
-                undo.read_only
-                    .get_or_insert_with(|| service.get_read_only());
-                match value {
-                    Some(read_only) => service.set_read_only(*read_only),
-                    None => service.clear_read_only(),
-                }
-            }
-            SessionChange::Catalog(value) => {
-                undo.catalog.get_or_insert_with(|| service.get_catalog());
-                match value {
-                    Some(catalog) => service.set_catalog(catalog),
-                    None => service.clear_catalog(),
-                }
-            }
-            SessionChange::Schema(value) => {
-                undo.schema.get_or_insert_with(|| service.get_schema());
-                match value {
-                    Some(schema) => service.set_schema(schema),
-                    None => service.clear_schema(),
-                }
-            }
-            SessionChange::TransactionIsolation(value) => {
-                undo.transaction_isolation
-                    .get_or_insert_with(|| service.get_transaction_isolation());
-                match value {
-                    Some(level) => service.set_transaction_isolation(*level),
-                    None => service.clear_transaction_isolation(),
-                }
-            }
-            SessionChange::ResetServerSettings => {
-                undo.read_only
-                    .get_or_insert_with(|| service.get_read_only());
-                undo.schema.get_or_insert_with(|| service.get_schema());
-                undo.transaction_isolation
-                    .get_or_insert_with(|| service.get_transaction_isolation());
-                service.clear_server_settings();
-            }
-        }
+    SessionChangeUndo {
+        epoch: service.transfer_epoch(),
+        before,
+        after,
     }
-    undo
 }
 
 /// Put back the tracked values `undo` replaced, unless the session moved to another
 /// connection after they were recorded.
+///
+/// Only the fields the statement changed are put back; any other field keeps its
+/// current value. A field the statement set to the value it already had counts as
+/// unchanged.
 pub(crate) fn undo_session_changes(service: &mut dyn SessionStateService, undo: SessionChangeUndo) {
     if service.transfer_epoch() != undo.epoch {
         log::debug!(
@@ -123,36 +82,24 @@ pub(crate) fn undo_session_changes(service: &mut dyn SessionStateService, undo: 
         return;
     }
 
-    if let Some(previous) = undo.auto_commit {
-        match previous {
-            Some(value) => service.set_auto_commit(value),
-            None => service.clear_auto_commit(),
-        }
+    let SessionChangeUndo { before, after, .. } = undo;
+    let mut values = service.session_values();
+    if after.auto_commit != before.auto_commit {
+        values.auto_commit = before.auto_commit;
     }
-    if let Some(previous) = undo.read_only {
-        match previous {
-            Some(value) => service.set_read_only(value),
-            None => service.clear_read_only(),
-        }
+    if after.read_only != before.read_only {
+        values.read_only = before.read_only;
     }
-    if let Some(previous) = undo.catalog {
-        match previous {
-            Some(value) => service.set_catalog(&value),
-            None => service.clear_catalog(),
-        }
+    if after.catalog != before.catalog {
+        values.catalog = before.catalog;
     }
-    if let Some(previous) = undo.schema {
-        match previous {
-            Some(value) => service.set_schema(&value),
-            None => service.clear_schema(),
-        }
+    if after.schema != before.schema {
+        values.schema = before.schema;
     }
-    if let Some(previous) = undo.transaction_isolation {
-        match previous {
-            Some(value) => service.set_transaction_isolation(value),
-            None => service.clear_transaction_isolation(),
-        }
+    if after.transaction_isolation != before.transaction_isolation {
+        values.transaction_isolation = before.transaction_isolation;
     }
+    service.set_session_values(values);
 }
 
 #[cfg(test)]
@@ -164,6 +111,13 @@ mod tests {
 
     fn service() -> SessionStateServiceImpl {
         SessionStateServiceImpl::new(Properties::new())
+    }
+
+    /// Change the tracked values directly, as if earlier statements had set them.
+    fn track(service: &mut SessionStateServiceImpl, change: impl FnOnce(&mut SessionValues)) {
+        let mut values = service.session_values();
+        change(&mut values);
+        service.set_session_values(values);
     }
 
     #[test]
@@ -180,13 +134,15 @@ mod tests {
             ],
         );
 
-        assert_eq!(service.get_auto_commit(), Some(false));
-        assert_eq!(service.get_read_only(), Some(true));
-        assert_eq!(service.get_catalog().as_deref(), Some("sales"));
-        assert_eq!(service.get_schema().as_deref(), Some("tenant_a"));
         assert_eq!(
-            service.get_transaction_isolation(),
-            Some(TRANSACTION_SERIALIZABLE)
+            service.session_values(),
+            SessionValues {
+                auto_commit: Some(false),
+                read_only: Some(true),
+                catalog: Some("sales".to_string()),
+                schema: Some("tenant_a".to_string()),
+                transaction_isolation: Some(TRANSACTION_SERIALIZABLE),
+            }
         );
     }
 
@@ -195,8 +151,10 @@ mod tests {
     #[test]
     fn undo_restores_the_values_from_before_the_statement() {
         let mut service = service();
-        service.set_schema("public");
-        service.set_catalog("sales");
+        track(&mut service, |v| {
+            v.schema = Some("public".to_string());
+            v.catalog = Some("sales".to_string());
+        });
 
         let undo = record_session_changes(
             &mut service,
@@ -208,17 +166,18 @@ mod tests {
         );
         undo_session_changes(&mut service, undo);
 
-        assert_eq!(service.get_schema().as_deref(), Some("public"));
-        assert_eq!(service.get_auto_commit(), None);
-        assert_eq!(service.get_read_only(), None);
-        assert_eq!(service.get_catalog().as_deref(), Some("sales"));
+        let values = service.session_values();
+        assert_eq!(values.schema.as_deref(), Some("public"));
+        assert_eq!(values.auto_commit, None);
+        assert_eq!(values.read_only, None);
+        assert_eq!(values.catalog.as_deref(), Some("sales"));
     }
 
     /// Two changes to the same field undo to the value from before the first one.
     #[test]
     fn undo_of_a_repeated_change_returns_to_the_first_value() {
         let mut service = service();
-        service.set_schema("public");
+        track(&mut service, |v| v.schema = Some("public".to_string()));
 
         let undo = record_session_changes(
             &mut service,
@@ -228,32 +187,60 @@ mod tests {
                 SessionChange::Schema(Some("b".to_string())),
             ],
         );
-        assert_eq!(service.get_schema().as_deref(), Some("b"));
+        assert_eq!(service.session_values().schema.as_deref(), Some("b"));
 
         undo_session_changes(&mut service, undo);
-        assert_eq!(service.get_schema().as_deref(), Some("public"));
+        assert_eq!(service.session_values().schema.as_deref(), Some("public"));
     }
 
     #[test]
     fn a_reset_clears_server_settings_and_undoes_cleanly() {
         let mut service = service();
-        service.set_schema("tenant_a");
-        service.set_read_only(true);
-        service.set_transaction_isolation(TRANSACTION_READ_COMMITTED);
+        track(&mut service, |v| {
+            v.auto_commit = Some(false);
+            v.catalog = Some("sales".to_string());
+            v.schema = Some("tenant_a".to_string());
+            v.read_only = Some(true);
+            v.transaction_isolation = Some(TRANSACTION_READ_COMMITTED);
+        });
 
         let undo =
             record_session_changes(&mut service, None, &[SessionChange::ResetServerSettings]);
-        assert_eq!(service.get_schema(), None);
-        assert_eq!(service.get_read_only(), None);
-        assert_eq!(service.get_transaction_isolation(), None);
+        let values = service.session_values();
+        assert_eq!(values.schema, None);
+        assert_eq!(values.read_only, None);
+        assert_eq!(values.transaction_isolation, None);
+        // Auto-commit is tracked on the client and catalog is not a server setting.
+        assert_eq!(values.auto_commit, Some(false));
+        assert_eq!(values.catalog.as_deref(), Some("sales"));
 
         undo_session_changes(&mut service, undo);
-        assert_eq!(service.get_schema().as_deref(), Some("tenant_a"));
-        assert_eq!(service.get_read_only(), Some(true));
+        let values = service.session_values();
+        assert_eq!(values.schema.as_deref(), Some("tenant_a"));
+        assert_eq!(values.read_only, Some(true));
         assert_eq!(
-            service.get_transaction_isolation(),
+            values.transaction_isolation,
             Some(TRANSACTION_READ_COMMITTED)
         );
+    }
+
+    /// Undo puts back only what the statement changed: a field changed by something
+    /// else between record and undo keeps its newer value.
+    #[test]
+    fn undo_leaves_fields_the_statement_did_not_change() {
+        let mut service = service();
+        let undo = record_session_changes(
+            &mut service,
+            None,
+            &[SessionChange::Schema(Some("tenant_a".to_string()))],
+        );
+        track(&mut service, |v| v.catalog = Some("sales".to_string()));
+
+        undo_session_changes(&mut service, undo);
+
+        let values = service.session_values();
+        assert_eq!(values.schema, None);
+        assert_eq!(values.catalog.as_deref(), Some("sales"));
     }
 
     /// After a switch (`begin`) or a fresh session (`reset`), the recorded values belong
@@ -261,7 +248,7 @@ mod tests {
     #[test]
     fn undo_is_skipped_once_the_connection_changed() {
         let mut service = service();
-        service.set_schema("public");
+        track(&mut service, |v| v.schema = Some("public".to_string()));
         let undo = record_session_changes(
             &mut service,
             None,
@@ -272,6 +259,6 @@ mod tests {
         service.complete();
         undo_session_changes(&mut service, undo);
 
-        assert_eq!(service.get_schema().as_deref(), Some("tenant_a"));
+        assert_eq!(service.session_values().schema.as_deref(), Some("tenant_a"));
     }
 }

@@ -864,7 +864,7 @@ mod tests {
 
     async fn tracked_schema(env: &PluginEnv) -> Option<String> {
         env.holder
-            .with_session_state_service(|service| service.get_schema())
+            .with_session_state_service(|service| service.session_values().schema)
             .await
             .flatten()
     }
@@ -894,7 +894,7 @@ mod tests {
         assert!(result.is_ok());
         let auto_commit = env
             .holder
-            .with_session_state_service(|service| service.get_auto_commit())
+            .with_session_state_service(|service| service.session_values().auto_commit)
             .await
             .flatten();
         assert_eq!(auto_commit, Some(false));
@@ -912,7 +912,7 @@ mod tests {
         let seen: Result<Option<String>, PluginError> =
             run_execute(&env.plugins, &ctx, &method, |w| async move {
                 let schema = holder
-                    .with_session_state_service(|service| service.get_schema())
+                    .with_session_state_service(|service| service.session_values().schema)
                     .await
                     .flatten();
                 (w, Ok(schema))
@@ -926,7 +926,12 @@ mod tests {
     async fn a_failed_statement_undoes_its_session_changes() {
         let env = connected_env().await;
         env.holder
-            .with_session_state_service(|service| service.set_schema("public"))
+            .with_session_state_service(|service| {
+                service.set_session_values(SessionValues {
+                    schema: Some("public".to_string()),
+                    ..SessionValues::default()
+                })
+            })
             .await;
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();

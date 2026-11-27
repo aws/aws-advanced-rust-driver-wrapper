@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::client_wrapper::SessionValues;
 use crate::{PluginError, SessionStateMutable, states::session_state::SessionState};
 use async_trait::async_trait;
 use std::future::Future;
@@ -44,37 +45,14 @@ pub type SessionStateFn = Box<
 pub trait SessionStateService {
     // ── Tracked session values ──────────────────────────────────────────────
     //
-    // These record the value the application's session now has, as observed from the
-    // SQL it executes. They do not touch any connection: the statement itself changes
-    // the server. `None` from a getter means the value is untracked (never set, or
-    // cleared back to the server default). Each `clear_*` forgets a tracked value, for
-    // statements that put a setting back to its default (`RESET x`, `SET x TO DEFAULT`).
+    // The values the application's session now has, as observed from the SQL it
+    // executes. They are read and replaced as a whole. Setting them does not touch any
+    // connection: the statement itself changes the server. A `None` field is untracked
+    // (never set, or put back to the server default by `RESET x`, `SET x TO DEFAULT`,
+    // `RESET ALL` and the like). Replacing the values leaves the pristine values alone.
 
-    fn get_auto_commit(&self) -> Option<bool>;
-    fn set_auto_commit(&mut self, value: bool);
-    fn clear_auto_commit(&mut self);
-
-    fn get_read_only(&self) -> Option<bool>;
-    fn set_read_only(&mut self, value: bool);
-    fn clear_read_only(&mut self);
-
-    fn get_catalog(&self) -> Option<String>;
-    fn set_catalog(&mut self, value: &str);
-    fn clear_catalog(&mut self);
-
-    fn get_schema(&self) -> Option<String>;
-    fn set_schema(&mut self, value: &str);
-    fn clear_schema(&mut self);
-
-    fn get_transaction_isolation(&self) -> Option<u32>;
-    fn set_transaction_isolation(&mut self, value: u32);
-    fn clear_transaction_isolation(&mut self);
-
-    // Forget every server-side setting (read only, schema, transaction isolation), for
-    // statements that reset the whole session (`RESET ALL`, `DISCARD ALL`). Auto-commit
-    // is tracked on the client side and catalog is not a Postgres setting, so both are
-    // left alone.
-    fn clear_server_settings(&mut self);
+    fn session_values(&self) -> SessionValues;
+    fn set_session_values(&mut self, values: SessionValues);
 
     // A counter that changes whenever the session moves to a different connection,
     // that is, on every `begin()` and `reset()`. A caller that recorded a change and
