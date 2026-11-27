@@ -54,11 +54,12 @@ pub trait SessionStateService {
     fn session_values(&self) -> SessionValues;
     fn set_session_values(&mut self, values: SessionValues);
 
-    // A counter that changes whenever the session moves to a different connection,
-    // that is, on every `begin()` and `reset()`. A caller that recorded a change and
-    // must later undo it compares this before and after: if it changed, the change has
-    // already been carried to (or cleared on) another connection and must not be undone.
-    fn transfer_epoch(&self) -> u64;
+    // Goes up by one whenever the session moves to a different connection, that is, on
+    // every `begin()` and `reset()`. A caller that
+    // recorded a change and must later undo it compares this before and after: if it
+    // changed, the change has already been carried to (or cleared on) another connection
+    // and must not be undone.
+    fn switch_counter(&self) -> u64;
 
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError>;

@@ -30,16 +30,16 @@ use crate::states::session_state_service::SessionStateService;
 /// be put back.
 #[derive(Debug)]
 pub(crate) struct SessionChangeUndo {
-    epoch: u64,
+    switch_counter: u64,
     before: SessionValues,
     after: SessionValues,
 }
 
 impl SessionChangeUndo {
-    /// The service's transfer epoch when the changes were recorded. A different epoch
-    /// later means the session moved to another connection in the meantime.
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch
+    /// The service's switch counter when the changes were recorded. A different
+    /// value later means the session moved to another connection in the meantime.
+    pub(crate) fn switch_counter(&self) -> u64 {
+        self.switch_counter
     }
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn record_session_changes(
     service.set_session_values(after.clone());
 
     SessionChangeUndo {
-        epoch: service.transfer_epoch(),
+        switch_counter: service.switch_counter(),
         before,
         after,
     }
@@ -75,7 +75,7 @@ pub(crate) fn record_session_changes(
 /// current value. A field the statement set to the value it already had counts as
 /// unchanged.
 pub(crate) fn undo_session_changes(service: &mut dyn SessionStateService, undo: SessionChangeUndo) {
-    if service.transfer_epoch() != undo.epoch {
+    if service.switch_counter() != undo.switch_counter {
         log::debug!(
             "[SessionStateTracking] keeping recorded session changes: the connection changed while the statement ran"
         );
@@ -106,7 +106,7 @@ pub(crate) fn undo_session_changes(service: &mut dyn SessionStateService, undo: 
 mod tests {
     use super::*;
     use crate::Properties;
-    use crate::states::session_state::{TRANSACTION_READ_COMMITTED, TRANSACTION_SERIALIZABLE};
+    use crate::states::session_state::IsolationLevel;
     use crate::states::session_state_service_impl::SessionStateServiceImpl;
 
     fn service() -> SessionStateServiceImpl {
@@ -130,7 +130,7 @@ mod tests {
                 SessionChange::ReadOnly(Some(true)),
                 SessionChange::Catalog(Some("sales".to_string())),
                 SessionChange::Schema(Some("tenant_a".to_string())),
-                SessionChange::TransactionIsolation(Some(TRANSACTION_SERIALIZABLE)),
+                SessionChange::TransactionIsolation(Some(IsolationLevel::Serializable)),
             ],
         );
 
@@ -141,7 +141,7 @@ mod tests {
                 read_only: Some(true),
                 catalog: Some("sales".to_string()),
                 schema: Some("tenant_a".to_string()),
-                transaction_isolation: Some(TRANSACTION_SERIALIZABLE),
+                transaction_isolation: Some(IsolationLevel::Serializable),
             }
         );
     }
@@ -201,7 +201,7 @@ mod tests {
             v.catalog = Some("sales".to_string());
             v.schema = Some("tenant_a".to_string());
             v.read_only = Some(true);
-            v.transaction_isolation = Some(TRANSACTION_READ_COMMITTED);
+            v.transaction_isolation = Some(IsolationLevel::ReadCommitted);
         });
 
         let undo =
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(values.read_only, Some(true));
         assert_eq!(
             values.transaction_isolation,
-            Some(TRANSACTION_READ_COMMITTED)
+            Some(IsolationLevel::ReadCommitted)
         );
     }
 

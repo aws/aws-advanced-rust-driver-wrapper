@@ -32,10 +32,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::driver_dialect::DatabaseFamily;
-use crate::states::session_state::{
-    TRANSACTION_READ_COMMITTED, TRANSACTION_READ_UNCOMMITTED, TRANSACTION_REPEATABLE_READ,
-    TRANSACTION_SERIALIZABLE,
-};
+use crate::states::session_state::IsolationLevel;
 
 /// A change to the tracked session state made by a statement.
 ///
@@ -49,8 +46,8 @@ pub enum SessionChange {
     Catalog(Option<String>),
     /// Schema search path (Postgres `search_path`), as written, quoting preserved.
     Schema(Option<String>),
-    /// Default isolation level for new transactions, as a `TRANSACTION_*` constant.
-    TransactionIsolation(Option<u32>),
+    /// Default isolation level for new transactions.
+    TransactionIsolation(Option<IsolationLevel>),
     /// Every server-side setting reset to its default (`RESET ALL`, `DISCARD ALL`).
     ResetServerSettings,
 }
@@ -76,11 +73,9 @@ pub fn detect_session_changes(sql: &str, family: DatabaseFamily) -> Vec<SessionC
         return Vec::new();
     }
 
-    let postgres = PostgreSqlDialect {};
-    let mysql = MySqlDialect {};
     let dialect: &dyn Dialect = match family {
-        DatabaseFamily::Postgres => &postgres,
-        DatabaseFamily::Mysql => &mysql,
+        DatabaseFamily::Postgres => &PostgreSqlDialect {},
+        DatabaseFamily::Mysql => &MySqlDialect {},
     };
 
     let tokens = match Tokenizer::new(dialect, sql).tokenize() {
@@ -366,7 +361,7 @@ fn bool_from_text(text: &str) -> Option<bool> {
 
 /// An isolation level written as text, in the Postgres spelling (`read committed`) or
 /// the MySQL one (`READ-COMMITTED`).
-fn isolation_from_text(text: &str) -> Option<u32> {
+fn isolation_from_text(text: &str) -> Option<IsolationLevel> {
     let normalized = text
         .to_ascii_lowercase()
         .replace(['-', '_'], " ")
@@ -374,10 +369,10 @@ fn isolation_from_text(text: &str) -> Option<u32> {
         .collect::<Vec<_>>()
         .join(" ");
     match normalized.as_str() {
-        "read uncommitted" => Some(TRANSACTION_READ_UNCOMMITTED),
-        "read committed" => Some(TRANSACTION_READ_COMMITTED),
-        "repeatable read" => Some(TRANSACTION_REPEATABLE_READ),
-        "serializable" => Some(TRANSACTION_SERIALIZABLE),
+        "read uncommitted" => Some(IsolationLevel::ReadUncommitted),
+        "read committed" => Some(IsolationLevel::ReadCommitted),
+        "repeatable read" => Some(IsolationLevel::RepeatableRead),
+        "serializable" => Some(IsolationLevel::Serializable),
         _ => None,
     }
 }
@@ -386,10 +381,10 @@ fn transaction_mode_change(mode: &TransactionMode) -> Option<SessionChange> {
     match mode {
         TransactionMode::IsolationLevel(level) => {
             let level = match level {
-                TransactionIsolationLevel::ReadUncommitted => TRANSACTION_READ_UNCOMMITTED,
-                TransactionIsolationLevel::ReadCommitted => TRANSACTION_READ_COMMITTED,
-                TransactionIsolationLevel::RepeatableRead => TRANSACTION_REPEATABLE_READ,
-                TransactionIsolationLevel::Serializable => TRANSACTION_SERIALIZABLE,
+                TransactionIsolationLevel::ReadUncommitted => IsolationLevel::ReadUncommitted,
+                TransactionIsolationLevel::ReadCommitted => IsolationLevel::ReadCommitted,
+                TransactionIsolationLevel::RepeatableRead => IsolationLevel::RepeatableRead,
+                TransactionIsolationLevel::Serializable => IsolationLevel::Serializable,
                 TransactionIsolationLevel::Snapshot => return None,
             };
             Some(SessionChange::TransactionIsolation(Some(level)))
@@ -436,7 +431,7 @@ mod tests {
     #[case::discard_plans("DISCARD PLANS", vec![])]
     #[case::characteristics_isolation(
         "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-        vec![TransactionIsolation(Some(TRANSACTION_SERIALIZABLE))]
+        vec![TransactionIsolation(Some(IsolationLevel::Serializable))]
     )]
     #[case::characteristics_read_only(
         "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
@@ -452,7 +447,7 @@ mod tests {
     )]
     #[case::default_isolation_variable(
         "SET default_transaction_isolation = 'read committed'",
-        vec![TransactionIsolation(Some(TRANSACTION_READ_COMMITTED))]
+        vec![TransactionIsolation(Some(IsolationLevel::ReadCommitted))]
     )]
     #[case::default_read_only_variable(
         "SET default_transaction_read_only = on",
@@ -493,7 +488,7 @@ mod tests {
     #[case::use_quoted_database("USE `My Db`", vec![Catalog(Some("My Db".to_string()))])]
     #[case::session_transaction_isolation(
         "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        vec![TransactionIsolation(Some(TRANSACTION_READ_COMMITTED))]
+        vec![TransactionIsolation(Some(IsolationLevel::ReadCommitted))]
     )]
     #[case::next_transaction_only("SET TRANSACTION ISOLATION LEVEL READ COMMITTED", vec![])]
     #[case::global_transaction(
@@ -506,11 +501,11 @@ mod tests {
     )]
     #[case::session_qualified_variable(
         "SET @@session.transaction_isolation = 'READ-COMMITTED'",
-        vec![TransactionIsolation(Some(TRANSACTION_READ_COMMITTED))]
+        vec![TransactionIsolation(Some(IsolationLevel::ReadCommitted))]
     )]
     #[case::unqualified_variable(
         "SET transaction_isolation = 'SERIALIZABLE'",
-        vec![TransactionIsolation(Some(TRANSACTION_SERIALIZABLE))]
+        vec![TransactionIsolation(Some(IsolationLevel::Serializable))]
     )]
     #[case::session_read_only_variable(
         "SET SESSION transaction_read_only = 1",
@@ -532,7 +527,7 @@ mod tests {
         "SET transaction_read_only = 0, transaction_isolation = 'REPEATABLE-READ'",
         vec![
             ReadOnly(Some(false)),
-            TransactionIsolation(Some(TRANSACTION_REPEATABLE_READ))
+            TransactionIsolation(Some(IsolationLevel::RepeatableRead))
         ]
     )]
     #[case::search_path_is_not_mysql("SET search_path = a", vec![])]

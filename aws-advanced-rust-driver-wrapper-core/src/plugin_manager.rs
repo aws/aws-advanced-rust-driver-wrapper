@@ -225,7 +225,7 @@ where
         }
         None => None,
     };
-    let recorded_epoch = undo.as_ref().map(SessionChangeUndo::epoch);
+    let recorded_switch_counter = undo.as_ref().map(SessionChangeUndo::switch_counter);
     let wrapper_changes: &[SessionChange] = detected.as_ref().map_or(&[], |d| &d.changes);
 
     // Borrow the wrapper through the combinator.
@@ -247,7 +247,7 @@ where
 
             if result.is_err()
                 && let Some(snapshot) = snapshot
-                && !connection_changed_since(ctx, recorded_epoch).await
+                && !connection_changed_since(ctx, recorded_switch_counter).await
             {
                 let auto_commit = wrapper.session_values().auto_commit;
                 *wrapper.session_values_mut() = SessionValues {
@@ -334,24 +334,25 @@ where
     })
 }
 
-/// Whether the session moved to another connection since `recorded_epoch` was read
-/// from the session-state service. Without a recorded epoch (no session-state service)
-/// there is nothing to compare, so the connection is treated as unchanged.
+/// Whether the session moved to another connection since `recorded_switch_counter` was
+/// read from the session-state service. Without a recorded switch counter (no
+/// session-state service) there is nothing to compare, so the connection is treated
+/// as unchanged.
 async fn connection_changed_since<D, P>(
     ctx: &PipelineContext<'_, D, P>,
-    recorded_epoch: Option<u64>,
+    recorded_switch_counter: Option<u64>,
 ) -> bool
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
-    let Some(recorded_epoch) = recorded_epoch else {
+    let Some(recorded_switch_counter) = recorded_switch_counter else {
         return false;
     };
     ctx.plugin_service
-        .with_session_state_service(|service| service.transfer_epoch())
+        .with_session_state_service(|service| service.switch_counter())
         .await
-        .is_some_and(|epoch| epoch != recorded_epoch)
+        .is_some_and(|switch_counter| switch_counter != recorded_switch_counter)
 }
 
 /// Check whether any subscribed plugin accepts the given host selection strategy.

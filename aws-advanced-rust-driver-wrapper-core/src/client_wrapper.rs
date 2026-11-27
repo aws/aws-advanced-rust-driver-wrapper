@@ -39,44 +39,10 @@ pub fn session_state_ready<'a>() -> SessionStateFuture<'a> {
 }
 
 use crate::PluginError;
-use crate::parser::session_change::SessionChange;
-
-/// Session values a wrapper tracks locally for its own connection.
-///
-/// Each field is `None` until a value is known (set through a setter or recorded from a
-/// detected session-changing statement). `None` means "the server default", so the
-/// getters on [`SessionStateMutable`] fall back to the default value without querying
-/// the database.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SessionValues {
-    pub auto_commit: Option<bool>,
-    pub read_only: Option<bool>,
-    pub catalog: Option<String>,
-    pub schema: Option<String>,
-    pub transaction_isolation: Option<u32>,
-}
-
-impl SessionValues {
-    /// Record detected session changes locally. This only updates the tracked values; it
-    /// does not run anything on the connection (the statement that caused the change does
-    /// that). [`SessionChange::ResetServerSettings`] clears the server-side settings
-    /// (read-only, schema and isolation) back to their defaults.
-    pub fn record(&mut self, changes: &[SessionChange]) {
-        for change in changes {
-            match change {
-                SessionChange::ReadOnly(value) => self.read_only = *value,
-                SessionChange::Catalog(value) => self.catalog = value.clone(),
-                SessionChange::Schema(value) => self.schema = value.clone(),
-                SessionChange::TransactionIsolation(value) => self.transaction_isolation = *value,
-                SessionChange::ResetServerSettings => {
-                    self.read_only = None;
-                    self.schema = None;
-                    self.transaction_isolation = None;
-                }
-            }
-        }
-    }
-}
+// Defined with the other session-state types; re-exported here because the wrapper
+// trait below is built around it.
+use crate::states::session_state::IsolationLevel;
+pub use crate::states::session_state::SessionValues;
 
 /// Transaction lifecycle state tracked by driver wrappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -154,13 +120,14 @@ pub trait SessionStateMutable: Send {
         self.session_values().schema.clone().unwrap_or_default()
     }
 
-    // TODO: determine if transaction_isolation should still be a u32 or an enum instead
-    fn set_transaction_isolation(&mut self, _transaction_isolation: u32) -> SessionStateFuture<'_> {
+    fn set_transaction_isolation(&mut self, _level: IsolationLevel) -> SessionStateFuture<'_> {
         session_state_ready()
     }
 
-    fn get_transaction_isolation(&self) -> u32 {
-        self.session_values().transaction_isolation.unwrap_or(0)
+    /// `None` when the level is unknown: the server default differs by database, so
+    /// there is no safe value to fall back to.
+    fn get_transaction_isolation(&self) -> Option<IsolationLevel> {
+        self.session_values().transaction_isolation
     }
 }
 
@@ -195,6 +162,7 @@ pub trait ClientWrapper: SessionStateMutable + fmt::Debug {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::session_change::SessionChange;
 
     #[derive(Default)]
     struct ValuesOnly {
@@ -211,59 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn record_sets_and_clears_values() {
-        let mut values = SessionValues::default();
-        values.record(&[
-            SessionChange::ReadOnly(Some(true)),
-            SessionChange::Catalog(Some("db".into())),
-            SessionChange::Schema(Some("app".into())),
-            SessionChange::TransactionIsolation(Some(8)),
-        ]);
-        assert_eq!(
-            values,
-            SessionValues {
-                auto_commit: None,
-                read_only: Some(true),
-                catalog: Some("db".into()),
-                schema: Some("app".into()),
-                transaction_isolation: Some(8),
-            }
-        );
-
-        values.record(&[SessionChange::Schema(None), SessionChange::Catalog(None)]);
-        assert_eq!(values.schema, None);
-        assert_eq!(values.catalog, None);
-        assert_eq!(values.read_only, Some(true));
-    }
-
-    #[test]
-    fn reset_server_settings_keeps_catalog_and_auto_commit() {
-        let mut values = SessionValues {
-            auto_commit: Some(false),
-            read_only: Some(true),
-            catalog: Some("db".into()),
-            schema: Some("app".into()),
-            transaction_isolation: Some(2),
-        };
-        values.record(&[SessionChange::ResetServerSettings]);
-        assert_eq!(
-            values,
-            SessionValues {
-                auto_commit: Some(false),
-                catalog: Some("db".into()),
-                ..SessionValues::default()
-            }
-        );
-    }
-
-    #[test]
     fn getters_fall_back_to_defaults() {
         let wrapper = ValuesOnly::default();
         assert!(wrapper.get_auto_commit());
         assert!(!wrapper.get_read_only());
         assert_eq!(wrapper.get_catalog(), "");
         assert_eq!(wrapper.get_schema(), "");
-        assert_eq!(wrapper.get_transaction_isolation(), 0);
+        assert_eq!(wrapper.get_transaction_isolation(), None);
     }
 
     #[test]
@@ -273,12 +195,15 @@ mod tests {
             SessionChange::ReadOnly(Some(true)),
             SessionChange::Catalog(Some("db".into())),
             SessionChange::Schema(Some("app".into())),
-            SessionChange::TransactionIsolation(Some(4)),
+            SessionChange::TransactionIsolation(Some(IsolationLevel::RepeatableRead)),
         ]);
         assert!(wrapper.get_read_only());
         assert_eq!(wrapper.get_catalog(), "db");
         assert_eq!(wrapper.get_schema(), "app");
-        assert_eq!(wrapper.get_transaction_isolation(), 4);
+        assert_eq!(
+            wrapper.get_transaction_isolation(),
+            Some(IsolationLevel::RepeatableRead)
+        );
     }
 
     #[tokio::test]
