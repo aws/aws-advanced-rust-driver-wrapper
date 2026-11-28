@@ -21,9 +21,7 @@
 //! pool by RAII through the guard.
 
 use crate::query_executor::sqlx_plugin_error;
-use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
-    RollbackFuture, SessionStateFuture, session_state_ready,
-};
+use aws_advanced_rust_driver_wrapper_core::client_wrapper::{RollbackFuture, SessionValues};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
@@ -40,7 +38,7 @@ pub enum SqlxPgConnectionWrapper {
         /// the wrapper in the same pipeline call, so nothing observes the hole.
         conn: Option<PgConnection>,
         tx_state: TransactionState,
-        auto_commit: bool,
+        session_values: SessionValues,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut PgConnection` and returns the connection on drop.
@@ -52,7 +50,7 @@ pub enum SqlxPgConnectionWrapper {
     Pooled {
         guard: Box<dyn PooledConn<PgConnection>>,
         tx_state: TransactionState,
-        auto_commit: bool,
+        session_values: SessionValues,
     },
 }
 
@@ -66,7 +64,7 @@ impl SqlxPgConnectionWrapper {
             Ok(Self::Direct {
                 conn: Some(conn),
                 tx_state: TransactionState::None,
-                auto_commit: true,
+                session_values: SessionValues::default(),
             })
         })
     }
@@ -97,27 +95,26 @@ impl SqlxPgConnectionWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
-            auto_commit: true,
+            session_values: SessionValues::default(),
         }
     }
 }
 
 impl SessionStateMutable for SqlxPgConnectionWrapper {
-    fn get_auto_commit(&self) -> bool {
+    fn session_values(&self) -> &SessionValues {
         match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => *auto_commit,
+            Self::Direct { session_values, .. } | Self::Pooled { session_values, .. } => {
+                session_values
+            }
         }
     }
 
-    // `auto_commit` is a locally tracked flag with no server-side effect, so there is no
-    // I/O to await.
-    fn set_auto_commit(&mut self, value: bool) -> SessionStateFuture<'_> {
+    fn session_values_mut(&mut self) -> &mut SessionValues {
         match self {
-            Self::Direct { auto_commit, .. } | Self::Pooled { auto_commit, .. } => {
-                *auto_commit = value
+            Self::Direct { session_values, .. } | Self::Pooled { session_values, .. } => {
+                session_values
             }
         }
-        session_state_ready()
     }
 }
 
@@ -165,23 +162,23 @@ impl std::fmt::Debug for SqlxPgConnectionWrapper {
             Self::Direct {
                 conn,
                 tx_state,
-                auto_commit,
+                session_values,
             } => f
                 .debug_struct("SqlxPgConnectionWrapper::Direct")
                 .field("conn", conn)
                 .field("tx_state", tx_state)
-                .field("auto_commit", auto_commit)
+                .field("session_values", session_values)
                 .finish(),
             // The boxed guard is not Debug; show the variant and the tracked
             // state only.
             Self::Pooled {
                 tx_state,
-                auto_commit,
+                session_values,
                 ..
             } => f
                 .debug_struct("SqlxPgConnectionWrapper::Pooled")
                 .field("tx_state", tx_state)
-                .field("auto_commit", auto_commit)
+                .field("session_values", session_values)
                 .finish_non_exhaustive(),
         }
     }
@@ -257,7 +254,10 @@ mod tests {
         let mut wrapper = SqlxPgConnectionWrapper::Direct {
             conn: None,
             tx_state: TransactionState::Active,
-            auto_commit: false,
+            session_values: SessionValues {
+                auto_commit: Some(false),
+                ..SessionValues::default()
+            },
         };
 
         let (taken, result) = wrapper.close_connection().await;

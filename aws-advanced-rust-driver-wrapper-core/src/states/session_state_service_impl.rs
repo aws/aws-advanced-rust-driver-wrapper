@@ -13,9 +13,11 @@
 // limitations under the License.
 
 use crate::{
-    PluginError, Properties, SessionStateMutable, property_definition,
+    PluginError, Properties, SessionStateMutable,
+    client_wrapper::SessionValues,
+    property_definition,
     states::{
-        session_state::{SessionState, SessionStateField},
+        session_state::{SessionState, can_restore_pristine},
         session_state_service::{SessionStateFn, SessionStateService},
     },
 };
@@ -24,6 +26,8 @@ pub struct SessionStateServiceImpl {
     session_state: SessionState,
     copy_session_state: Option<SessionState>,
     props: Properties,
+    /// See [`SessionStateService::switch_counter`].
+    switch_counter: u64,
 }
 
 /// Keep the first setter failure in `first_error` and log any later one, so every field
@@ -51,19 +55,22 @@ fn log_restore_failure(field: &str, result: Result<(), PluginError>) {
     }
 }
 
+/// Record the connection's value as a setting's pristine value, if none is recorded yet.
+/// `value_fn` reads the connection's value; `None` means it is unknown, which leaves the
+/// pristine value unset so it is never restored.
 fn setup_pristine_value<T>(
     reset_state_enabled_setting: bool,
-    field: &mut SessionStateField<T>,
-    value_fn: impl Fn() -> T,
+    pristine: &mut Option<T>,
+    value_fn: impl Fn() -> Option<T>,
 ) {
     if !reset_state_enabled_setting {
         return;
     }
 
-    if field.pristine_value.is_some() {
+    if pristine.is_some() {
         return;
     }
-    field.pristine_value = Some(value_fn());
+    *pristine = value_fn();
 }
 
 impl SessionStateServiceImpl {
@@ -72,6 +79,7 @@ impl SessionStateServiceImpl {
             session_state: SessionState::default(),
             copy_session_state: None,
             props,
+            switch_counter: 0,
         }
     }
 
@@ -89,8 +97,8 @@ impl SessionStateServiceImpl {
     ) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
-            &mut self.session_state.auto_commit,
-            || new_connection.get_auto_commit(),
+            &mut self.session_state.pristine.auto_commit,
+            || Some(new_connection.get_auto_commit()),
         );
         self.log_current_state();
     }
@@ -101,8 +109,8 @@ impl SessionStateServiceImpl {
     ) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
-            &mut self.session_state.read_only,
-            || new_connection.get_read_only(),
+            &mut self.session_state.pristine.read_only,
+            || Some(new_connection.get_read_only()),
         );
         self.log_current_state();
     }
@@ -110,8 +118,8 @@ impl SessionStateServiceImpl {
     pub(crate) fn setup_pristine_catalog(&mut self, new_connection: &mut dyn SessionStateMutable) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
-            &mut self.session_state.catalog,
-            || new_connection.get_catalog(),
+            &mut self.session_state.pristine.catalog,
+            || Some(new_connection.get_catalog()),
         );
         self.log_current_state();
     }
@@ -119,8 +127,8 @@ impl SessionStateServiceImpl {
     pub(crate) fn setup_pristine_schema(&mut self, new_connection: &mut dyn SessionStateMutable) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
-            &mut self.session_state.schema,
-            || new_connection.get_schema(),
+            &mut self.session_state.pristine.schema,
+            || Some(new_connection.get_schema()),
         );
         self.log_current_state();
     }
@@ -131,7 +139,7 @@ impl SessionStateServiceImpl {
     ) {
         setup_pristine_value(
             self.reset_state_enabled_setting(),
-            &mut self.session_state.transaction_isolation,
+            &mut self.session_state.pristine.transaction_isolation,
             || new_connection.get_transaction_isolation(),
         );
         self.log_current_state();
@@ -144,8 +152,25 @@ impl SessionStateServiceImpl {
 
 #[async_trait::async_trait]
 impl SessionStateService for SessionStateServiceImpl {
+    fn session_values(&self) -> SessionValues {
+        self.session_state.current.clone()
+    }
+
+    fn set_session_values(&mut self, values: SessionValues) {
+        // Only the current values change; pristine values are captured separately, when
+        // the state is applied to a connection.
+        self.session_state.current = values;
+    }
+
+    fn switch_counter(&self) -> u64 {
+        self.switch_counter
+    }
+
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError> {
+        // Bumped before any early return: a switch happened even when transfer is
+        // disabled, and callers rely on the counter to detect it.
+        self.switch_counter = self.switch_counter.wrapping_add(1);
         self.log_current_state();
 
         if !self.transfer_state_enabled_setting() && !self.reset_state_enabled_setting() {
@@ -170,11 +195,8 @@ impl SessionStateService for SessionStateServiceImpl {
 
     // clear all tracked state
     fn reset(&mut self) {
-        self.session_state.auto_commit.reset();
-        self.session_state.read_only.reset();
-        self.session_state.catalog.reset();
-        self.session_state.schema.reset();
-        self.session_state.transaction_isolation.reset();
+        self.switch_counter = self.switch_counter.wrapping_add(1);
+        self.session_state = SessionState::default();
     }
 
     // Apply current session state (of the current connection) to a new connection.
@@ -197,11 +219,13 @@ impl SessionStateService for SessionStateServiceImpl {
 
         // Every tracked field is attempted even if an earlier one fails, so the new
         // connection gets every setting it accepts. The first failure is returned once all
-        // fields have been tried; later failures are logged.
+        // fields have been tried; later failures are logged. Each pristine value is
+        // re-read from the new connection before the setting is applied to it.
         let mut first_error = None;
+        let current = self.session_state.current.clone();
 
-        if let Some(auto_commit) = self.session_state.auto_commit.value {
-            self.session_state.auto_commit.reset_pristine_value();
+        if let Some(auto_commit) = current.auto_commit {
+            self.session_state.pristine.auto_commit = None;
             self.setup_pristine_auto_commit(new_connection);
             keep_first_error(
                 &mut first_error,
@@ -210,8 +234,8 @@ impl SessionStateService for SessionStateServiceImpl {
             );
         }
 
-        if let Some(read_only) = self.session_state.read_only.value {
-            self.session_state.read_only.reset_pristine_value();
+        if let Some(read_only) = current.read_only {
+            self.session_state.pristine.read_only = None;
             self.setup_pristine_read_only(new_connection);
             keep_first_error(
                 &mut first_error,
@@ -220,8 +244,8 @@ impl SessionStateService for SessionStateServiceImpl {
             );
         }
 
-        if let Some(catalog) = self.session_state.catalog.value.clone() {
-            self.session_state.catalog.reset_pristine_value();
+        if let Some(catalog) = current.catalog {
+            self.session_state.pristine.catalog = None;
             self.setup_pristine_catalog(new_connection);
             if !catalog.is_empty() {
                 keep_first_error(
@@ -232,8 +256,8 @@ impl SessionStateService for SessionStateServiceImpl {
             }
         }
 
-        if let Some(schema) = self.session_state.schema.value.clone() {
-            self.session_state.schema.reset_pristine_value();
+        if let Some(schema) = current.schema {
+            self.session_state.pristine.schema = None;
             self.setup_pristine_schema(new_connection);
             keep_first_error(
                 &mut first_error,
@@ -242,10 +266,8 @@ impl SessionStateService for SessionStateServiceImpl {
             );
         }
 
-        if let Some(level) = self.session_state.transaction_isolation.value {
-            self.session_state
-                .transaction_isolation
-                .reset_pristine_value();
+        if let Some(level) = current.transaction_isolation {
+            self.session_state.pristine.transaction_isolation = None;
             self.setup_pristine_transaction_isolation(new_connection);
             keep_first_error(
                 &mut first_error,
@@ -277,36 +299,36 @@ impl SessionStateService for SessionStateServiceImpl {
             }
         }
 
-        if let Some(copy_session_state) = &self.copy_session_state {
-            if copy_session_state.auto_commit.can_restore_pristine()
-                && let Some(auto_commit) = copy_session_state.auto_commit.pristine_value
+        if let Some(SessionState { current, pristine }) = &self.copy_session_state {
+            if can_restore_pristine(&current.auto_commit, &pristine.auto_commit)
+                && let Some(auto_commit) = pristine.auto_commit
             {
                 log_restore_failure("auto_commit", connection.set_auto_commit(auto_commit).await);
             }
 
-            if copy_session_state.read_only.can_restore_pristine()
-                && let Some(read_only) = copy_session_state.read_only.pristine_value
+            if can_restore_pristine(&current.read_only, &pristine.read_only)
+                && let Some(read_only) = pristine.read_only
             {
                 log_restore_failure("read_only", connection.set_read_only(read_only).await);
             }
 
-            if copy_session_state.catalog.can_restore_pristine()
-                && let Some(catalog) = &copy_session_state.catalog.pristine_value
+            if can_restore_pristine(&current.catalog, &pristine.catalog)
+                && let Some(catalog) = &pristine.catalog
                 && !catalog.is_empty()
             {
                 log_restore_failure("catalog", connection.set_catalog(catalog).await);
             }
 
-            if copy_session_state.schema.can_restore_pristine()
-                && let Some(schema) = &copy_session_state.schema.pristine_value
+            if can_restore_pristine(&current.schema, &pristine.schema)
+                && let Some(schema) = &pristine.schema
             {
                 log_restore_failure("schema", connection.set_schema(schema).await);
             }
 
-            if copy_session_state
-                .transaction_isolation
-                .can_restore_pristine()
-                && let Some(level) = copy_session_state.transaction_isolation.pristine_value
+            if can_restore_pristine(
+                &current.transaction_isolation,
+                &pristine.transaction_isolation,
+            ) && let Some(level) = pristine.transaction_isolation
             {
                 log_restore_failure(
                     "transaction_isolation",
@@ -323,7 +345,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    use crate::client_wrapper::{SessionStateFuture, session_state_ready};
+    use crate::client_wrapper::{SessionStateFuture, SessionValues, session_state_ready};
+    use crate::states::session_state::IsolationLevel;
 
     /// A connection that records the session settings applied to it, and can be told to
     /// reject a schema change.
@@ -331,9 +354,18 @@ mod tests {
     struct RecordingConn {
         calls: Arc<Mutex<Vec<String>>>,
         fail_schema: bool,
+        session_values: SessionValues,
     }
 
     impl SessionStateMutable for RecordingConn {
+        fn session_values(&self) -> &SessionValues {
+            &self.session_values
+        }
+
+        fn session_values_mut(&mut self) -> &mut SessionValues {
+            &mut self.session_values
+        }
+
         fn set_auto_commit(&mut self, value: bool) -> SessionStateFuture<'_> {
             self.calls
                 .lock()
@@ -352,11 +384,11 @@ mod tests {
             session_state_ready()
         }
 
-        fn set_transaction_isolation(&mut self, level: u32) -> SessionStateFuture<'_> {
+        fn set_transaction_isolation(&mut self, level: IsolationLevel) -> SessionStateFuture<'_> {
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("transaction_isolation={level}"));
+                .push(format!("transaction_isolation={level:?}"));
             session_state_ready()
         }
     }
@@ -366,9 +398,9 @@ mod tests {
     #[tokio::test]
     async fn a_failing_setter_is_reported_after_the_other_fields_are_applied() {
         let mut service = SessionStateServiceImpl::new(Properties::new());
-        service.session_state.auto_commit.value = Some(false);
-        service.session_state.schema.value = Some("tenant_a".to_string());
-        service.session_state.transaction_isolation.value = Some(8);
+        service.session_state.current.auto_commit = Some(false);
+        service.session_state.current.schema = Some("tenant_a".to_string());
+        service.session_state.current.transaction_isolation = Some(IsolationLevel::Serializable);
 
         let mut conn = RecordingConn {
             fail_schema: true,
@@ -388,7 +420,7 @@ mod tests {
             vec![
                 "auto_commit=false".to_string(),
                 "schema=tenant_a".to_string(),
-                "transaction_isolation=8".to_string(),
+                "transaction_isolation=Serializable".to_string(),
             ]
         );
     }
@@ -399,10 +431,10 @@ mod tests {
     async fn a_failing_pristine_restore_does_not_stop_the_other_fields() {
         let mut service = SessionStateServiceImpl::new(Properties::new());
         let mut copy = SessionState::default();
-        copy.schema.value = Some("tenant_a".to_string());
-        copy.schema.pristine_value = Some("public".to_string());
-        copy.transaction_isolation.value = Some(8);
-        copy.transaction_isolation.pristine_value = Some(2);
+        copy.current.schema = Some("tenant_a".to_string());
+        copy.pristine.schema = Some("public".to_string());
+        copy.current.transaction_isolation = Some(IsolationLevel::Serializable);
+        copy.pristine.transaction_isolation = Some(IsolationLevel::ReadCommitted);
         service.copy_session_state = Some(copy);
 
         let mut conn = RecordingConn {
@@ -419,7 +451,7 @@ mod tests {
             *calls.lock().unwrap(),
             vec![
                 "schema=public".to_string(),
-                "transaction_isolation=2".to_string(),
+                "transaction_isolation=ReadCommitted".to_string(),
             ]
         );
     }
@@ -429,8 +461,8 @@ mod tests {
     #[tokio::test]
     async fn apply_current_session_state_transfers_tracked_values() {
         let mut service = SessionStateServiceImpl::new(Properties::new());
-        service.session_state.auto_commit.value = Some(false);
-        service.session_state.schema.value = Some("tenant_a".to_string());
+        service.session_state.current.auto_commit = Some(false);
+        service.session_state.current.schema = Some("tenant_a".to_string());
 
         let mut conn = RecordingConn::default();
         let calls = Arc::clone(&conn.calls);
@@ -453,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn async_hook_that_handles_the_transfer_skips_the_default() {
         let mut service = SessionStateServiceImpl::new(Properties::new());
-        service.session_state.auto_commit.value = Some(false);
+        service.session_state.current.auto_commit = Some(false);
 
         let hook: SessionStateFn = Box::new(|_state, _conn| Box::pin(async { true }));
 
@@ -468,5 +500,84 @@ mod tests {
             calls.lock().unwrap().is_empty(),
             "a handled transfer must not fall through to the defaults"
         );
+    }
+
+    /// The tracked values start untracked, take the values they are set to, and return
+    /// to untracked when set to `None`.
+    #[test]
+    fn tracked_values_can_be_set_read_and_cleared() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        assert_eq!(service.session_values(), SessionValues::default());
+
+        let tracked = SessionValues {
+            auto_commit: Some(false),
+            read_only: Some(true),
+            catalog: Some("sales".to_string()),
+            schema: Some("\"Tenant A\", public".to_string()),
+            transaction_isolation: Some(IsolationLevel::Serializable),
+        };
+        service.set_session_values(tracked.clone());
+        assert_eq!(service.session_values(), tracked);
+
+        service.set_session_values(SessionValues::default());
+        assert_eq!(service.session_values(), SessionValues::default());
+    }
+
+    /// Replacing the tracked values leaves the pristine values alone, so a connection
+    /// can still be restored after the application changes or resets a setting.
+    #[test]
+    fn setting_values_keeps_the_pristine_values() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.pristine.schema = Some("public".to_string());
+        service.session_state.pristine.read_only = Some(false);
+
+        service.set_session_values(SessionValues {
+            schema: Some("tenant_a".to_string()),
+            read_only: Some(true),
+            ..SessionValues::default()
+        });
+        service.set_session_values(SessionValues::default());
+
+        assert_eq!(
+            service.session_state.pristine.schema.as_deref(),
+            Some("public")
+        );
+        assert_eq!(service.session_state.pristine.read_only, Some(false));
+    }
+
+    /// The switch counter moves on every switch (`begin`) and every fresh session
+    /// (`reset`), even when transfer and reset are both disabled, and on nothing else.
+    #[test]
+    fn switch_counter_moves_on_begin_and_reset_only() {
+        let mut props = Properties::new();
+        props.set(
+            property_definition::TRANSFER_SESSION_STATE_ON_SWITCH.name,
+            "false",
+        );
+        props.set(
+            property_definition::RESET_SESSION_STATE_ON_CLOSE.name,
+            "false",
+        );
+        let mut service = SessionStateServiceImpl::new(props);
+
+        let start = service.switch_counter();
+        service.set_session_values(SessionValues {
+            schema: Some("tenant_a".to_string()),
+            ..SessionValues::default()
+        });
+        service.set_session_values(SessionValues::default());
+        service.complete();
+        assert_eq!(
+            service.switch_counter(),
+            start,
+            "recording does not move it"
+        );
+
+        service.begin().expect("begin succeeds");
+        service.complete();
+        assert_eq!(service.switch_counter(), start.wrapping_add(1));
+
+        service.reset();
+        assert_eq!(service.switch_counter(), start.wrapping_add(2));
     }
 }

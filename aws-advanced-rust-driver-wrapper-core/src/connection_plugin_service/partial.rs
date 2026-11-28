@@ -43,6 +43,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager;
 use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
+use crate::states::session_state_service::SessionStateService;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
@@ -326,6 +327,17 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         D: DriverDialect + 'static,
     {
         panic!("PartialPluginService: set_current_connection() is not supported for monitors");
+    }
+
+    /// Monitor connections track no session state. Unlike the other unsupported methods
+    /// this is a no-op rather than a panic: the execute pipeline calls it for every
+    /// statement, and a monitor connection must not fail because of it.
+    async fn with_session_state_service<R, F>(&self, _f: F) -> Option<R>
+    where
+        F: FnOnce(&mut dyn SessionStateService) -> R + Send,
+        R: Send,
+    {
+        None
     }
 
     async fn refresh_host_list(

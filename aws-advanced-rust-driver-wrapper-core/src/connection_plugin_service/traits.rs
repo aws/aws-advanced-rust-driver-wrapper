@@ -32,6 +32,7 @@ use crate::host_list_provider::traits::HostListProvider;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::PluginType;
 use crate::properties::Properties;
+use crate::states::session_state_service::SessionStateService;
 use std::sync::Arc;
 
 /// Interface for plugins to access shared connection state.
@@ -100,6 +101,21 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     ) -> ConnectionSwitchResult<D>
     where
         D: DriverDialect + 'static;
+
+    // -- Session state --
+
+    /// Run `f` against the session-state service and return its result.
+    ///
+    /// The service is held only for the duration of `f`, which is synchronous, so the
+    /// async transfer methods stay internal to [`set_current_connection`]. Returns
+    /// `None` when this service tracks no session state (monitor connections).
+    ///
+    /// [`set_current_connection`]: Self::set_current_connection
+    #[allow(async_fn_in_trait)]
+    async fn with_session_state_service<R, F>(&self, f: F) -> Option<R>
+    where
+        F: FnOnce(&mut dyn SessionStateService) -> R + Send,
+        R: Send;
 
     // -- Host topology --
 

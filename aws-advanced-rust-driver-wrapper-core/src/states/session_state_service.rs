@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::client_wrapper::SessionValues;
 use crate::{PluginError, SessionStateMutable, states::session_state::SessionState};
 use async_trait::async_trait;
 use std::future::Future;
@@ -42,6 +43,24 @@ pub type SessionStateFn = Box<
 
 #[async_trait]
 pub trait SessionStateService {
+    // ── Tracked session values ──────────────────────────────────────────────
+    //
+    // The values the application's session now has, as observed from the SQL it
+    // executes. They are read and replaced as a whole. Setting them does not touch any
+    // connection: the statement itself changes the server. A `None` field is untracked
+    // (never set, or put back to the server default by `RESET x`, `SET x TO DEFAULT`,
+    // `RESET ALL` and the like). Replacing the values leaves the pristine values alone.
+
+    fn session_values(&self) -> SessionValues;
+    fn set_session_values(&mut self, values: SessionValues);
+
+    // Goes up by one whenever the session moves to a different connection, that is, on
+    // every `begin()` and `reset()`. A caller that
+    // recorded a change and must later undo it compares this before and after: if it
+    // changed, the change has already been carried to (or cleared on) another connection
+    // and must not be undone.
+    fn switch_counter(&self) -> u64;
+
     // Begin session transfer process
     fn begin(&mut self) -> Result<(), PluginError>;
     // Complete session transfer process. This method should be called despite whether

@@ -824,6 +824,15 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
             .await
     }
 
+    async fn with_session_state_service<R, F>(&self, f: F) -> Option<R>
+    where
+        F: FnOnce(&mut dyn SessionStateService) -> R + Send,
+        R: Send,
+    {
+        let mut service = self.session_state_service.lock().await;
+        Some(f(&mut **service))
+    }
+
     fn all_hosts(&self) -> Vec<HostSpec> {
         self.state.lock().unwrap().hosts.clone()
     }

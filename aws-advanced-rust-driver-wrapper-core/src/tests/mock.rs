@@ -23,7 +23,7 @@
 //! - For service stubs (`StorageService`, `MonitorService`, `EventPublisher`),
 //!   the concrete no-op implementations can be used directly in tests — no mocking needed.
 
-use crate::client_wrapper::{ClientWrapper, SessionStateMutable, TransactionState};
+use crate::client_wrapper::{ClientWrapper, SessionStateMutable, SessionValues, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::database_dialect::TopologyInfo;
 use crate::database_dialect::dialect::DatabaseDialectType;
@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex};
 pub struct MockWrapper {
     inner: Vec<u8>,
     transaction_state: TransactionState,
+    session_values: SessionValues,
 }
 
 impl MockWrapper {
@@ -48,6 +49,7 @@ impl MockWrapper {
         Self {
             inner: Vec::new(),
             transaction_state: TransactionState::None,
+            session_values: SessionValues::default(),
         }
     }
 
@@ -57,11 +59,19 @@ impl MockWrapper {
         Self {
             inner: Vec::new(),
             transaction_state: TransactionState::Active,
+            session_values: SessionValues::default(),
         }
     }
 }
 
-impl SessionStateMutable for MockWrapper {}
+impl SessionStateMutable for MockWrapper {
+    fn session_values(&self) -> &SessionValues {
+        &self.session_values
+    }
+    fn session_values_mut(&mut self) -> &mut SessionValues {
+        &mut self.session_values
+    }
+}
 
 impl ClientWrapper for MockWrapper {
     type Inner = Vec<u8>;

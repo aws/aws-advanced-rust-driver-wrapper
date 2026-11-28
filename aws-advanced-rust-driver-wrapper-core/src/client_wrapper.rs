@@ -39,6 +39,10 @@ pub fn session_state_ready<'a>() -> SessionStateFuture<'a> {
 }
 
 use crate::PluginError;
+// Defined with the other session-state types; re-exported here because the wrapper
+// trait below is built around it.
+use crate::states::session_state::IsolationLevel;
+pub use crate::states::session_state::SessionValues;
 
 /// Transaction lifecycle state tracked by driver wrappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,19 +66,34 @@ pub enum TransactionState {
 /// (supertrait bound below), so `&mut wrapper` coerces to `&mut dyn SessionStateMutable`
 /// with no erasure of the inner connection and no re-boxing.
 ///
-/// Every method has a default so a wrapper only implements the ones its driver supports;
-/// the defaults are conservative no-ops / neutral values.
+/// Each wrapper stores its session values locally in a [`SessionValues`]
+/// (`session_values()` / `session_values_mut()`), so the getters read them without
+/// querying the database. Recording a detected change is synchronous and local
+/// ([`SessionValues::record`]); applying a value is the async setter's job (run the SQL,
+/// then update the local value).
+///
+/// The getters and `set_auto_commit` have defaults over the local values. The other
+/// setters default to no-ops because applying them needs driver-specific SQL.
 //
-// TODO: implement these against the real driver connection per wrapper (most are no-op
-// defaults today). Session-state transfer is inert until they do real work and a tracking
-// seam populates `SessionState`.
+// TODO: implement the remaining setters against the real driver connection per wrapper.
+// Session-state transfer cannot apply read-only, catalog, schema or isolation until they do.
 pub trait SessionStateMutable: Send {
-    fn set_auto_commit(&mut self, _auto_commit: bool) -> SessionStateFuture<'_> {
+    /// The session values tracked locally for this connection.
+    fn session_values(&self) -> &SessionValues;
+
+    /// Mutable access to the locally tracked session values. Updating them does not touch
+    /// the connection.
+    fn session_values_mut(&mut self) -> &mut SessionValues;
+
+    /// Autocommit is a client-side flag with no server-side effect, so the default only
+    /// updates the local value.
+    fn set_auto_commit(&mut self, auto_commit: bool) -> SessionStateFuture<'_> {
+        self.session_values_mut().auto_commit = Some(auto_commit);
         session_state_ready()
     }
 
     fn get_auto_commit(&self) -> bool {
-        true
+        self.session_values().auto_commit.unwrap_or(true)
     }
 
     fn set_read_only(&mut self, _read_only: bool) -> SessionStateFuture<'_> {
@@ -82,7 +101,7 @@ pub trait SessionStateMutable: Send {
     }
 
     fn get_read_only(&self) -> bool {
-        false
+        self.session_values().read_only.unwrap_or(false)
     }
 
     fn set_catalog<'a>(&'a mut self, _catalog: &'a str) -> SessionStateFuture<'a> {
@@ -90,7 +109,7 @@ pub trait SessionStateMutable: Send {
     }
 
     fn get_catalog(&self) -> String {
-        String::new()
+        self.session_values().catalog.clone().unwrap_or_default()
     }
 
     fn set_schema<'a>(&'a mut self, _schema: &'a str) -> SessionStateFuture<'a> {
@@ -98,16 +117,17 @@ pub trait SessionStateMutable: Send {
     }
 
     fn get_schema(&self) -> String {
-        String::new()
+        self.session_values().schema.clone().unwrap_or_default()
     }
 
-    // TODO: determine if transaction_isolation should still be a u32 or an enum instead
-    fn set_transaction_isolation(&mut self, _transaction_isolation: u32) -> SessionStateFuture<'_> {
+    fn set_transaction_isolation(&mut self, _level: IsolationLevel) -> SessionStateFuture<'_> {
         session_state_ready()
     }
 
-    fn get_transaction_isolation(&self) -> u32 {
-        0
+    /// `None` when the level is unknown: the server default differs by database, so
+    /// there is no safe value to fall back to.
+    fn get_transaction_isolation(&self) -> Option<IsolationLevel> {
+        self.session_values().transaction_isolation
     }
 }
 
@@ -137,4 +157,60 @@ pub trait ClientWrapper: SessionStateMutable + fmt::Debug {
     /// transaction. Runs the driver's real rollback, so it is async and takes
     /// &mut self.
     fn rollback(&mut self) -> RollbackFuture<'_>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::session_change::SessionChange;
+
+    #[derive(Default)]
+    struct ValuesOnly {
+        values: SessionValues,
+    }
+
+    impl SessionStateMutable for ValuesOnly {
+        fn session_values(&self) -> &SessionValues {
+            &self.values
+        }
+        fn session_values_mut(&mut self) -> &mut SessionValues {
+            &mut self.values
+        }
+    }
+
+    #[test]
+    fn getters_fall_back_to_defaults() {
+        let wrapper = ValuesOnly::default();
+        assert!(wrapper.get_auto_commit());
+        assert!(!wrapper.get_read_only());
+        assert_eq!(wrapper.get_catalog(), "");
+        assert_eq!(wrapper.get_schema(), "");
+        assert_eq!(wrapper.get_transaction_isolation(), None);
+    }
+
+    #[test]
+    fn getters_read_local_values() {
+        let mut wrapper = ValuesOnly::default();
+        wrapper.session_values_mut().record(&[
+            SessionChange::ReadOnly(Some(true)),
+            SessionChange::Catalog(Some("db".into())),
+            SessionChange::Schema(Some("app".into())),
+            SessionChange::TransactionIsolation(Some(IsolationLevel::RepeatableRead)),
+        ]);
+        assert!(wrapper.get_read_only());
+        assert_eq!(wrapper.get_catalog(), "db");
+        assert_eq!(wrapper.get_schema(), "app");
+        assert_eq!(
+            wrapper.get_transaction_isolation(),
+            Some(IsolationLevel::RepeatableRead)
+        );
+    }
+
+    #[tokio::test]
+    async fn default_set_auto_commit_updates_local_value() {
+        let mut wrapper = ValuesOnly::default();
+        wrapper.set_auto_commit(false).await.unwrap();
+        assert_eq!(wrapper.session_values().auto_commit, Some(false));
+        assert!(!wrapper.get_auto_commit());
+    }
 }

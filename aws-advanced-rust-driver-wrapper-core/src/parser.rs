@@ -31,6 +31,7 @@
 pub mod annotation_parser;
 mod lexer;
 pub mod routing_hint;
+pub mod session_change;
 pub mod sql_analysis;
 pub mod sql_context;
 pub mod statement_split;
