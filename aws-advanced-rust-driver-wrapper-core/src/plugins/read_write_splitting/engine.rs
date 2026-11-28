@@ -51,9 +51,8 @@ use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 
 /// The methods a read/write splitting plugin subscribes to.
 ///
-/// Lifecycle hooks (`open`, `notify_connection_changed`, `close`), the execute-family,
-/// and the statement-preparation methods (`prepare`, `prepare_typed`, `describe`), which
-/// also carry SQL. `set_read_only` / `set_auto_commit` are intentionally absent: no such
+/// Lifecycle hooks (`open`, `notify_connection_changed`) plus the
+/// execute-family. `set_read_only` / `set_auto_commit` are intentionally absent: no such
 /// routable method is wired through the pipeline yet (see the module deferral notes).
 // TODO(Stage 3): the JDBC design composes the subscription set from the routing
 // signal's `extra_subscribed_methods`. Here it is hardcoded; reconcile the two (have
@@ -62,7 +61,6 @@ pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
     HashSet::from([
         db_method::OPEN,
         db_method::NOTIFY_CONNECTION_CHANGED,
-        db_method::CONNECTION_CLOSE,
         db_method::EXECUTE,
         db_method::EXECUTE_WITH,
         db_method::QUERY,
@@ -72,9 +70,6 @@ pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
         db_method::SIMPLE_QUERY,
         db_method::FETCH_MANY,
         db_method::FETCH_OPTIONAL,
-        db_method::PREPARE,
-        db_method::PREPARE_TYPED,
-        db_method::DESCRIBE,
     ])
 }
 
@@ -295,15 +290,6 @@ mod tests {
         assert!(methods.contains(db_method::FETCH_MANY));
         // Not a subscribe-to-everything plugin.
         assert!(!methods.contains(db_method::ALL));
-    }
-
-    #[test]
-    fn subscribed_methods_cover_statement_preparation_and_close() {
-        let methods = subscribed_method_names();
-        assert!(methods.contains(db_method::PREPARE));
-        assert!(methods.contains(db_method::PREPARE_TYPED));
-        assert!(methods.contains(db_method::DESCRIBE));
-        assert!(methods.contains(db_method::CONNECTION_CLOSE));
     }
 
     #[test]
