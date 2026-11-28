@@ -401,7 +401,7 @@ mod tests {
     fn test_auto_read_write_splitting_sorts_after_sql_parser_before_terminal() {
         let mut props = Properties::new();
         // Supplied out of weight order to prove the sort places them correctly:
-        // sqlParser (1050) must precede autoReadWriteSplitting (1100), which consumes
+        // sqlParser (1050) must precede autoReadWriteSplitting (1150), which consumes
         // the SqlContext the parser produces; DefaultConnectionPlugin is appended last.
         props.set("wrapperPlugins", "autoReadWriteSplitting,sqlParser");
         let builder = ConnectionPluginChainBuilder::new();

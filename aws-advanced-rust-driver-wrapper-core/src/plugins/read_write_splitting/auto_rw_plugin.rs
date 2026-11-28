@@ -80,7 +80,11 @@ impl AutoReadWriteSplittingPlugin {
     }
 
     /// The shared orchestration engine. Exposed for later stages and tests.
-    pub fn engine(&self) -> &RwSplitEngine {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by tests now and by later stages")
+    )]
+    pub(crate) fn engine(&self) -> &RwSplitEngine {
         &self.engine
     }
 

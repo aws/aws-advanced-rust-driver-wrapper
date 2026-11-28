@@ -14,11 +14,10 @@
 
 //! `RwSplitContext` — the mutable engine state the seams read and update.
 //!
-//! This is the Rust analog of the JDBC `RwSplitContext` interface. The engine owns one
-//! of these and hands it to the seams so they can inspect the current routing state
-//! (which host is the sticky writer/reader, whether a split is in progress) and record
-//! the hosts they switched to. Keeping this state behind a single struct is what lets
-//! the seams stay small and independently testable.
+//! The engine owns one of these and hands it to the seams so they can inspect the
+//! current routing state (which host is the sticky writer/reader, whether a split
+//! is in progress) and record the hosts they switched to. Keeping this state
+//! behind a single struct is what lets the seams stay small and independently testable.
 //!
 //! ## Why host specs, not connection wrappers
 //!
@@ -28,8 +27,7 @@
 //! owned by the `PluginService` (generic at call time) and, during `execute`, by the
 //! in-flight owned wrapper the plugin receives. This context therefore tracks the sticky
 //! *host specs* and the split flag — everything needed to decide routing — while the
-//! actual cached-wrapper reuse (Option B's connection swap) is handled through call-time
-//! state. See the module deferral notes.
+//! actual cached-wrapper reuse is handled through call-time state. See the module deferral notes.
 //!
 //! TODO(Stage 5/6): implement cached-wrapper reuse. A switch replaces the in-flight
 //! owned wrapper in place (`PluginService::set_current_connection`); the sticky
@@ -43,7 +41,7 @@ use crate::host_info::HostSpec;
 #[derive(Debug, Default)]
 pub struct RwSplitContext {
     /// True while the plugin is actively splitting (has switched away from, or is
-    /// managing, the originally-connected host). Mirrors JDBC's `inReadWriteSplit`.
+    /// managing, the originally-connected host).
     in_read_write_split: bool,
 
     /// The host the sticky writer connection is attached to, once one is established.
