@@ -37,7 +37,7 @@ log = "0.4"
 tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
 
 [dev-dependencies]
-rstest = "0.28"
+rstest = "0.29"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 # Used by the `basic_pool` example.
 dotenvy = "0.15"
