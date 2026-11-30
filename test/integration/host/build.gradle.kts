@@ -49,7 +49,7 @@ dependencies {
     // The BOM keeps every AWS SDK artifact on one version, so the service clients
     // and the shared SDK core they depend on always match. Add new SDK artifacts
     // without a version.
-    testImplementation(platform("software.amazon.awssdk:bom:2.59.8"))
+    testImplementation(platform("software.amazon.awssdk:bom:2.59.10"))
     testImplementation("software.amazon.awssdk:rds")
     testImplementation("software.amazon.awssdk:ec2")
     testImplementation("software.amazon.awssdk:secretsmanager")
