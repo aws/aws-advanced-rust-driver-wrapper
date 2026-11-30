@@ -45,6 +45,17 @@ jobs:
     - name: Verify MSRV of crates
       run: cargo msrv verify --path ${{ matrix.crate }}
 
+  linting:
+    name: "Linting"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Check license headers
+        run: bash .github/scripts/check-license-headers.sh
+      - name: Run clippy
+        run: cargo clippy --workspace --all-features --all-targets -- -Dwarnings
+
   tests:
     name: "Run tests"
     runs-on: ubuntu-latest
@@ -52,9 +63,16 @@ jobs:
     strategy:
       matrix:
         crate: ${{ fromJSON(needs.fetch-metadata.outputs.metadata).packages.*.name }}
+        crate-version: ${{ fromJSON(needs.fetch-metadata.outputs.metadata).packages.*.version }}
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+      - name: Check crate versions match release tag
+        run:  if: ${{ github.ref_name != matrix.crate-version }}
+        uses: actions/github-script@v3
+        with:
+          script: |
+            core.setFailed('crate version did not match release tag version') 
       # Reclaim preinstalled tooling up front. Compiling the whole workspace with
       # `--all-features` and the native crates (aws-lc-sys, psm) exhausts the
       # ~14 GB `ubuntu-latest` disk during the test builds, long before coverage.
@@ -69,10 +87,6 @@ jobs:
           large-packages: true
           docker-images: true
           swap-storage: true
-      - name: Check license headers
-        run: bash .github/scripts/check-license-headers.sh
-      - name: Run clippy
-        run: cargo clippy --workspace --all-features --all-targets -- -Dwarnings
       - name: Run tests
         run: cargo test -p ${{ matrix.crate }} --all-features
       - name: Check formatting of crates 
@@ -95,7 +109,7 @@ jobs:
       run: cargo test --manifest-path test/integration/container/Cargo.toml --lib
 
   ubuntu-latest-rust-wrapper-release-gh-draft:
-    needs: [tests, msrv, integration-crate]
+    needs: [tests, msrv, linting, integration-crate]
     name: "Build And Release Draft"
     runs-on: ubuntu-latest
     steps:
