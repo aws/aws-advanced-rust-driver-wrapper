@@ -66,7 +66,7 @@ webpki-roots = "1.0"
 bytes = "1"
 dotenvy = "0.15"
 proptest = "1"
-rstest = "0.28"
+rstest = "0.29"
 # KMS example and integration test provisioning: a direct KMS SDK client to
 # generate the data key, AWS config to load credentials, base64 to encode the
 # wrapped data key for storage, and rand for the per-key HMAC secret. Pinned to

@@ -130,4 +130,4 @@ postgres-native-tls = "0.5"
 
 [dev-dependencies]
 # Parameterized cases for the external-pool transaction tests.
-rstest = "0.28"
+rstest = "0.29"

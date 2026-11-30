@@ -41,7 +41,7 @@ log = "0.4"
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
 
 [dev-dependencies]
-rstest = "0.28"
+rstest = "0.29"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 # Used by the `basic_pool_postgres` example.
 dotenvy = "0.15"
