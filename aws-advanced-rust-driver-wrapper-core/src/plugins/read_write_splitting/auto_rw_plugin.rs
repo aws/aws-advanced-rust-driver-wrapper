@@ -319,7 +319,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(7u8))
             })
             .await;
@@ -349,7 +349,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = DBMethod::new(db_method::PREPARE, false, false, false, false);
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(3u8))
             })
             .await;
@@ -391,7 +391,7 @@ mod tests {
         plant_plain_read(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(2u8))
             })
             .await;
@@ -424,7 +424,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(1u8))
             })
             .await;
@@ -452,7 +452,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(2u8))
             })
             .await;
@@ -485,7 +485,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 // Must never run: a fatal topology refresh short-circuits before execute.
                 (w, Ok(3u8))
             })
@@ -524,7 +524,7 @@ mod tests {
         // writer, whose connect is scripted to fail.
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 // Must never run: the fatal writer-switch failure short-circuits execute.
                 (w, Ok(5u8))
             })
@@ -594,7 +594,7 @@ mod tests {
         // switch.
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(9u8))
             })
             .await;
@@ -631,7 +631,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(4u8))
             })
             .await;
@@ -663,7 +663,7 @@ mod tests {
         // No routing hint → SQL signal falls back to Writer.
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(5u8))
             })
             .await;
@@ -695,7 +695,7 @@ mod tests {
         plant_read_decision(&ctx);
         let method = exec_method();
         let result: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(6u8))
             })
             .await;
@@ -747,12 +747,9 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        crate::plugin_manager::run_execute(
-            &env.plugins,
-            &ctx,
-            &method,
-            |w| async move { (w, Ok(7u8)) },
-        )
+        crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
+            (w, Ok(7u8))
+        })
         .await
     }
 
@@ -1037,7 +1034,7 @@ mod tests {
     async fn run_once(env: &Env, ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
         let method = exec_method();
         let _: Result<u8, Error> =
-            crate::plugin_manager::run_execute(&env.plugins, ctx, &method, |w| async move {
+            crate::plugin_manager::run_execute_chain(&env.plugins, ctx, &method, |w| async move {
                 (w, Ok(0u8))
             })
             .await;

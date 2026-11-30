@@ -40,7 +40,7 @@ use std::sync::Arc;
 ///
 /// Methods take `&self` — the implementor uses interior mutability (Mutex)
 /// for mutable state.
-pub trait PluginServiceTrait<D>: Send + Sync {
+pub(crate) trait PluginServiceTrait<D>: Send + Sync {
     // -- Connection state --
 
     fn current_host(&self) -> Option<HostSpec>;
@@ -62,19 +62,6 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     /// Establish a new connection to the given host through the plugin chain.
     #[allow(async_fn_in_trait)]
     async fn connect<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static;
-
-    /// Establish a new connection bypassing custom connection providers.
-    #[allow(async_fn_in_trait)]
-    async fn force_connect<P>(
         &self,
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
@@ -157,17 +144,6 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
 
-    fn get_host_spec_by_strategy<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        role: Option<&HostRole>,
-        strategy: &str,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static;
-
     fn get_host_spec_by_strategy_from_hosts<P>(
         &self,
         plugins: &[ConnectionPlugin],
@@ -245,20 +221,4 @@ pub trait PluginServiceTrait<D>: Send + Sync {
         plugins: &[ConnectionPlugin],
         props: &Properties,
     ) -> Result<(), Error>;
-
-    #[allow(async_fn_in_trait)]
-    async fn force_refresh_host_list(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-    ) -> Result<bool, Error>;
-
-    #[allow(async_fn_in_trait)]
-    async fn force_refresh_host_list_with_timeout(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-        verify_writer: bool,
-        timeout_ms: u64,
-    ) -> Result<bool, Error>;
 }

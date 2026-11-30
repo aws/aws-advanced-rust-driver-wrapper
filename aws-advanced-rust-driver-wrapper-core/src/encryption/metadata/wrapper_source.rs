@@ -224,7 +224,7 @@ where
         // Force-open: authentication plugins still supply credentials, while
         // plugins that manage the application connection (failover, initial
         // connection routing) leave this side connection alone.
-        run_force_open::<D, P>(&plugins, &self.host, &ctx, None, true).await
+        run_force_open::<D, P>(plugins.as_slice(), &self.host, &ctx, None, true).await
     }
 }
 

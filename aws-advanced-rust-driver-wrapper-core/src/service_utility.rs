@@ -135,7 +135,7 @@ where
     // installed on the shared container under this connection's `bgd_id` so every chain
     // that serves the same deployment resolves the same factory. Only a chain that holds
     // the plugin installs one, since nothing else reads it.
-    if chain_has_blue_green(&plugins) {
+    if chain_has_blue_green(plugins.as_slice()) {
         core_services.set_bg_connect_factory(
             crate::plugins::blue_green_plugin::resolve_bgd_id(&props),
             || {
@@ -184,7 +184,10 @@ where
     // because the consequences are not obvious — without topology there is one known
     // host, so reader routing, failover, and blue/green host discovery all degrade to
     // that single endpoint.
-    if let Err(e) = plugin_service.refresh_host_list(&plugins, &props).await {
+    if let Err(e) = plugin_service
+        .refresh_host_list(plugins.as_slice(), &props)
+        .await
+    {
         log::warn!(
             "[ServiceUtility] initial topology refresh failed; continuing with the \
              connection string host only, so features that depend on topology \
@@ -212,7 +215,7 @@ where
     );
 
     log::debug!("[ServiceUtility] running open pipeline");
-    let wrapper = run_open::<D, P>(&plugins, &url_host, &ctx, None, true).await?;
+    let wrapper = run_open::<D, P>(plugins.as_slice(), &url_host, &ctx, None, true).await?;
     drop(ctx);
 
     // Snapshot the URL host for the metadata connection before it is moved into
@@ -233,14 +236,16 @@ where
         connected_host.role
     );
     plugin_service
-        .set_initial_connection(&plugins, wrapper, connected_host, None)
+        .set_initial_connection(plugins.as_slice(), wrapper, connected_host, None)
         .await;
     // The routing record has been consumed. Clear it so a later reader cannot mistake a
     // stale entry for a host the open pipeline just routed to.
     holder.set_routed_host_spec(None);
 
     log::debug!("[ServiceUtility] refreshing host list (post-connect topology update)");
-    plugin_service.refresh_host_list(&plugins, &props).await?;
+    plugin_service
+        .refresh_host_list(plugins.as_slice(), &props)
+        .await?;
 
     // Build per-connection encryption services before the container is assembled,
     // while the owned handles a dedicated metadata connection needs are still in
@@ -289,6 +294,7 @@ where
 fn chain_has_kms_plugin(plugins: &crate::plugin_manager::PluginChain) -> bool {
     use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
     plugins
+        .as_slice()
         .iter()
         .any(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
 }

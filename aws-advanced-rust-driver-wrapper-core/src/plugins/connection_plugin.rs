@@ -60,12 +60,12 @@ use crate::plugins::federated_auth::SamlAuthPlugin;
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 
 /// Type-erased return value flowing through the execute pipeline.
-pub type AnyResult = Box<dyn Any + Send>;
+pub(crate) type AnyResult = Box<dyn Any + Send>;
 
 /// Next-callable for the open pipeline.
 /// Receives the target host; plugins call this to delegate downstream.
 /// The `PipelineContext` is captured in the closure's environment.
-pub type OpenFunc<'a, D> = dyn Fn(
+pub(crate) type OpenFunc<'a, D> = dyn Fn(
         &HostSpec,
     )
         -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, Error>> + Send + 'a>>
@@ -78,14 +78,14 @@ pub type OpenFunc<'a, D> = dyn Fn(
 /// The wrapper is `None` only when the call was abandoned (for example by
 /// `socket_timeout`) and its connection was closed; otherwise it is always
 /// returned, even on error.
-pub type ExecuteOutput<D> = (
+pub(crate) type ExecuteOutput<D> = (
     Option<<D as DriverDialect>::Wrapper>,
     Result<AnyResult, Error>,
 );
 
 /// Owned next-callable for the execute pipeline. Takes owned Wrapper and returns
 /// an [`ExecuteOutput`].
-pub type ExecuteFunc<'a, D> = Box<
+pub(crate) type ExecuteFunc<'a, D> = Box<
     dyn FnOnce(
             <D as DriverDialect>::Wrapper,
         ) -> Pin<Box<dyn Future<Output = ExecuteOutput<D>> + Send + 'a>>
@@ -143,9 +143,10 @@ macro_rules! delegate_async {
 
 // ─── ConnectionPlugin Enum ────────────────────────────────────────────────────
 
-#[non_exhaustive]
+// Each variant is named after the plugin type it holds.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug)]
-pub enum ConnectionPlugin {
+pub(crate) enum ConnectionPlugin {
     #[cfg(feature = "aws-secrets-manager")]
     AwsSecretsManagerPlugin(AwsSecretsManagerPlugin),
     DefaultConnectionPlugin(DefaultConnectionPlugin),
@@ -196,7 +197,7 @@ pub(crate) fn chain_has_blue_green(plugins: &[ConnectionPlugin]) -> bool {
 
 // Used when determining which plugin to skip. We don't need the full plugin.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum PluginType {
+pub(crate) enum PluginType {
     #[cfg(feature = "aws-secrets-manager")]
     SecretsManager,
     Default,

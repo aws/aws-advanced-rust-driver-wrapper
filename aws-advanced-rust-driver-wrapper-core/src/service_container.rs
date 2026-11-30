@@ -247,7 +247,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let plugins: PluginChain = Vec::new();
+        let plugins = PluginChain::new(Vec::new());
 
         FullServiceContainer::new(
             plugins,

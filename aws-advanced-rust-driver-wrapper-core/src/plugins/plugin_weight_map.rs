@@ -47,7 +47,7 @@ use std::collections::HashMap;
 /// | `aws_secrets_manager`  | 1900   |
 /// | `federated_auth`      | 2000   |
 /// | `okta`               | 2000   |
-pub struct PluginWeightMap {
+pub(crate) struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
 }
 

@@ -64,10 +64,44 @@ use std::time::Duration;
 /// Boxed future for execute chain results.
 type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = ExecuteOutput<D>> + Send + 'a>>;
 
-/// The plugin chain — an owned list of plugins built once per connection (or
-/// per monitor). Monitors create their own independent chain via
+/// The plugin chain: an owned, ordered list of plugins built once per
+/// connection (or per monitor). Monitors create their own independent chain via
 /// `build_plugin_chain()`.
-pub type PluginChain = Vec<ConnectionPlugin>;
+///
+/// Opaque so the set of plugin kinds the chain can hold may grow without
+/// changing the public API. The plugin interface and the chain's element type
+/// are crate-private:
+///
+/// ```compile_fail
+/// use aws_advanced_rust_driver_wrapper_core::plugins::connection_plugin_trait::ConnectionPlugin;
+/// ```
+///
+/// ```compile_fail
+/// use aws_advanced_rust_driver_wrapper_core::plugins::connection_plugin::ConnectionPlugin;
+/// ```
+#[derive(Debug)]
+pub struct PluginChain(Vec<ConnectionPlugin>);
+
+impl PluginChain {
+    pub(crate) fn new(plugins: Vec<ConnectionPlugin>) -> Self {
+        Self(plugins)
+    }
+
+    /// Number of plugins in the chain, including the terminal plugin.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the chain holds no plugins. A built chain always holds at least
+    /// the terminal plugin.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn as_slice(&self) -> &[ConnectionPlugin] {
+        &self.0
+    }
+}
 
 /// Build the plugin chain from configuration.
 ///
@@ -113,7 +147,7 @@ pub fn build_plugin_chain<D>(
             p.subscribed_methods()
         );
     }
-    Ok(plugins)
+    Ok(PluginChain::new(plugins))
 }
 
 // ===== Public pipeline free functions =====
@@ -124,7 +158,7 @@ pub fn build_plugin_chain<D>(
 /// - Driver-level clients for the initial connection
 /// - `PluginService::connect()` / `force_connect()` when plugins need reconnection
 /// - Monitors that own their own plugin chain and services
-pub async fn run_open<D, P>(
+pub(crate) async fn run_open<D, P>(
     plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
@@ -161,7 +195,7 @@ where
 /// `skip` names a plugin to bypass in the chain (typically the plugin initiating
 /// the reconnection, so it isn't re-entered). The terminal
 /// `DefaultConnectionPlugin` is never skipped.
-pub async fn run_force_open<D, P>(
+pub(crate) async fn run_force_open<D, P>(
     plugins: &[ConnectionPlugin],
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
@@ -207,11 +241,7 @@ where
     Fut: Future<Output = (D::Wrapper, Result<R, Error>)> + Send + 'a,
     R: Send + 'static,
 {
-    run_execute_closing(plugins, ctx, method, |wrapper| async move {
-        let (wrapper, result) = f(wrapper).await;
-        (Some(wrapper), result)
-    })
-    .await
+    run_execute_chain(plugins.as_slice(), ctx, method, f).await
 }
 
 /// Like [`run_execute`], for a call that may consume its connection.
@@ -220,6 +250,44 @@ where
 /// connection, so there is nothing to put back into the plugin service.
 pub async fn run_execute_closing<'a, D, P, F, Fut, R>(
     plugins: &'a PluginChain,
+    ctx: &'a PipelineContext<'a, D, P>,
+    method: &'a DBMethod,
+    f: F,
+) -> Result<R, Error>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+    F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, Error>)> + Send + 'a,
+    R: Send + 'static,
+{
+    run_execute_closing_chain(plugins.as_slice(), ctx, method, f).await
+}
+
+/// [`run_execute`] over a plugin slice.
+pub(crate) async fn run_execute_chain<'a, D, P, F, Fut, R>(
+    plugins: &'a [ConnectionPlugin],
+    ctx: &'a PipelineContext<'a, D, P>,
+    method: &'a DBMethod,
+    f: F,
+) -> Result<R, Error>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+    F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, Error>)> + Send + 'a,
+    R: Send + 'static,
+{
+    run_execute_closing_chain(plugins, ctx, method, |wrapper| async move {
+        let (wrapper, result) = f(wrapper).await;
+        (Some(wrapper), result)
+    })
+    .await
+}
+
+/// [`run_execute_closing`] over a plugin slice.
+pub(crate) async fn run_execute_closing_chain<'a, D, P, F, Fut, R>(
+    plugins: &'a [ConnectionPlugin],
     ctx: &'a PipelineContext<'a, D, P>,
     method: &'a DBMethod,
     f: F,
@@ -387,7 +455,7 @@ where
 ///
 /// Iterates the plugin chain in order. Returns `true` as soon as any
 /// subscribed plugin reports that it supports the strategy for the given role.
-pub fn accepts_strategy<D, P>(
+pub(crate) fn accepts_strategy<D, P>(
     plugins: &[ConnectionPlugin],
     role: Option<&HostRole>,
     strategy: &str,
@@ -416,7 +484,7 @@ where
 /// If no plugin returns a host, the error of the last plugin that accepts the
 /// strategy is returned (for example "no eligible hosts" when every reader is
 /// unavailable); only when none accepts it is the strategy reported unsupported.
-pub fn get_host_spec_by_strategy_from_hosts<D, P>(
+pub(crate) fn get_host_spec_by_strategy_from_hosts<D, P>(
     plugins: &[ConnectionPlugin],
     hosts: &[HostSpec],
     role: Option<&HostRole>,
@@ -450,7 +518,7 @@ where
     }))
 }
 
-pub fn notify_node_list_changed(
+pub(crate) fn notify_node_list_changed(
     plugins: &[ConnectionPlugin],
     changes: HashMap<String, EnumSet<NodeChangeOptions>>,
 ) {
@@ -465,7 +533,7 @@ pub fn notify_node_list_changed(
 /// Notify subscribed plugins that the current connection changed, aggregating
 /// each plugin's [`OldConnectionSuggestedAction`] opinion about the old
 /// connection.
-pub fn notify_connection_changed(
+pub(crate) fn notify_connection_changed(
     plugins: &[ConnectionPlugin],
     changes: EnumSet<NodeChangeOptions>,
     skip: Option<PluginType>,
@@ -906,7 +974,7 @@ mod tests {
                 let plugins = if with_plugins {
                     build_plugin_chain::<MockDialect>(&props, None, &[]).expect("plugin chain")
                 } else {
-                    Vec::new()
+                    PluginChain::new(Vec::new())
                 };
                 Self {
                     dialect: MockDialect,
@@ -921,7 +989,7 @@ mod tests {
             pub(super) async fn install(&self, wrapper: MockWrapper) {
                 let host = HostSpec::new("h".into(), "h".into(), 5432, HostRole::Writer, 0);
                 self.holder
-                    .set_initial_connection(&self.plugins, wrapper, host, None)
+                    .set_initial_connection(self.plugins.as_slice(), wrapper, host, None)
                     .await;
             }
 
@@ -1200,7 +1268,7 @@ mod tests {
                         let _ = fixture_ref
                             .holder
                             .set_current_connection(
-                                &fixture_ref.plugins,
+                                fixture_ref.plugins.as_slice(),
                                 &mut carried,
                                 switched_in,
                                 new_host,
@@ -1274,9 +1342,12 @@ mod tests {
             "empty profile should yield only the terminal plugin"
         );
         assert!(
-            matches!(chain[0], ConnectionPlugin::DefaultConnectionPlugin(_)),
+            matches!(
+                chain.as_slice()[0],
+                ConnectionPlugin::DefaultConnectionPlugin(_)
+            ),
             "the sole plugin must be DefaultConnectionPlugin, got: {:?}",
-            chain[0]
+            chain.as_slice()[0]
         );
     }
 
@@ -1303,14 +1374,20 @@ mod tests {
         // 2 configured plugins + terminal DefaultConnectionPlugin.
         assert_eq!(chain.len(), 3);
         assert!(matches!(
-            chain[0],
+            chain.as_slice()[0],
             ConnectionPlugin::InitialConnectionPlugin(_)
         ));
-        assert!(matches!(chain[1], ConnectionPlugin::FailoverPlugin(_)));
+        assert!(matches!(
+            chain.as_slice()[1],
+            ConnectionPlugin::FailoverPlugin(_)
+        ));
         assert!(
-            matches!(chain[2], ConnectionPlugin::DefaultConnectionPlugin(_)),
+            matches!(
+                chain.as_slice()[2],
+                ConnectionPlugin::DefaultConnectionPlugin(_)
+            ),
             "the last plugin must be DefaultConnectionPlugin, got: {:?}",
-            chain[2]
+            chain.as_slice()[2]
         );
     }
 
@@ -1329,7 +1406,7 @@ mod tests {
         // Default set (initial_connection, failover) + terminal DefaultConnectionPlugin.
         assert_eq!(chain.len(), 3);
         assert!(matches!(
-            chain[2],
+            chain.as_slice()[2],
             ConnectionPlugin::DefaultConnectionPlugin(_)
         ));
     }
@@ -1364,7 +1441,7 @@ mod tests {
         let method = execute_method();
 
         let result: Result<(), Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
         assert_eq!(tracked_schema(&env).await.as_deref(), Some("tenant_a"));
@@ -1377,7 +1454,7 @@ mod tests {
         let method = execute_method();
 
         let result: Result<(), Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
         let auto_commit = env
@@ -1398,7 +1475,7 @@ mod tests {
         let holder = &env.holder;
 
         let seen: Result<Option<String>, Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 let schema = holder
                     .with_session_state_service(|service| service.session_values().schema)
                     .await
@@ -1424,10 +1501,11 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
-            (w, Err(Error::configuration("statement failed")))
-        })
-        .await;
+        let result: Result<(), Error> =
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
+                (w, Err(Error::configuration("statement failed")))
+            })
+            .await;
 
         assert!(result.is_err());
         assert_eq!(tracked_schema(&env).await.as_deref(), Some("public"));
@@ -1442,17 +1520,18 @@ mod tests {
         let method = execute_method();
         let holder = &env.holder;
 
-        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
-            // What a switch does to the session-state service.
-            holder
-                .with_session_state_service(|service| {
-                    service.begin().expect("begin succeeds");
-                    service.complete();
-                })
-                .await;
-            (w, Err(Error::configuration("statement failed")))
-        })
-        .await;
+        let result: Result<(), Error> =
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
+                // What a switch does to the session-state service.
+                holder
+                    .with_session_state_service(|service| {
+                        service.begin().expect("begin succeeds");
+                        service.complete();
+                    })
+                    .await;
+                (w, Err(Error::configuration("statement failed")))
+            })
+            .await;
 
         assert!(result.is_err());
         assert_eq!(tracked_schema(&env).await.as_deref(), Some("tenant_a"));
@@ -1466,7 +1545,7 @@ mod tests {
         let method = execute_method();
 
         let result: Result<(), Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_err());
         assert_eq!(tracked_schema(&env).await, None);
@@ -1481,7 +1560,7 @@ mod tests {
         let method = DBMethod::new("prepare", false, false, false, false);
 
         let result: Result<(), Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
         assert_eq!(tracked_schema(&env).await, None);
@@ -1502,7 +1581,7 @@ mod tests {
         let method = execute_method();
 
         let result: Result<(), Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
         let values = wrapper_values(&env);
@@ -1521,7 +1600,7 @@ mod tests {
         let method = execute_method();
 
         let seen: Result<Option<String>, Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 let schema = w.session_values().schema.clone();
                 (w, Ok(schema))
             })
@@ -1539,10 +1618,11 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
-            (w, Err(Error::configuration("statement failed")))
-        })
-        .await;
+        let result: Result<(), Error> =
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
+                (w, Err(Error::configuration("statement failed")))
+            })
+            .await;
 
         assert!(result.is_err());
         assert_eq!(wrapper_values(&env).schema.as_deref(), Some("public"));
@@ -1555,16 +1635,17 @@ mod tests {
         let method = execute_method();
         let holder = &env.holder;
 
-        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
-            holder
-                .with_session_state_service(|service| {
-                    service.begin().expect("begin succeeds");
-                    service.complete();
-                })
-                .await;
-            (w, Err(Error::configuration("statement failed")))
-        })
-        .await;
+        let result: Result<(), Error> =
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
+                holder
+                    .with_session_state_service(|service| {
+                        service.begin().expect("begin succeeds");
+                        service.complete();
+                    })
+                    .await;
+                (w, Err(Error::configuration("statement failed")))
+            })
+            .await;
 
         assert!(result.is_err());
         assert_eq!(wrapper_values(&env).schema.as_deref(), Some("tenant_a"));
@@ -1579,7 +1660,7 @@ mod tests {
         let method = execute_method();
 
         let seen: Result<Option<bool>, Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
                 let auto_commit = w.session_values().auto_commit;
                 (w, Ok(auto_commit))
             })
@@ -1605,7 +1686,7 @@ mod tests {
         let method = execute_method();
 
         let result: Result<(), Error> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
+            run_execute_chain(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
         let (auto_commit, transaction_state) = env

@@ -65,7 +65,7 @@ struct PartialState {
 
 /// A stripped-down PluginService for use by monitors.
 ///
-/// Implements [`PluginServiceTrait`] and [`HostListProviderService`] with
+/// Implements `PluginServiceTrait` and [`HostListProviderService`] with
 /// the subset of operations monitors need. Connection-dependent operations
 /// panic — they indicate a logic bug in the caller.
 pub struct PartialPluginService {
@@ -108,70 +108,10 @@ impl PartialPluginService {
         }
     }
 
-    /// Establish a new connection bypassing custom connection providers.
-    ///
-    /// Monitors use this to open their own connections to cluster nodes for
-    /// topology verification without going through the user's connection state.
-    pub async fn force_connect<D: DriverDialect + 'static, P: ConnectionStringParser + 'static>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, Error> {
-        log::debug!(
-            "[PartialPluginService] force_connect() - running force_open pipeline for {}:{}",
-            host_spec.host,
-            host_spec.port
-        );
-        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip, true).await
-    }
-
-    /// Refresh the host list from the current provider.
-    pub async fn refresh_host_list(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-    ) -> Result<(), Error> {
-        log::debug!("[PartialPluginService] refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.clone();
-        let Some(provider) = provider else {
-            log::debug!("[PartialPluginService] refresh_host_list() - no provider set, skipping");
-            return Ok(());
-        };
-
-        let updated_hosts = provider.refresh(props).await?;
-
-        let current_hosts = self.state.lock().unwrap().hosts.clone();
-        if updated_hosts == current_hosts {
-            log::debug!(
-                "[PartialPluginService] refresh_host_list() - topology unchanged ({} hosts)",
-                current_hosts.len()
-            );
-            return Ok(());
-        }
-
-        node_list_diff::update_host_availability(&updated_hosts);
-
-        log::debug!(
-            "[PartialPluginService] refresh_host_list() - topology updated: {} -> {} hosts",
-            current_hosts.len(),
-            updated_hosts.len()
-        );
-
-        let changes = node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts);
-        if let Some(changes) = changes {
-            self.state.lock().unwrap().hosts = updated_hosts;
-            plugin_manager::notify_node_list_changed(plugins, changes);
-        }
-
-        Ok(())
-    }
-
     /// Force-refresh the host list, bypassing any cached topology.
     ///
     /// Uses the default topology query timeout (5000ms).
-    pub async fn force_refresh_host_list(
+    pub(crate) async fn force_refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -189,7 +129,7 @@ impl PartialPluginService {
     ///
     /// Returns `true` when the topology was refreshed, and `false` when no host list provider
     /// has been set or the topology was not refreshed in time.
-    pub async fn force_refresh_host_list_with_timeout(
+    pub(crate) async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -303,20 +243,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         );
     }
 
-    async fn force_connect<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        self.force_connect(plugins, host_spec, ctx, skip).await
-    }
-
     async fn set_current_connection(
         &self,
         _plugins: &[ConnectionPlugin],
@@ -348,26 +274,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _props: &Properties,
     ) -> Result<(), Error> {
         panic!("PartialPluginService: refresh_host_list() is not supported for monitors");
-    }
-
-    async fn force_refresh_host_list(
-        &self,
-        _plugins: &[ConnectionPlugin],
-        _props: &Properties,
-    ) -> Result<bool, Error> {
-        panic!("PartialPluginService: force_refresh_host_list() is not supported for monitors");
-    }
-
-    async fn force_refresh_host_list_with_timeout(
-        &self,
-        _plugins: &[ConnectionPlugin],
-        _props: &Properties,
-        _verify_writer: bool,
-        _timeout_ms: u64,
-    ) -> Result<bool, Error> {
-        panic!(
-            "PartialPluginService: force_refresh_host_list_with_timeout() is not supported for monitors"
-        );
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {
@@ -434,20 +340,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         P: ConnectionStringParser + 'static,
     {
         panic!("PartialPluginService: accepts_strategy() is not supported for monitors");
-    }
-
-    fn get_host_spec_by_strategy<P>(
-        &self,
-        _plugins: &[ConnectionPlugin],
-        _role: Option<&HostRole>,
-        _strategy: &str,
-        _ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        panic!("PartialPluginService: get_host_spec_by_strategy() is not supported for monitors");
     }
 
     fn get_host_spec_by_strategy_from_hosts<P>(

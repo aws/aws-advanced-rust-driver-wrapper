@@ -42,7 +42,7 @@ use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin}
 /// The names are supplied here so a plugin that must observe every network call
 /// is fully subscribed the moment it exists. Plugins with a fixed subscription
 /// ignore the argument.
-pub type PluginFactory =
+pub(crate) type PluginFactory =
     Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, Error> + Send + Sync>;
 
 /// A factory for a plugin whose Cargo feature is not enabled in this build.
@@ -65,7 +65,7 @@ fn feature_gated(code: &'static str, feature: &'static str) -> PluginFactory {
 
 /// Maps plugin codes to their factory functions.
 #[derive(Default)]
-pub struct PluginRegistry {
+pub(crate) struct PluginRegistry {
     factories: HashMap<String, PluginFactory>,
 }
 

@@ -30,7 +30,7 @@ use crate::property_definition;
 /// Owns the [`PluginRegistry`] and [`PluginWeightMap`], removing the need to pass
 /// the registry as a parameter through the call chain.
 #[derive(Default)]
-pub struct ConnectionPluginChainBuilder {
+pub(crate) struct ConnectionPluginChainBuilder {
     registry: PluginRegistry,
     weight_map: PluginWeightMap,
 }

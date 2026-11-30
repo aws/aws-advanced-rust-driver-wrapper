@@ -19,6 +19,7 @@ use aws_advanced_rust_driver_wrapper_core::connection_plugin_service::PluginServ
 use aws_advanced_rust_driver_wrapper_core::connection_provider::ConnectionProviderManager;
 use aws_advanced_rust_driver_wrapper_core::{
     App, DatabaseFamily, FullServiceContainer, PipelineContext, PluginServiceHolder, Properties,
+    build_plugin_chain,
 };
 use bytes::BytesMut;
 use tokio_postgres::NoTls;
@@ -78,8 +79,12 @@ pub(crate) fn offline_container() -> FullServiceContainer<Dialect, TokioPgConnec
         None,
     )
     .unwrap();
+    let mut no_plugins = Properties::new();
+    no_plugins.set("wrapperPlugins", "");
+    let plugins = build_plugin_chain::<Dialect>(&no_plugins, None, &[])
+        .expect("a chain with no configured plugins builds");
     FullServiceContainer::new(
-        Vec::new(),
+        plugins,
         PluginServiceHolder::Full(plugin_service),
         TokioDriverDialect::new(NoTls),
         TokioPgConnectionStringParser,

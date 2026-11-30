@@ -60,7 +60,7 @@ const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 /// is closing, so a connection that stopped responding cannot hold up the switch.
 const PRISTINE_RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Outcome of [`PluginService::set_current_connection`].
+/// Outcome of `PluginService::set_current_connection`.
 ///
 /// `changes` is the set of `NodeChangeOptions` that plugins were notified
 /// about. `old_connection` carries the previous wrapper back to the caller when
@@ -369,7 +369,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// wrapper the pipeline is carrying.
     ///
     /// Async because the session-state service lives behind a `tokio` mutex.
-    pub async fn set_initial_connection(
+    pub(crate) async fn set_initial_connection(
         &self,
         plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
@@ -545,7 +545,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Re-create the host list provider based on the current dialect and refresh.
     /// Called after dialect upgrades to swap from static → dynamic provider.
-    pub async fn update_host_list_provider(
+    pub(crate) async fn update_host_list_provider(
         &self,
         plugins: &[ConnectionPlugin],
         core_services: Arc<CoreServicesContainer>,
@@ -574,7 +574,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// and sets `is_dialect_confirmed = true`.
     ///
     /// If the dialect changed, re-creates the host list provider and refreshes.
-    pub async fn update_dialect(
+    pub(crate) async fn update_dialect(
         &self,
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
@@ -619,7 +619,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     }
 
     /// Refresh the host list from the current provider.
-    pub async fn refresh_host_list(
+    pub(crate) async fn refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -671,7 +671,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     }
 
     /// Force-refresh the host list, bypassing any cached topology.
-    pub async fn force_refresh_host_list(
+    pub(crate) async fn force_refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -689,7 +689,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     ///
     /// Returns `true` when the topology was refreshed, and `false` when no host list provider
     /// has been set or the topology was not refreshed in time.
-    pub async fn force_refresh_host_list_with_timeout(
+    pub(crate) async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -828,52 +828,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         plugin_manager::run_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection).await
     }
 
-    async fn force_connect<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        log::debug!(
-            "[PluginService] force_connect() - running force_open pipeline for {}:{}",
-            host_spec.host,
-            host_spec.port
-        );
-        let is_initial_connection = self.has_no_registered_connection();
-        plugin_manager::run_force_open::<D, P>(plugins, host_spec, ctx, skip, is_initial_connection)
-            .await
-    }
-
     async fn refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
     ) -> Result<(), Error> {
         self.refresh_host_list(plugins, props).await
-    }
-
-    async fn force_refresh_host_list(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-    ) -> Result<bool, Error> {
-        self.force_refresh_host_list(plugins, props).await
-    }
-
-    async fn force_refresh_host_list_with_timeout(
-        &self,
-        plugins: &[ConnectionPlugin],
-        props: &Properties,
-        verify_writer: bool,
-        timeout_ms: u64,
-    ) -> Result<bool, Error> {
-        self.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
-            .await
     }
 
     async fn set_current_connection(
@@ -960,21 +920,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         P: ConnectionStringParser + 'static,
     {
         plugin_manager::accepts_strategy(plugins, role, strategy, ctx)
-    }
-
-    fn get_host_spec_by_strategy<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        role: Option<&HostRole>,
-        strategy: &str,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        let hosts = self.hosts(&ctx.core_services);
-        plugin_manager::get_host_spec_by_strategy_from_hosts(plugins, &hosts, role, strategy, ctx)
     }
 
     fn get_host_spec_by_strategy_from_hosts<P>(

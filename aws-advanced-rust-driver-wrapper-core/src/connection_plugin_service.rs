@@ -19,15 +19,15 @@
 //!
 //! - [`full`] — the full per-connection [`PluginService`].
 //! - [`partial`] — the monitor-facing [`PartialPluginService`].
-//! - [`traits`] — the [`PluginServiceTrait`] interface both implement.
+//! - `traits`: the crate-private `PluginServiceTrait` interface both implement.
 
 pub mod full;
 pub mod partial;
-pub mod traits;
+pub(crate) mod traits;
 
 pub use full::{ConnectionSwitchResult, PluginService};
 pub use partial::PartialPluginService;
-pub use traits::PluginServiceTrait;
+pub(crate) use traits::PluginServiceTrait;
 
 use crate::client_wrapper::TransactionState;
 use crate::connection_props::ConnectionStringParser;
@@ -39,11 +39,13 @@ use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
+#[cfg(test)]
 use crate::node_change_options::NodeChangeOptions;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use crate::states::session_state_service::SessionStateService;
+#[cfg(test)]
 use enumset::EnumSet;
 use std::future::Future;
 use std::sync::Arc;
@@ -147,7 +149,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, set_current_host, host)
     }
 
-    pub async fn refresh_host_list(
+    pub(crate) async fn refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -168,7 +170,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Establish a new connection to the given host through the plugin chain.
-    pub async fn connect<P>(
+    pub(crate) async fn connect<P>(
         &self,
         plugins: &[ConnectionPlugin],
         host_spec: &HostSpec,
@@ -181,27 +183,13 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait_async!(self, connect, plugins, host_spec, ctx, skip)
     }
 
-    /// Establish a new connection bypassing custom connection providers.
-    pub async fn force_connect<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        host_spec: &HostSpec,
-        ctx: &PipelineContext<'_, D, P>,
-        skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, Error>
-    where
-        P: ConnectionStringParser + 'static,
-    {
-        delegate_trait_async!(self, force_connect, plugins, host_spec, ctx, skip)
-    }
-
     /// Swap the connection borrowed by the running pipeline for a new one,
     /// notifying plugins of the change and deciding the fate of the old connection.
     ///
     /// `current` is replaced in place; the pipeline stores it back into the
     /// service when it finishes. `None` means the old connection is already
     /// closed.
-    pub async fn set_current_connection(
+    pub(crate) async fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
         current: &mut Option<D::Wrapper>,
@@ -222,7 +210,8 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
 
     /// Register the first connection for this service, notifying plugins with
     /// `NodeChangeOptions::InitialConnection`.
-    pub async fn set_initial_connection(
+    #[cfg(test)]
+    pub(crate) async fn set_initial_connection(
         &self,
         plugins: &[ConnectionPlugin],
         wrapper: D::Wrapper,
@@ -266,7 +255,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// Returns `true` if the topology was refreshed, `false` if no host list
     /// provider has been set. Both service variants support this, so unlike the
     /// other full-only helpers there is no panicking path for monitors.
-    pub async fn force_refresh_host_list(
+    pub(crate) async fn force_refresh_host_list(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -282,7 +271,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     ///
     /// Returns `true` when the topology was refreshed, and `false` when no host list provider
     /// has been set or the topology was not refreshed in time.
-    pub async fn force_refresh_host_list_with_timeout(
+    pub(crate) async fn force_refresh_host_list_with_timeout(
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
@@ -336,7 +325,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     // ─── Host selection by strategy (PluginServiceTrait) ───
 
     /// Whether the given role/strategy pair is supported for host selection.
-    pub fn accepts_strategy<P>(
+    pub(crate) fn accepts_strategy<P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: Option<&HostRole>,
@@ -349,29 +338,8 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, accepts_strategy, plugins, role, strategy, ctx)
     }
 
-    /// Select a host with the given role using the given strategy.
-    pub fn get_host_spec_by_strategy<P>(
-        &self,
-        plugins: &[ConnectionPlugin],
-        role: Option<&HostRole>,
-        strategy: &str,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, Error>
-    where
-        P: ConnectionStringParser + 'static,
-    {
-        delegate_trait!(
-            self,
-            get_host_spec_by_strategy,
-            plugins,
-            role,
-            strategy,
-            ctx
-        )
-    }
-
     /// Select a host with the given role from an explicit host list.
-    pub fn get_host_spec_by_strategy_from_hosts<P>(
+    pub(crate) fn get_host_spec_by_strategy_from_hosts<P>(
         &self,
         plugins: &[ConnectionPlugin],
         hosts: &[HostSpec],
@@ -394,7 +362,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Set host availability, notifying subscribed plugins of any change.
-    pub fn set_availability(
+    pub(crate) fn set_availability(
         &self,
         plugins: &[ConnectionPlugin],
         host: &HostSpec,
@@ -507,7 +475,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Confirm or upgrade the dialect by probing the live connection.
-    pub async fn update_dialect(
+    pub(crate) async fn update_dialect(
         &self,
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
