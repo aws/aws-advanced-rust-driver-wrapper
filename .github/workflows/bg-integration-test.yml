@@ -61,6 +61,12 @@ jobs:
         run: |
           cd test/integration/host
           ./gradlew --no-parallel --no-daemon test-bgd-aurora-${{ matrix.driver }} --info
+          # A Test task with no test classes is skipped as NO-SOURCE and still reports
+          # BUILD SUCCESSFUL. Fail the job when no JUnit results were written.
+          if ! find build/test-results -name '*.xml' -print -quit 2>/dev/null | grep -q .; then
+            echo "::error::Gradle wrote no JUnit results; the test task ran no tests."
+            exit 1
+          fi
         env:
           RDS_DB_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           AWS_ACCESS_KEY_ID: ${{ steps.creds.outputs.aws-access-key-id }}
