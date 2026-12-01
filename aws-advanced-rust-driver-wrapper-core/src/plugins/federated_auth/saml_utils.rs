@@ -72,7 +72,7 @@ fn split_scheme(value: &str) -> (Option<&'static str>, &str) {
 /// scheme, or when the value also has a path, query, fragment or user info,
 /// because the request URLs are built by appending to the value.
 pub(crate) fn normalize_host(value: &str) -> Option<String> {
-    let (_, rest) = split_scheme(value);
+    let (_, rest) = split_scheme(value.trim());
     if rest.contains("://") {
         return None;
     }
@@ -104,13 +104,28 @@ pub(crate) fn idp_host(endpoint: Option<&str>) -> Result<String, PluginError> {
 ///
 /// A scheme in `idpEndpoint` is kept rather than replaced, so [`validate_url`] can
 /// reject an `http://` endpoint while `idpRequireHttps` is on.
+///
+/// Surrounding whitespace is trimmed, as [`normalize_host`] does, so the URL is built
+/// on the same host that is validated.
 pub(crate) fn idp_base_url(endpoint: &str, require_https: bool) -> String {
-    let (scheme, rest) = split_scheme(endpoint);
+    let (scheme, rest) = split_scheme(endpoint.trim());
     format!(
         "{}://{}",
         scheme.unwrap_or(idp_scheme(require_https)),
         rest.trim_end_matches('/')
     )
+}
+
+/// The port written in the `idpEndpoint` value, if any.
+///
+/// Parsed under a scheme with no default port, so an explicit `:443` is still
+/// reported rather than dropped as the HTTPS default.
+#[cfg(feature = "federated-auth")]
+pub(crate) fn endpoint_port(endpoint: &str) -> Option<u16> {
+    let (_, rest) = split_scheme(endpoint.trim());
+    Url::parse(&format!("idp://{}", rest.trim_end_matches('/')))
+        .ok()?
+        .port()
 }
 
 /// Resolve the HTML entities an attribute value may contain.
@@ -302,6 +317,7 @@ mod tests {
     #[case::https_with_port("https://adfs.example.com:443", "adfs.example.com")]
     #[case::uppercase_scheme("HTTPS://adfs.example.com", "adfs.example.com")]
     #[case::trailing_slash("adfs.example.com/", "adfs.example.com")]
+    #[case::whitespace(" https://adfs.example.com ", "adfs.example.com")]
     fn normalize_host_accepts(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(normalize_host(input).as_deref(), Some(expected));
     }
@@ -348,12 +364,37 @@ mod tests {
     #[case::keeps_http("http://idp.example.com", true, "http://idp.example.com")]
     #[case::keeps_https("https://idp.example.com", false, "https://idp.example.com")]
     #[case::trailing_slash("https://idp.example.com/", true, "https://idp.example.com")]
+    #[case::whitespace("  https://idp.example.com \t", true, "https://idp.example.com")]
     fn idp_base_url_cases(
         #[case] endpoint: &str,
         #[case] require_https: bool,
         #[case] expected: &str,
     ) {
         assert_eq!(idp_base_url(endpoint, require_https), expected);
+    }
+
+    /// A whitespace-padded endpoint builds a URL that passes validation against the
+    /// host [`idp_host`] reads from the same value.
+    #[rstest]
+    fn a_padded_endpoint_builds_a_valid_url() {
+        let endpoint = " idp.example.com ";
+        let host = idp_host(Some(endpoint)).unwrap();
+        let url = format!("{}/api/v1/authn", idp_base_url(endpoint, true));
+        assert!(validate_url(&url, &host, true).is_ok(), "{url}");
+    }
+
+    // ─── endpoint_port ──────────────────────────────────────────────────────
+
+    #[cfg(feature = "federated-auth")]
+    #[rstest]
+    #[case::none("idp.example.com", None)]
+    #[case::none_with_scheme("https://idp.example.com/", None)]
+    #[case::bare("idp.example.com:8443", Some(8443))]
+    #[case::explicit_default("https://idp.example.com:443", Some(443))]
+    #[case::ipv6("[::1]:8443", Some(8443))]
+    #[case::whitespace(" http://idp.example.com:80/ ", Some(80))]
+    fn endpoint_port_cases(#[case] endpoint: &str, #[case] expected: Option<u16>) {
+        assert_eq!(endpoint_port(endpoint), expected);
     }
 
     /// The endpoint's own scheme reaches the validation, which enforces

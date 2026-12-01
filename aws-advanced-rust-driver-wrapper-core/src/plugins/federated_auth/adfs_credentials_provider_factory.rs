@@ -77,6 +77,7 @@ impl CredentialsProviderFactory for AdfsCredentialsProviderFactory {
 impl AdfsCredentialsProviderFactory {
     async fn get_saml_assertion(&self, props: &Properties) -> Result<String, PluginError> {
         let idp_host = saml_utils::idp_host(IDP_ENDPOINT.get_string(props))?;
+        check_port(props)?;
 
         let require_https = IDP_REQUIRE_HTTPS.get_bool(props);
         let (socket_timeout_ms, connect_timeout_ms) =
@@ -185,27 +186,46 @@ fn post_action_failed(summary: &ResponseSummary) -> String {
     )
 }
 
+/// Reject an `idpEndpoint` port that disagrees with an explicitly set `idpPort`.
+fn check_port(props: &Properties) -> Result<(), PluginError> {
+    let endpoint = IDP_ENDPOINT.get_string(props).unwrap_or_default();
+    if let (Some(endpoint_port), Some(idp_port)) = (
+        saml_utils::endpoint_port(endpoint),
+        props.get(IDP_PORT.name),
+    ) && idp_port.trim() != endpoint_port.to_string()
+    {
+        return Err(PluginError::configuration(format!(
+            "The 'idpEndpoint' property '{endpoint}' has port {endpoint_port}, but 'idpPort' is \
+             '{idp_port}'. Set the port in only one of them."
+        )));
+    }
+    Ok(())
+}
+
+/// The scheme, host and port the ADFS URLs are built on.
+///
+/// A port written in `idpEndpoint` is used as is; `idpPort` is appended only when the
+/// endpoint has none, so the port is never written twice.
+fn adfs_base_url(props: &Properties) -> String {
+    let endpoint = IDP_ENDPOINT.get_string(props).unwrap_or_default();
+    let base = saml_utils::idp_base_url(endpoint, IDP_REQUIRE_HTTPS.get_bool(props));
+    if saml_utils::endpoint_port(endpoint).is_some() {
+        base
+    } else {
+        format!("{base}:{}", IDP_PORT.get_string(props).unwrap_or_default())
+    }
+}
+
 fn sign_in_page_url(props: &Properties) -> String {
     format!(
-        "{}:{}/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp={}",
-        saml_utils::idp_base_url(
-            IDP_ENDPOINT.get_string(props).unwrap_or_default(),
-            IDP_REQUIRE_HTTPS.get_bool(props)
-        ),
-        IDP_PORT.get_string(props).unwrap_or_default(),
+        "{}/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp={}",
+        adfs_base_url(props),
         RELAYING_PARTY_ID.get_string(props).unwrap_or_default()
     )
 }
 
 fn form_action_url(props: &Properties, action: &str) -> String {
-    format!(
-        "{}:{}{action}",
-        saml_utils::idp_base_url(
-            IDP_ENDPOINT.get_string(props).unwrap_or_default(),
-            IDP_REQUIRE_HTTPS.get_bool(props)
-        ),
-        IDP_PORT.get_string(props).unwrap_or_default()
-    )
+    format!("{}{action}", adfs_base_url(props))
 }
 
 fn extract_saml_response(content: &str) -> Result<String, PluginError> {
@@ -467,6 +487,44 @@ mod tests {
         assert!(
             form_action_url(&props, "/adfs/ls/?id=1")
                 .starts_with("http://ec2amaz-ab3cdef.example.com:443/")
+        );
+    }
+
+    #[rstest]
+    #[case::bare("adfs.example.com:8443")]
+    #[case::with_scheme("https://adfs.example.com:8443/")]
+    fn a_port_in_the_endpoint_is_not_written_twice(#[case] endpoint: &str) {
+        let mut props = props();
+        props.set("idpEndpoint", endpoint);
+        props.remove("idpPort");
+        assert!(
+            sign_in_page_url(&props).starts_with("https://adfs.example.com:8443/adfs/ls/"),
+            "{}",
+            sign_in_page_url(&props)
+        );
+        assert_eq!(
+            form_action_url(&props, "/adfs/ls/?id=1"),
+            "https://adfs.example.com:8443/adfs/ls/?id=1"
+        );
+        assert!(check_port(&props).is_ok());
+    }
+
+    #[rstest]
+    fn an_endpoint_port_matching_idp_port_is_accepted() {
+        let mut props = props();
+        props.set("idpEndpoint", "adfs.example.com:443");
+        assert!(check_port(&props).is_ok());
+        assert!(sign_in_page_url(&props).starts_with("https://adfs.example.com:443/adfs/ls/"));
+    }
+
+    #[rstest]
+    fn an_endpoint_port_conflicting_with_idp_port_names_both() {
+        let mut props = props();
+        props.set("idpEndpoint", "adfs.example.com:8443");
+        let err = check_port(&props).unwrap_err().to_string();
+        assert!(
+            err.contains("'idpEndpoint'") && err.contains("'idpPort'"),
+            "{err}"
         );
     }
 
