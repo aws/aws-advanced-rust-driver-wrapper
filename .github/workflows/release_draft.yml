@@ -63,7 +63,7 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
       - name: Check crate versions match release tag
-        run:  if: ${{ github.ref_name != matrix.crate-version }}
+        if: ${{ github.ref_name != matrix.crate-version }}
         uses: actions/github-script@v3
         with:
           script: |
