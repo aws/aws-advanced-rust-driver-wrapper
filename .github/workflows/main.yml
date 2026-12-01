@@ -97,15 +97,6 @@ jobs:
       run: cargo test -p ${{ matrix.crate }} --all-features
     - name: Check formatting of crates 
       run: cargo fmt --check -p ${{ matrix.crate }}
-    - name: Install cargo-llvm-cov
-      uses: taiki-e/install-action@cargo-llvm-cov
-    # The coverage build compiles the whole workspace into its own
-    # `llvm-cov-target` dir, alongside the `target/` tree left by the earlier
-    # test/clippy steps. Drop that stale tree to give coverage room to finish.
-    - name: Reclaim stale target tree
-      run: cargo clean
-    - name: Report available disk space
-      run: df -h /
 
   code-coverage:
     name: "Code Coverage"
@@ -113,6 +104,15 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      # The coverage build compiles the whole workspace into its own
+      # `llvm-cov-target` dir, alongside the `target/` tree left by the earlier
+      # test/clippy steps. Drop that stale tree to give coverage room to finish.
+      - name: Reclaim stale target tree
+        run: cargo clean
+      - name: Report available disk space
+        run: df -h /
       - name: Generate code coverage
         # Cover all wrapper logic by enabling every feature across the workspace
         # (iam, aws-deadpool, aws-secrets-manager). `--all-features` keeps the set
