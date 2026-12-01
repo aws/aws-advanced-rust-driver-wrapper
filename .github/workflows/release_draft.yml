@@ -9,12 +9,7 @@ env:
   CARGO_TERM_COLOR: always
 
 permissions:
-  actions: write
-  contents: write
-  deployments: write
-  packages: write
-  pull-requests: write
-  repository-projects: write
+  contents: read
 
 jobs:
   fetch-metadata:
