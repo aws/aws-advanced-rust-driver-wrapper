@@ -46,6 +46,17 @@ jobs:
     - name: Verify MSRV of crates 
       run: cargo msrv verify --path ${{ matrix.crate }} 
 
+  linting:
+    name: "Linting"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Check license headers
+        run: bash .github/scripts/check-license-headers.sh
+      - name: Run clippy
+        run: cargo clippy --workspace --all-features --all-targets -- -Dwarnings
+
   build:
 
     runs-on: ubuntu-latest
@@ -95,18 +106,25 @@ jobs:
       run: cargo clean
     - name: Report available disk space
       run: df -h /
-    - name: Generate code coverage
-      # Cover all wrapper logic by enabling every feature across the workspace
-      # (iam, aws-deadpool, aws-secrets-manager). `--all-features` keeps the set
-      # complete as new features are added.
-      run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
-    - name: Upload Rust coverage results
-      if: always()
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: Rust-Coverage-Results
-        path: |
-          ${{ github.workspace }}/.test/coverage/html
+
+  code-coverage:
+    name: "Code Coverage"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Generate code coverage
+        # Cover all wrapper logic by enabling every feature across the workspace
+        # (iam, aws-deadpool, aws-secrets-manager). `--all-features` keeps the set
+        # complete as new features are added.
+        run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
+      - name: Upload Rust coverage results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Rust-Coverage-Results
+          path: |
+            ${{ github.workspace }}/.test/coverage/html
 
   integration-crate:
     name: Integration test crate
