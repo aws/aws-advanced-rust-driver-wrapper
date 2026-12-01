@@ -54,7 +54,7 @@ pub(crate) struct OktaCredentialsProviderFactory;
 impl CredentialsProviderFactory for OktaCredentialsProviderFactory {
     async fn get_aws_credentials_provider(
         &self,
-        region: &str,
+        region: Option<&str>,
         props: &Properties,
     ) -> Result<SharedCredentialsProvider, PluginError> {
         let assertion = self.get_saml_assertion(props).await?;

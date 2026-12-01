@@ -43,16 +43,19 @@ pub use crate::plugins::federated_auth::properties::{
     IDP_REQUIRE_HTTPS, IDP_USERNAME, SSL_INSECURE,
 };
 use crate::plugins::federated_auth::saml_utils;
+use crate::plugins::iam::gdb_region::{self, GlobalClusterLookup, RdsGlobalClusterLookup};
 use crate::plugins::iam::iam_auth_plugin::{
-    DEFAULT_TOKEN_EXPIRATION_SEC, IAM_DEFAULT_PORT, IAM_HOST, IAM_REGION, MAX_TOKEN_EXPIRATION_SEC,
+    DEFAULT_TOKEN_EXPIRATION_SEC, IAM_DEFAULT_PORT, IAM_HOST, MAX_TOKEN_EXPIRATION_SEC,
 };
 use crate::plugins::iam::iam_auth_utils;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 use crate::plugins::token_info::TokenInfo;
 use crate::properties::Properties;
 use crate::property_definition::{PASSWORD, USER};
-use crate::rds_utils;
+use crate::rds_utils::{self, RdsUrlType};
 use crate::storage::StorageService;
+
+use aws_credential_types::provider::SharedCredentialsProvider;
 
 // ─── Configuration properties shared by both ADFS and Okta authentication plugins ────────────────
 
@@ -117,6 +120,9 @@ struct SamlTokenContext {
     host: String,
     port: u16,
     region: String,
+    /// The credentials assumed to look up a global database's region. Reusing them
+    /// for the token saves a second IdP login. `None` on every other path.
+    credentials: Option<SharedCredentialsProvider>,
     db_user: String,
     cache_key: String,
 }
@@ -127,6 +133,7 @@ pub(crate) async fn connect_internal<D, P>(
     host_spec: &HostSpec,
     ctx: &PipelineContext<'_, D, P>,
     connect_func: &OpenFunc<'_, D>,
+    lookup: &impl GlobalClusterLookup,
 ) -> Result<D::Wrapper, PluginError>
 where
     D: DriverDialect + 'static,
@@ -145,7 +152,18 @@ where
         host_spec,
         ctx.plugin_service.dialect().default_port(),
     );
-    let region = resolve_region(&host, &props)?;
+    let (region, credentials) =
+        if let Some(region) = iam_auth_utils::get_iam_region_property(&props) {
+            (region.to_string(), None)
+        } else if rds_utils::identify_rds_type(&host) == RdsUrlType::RdsGlobalWriterCluster {
+            let (region, credentials) = gdb_region::get_global_writer_region(&host, lookup, || {
+                factory.get_aws_credentials_provider(None, &props)
+            })
+            .await?;
+            (region, Some(credentials))
+        } else {
+            (iam_auth_utils::get_region_from_host(&host)?, None)
+        };
 
     let db_user = DB_USER
         .get_string(&props)
@@ -176,6 +194,7 @@ where
         host,
         port,
         region,
+        credentials,
         db_user,
         cache_key,
     };
@@ -244,9 +263,14 @@ async fn update_authentication_token<D: DriverDialect, P: ConnectionStringParser
         .checked_add(Span::new().seconds(expiration_secs))
         .unwrap_or_else(|_| Timestamp::now());
 
-    let credentials_provider = factory
-        .get_aws_credentials_provider(&token_ctx.region, props)
-        .await?;
+    let credentials_provider = match &token_ctx.credentials {
+        Some(credentials) => credentials.clone(),
+        None => {
+            factory
+                .get_aws_credentials_provider(Some(&token_ctx.region), props)
+                .await?
+        }
+    };
 
     let token = generate_rds_iam_token(
         &credentials_provider,
@@ -274,22 +298,6 @@ async fn update_authentication_token<D: DriverDialect, P: ConnectionStringParser
 
     set_password(ctx, &token);
     Ok(())
-}
-
-fn resolve_region(host: &str, props: &Properties) -> Result<String, PluginError> {
-    if let Some(region) = IAM_REGION.get_string(props)
-        && !region.is_empty()
-    {
-        return Ok(region.to_string());
-    }
-
-    rds_utils::get_rds_region(host).ok_or_else(|| {
-        PluginError::configuration(format!(
-            "Unable to determine connection region. If you are using a non-standard RDS URL, \
-             please set the '{}' property.",
-            IAM_REGION.name
-        ))
-    })
 }
 
 /// Set the token as the password.
@@ -391,6 +399,7 @@ impl SamlAuthPlugin {
             host_spec,
             ctx,
             open_func,
+            &RdsGlobalClusterLookup,
         )
         .await
     }
@@ -442,6 +451,7 @@ mod tests {
     use crate::driver_dialect::DatabaseFamily;
     use crate::errors::plugin_error::ErrorInfo;
     use crate::host_info::HostRole;
+    use crate::plugins::iam::gdb_region::tests::FakeLookup;
     use crate::tests::mock::{MockDialect, MockParser, MockWrapper};
     use async_trait::async_trait;
     use aws_credential_types::Credentials;
@@ -462,6 +472,8 @@ mod tests {
     /// was asked for credentials so a cache hit can be proven.
     struct StubCredentialsProviderFactory {
         calls: Arc<AtomicU32>,
+        /// The region of each request, in order.
+        regions: parking_lot::Mutex<Vec<Option<String>>>,
     }
 
     impl StubCredentialsProviderFactory {
@@ -470,9 +482,14 @@ mod tests {
             (
                 Self {
                     calls: Arc::clone(&calls),
+                    regions: parking_lot::Mutex::new(Vec::new()),
                 },
                 calls,
             )
+        }
+
+        fn requested_regions(&self) -> Vec<Option<String>> {
+            self.regions.lock().clone()
         }
     }
 
@@ -480,10 +497,11 @@ mod tests {
     impl CredentialsProviderFactory for StubCredentialsProviderFactory {
         async fn get_aws_credentials_provider(
             &self,
-            _region: &str,
+            region: Option<&str>,
             _props: &Properties,
         ) -> Result<SharedCredentialsProvider, PluginError> {
             self.calls.fetch_add(1, Ordering::Relaxed);
+            self.regions.lock().push(region.map(str::to_string));
             Ok(SharedCredentialsProvider::new(Credentials::new(
                 "AKIAIOSFODNN7EXAMPLE",
                 "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
@@ -505,7 +523,7 @@ mod tests {
     impl CredentialsProviderFactory for FailingCredentialsProviderFactory {
         async fn get_aws_credentials_provider(
             &self,
-            _region: &str,
+            _region: Option<&str>,
             _props: &Properties,
         ) -> Result<SharedCredentialsProvider, PluginError> {
             Err(PluginError::configuration(
@@ -594,7 +612,27 @@ mod tests {
         core_services: Arc<CoreServicesContainer>,
         open_func: BoxedOpenFunc,
     ) -> Result<MockWrapper, PluginError> {
-        let host_spec = make_host_spec("db.cluster-abc.us-east-1.rds.amazonaws.com", 5432);
+        run_connect_to(
+            "db.cluster-abc.us-east-1.rds.amazonaws.com",
+            factory,
+            &RdsGlobalClusterLookup,
+            props,
+            core_services,
+            open_func,
+        )
+        .await
+    }
+
+    /// `run_connect` against `host`, with `lookup` answering global endpoint lookups.
+    async fn run_connect_to(
+        host: &str,
+        factory: &dyn CredentialsProviderFactory,
+        lookup: &impl GlobalClusterLookup,
+        props: Properties,
+        core_services: Arc<CoreServicesContainer>,
+        open_func: BoxedOpenFunc,
+    ) -> Result<MockWrapper, PluginError> {
+        let host_spec = make_host_spec(host, 5432);
         let dialect = MockDialect;
         let parser = MockParser;
         let plugin_service = PluginService::<MockDialect>::new(
@@ -609,7 +647,15 @@ mod tests {
         let ctx =
             PipelineContext::new(props, &dialect, &parser, &holder, core_services, &cpm, None);
 
-        connect_internal(factory, TEST_PLUGIN_CODE, &host_spec, &ctx, &open_func).await
+        connect_internal(
+            factory,
+            TEST_PLUGIN_CODE,
+            &host_spec,
+            &ctx,
+            &open_func,
+            lookup,
+        )
+        .await
     }
 
     /// The token must be stored raw, so each parser can escape it for its own
@@ -1218,41 +1264,147 @@ mod tests {
         assert_ne!(parts("federatedAuth").to_cache_key(), forged.to_cache_key());
     }
 
-    #[rstest]
-    fn resolve_region_prefers_the_property() {
-        let mut props = Properties::new();
-        props.set("iamRegion", "eu-west-1");
-        assert_eq!(
-            resolve_region("db.us-east-1.rds.amazonaws.com", &props).unwrap(),
-            "eu-west-1"
-        );
+    // ─── Global Database endpoints ──────────────────────────────────────────
+
+    const GLOBAL_HOST: &str = "my-global-db.global-abc123.global.rds.amazonaws.com";
+
+    /// Props for a global endpoint: no `iamRegion`, so the region is looked up.
+    fn global_props(db_user: &str) -> Properties {
+        let mut props = test_props(db_user);
+        props.remove("iamRegion");
+        props
     }
 
-    #[rstest]
-    fn resolve_region_reads_the_host_name() {
-        let props = Properties::new();
-        assert_eq!(
-            resolve_region("db.cluster-abc.us-east-1.rds.amazonaws.com", &props).unwrap(),
-            "us-east-1"
-        );
+    #[cfg(feature = "gdb-auth")]
+    fn global_cache_key_for(db_user: &str) -> String {
+        SamlCacheKeyParts {
+            plugin_code: TEST_PLUGIN_CODE,
+            region: "eu-west-2",
+            host: GLOBAL_HOST,
+            port: 5432,
+            db_user,
+            idp_endpoint: Some("idp.example.com"),
+            idp_username: Some("federated@example.com"),
+            iam_role_arn: None,
+            iam_idp_arn: None,
+            plugin_segments: vec![Some(STUB_CACHE_KEY_SEGMENT)],
+        }
+        .to_cache_key()
     }
 
+    #[cfg(feature = "gdb-auth")]
+    /// The role is assumed once, without a region, and the token is signed with
+    /// those credentials.
     #[rstest]
-    fn resolve_region_errors_for_a_non_rds_host() {
-        let props = Properties::new();
-        let err = resolve_region("localhost", &props).unwrap_err();
+    #[tokio::test]
+    async fn a_global_endpoint_reuses_the_lookup_credentials_for_the_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let (factory, _) = StubCredentialsProviderFactory::new();
+        let lookup = FakeLookup::writer_in("eu-west-2");
+        let (open_func, _) = make_open_func();
+
+        let result = run_connect_to(
+            GLOBAL_HOST,
+            &factory,
+            &lookup,
+            global_props("global_user"),
+            Arc::clone(&core_services),
+            open_func,
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(factory.requested_regions(), vec![None]);
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 1);
         assert!(
-            err.to_string()
-                .contains("Unable to determine connection region")
+            core_services
+                .storage_service
+                .get_token_info(&global_cache_key_for("global_user"), false)
+                .is_some()
         );
     }
 
-    /// Global Database writer endpoints have no region in the host name.
+    #[cfg(feature = "gdb-auth")]
     #[rstest]
-    fn resolve_region_errors_for_a_global_writer_endpoint_without_the_property() {
-        let props = Properties::new();
-        let err =
-            resolve_region("my-db.global-abc123.global.rds.amazonaws.com", &props).unwrap_err();
-        assert!(err.to_string().contains("iamRegion"));
+    #[tokio::test]
+    async fn a_global_endpoint_retry_reuses_the_lookup_credentials() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        core_services.storage_service.set_token_info(
+            global_cache_key_for("retry_user"),
+            TokenInfo::new(
+                "stale-token",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+        let (factory, _) = StubCredentialsProviderFactory::new();
+        let lookup = FakeLookup::writer_in("eu-west-2");
+        let (open_func, open_calls) = make_failing_open_func(1, login_error);
+
+        let result = run_connect_to(
+            GLOBAL_HOST,
+            &factory,
+            &lookup,
+            global_props("retry_user"),
+            Arc::clone(&core_services),
+            open_func,
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(open_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(factory.requested_regions(), vec![None]);
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn iam_region_on_a_global_endpoint_skips_the_lookup() {
+        let (factory, _) = StubCredentialsProviderFactory::new();
+        let lookup = FakeLookup::writer_in("eu-west-2");
+        let (open_func, _) = make_open_func();
+        let mut props = global_props("global_user");
+        props.set("iamRegion", "us-west-2");
+
+        let result = run_connect_to(
+            GLOBAL_HOST,
+            &factory,
+            &lookup,
+            props,
+            Arc::new(CoreServicesContainer::new()),
+            open_func,
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            factory.requested_regions(),
+            vec![Some("us-west-2".to_string())]
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_regional_endpoint_requests_credentials_for_its_region() {
+        let (factory, _) = StubCredentialsProviderFactory::new();
+        let (open_func, _) = make_open_func();
+        let mut props = test_props("regional_user");
+        props.remove("iamRegion");
+
+        let result = run_connect(
+            &factory,
+            props,
+            Arc::new(CoreServicesContainer::new()),
+            open_func,
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(
+            factory.requested_regions(),
+            vec![Some("us-east-1".to_string())]
+        );
     }
 }

@@ -24,14 +24,17 @@ use std::time::SystemTime;
 
 use crate::errors::plugin_error::PluginError;
 use crate::plugins::federated_auth::base_saml_auth_plugin::{IAM_IDP_ARN, IAM_ROLE_ARN};
+use crate::plugins::iam::properties::IAM_REGION;
 use crate::properties::Properties;
 
 /// Resolves the AWS credentials a plugin uses to generate an authentication token.
 #[async_trait]
 pub(crate) trait CredentialsProviderFactory: Send + Sync {
+    /// With `region` absent, STS uses the SDK default region chain. That happens
+    /// when the credentials are needed to look up a global database's region.
     async fn get_aws_credentials_provider(
         &self,
-        region: &str,
+        region: Option<&str>,
         props: &Properties,
     ) -> Result<SharedCredentialsProvider, PluginError>;
 
@@ -41,12 +44,22 @@ pub(crate) trait CredentialsProviderFactory: Send + Sync {
 /// Trade a SAML assertion for temporary credentials via `sts:AssumeRoleWithSAML`.
 pub(crate) async fn get_aws_credentials_provider_from_saml_assertion(
     saml_assertion: &str,
-    region: &str,
+    region: Option<&str>,
     props: &Properties,
 ) -> Result<SharedCredentialsProvider, PluginError> {
+    let region = match region {
+        Some(region) => Region::new(region.to_string()),
+        None => default_region().await.ok_or_else(|| {
+            PluginError::configuration(format!(
+                "No AWS region is configured for the STS client. Set the '{}' property, or set \
+                 AWS_REGION.",
+                IAM_REGION.name
+            ))
+        })?,
+    };
     let config = aws_sdk_sts::Config::builder()
         .behavior_version(BehaviorVersion::latest())
-        .region(Region::new(region.to_string()))
+        .region(region)
         .allow_no_auth()
         .build();
 
@@ -85,4 +98,13 @@ pub(crate) async fn get_aws_credentials_provider_from_saml_assertion(
         expiry,
         "AssumeRoleWithSAML",
     )))
+}
+
+/// The SDK default region chain (`AWS_REGION`, the shared config, IMDS). The
+/// `awsProfile` property is not applied; it only selects credentials.
+async fn default_region() -> Option<Region> {
+    aws_config::default_provider::region::DefaultRegionChain::builder()
+        .build()
+        .region()
+        .await
 }
