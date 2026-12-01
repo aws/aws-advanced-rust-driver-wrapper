@@ -127,7 +127,8 @@ impl SqlxMySqlConnectionWrapper {
 
 // Each setter runs its statement on the connection and records the value locally only
 // once the statement succeeds. MySQL has no schema separate from the database (catalog),
-// so `set_schema` keeps the no-op default.
+// so `set_schema` keeps the no-op default. `discard_open_transaction` is overridden
+// because MySQL keeps autocommit on the server.
 impl SessionStateMutable for SqlxMySqlConnectionWrapper {
     fn session_values(&self) -> &SessionValues {
         match self {
@@ -153,6 +154,18 @@ impl SessionStateMutable for SqlxMySqlConnectionWrapper {
                 .await?;
             self.session_values_mut().auto_commit = Some(auto_commit);
             Ok(())
+        })
+    }
+
+    // With autocommit off, MySQL opens a transaction implicitly on the next statement,
+    // which the wrapper does not track. A transaction the wrapper does track (begun
+    // through sqlx) is rolled back through the transaction manager first, so sqlx's
+    // own bookkeeping stays in step. A plain `ROLLBACK` then discards any other open
+    // transaction (implicit, or begun with raw SQL); with none open it does nothing.
+    fn discard_open_transaction(&mut self) -> SessionStateFuture<'_> {
+        Box::pin(async move {
+            self.rollback().await?;
+            self.run_session_sql("ROLLBACK").await
         })
     }
 

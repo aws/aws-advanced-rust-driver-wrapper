@@ -98,6 +98,20 @@ pub trait SessionStateMutable: Send {
         self.session_values().auto_commit.unwrap_or(true)
     }
 
+    /// Roll back any transaction left open on the connection, so the session settings
+    /// applied after it do not run inside that transaction.
+    ///
+    /// The session-state service calls this only when the connection has autocommit off
+    /// (`auto_commit == Some(false)`), before it applies or restores the other settings.
+    /// The default does nothing, which is right for drivers where autocommit is a
+    /// client-side flag (Postgres): with autocommit on the server, nothing opens a
+    /// transaction implicitly. A driver whose server keeps autocommit as a session
+    /// setting (MySQL) overrides this, because there any statement opens a transaction
+    /// that the wrapper does not track.
+    fn discard_open_transaction(&mut self) -> SessionStateFuture<'_> {
+        session_state_ready()
+    }
+
     fn set_read_only(&mut self, _read_only: bool) -> SessionStateFuture<'_> {
         session_state_ready()
     }

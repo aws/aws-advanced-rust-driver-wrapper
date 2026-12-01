@@ -55,6 +55,16 @@ fn log_restore_failure(field: &str, result: Result<(), PluginError>) {
     }
 }
 
+/// Whether `values` tracks a setting that must not be applied inside a transaction:
+/// read-only, catalog, schema or transaction isolation. Autocommit is not one of them;
+/// it is applied last instead.
+fn has_transaction_sensitive_state(values: &SessionValues) -> bool {
+    values.read_only.is_some()
+        || values.catalog.is_some()
+        || values.schema.is_some()
+        || values.transaction_isolation.is_some()
+}
+
 /// Record the connection's value as a setting's pristine value, if one is not recorded
 /// yet. `value_fn` reads the value the connection tracks locally; `None` means it is
 /// unknown (the server default), and leaves the pristine value unset so it is never
@@ -222,16 +232,30 @@ impl SessionStateService for SessionStateServiceImpl {
         // connection gets every setting it accepts. The first failure is returned once all
         // fields have been tried; later failures are logged. Each pristine value is
         // re-read from the new connection before the setting is applied to it.
+        //
+        // The settings that a transaction affects (read-only, catalog, schema,
+        // isolation) are applied outside any transaction, and autocommit is applied
+        // last. If the connection has autocommit off, a transaction may be open on it,
+        // so it is rolled back first. Autocommit does not need to be turned on while
+        // the other fields are applied: the pristine values are read locally, so
+        // nothing runs on the connection between the rollback and the settings that
+        // could open a new transaction.
         let mut first_error = None;
         let current = self.session_state.current.clone();
 
-        if let Some(auto_commit) = current.auto_commit {
+        // The pristine autocommit is captured before anything changes it.
+        if current.auto_commit.is_some() {
             self.session_state.pristine.auto_commit = None;
             self.setup_pristine_auto_commit(new_connection);
+        }
+
+        if has_transaction_sensitive_state(&current)
+            && new_connection.session_values().auto_commit == Some(false)
+        {
             keep_first_error(
                 &mut first_error,
-                "auto_commit",
-                new_connection.set_auto_commit(auto_commit).await,
+                "open transaction rollback",
+                new_connection.discard_open_transaction().await,
             );
         }
 
@@ -277,6 +301,14 @@ impl SessionStateService for SessionStateServiceImpl {
             );
         }
 
+        if let Some(auto_commit) = current.auto_commit {
+            keep_first_error(
+                &mut first_error,
+                "auto_commit",
+                new_connection.set_auto_commit(auto_commit).await,
+            );
+        }
+
         first_error.map_or(Ok(()), Err)
     }
 
@@ -301,10 +333,33 @@ impl SessionStateService for SessionStateServiceImpl {
         }
 
         if let Some(SessionState { current, pristine }) = &self.copy_session_state {
-            if can_restore_pristine(&current.auto_commit, &pristine.auto_commit)
-                && let Some(auto_commit) = pristine.auto_commit
+            // The other fields are restored outside any transaction, and autocommit is
+            // restored last. A transaction may be open on a connection
+            // with autocommit off; it is rolled back first, so its uncommitted work is
+            // discarded rather than committed by turning autocommit back on.
+            let restore_auto_commit =
+                can_restore_pristine(&current.auto_commit, &pristine.auto_commit)
+                    .then_some(pristine.auto_commit)
+                    .flatten();
+            let restore_transaction_sensitive_state =
+                can_restore_pristine(&current.read_only, &pristine.read_only)
+                    || can_restore_pristine(&current.catalog, &pristine.catalog)
+                    || can_restore_pristine(&current.schema, &pristine.schema)
+                    || can_restore_pristine(
+                        &current.transaction_isolation,
+                        &pristine.transaction_isolation,
+                    );
+
+            let mut rollback_failed = false;
+            if (restore_transaction_sensitive_state || restore_auto_commit == Some(true))
+                && connection.session_values().auto_commit == Some(false)
+                && let Err(error) = connection.discard_open_transaction().await
             {
-                log_restore_failure("auto_commit", connection.set_auto_commit(auto_commit).await);
+                log::warn!(
+                    "[SessionStateService] failed to roll back the open transaction before \
+                     restoring the pristine session state: {error}"
+                );
+                rollback_failed = true;
             }
 
             if can_restore_pristine(&current.read_only, &pristine.read_only)
@@ -336,6 +391,22 @@ impl SessionStateService for SessionStateServiceImpl {
                     connection.set_transaction_isolation(level).await,
                 );
             }
+
+            if let Some(auto_commit) = restore_auto_commit {
+                if auto_commit && rollback_failed {
+                    // Turning autocommit on would commit the transaction that could not
+                    // be rolled back.
+                    log::warn!(
+                        "[SessionStateService] not restoring the pristine auto_commit: \
+                         it would commit the open transaction"
+                    );
+                } else {
+                    log_restore_failure(
+                        "auto_commit",
+                        connection.set_auto_commit(auto_commit).await,
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -349,13 +420,24 @@ mod tests {
     use crate::client_wrapper::{SessionStateFuture, SessionValues, session_state_ready};
     use crate::states::session_state::IsolationLevel;
 
-    /// A connection that records the session settings applied to it, and can be told to
-    /// reject a schema change.
+    /// A connection that records the session settings applied to it (and any rollback of
+    /// an open transaction), and can be told to reject a schema change or the rollback.
     #[derive(Default)]
     struct RecordingConn {
         calls: Arc<Mutex<Vec<String>>>,
         fail_schema: bool,
+        fail_rollback: bool,
         session_values: SessionValues,
+    }
+
+    impl RecordingConn {
+        /// A connection whose autocommit is known to be off, so a transaction may be
+        /// open on it.
+        fn with_auto_commit_off() -> Self {
+            let mut conn = Self::default();
+            conn.session_values.auto_commit = Some(false);
+            conn
+        }
     }
 
     impl SessionStateMutable for RecordingConn {
@@ -372,6 +454,16 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("auto_commit={value}"));
+            session_state_ready()
+        }
+
+        fn discard_open_transaction(&mut self) -> SessionStateFuture<'_> {
+            self.calls.lock().unwrap().push("rollback".to_string());
+            if self.fail_rollback {
+                return Box::pin(std::future::ready(Err(PluginError::from(
+                    "rollback rejected",
+                ))));
+            }
             session_state_ready()
         }
 
@@ -415,13 +507,13 @@ mod tests {
             error.to_string().contains("schema rejected"),
             "unexpected error: {error}"
         );
-        // Every field was attempted, including the one after the failing schema.
+        // Every field was attempted, including the ones after the failing schema.
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
-                "auto_commit=false".to_string(),
                 "schema=tenant_a".to_string(),
                 "transaction_isolation=Serializable".to_string(),
+                "auto_commit=false".to_string(),
             ]
         );
     }
@@ -472,11 +564,12 @@ mod tests {
             .await
             .expect("apply succeeds");
 
+        // Autocommit is applied last, after the transaction-sensitive settings.
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
-                "auto_commit=false".to_string(),
-                "schema=tenant_a".to_string()
+                "schema=tenant_a".to_string(),
+                "auto_commit=false".to_string()
             ]
         );
     }
@@ -562,6 +655,304 @@ mod tests {
         service.complete();
 
         assert_eq!(*calls.lock().unwrap(), vec!["schema=public".to_string()]);
+    }
+
+    // ─── Open transaction handling (rollback before applying settings) ───────────
+
+    /// A service whose begin-time copy holds `current` and `pristine`, as
+    /// `apply_pristine_session_state` reads them.
+    fn service_with_copy(
+        current: SessionValues,
+        pristine: SessionValues,
+    ) -> SessionStateServiceImpl {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.copy_session_state = Some(SessionState { current, pristine });
+        service
+    }
+
+    fn calls_of(calls: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        calls.lock().unwrap().clone()
+    }
+
+    /// On a connection with autocommit off, an open transaction is rolled back before
+    /// the transaction-sensitive settings are applied, and autocommit is applied last.
+    #[tokio::test]
+    async fn transfer_rolls_back_an_open_transaction_before_the_settings() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.current.auto_commit = Some(true);
+        service.session_state.current.schema = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn::with_auto_commit_off();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect("apply succeeds");
+
+        assert_eq!(
+            calls_of(&calls),
+            vec!["rollback", "schema=tenant_a", "auto_commit=true"]
+        );
+    }
+
+    /// The rollback is only needed when the connection may have a transaction open:
+    /// with autocommit on or unknown (a fresh connection), there is none.
+    #[tokio::test]
+    async fn transfer_does_not_roll_back_unless_autocommit_is_off() {
+        for auto_commit in [None, Some(true)] {
+            let mut service = SessionStateServiceImpl::new(Properties::new());
+            service.session_state.current.schema = Some("tenant_a".to_string());
+
+            let mut conn = RecordingConn::default();
+            conn.session_values.auto_commit = auto_commit;
+            let calls = Arc::clone(&conn.calls);
+            service
+                .apply_current_session_state(&mut conn, None)
+                .await
+                .expect("apply succeeds");
+
+            assert_eq!(
+                calls_of(&calls),
+                vec!["schema=tenant_a"],
+                "connection auto_commit = {auto_commit:?}"
+            );
+        }
+    }
+
+    /// Autocommit alone is not transaction-sensitive, so applying only it needs no
+    /// rollback.
+    #[tokio::test]
+    async fn transfer_of_autocommit_alone_does_not_roll_back() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.current.auto_commit = Some(true);
+
+        let mut conn = RecordingConn::with_auto_commit_off();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect("apply succeeds");
+
+        assert_eq!(calls_of(&calls), vec!["auto_commit=true"]);
+    }
+
+    /// The pristine autocommit is captured from the connection before autocommit is
+    /// changed on it.
+    #[tokio::test]
+    async fn transfer_captures_the_pristine_autocommit_before_changing_it() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.current.auto_commit = Some(true);
+        service.session_state.current.schema = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn::with_auto_commit_off();
+        service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect("apply succeeds");
+
+        assert_eq!(service.session_state.pristine.auto_commit, Some(false));
+    }
+
+    /// A failed rollback is reported like a failed setter, and the settings are still
+    /// applied.
+    #[tokio::test]
+    async fn transfer_reports_a_failed_rollback_and_still_applies_the_settings() {
+        let mut service = SessionStateServiceImpl::new(Properties::new());
+        service.session_state.current.auto_commit = Some(false);
+        service.session_state.current.schema = Some("tenant_a".to_string());
+
+        let mut conn = RecordingConn {
+            fail_rollback: true,
+            ..RecordingConn::with_auto_commit_off()
+        };
+        let calls = Arc::clone(&conn.calls);
+        let error = service
+            .apply_current_session_state(&mut conn, None)
+            .await
+            .expect_err("a failed rollback must be reported");
+
+        assert!(
+            error.to_string().contains("rollback rejected"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            calls_of(&calls),
+            vec!["rollback", "schema=tenant_a", "auto_commit=false"]
+        );
+    }
+
+    /// On restore, an open transaction is rolled back before the other fields, and
+    /// autocommit is restored last, so turning it on does not commit uncommitted work.
+    #[tokio::test]
+    async fn restore_rolls_back_an_open_transaction_and_restores_autocommit_last() {
+        let service = service_with_copy(
+            SessionValues {
+                auto_commit: Some(false),
+                schema: Some("tenant_a".to_string()),
+                ..SessionValues::default()
+            },
+            SessionValues {
+                auto_commit: Some(true),
+                schema: Some("public".to_string()),
+                ..SessionValues::default()
+            },
+        );
+
+        let mut conn = RecordingConn::with_auto_commit_off();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("restore succeeds");
+
+        assert_eq!(
+            calls_of(&calls),
+            vec!["rollback", "schema=public", "auto_commit=true"]
+        );
+    }
+
+    /// Restoring autocommit on by itself still rolls back first: on MySQL, turning
+    /// autocommit on commits the open transaction.
+    #[tokio::test]
+    async fn restore_of_autocommit_on_rolls_back_first() {
+        let service = service_with_copy(
+            SessionValues {
+                auto_commit: Some(false),
+                ..SessionValues::default()
+            },
+            SessionValues {
+                auto_commit: Some(true),
+                ..SessionValues::default()
+            },
+        );
+
+        let mut conn = RecordingConn::with_auto_commit_off();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("restore succeeds");
+
+        assert_eq!(calls_of(&calls), vec!["rollback", "auto_commit=true"]);
+    }
+
+    /// Restoring autocommit off by itself commits nothing, so it needs no rollback.
+    #[tokio::test]
+    async fn restore_of_autocommit_off_alone_does_not_roll_back() {
+        let service = service_with_copy(
+            SessionValues {
+                auto_commit: Some(true),
+                ..SessionValues::default()
+            },
+            SessionValues {
+                auto_commit: Some(false),
+                ..SessionValues::default()
+            },
+        );
+
+        let mut conn = RecordingConn::with_auto_commit_off();
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("restore succeeds");
+
+        assert_eq!(calls_of(&calls), vec!["auto_commit=false"]);
+    }
+
+    /// With autocommit on or unknown on the connection, the restore needs no rollback.
+    #[tokio::test]
+    async fn restore_does_not_roll_back_unless_autocommit_is_off() {
+        for auto_commit in [None, Some(true)] {
+            let service = service_with_copy(
+                SessionValues {
+                    schema: Some("tenant_a".to_string()),
+                    ..SessionValues::default()
+                },
+                SessionValues {
+                    schema: Some("public".to_string()),
+                    ..SessionValues::default()
+                },
+            );
+
+            let mut conn = RecordingConn::default();
+            conn.session_values.auto_commit = auto_commit;
+            let calls = Arc::clone(&conn.calls);
+            service
+                .apply_pristine_session_state(&mut conn, None)
+                .await
+                .expect("restore succeeds");
+
+            assert_eq!(
+                calls_of(&calls),
+                vec!["schema=public"],
+                "connection auto_commit = {auto_commit:?}"
+            );
+        }
+    }
+
+    /// If the rollback fails, autocommit is not turned back on, because that would
+    /// commit the transaction that could not be rolled back. The other fields are still
+    /// restored, and the failure is logged, not returned.
+    #[tokio::test]
+    async fn restore_after_a_failed_rollback_does_not_turn_autocommit_on() {
+        let service = service_with_copy(
+            SessionValues {
+                auto_commit: Some(false),
+                schema: Some("tenant_a".to_string()),
+                ..SessionValues::default()
+            },
+            SessionValues {
+                auto_commit: Some(true),
+                schema: Some("public".to_string()),
+                ..SessionValues::default()
+            },
+        );
+
+        let mut conn = RecordingConn {
+            fail_rollback: true,
+            ..RecordingConn::with_auto_commit_off()
+        };
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("a failed rollback is logged, not returned");
+
+        assert_eq!(calls_of(&calls), vec!["rollback", "schema=public"]);
+    }
+
+    /// A failed rollback only blocks turning autocommit on. Restoring it to off commits
+    /// nothing, so it still happens.
+    #[tokio::test]
+    async fn restore_after_a_failed_rollback_still_restores_autocommit_off() {
+        let service = service_with_copy(
+            SessionValues {
+                auto_commit: Some(true),
+                schema: Some("tenant_a".to_string()),
+                ..SessionValues::default()
+            },
+            SessionValues {
+                auto_commit: Some(false),
+                schema: Some("public".to_string()),
+                ..SessionValues::default()
+            },
+        );
+
+        let mut conn = RecordingConn {
+            fail_rollback: true,
+            ..RecordingConn::with_auto_commit_off()
+        };
+        let calls = Arc::clone(&conn.calls);
+        service
+            .apply_pristine_session_state(&mut conn, None)
+            .await
+            .expect("a failed rollback is logged, not returned");
+
+        assert_eq!(
+            calls_of(&calls),
+            vec!["rollback", "schema=public", "auto_commit=false"]
+        );
     }
 
     /// The tracked values start untracked, take the values they are set to, and return
