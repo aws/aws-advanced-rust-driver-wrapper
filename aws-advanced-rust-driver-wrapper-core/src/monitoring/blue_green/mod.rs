@@ -34,9 +34,9 @@ pub(crate) use monitor_connection::{BlueGreenConnectFactory, MonitorConnectConte
 pub use status::StatusRowData;
 pub(crate) use status_provider::build_monitoring_properties;
 pub use status_provider::{
-    BG_DROP_BLUE_CONNECTIONS, BG_INTERVAL_BASELINE_MS, BG_INTERVAL_HIGH_MS,
-    BG_INTERVAL_INCREASED_MS, BG_SWITCHOVER_TIMEOUT_MS, BlueGreenStatusProvider,
-    get_or_create_provider,
+    BG_DEPLOYMENT_REMOVED_GRACE_MS, BG_DROP_BLUE_CONNECTIONS, BG_INTERVAL_BASELINE_MS,
+    BG_INTERVAL_HIGH_MS, BG_INTERVAL_INCREASED_MS, BG_SWITCHOVER_TIMEOUT_MS,
+    BlueGreenStatusProvider, get_or_create_provider,
 };
 pub use traits::{
     DnsResolver, MonitorConnectFn, MonitorConnection, StatusProvider, StatusQueryError,

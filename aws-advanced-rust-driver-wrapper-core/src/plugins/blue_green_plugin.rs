@@ -42,8 +42,8 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
 use crate::plugins::connection_plugin::{ExecuteFunc, ExecuteOutput, OpenFunc, chain_has_iam_auth};
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
+use crate::plugins::initial_connection_plugin::ENDPOINT_SUBSTITUTION_ROLE;
 use crate::properties::{Properties, WrapperProperty};
-use crate::rds_utils;
 use crate::storage::StorageService;
 
 const DEFAULT_BG_CONNECT_TIMEOUT_MS: u64 = 30_000;
@@ -128,6 +128,38 @@ impl<D: DriverDialect, P: ConnectionStringParser> Drop for IamHostGuard<'_, D, P
                 None => {
                     p.remove(IAM_DEFAULT_PORT_KEY);
                 }
+            }
+        });
+    }
+}
+
+/// Holds `endpointSubstitutionRole=none` for a substituted connect, so the initial
+/// connection plugin keeps the host this rule chose. Restoration is in `Drop`, which
+/// also covers a failed attempt and an early return.
+struct SubstitutionGuard<'a, D: DriverDialect, P: ConnectionStringParser> {
+    ctx: &'a PipelineContext<'a, D, P>,
+    prior: Option<String>,
+}
+
+impl<'a, D: DriverDialect, P: ConnectionStringParser> SubstitutionGuard<'a, D, P> {
+    fn set(ctx: &'a PipelineContext<'a, D, P>) -> Self {
+        let prior = ctx
+            .props()
+            .get(ENDPOINT_SUBSTITUTION_ROLE.name)
+            .map(str::to_string);
+
+        ctx.with_props_mut(|p| p.set(ENDPOINT_SUBSTITUTION_ROLE.name, "none"));
+
+        Self { ctx, prior }
+    }
+}
+
+impl<D: DriverDialect, P: ConnectionStringParser> Drop for SubstitutionGuard<'_, D, P> {
+    fn drop(&mut self) {
+        self.ctx.with_props_mut(|p| match self.prior.take() {
+            Some(v) => p.set(ENDPOINT_SUBSTITUTION_ROLE.name, v),
+            None => {
+                p.remove(ENDPOINT_SUBSTITUTION_ROLE.name);
             }
         });
     }
@@ -561,7 +593,7 @@ impl BlueGreenPlugin {
     /// provider can tell when every green node has taken on its blue name.
     ///
     /// A rule with no key carries no name-change information — a blue node reached by
-    /// its own address, or a cluster-level endpoint that has no single name to change.
+    /// its own name, or a cluster-level endpoint that has no single name to change.
     fn report_iam_host(&self, plan: &IamHostPlan, candidate: &str) {
         if let Some(key) = &plan.report_as
             && let Some(provider) = self.get_provider()
@@ -592,9 +624,9 @@ impl BlueGreenPlugin {
 
     /// Connect to a substituted target, alternating over the token hosts the rule named.
     ///
-    /// Token hosts only matter when the target is an address, since an address cannot be
-    /// the name a token is generated for. A hostname target, or a chain with no IAM
-    /// plugin, takes a single plain attempt instead.
+    /// Every target is a name, and during a rename that name is not always the one the
+    /// node authenticates under, so the candidates name the token hosts to try. A chain
+    /// with no IAM plugin takes a single plain attempt instead.
     ///
     /// During POST a green node may still answer to its own name or already answer to
     /// the blue name it is assuming, and only a rejected login distinguishes the two, so
@@ -612,7 +644,7 @@ impl BlueGreenPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        if !iam_in_use || !rds_utils::is_ip(&redirected.host) {
+        if !iam_in_use {
             return connect_func(redirected).await;
         }
 
@@ -733,6 +765,7 @@ impl BlueGreenPlugin {
                 } => {
                     let mut redirected = host_spec.clone();
                     redirected.host = target_host.clone();
+                    let _substitution = SubstitutionGuard::set(ctx);
                     match self
                         .connect_substituted(&redirected, ctx, iam_in_use, iam_hosts, connect_func)
                         .await
@@ -814,6 +847,7 @@ impl BlueGreenPlugin {
                             );
                             let mut redirected = host_spec.clone();
                             redirected.host = target;
+                            let _substitution = SubstitutionGuard::set(ctx);
                             return connect_func(&redirected).await;
                         }
                         Ok(None) => {
@@ -1387,6 +1421,42 @@ mod tests {
         /// The token host and port a single attempt was made with.
         type Attempt = (Option<String>, Option<String>);
 
+        // Dropping the guard must leave the properties exactly as found.
+        #[test]
+        fn the_guard_suppresses_the_downstream_substitution_and_leaves_no_trace() {
+            let env = Env::new();
+            let ctx = env.ctx();
+
+            {
+                let _guard = SubstitutionGuard::set(&ctx);
+                assert_eq!(
+                    ctx.props().get(ENDPOINT_SUBSTITUTION_ROLE.name),
+                    Some("none")
+                );
+            }
+
+            assert_eq!(ctx.props().get(ENDPOINT_SUBSTITUTION_ROLE.name), None);
+        }
+
+        #[test]
+        fn the_guard_restores_a_caller_supplied_role() {
+            let env = Env::new().prop(ENDPOINT_SUBSTITUTION_ROLE.name, "reader");
+            let ctx = env.ctx();
+
+            {
+                let _guard = SubstitutionGuard::set(&ctx);
+                assert_eq!(
+                    ctx.props().get(ENDPOINT_SUBSTITUTION_ROLE.name),
+                    Some("none")
+                );
+            }
+
+            assert_eq!(
+                ctx.props().get(ENDPOINT_SUBSTITUTION_ROLE.name),
+                Some("reader")
+            );
+        }
+
         // The `iamHost` spellings must agree with the plugin that reads them. They are
         // duplicated because that plugin only exists with the feature enabled.
         #[cfg(feature = "iam")]
@@ -1661,10 +1731,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_hostname_target_takes_a_single_plain_attempt() {
+        // Targets are names now, so the walk must run for names or the alternation is
+        // unreachable. The first candidate is the target, so one plain attempt.
+        async fn a_hostname_target_walks_the_candidates() {
             let env = Env::new();
             let ctx = env.ctx();
-            let (plugin, provider) = plugin_with_provider();
+            let (plugin, _provider) = plugin_with_provider();
             let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
             let open = recording_open(&ctx, Arc::clone(&log), |_| Ok(()));
 
@@ -1679,8 +1751,8 @@ mod tests {
                 .await
                 .expect("connect succeeds");
 
-            assert_eq!(log.lock().as_slice(), [(None, None)]);
-            assert!(!provider.all_green_nodes_changed_name());
+            assert_eq!(log.lock().len(), 1, "the first candidate succeeds");
+            assert_eq!(log.lock()[0].0.as_deref(), Some(GREEN));
         }
 
         // Nothing reads the token host without the IAM plugin, so setting it would only
@@ -1708,8 +1780,8 @@ mod tests {
             assert!(!provider.all_green_nodes_changed_name());
         }
 
-        // An address with no name to authenticate under cannot produce a working token,
-        // so the attempt is not worth making.
+        // A target with no token host named for it cannot produce a working token, so
+        // the attempt is not worth making.
         #[tokio::test]
         async fn an_empty_candidate_list_errors_without_connecting() {
             let env = Env::new();
@@ -1817,6 +1889,76 @@ mod tests {
                 "a network failure must be retried, saw {} attempt(s)",
                 log.lock().len()
             );
+        }
+
+        /// The host an attempt dialled, and the endpoint substitution role it carried.
+        type Redirect = (String, Option<String>);
+
+        /// Terminal open function that records the host each attempt dialled and the
+        /// endpoint substitution role in force while it ran.
+        fn recording_target_open<'a>(
+            ctx: &'a PipelineContext<'a, MockDialect, MockParser>,
+            log: Arc<parking_lot::Mutex<Vec<Redirect>>>,
+        ) -> Box<OpenFunc<'a, MockDialect>> {
+            Box::new(move |host_spec: &HostSpec| {
+                let role = ctx
+                    .props()
+                    .get(ENDPOINT_SUBSTITUTION_ROLE.name)
+                    .map(str::to_string);
+                log.lock().push((host_spec.host.clone(), role));
+                Box::pin(async move { Ok(MockWrapper::new()) })
+                    as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+            })
+        }
+
+        // Waiting for a corresponding node ends in a redirect to the green name, so it
+        // needs the same suppression the substitute rules apply. Without it the host
+        // this rule resolved is replaced again further down the chain.
+        #[tokio::test]
+        async fn a_resolved_corresponding_node_suppresses_the_downstream_substitution() {
+            let env = Env::new();
+            let ctx = env.ctx();
+            let (plugin, provider) = plugin_with_provider();
+
+            let mut waiting = status(
+                vec![connect_rule(
+                    Some(BLUE),
+                    Some(BlueGreenRole::Source),
+                    ConnectAction::SuspendUntilCorrespondingNodeFound,
+                )],
+                vec![],
+            );
+            waiting.phase = BlueGreenPhase::Post;
+            waiting
+                .corresponding_nodes
+                .insert(BLUE.to_string(), (BLUE.to_string(), None));
+            provider.publish_for_test(waiting.clone());
+
+            // The wait ends only when a later status names the green counterpart.
+            let resolver = Arc::clone(&provider);
+            tokio::spawn(async move {
+                let mut resolved = waiting;
+                resolved.corresponding_nodes.insert(
+                    BLUE.to_string(),
+                    (BLUE.to_string(), Some(GREEN.to_string())),
+                );
+                resolver.publish_for_test(resolved);
+            });
+
+            let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let open = recording_target_open(&ctx, Arc::clone(&log));
+
+            plugin
+                .route_connect(&host(BLUE, 5432), &ctx, false, &open)
+                .await
+                .expect("connect succeeds");
+
+            assert_eq!(
+                log.lock().as_slice(),
+                [(GREEN.to_string(), Some("none".to_string()))],
+                "the resolved green name must be dialled with substitution suppressed"
+            );
+            assert_eq!(ctx.props().get(ENDPOINT_SUBSTITUTION_ROLE.name), None);
         }
     }
 }

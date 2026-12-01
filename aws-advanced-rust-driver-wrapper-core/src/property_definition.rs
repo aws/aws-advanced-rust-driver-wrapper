@@ -27,8 +27,8 @@ use crate::host_selector::round_robin::{
 };
 use crate::host_selector::weighted_random::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS;
 use crate::monitoring::blue_green::{
-    BG_DROP_BLUE_CONNECTIONS, BG_INTERVAL_BASELINE_MS, BG_INTERVAL_HIGH_MS,
-    BG_INTERVAL_INCREASED_MS, BG_SWITCHOVER_TIMEOUT_MS,
+    BG_DEPLOYMENT_REMOVED_GRACE_MS, BG_DROP_BLUE_CONNECTIONS, BG_INTERVAL_BASELINE_MS,
+    BG_INTERVAL_HIGH_MS, BG_INTERVAL_INCREASED_MS, BG_SWITCHOVER_TIMEOUT_MS,
 };
 use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
@@ -277,6 +277,7 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     BG_INTERVAL_INCREASED_MS.name,
     BG_INTERVAL_HIGH_MS.name,
     BG_SWITCHOVER_TIMEOUT_MS.name,
+    BG_DEPLOYMENT_REMOVED_GRACE_MS.name,
     BG_DROP_BLUE_CONNECTIONS.name,
     // Internal routing-bypass signal set on monitor connections; never a driver param.
     BG_SKIP_ROUTING_IN_FORCE_CONNECT,
