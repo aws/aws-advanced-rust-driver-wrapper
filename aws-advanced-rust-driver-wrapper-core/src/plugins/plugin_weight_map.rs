@@ -22,6 +22,7 @@
 use crate::plugins::connection_plugin::ConnectionPlugin;
 #[cfg(feature = "kms")]
 use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+use crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 use std::collections::HashMap;
 
@@ -41,6 +42,7 @@ use std::collections::HashMap;
 /// | `gdbFailover`        | 1000   |
 /// | `sqlParser`          | 1050   |
 /// | `kmsEncryption`      | 1100   |
+/// | `autoReadWriteSplitting` | 1150 |
 /// | `iam`                | 1800   |
 /// | `awsSecretsManager`  | 1900   |
 /// | `federatedAuth`      | 2000   |
@@ -71,6 +73,7 @@ impl PluginWeightMap {
         weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
         #[cfg(feature = "kms")]
         weights.insert(KMS_ENCRYPTION_PLUGIN_CODE, 1100);
+        weights.insert(AUTO_READ_WRITE_SPLITTING_CODE, 1150);
         #[cfg(feature = "iam")]
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
         #[cfg(feature = "aws-secrets-manager")]
@@ -102,6 +105,7 @@ mod tests {
     #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
+    #[case::auto_read_write_splitting(AUTO_READ_WRITE_SPLITTING_CODE, Some(1150))]
     #[case::federated_auth("federatedAuth", Some(2000))]
     #[case::okta("okta", Some(2000))]
     #[case::nonexistent("nonexistent", None)]

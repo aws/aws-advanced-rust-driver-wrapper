@@ -54,6 +54,9 @@ use crate::plugins::initial_connection_plugin::{
     OPEN_CONNECTION_RETRY_TIMEOUT_MS, VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE,
     VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
+use crate::plugins::read_write_splitting::{
+    READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE,
+};
 use crate::plugins::secrets_manager::property_definitions::{
     ENDPOINT, EXPIRATION_SEC, REGION, SECRET_ID, SECRET_PASSWORD, SECRET_USERNAME,
 };
@@ -314,6 +317,9 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     enc::AUDIT_LOGGING_ENABLED.name,
     enc::WRITE_MAPPING.name,
     enc::RETURN_UNVERIFIED_DATA.name,
+    // Read/write splitting plugin config (defined in plugins/read_write_splitting/).
+    READER_HOST_SELECTOR_STRATEGY.name,
+    VERIFY_INITIAL_CONNECTION_ROLE.name,
 ];
 
 /// Prefix applied to a topology-monitoring connection's property overrides.

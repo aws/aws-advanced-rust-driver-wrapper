@@ -30,6 +30,9 @@ use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
 use crate::plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
+use crate::plugins::read_write_splitting::auto_rw_plugin::{
+    AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
+};
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
 use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
@@ -124,6 +127,14 @@ impl PluginRegistry {
                 )))
             }),
         );
+        registry.register(
+            AUTO_READ_WRITE_SPLITTING_CODE,
+            Box::new(|_| {
+                Ok(ConnectionPlugin::AutoReadWriteSplittingPlugin(
+                    AutoReadWriteSplittingPlugin::new(),
+                ))
+            }),
+        );
         // Only the stale-while-revalidate variant is registered; the
         // synchronous base plugin is future work and has no code of its own yet.
         #[cfg(feature = "aws-secrets-manager")]
@@ -196,6 +207,7 @@ mod tests {
         assert!(registry.get("sqlParser").is_some());
         #[cfg(feature = "kms")]
         assert!(registry.get("kmsEncryption").is_some());
+        assert!(registry.get("autoReadWriteSplitting").is_some());
         #[cfg(feature = "aws-secrets-manager")]
         assert!(registry.get("awsSecretsManager").is_some());
         assert!(registry.get("federatedAuth").is_some());
@@ -219,6 +231,19 @@ mod tests {
         let factory = registry.get("sqlParser").expect("sqlParser registered");
         let plugin = factory(&[]).expect("factory builds plugin");
         assert!(matches!(plugin, ConnectionPlugin::SqlParserPlugin(_)));
+    }
+
+    #[test]
+    fn test_auto_read_write_splitting_factory_builds_plugin() {
+        let registry = PluginRegistry::new();
+        let factory = registry
+            .get("autoReadWriteSplitting")
+            .expect("autoReadWriteSplitting registered");
+        let plugin = factory(&[]).expect("factory builds plugin");
+        assert!(matches!(
+            plugin,
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(_)
+        ));
     }
 
     /// A plugin left out of the build still resolves, and the error says which
@@ -271,6 +296,7 @@ mod tests {
         // always present: without their feature the code still resolves, to a
         // factory that names the feature.
         let mut expected = vec![
+            "autoReadWriteSplitting",
             "bg",
             "failover",
             "federatedAuth",

@@ -398,6 +398,30 @@ mod tests {
     }
 
     #[test]
+    fn test_auto_read_write_splitting_sorts_after_sql_parser_before_terminal() {
+        let mut props = Properties::new();
+        // Supplied out of weight order to prove the sort places them correctly:
+        // sqlParser (1050) must precede autoReadWriteSplitting (1150), which consumes
+        // the SqlContext the parser produces; DefaultConnectionPlugin is appended last.
+        props.set("wrapperPlugins", "autoReadWriteSplitting,sqlParser");
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
+
+        // sqlParser, autoReadWriteSplitting, default
+        assert_eq!(plugins.len(), 3);
+        assert!(matches!(plugins[0], ConnectionPlugin::SqlParserPlugin(_)));
+        assert!(matches!(
+            plugins[1],
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(_)
+        ));
+        assert!(matches!(
+            plugins[2],
+            ConnectionPlugin::DefaultConnectionPlugin(_)
+        ));
+    }
+
+    #[test]
     fn test_get_plugins_auto_sort_disabled_preserves_order() {
         let mut props = Properties::new();
         props.set("wrapperPlugins", "failover,initialConnection");

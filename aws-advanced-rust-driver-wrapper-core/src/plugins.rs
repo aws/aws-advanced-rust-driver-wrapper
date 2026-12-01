@@ -28,6 +28,7 @@ pub mod initial_connection_plugin;
 pub mod kms_encryption_plugin;
 pub mod plugin_registry;
 pub mod plugin_weight_map;
+pub mod read_write_splitting;
 pub mod secrets_manager;
 pub mod sql_parser_plugin;
 pub mod stale_dns;
@@ -47,4 +48,7 @@ pub use initial_connection_plugin::{
 };
 #[cfg(feature = "kms")]
 pub use kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
+pub use read_write_splitting::auto_rw_plugin::{
+    AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
+};
 pub use sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin};
