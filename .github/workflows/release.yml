@@ -1,0 +1,22 @@
+name: Release AWS Advanced Rust Wrapper
+on:
+  release:
+    types: published
+
+env:
+  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: "Build And Release"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish
+
