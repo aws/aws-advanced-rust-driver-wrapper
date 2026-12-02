@@ -31,6 +31,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
+use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
@@ -53,20 +54,21 @@ use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
 
 /// The methods a read/write splitting plugin subscribes to.
 ///
-/// Lifecycle hooks (`open`, `notify_connection_changed`) plus the
-/// execute-family. `set_read_only` / `set_auto_commit` are intentionally absent: no such
-/// routable method is wired through the pipeline yet (see the module deferral notes).
+/// Lifecycle hooks (`open`, `notify_connection_changed`), statement preparation
+/// (`prepare`, `prepare_typed`), and the execute-family. `set_read_only` /
+/// `set_auto_commit` are intentionally absent: no such routable method is wired through
+/// the pipeline yet (see the module deferral notes).
 //
-// The JDBC design composes this set from the routing signal's `extra_subscribed_methods`.
-// Here it is deliberately kept fixed: the Rust `SqlRoutingSignal` reads the shared
-// `SqlContext` on the already-subscribed execute-family methods, so it contributes no
-// extra methods, and `ReadOnlyFlagSignal` is a no-op until `setReadOnly` is routed. There
-// is nothing to compose yet. Revisit only if a future signal needs a method not already
-// in this set (e.g. once `setReadOnly` is wired, add that method here).
+// The set is kept fixed here rather than composed from the routing signals. Each signal
+// decides only on the methods it routes on (see `SqlRoutingSignal`) and abstains on the
+// rest, so a method a signal does not use can still be subscribed. Once `setReadOnly` is
+// wired, add that method here.
 pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
     HashSet::from([
         db_method::OPEN,
         db_method::NOTIFY_CONNECTION_CHANGED,
+        db_method::PREPARE,
+        db_method::PREPARE_TYPED,
         db_method::EXECUTE,
         db_method::EXECUTE_WITH,
         db_method::QUERY,
@@ -204,20 +206,25 @@ impl RwSplitEngine {
         f(&mut state)
     }
 
-    /// Resolve the role the current call should run against, from the parsed SQL
-    /// analysis (`ctx.sql_context()`, produced by the `sqlParser` plugin), by delegating
-    /// to the configured routing-signal seam.
+    /// Resolve the role the current call should run against, from the method being run
+    /// and the parsed SQL analysis (`ctx.sql_context()`, produced by the `sqlParser`
+    /// plugin), by delegating to the configured routing-signal seam.
     ///
-    /// This is the pure decision; it performs no switch. Stage 5 consumes the result to
-    /// drive an actual connection switch.
-    pub fn resolve_target_role<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> TargetRole
+    /// This is the pure decision; it performs no switch.
+    /// [`perform_switch`](Self::perform_switch) consumes the result to drive an actual
+    /// connection switch.
+    pub fn resolve_target_role<D, P>(
+        &self,
+        method: &DBMethod,
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> TargetRole
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         self.helpers_for(ctx)
             .routing_signal
-            .resolve(&ctx.sql_context())
+            .resolve(method, &ctx.sql_context())
     }
 
     /// Resolve the concrete target host for a routing decision, by delegating to the
@@ -268,6 +275,7 @@ impl RwSplitEngine {
         &self,
         plugins: &[ConnectionPlugin],
         current: &mut Option<D::Wrapper>,
+        method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
     ) -> bool
     where
@@ -276,8 +284,8 @@ impl RwSplitEngine {
     {
         let helpers = self.helpers_for(ctx);
 
-        // 1. Decide the target role from the parsed SQL.
-        let role = self.resolve_target_role(ctx);
+        // 1. Decide the target role from the method and the parsed SQL.
+        let role = self.resolve_target_role(method, ctx);
         if matches!(role, TargetRole::Keep | TargetRole::NoDecision) {
             return false;
         }
@@ -439,29 +447,48 @@ mod tests {
         let signal = RwSplitVariant::Auto
             .build_helpers(&Properties::new())
             .routing_signal;
+        let execute = DBMethod::new(db_method::EXECUTE, false, false, false, false);
 
         let read = SqlContext {
             statement_types: Some(vec![StatementType::Read]),
             for_update: Some(false),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&read), TargetRole::Reader);
+        assert_eq!(signal.resolve(&execute, &read), TargetRole::Reader);
 
         let write = SqlContext {
             statement_types: Some(vec![StatementType::Write]),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&write), TargetRole::Writer);
+        assert_eq!(signal.resolve(&execute, &write), TargetRole::Writer);
 
         let hinted = SqlContext {
             routing_hint: Some(RoutingHint::Reader),
             statement_types: Some(vec![StatementType::Write]),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&hinted), TargetRole::Reader);
+        assert_eq!(signal.resolve(&execute, &hinted), TargetRole::Reader);
 
         // No parse result → safe fallback to the writer.
-        assert_eq!(signal.resolve(&SqlContext::default()), TargetRole::Writer);
+        assert_eq!(
+            signal.resolve(&execute, &SqlContext::default()),
+            TargetRole::Writer
+        );
+    }
+
+    /// On a method the SQL signal does not route on, the `auto` bundle makes no decision,
+    /// so the call stays on the current connection.
+    #[test]
+    fn auto_bundle_makes_no_decision_on_a_method_it_does_not_route() {
+        let signal = RwSplitVariant::Auto
+            .build_helpers(&Properties::new())
+            .routing_signal;
+        let describe = DBMethod::new(db_method::DESCRIBE, false, false, false, false);
+        let write = SqlContext {
+            statement_types: Some(vec![StatementType::Write]),
+            ..SqlContext::default()
+        };
+        assert_eq!(signal.resolve(&describe, &write), TargetRole::NoDecision);
     }
 
     #[test]
@@ -469,9 +496,13 @@ mod tests {
         let methods = subscribed_method_names();
         assert!(methods.contains(db_method::OPEN));
         assert!(methods.contains(db_method::NOTIFY_CONNECTION_CHANGED));
+        assert!(methods.contains(db_method::PREPARE));
+        assert!(methods.contains(db_method::PREPARE_TYPED));
         assert!(methods.contains(db_method::EXECUTE));
         assert!(methods.contains(db_method::QUERY));
         assert!(methods.contains(db_method::FETCH_MANY));
+        // Statement metadata is not routed, so it is not subscribed.
+        assert!(!methods.contains(db_method::DESCRIBE));
         // Not a subscribe-to-everything plugin.
         assert!(!methods.contains(db_method::ALL));
     }

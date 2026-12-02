@@ -146,7 +146,9 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         // engine builds its bundle here if this connection did not pass through this
         // plugin's `open`.
         let mut current = Some(wrapper);
-        self.engine.perform_switch(plugins, &mut current, ctx).await;
+        self.engine
+            .perform_switch(plugins, &mut current, method, ctx)
+            .await;
 
         let wrapper = current.expect("a connection switch always leaves a connection in place");
         execute_func(wrapper).await
@@ -326,6 +328,34 @@ mod tests {
                 .engine()
                 .with_state(|s| s.is_in_read_write_split()),
             "the split flag must be set after a switch"
+        );
+    }
+
+    /// Preparing a read is routed too, so the statement is prepared on a reader.
+    #[tokio::test]
+    async fn prepare_of_a_read_switches_to_a_reader() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_connection().await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = DBMethod::new(db_method::PREPARE, false, false, false, false);
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(3u8))
+            })
+            .await;
+
+        assert_eq!(result.unwrap(), 3);
+        assert_ne!(
+            env.current_tag(),
+            TAG_OLD,
+            "reader connection must be current"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().role,
+            HostRole::Reader,
+            "current host must be a reader"
         );
     }
 
