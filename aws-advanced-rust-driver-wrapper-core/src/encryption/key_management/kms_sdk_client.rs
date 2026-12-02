@@ -163,14 +163,21 @@ impl KmsClient for SdkKmsClient {
 /// material.
 fn classify_error<E, R>(err: aws_sdk_kms::error::SdkError<E, R>) -> KmsCallError
 where
-    E: ProvideErrorMetadata + std::error::Error,
+    E: ProvideErrorMetadata + std::error::Error + 'static,
+    R: std::fmt::Debug,
 {
     use aws_sdk_kms::error::SdkError;
 
     let (failure, message) = match &err {
-        SdkError::DispatchFailure(_) | SdkError::TimeoutError(_) => {
-            (KmsFailure::Networking, "kms connection failed".to_string())
-        }
+        // A connection-level error names the endpoint problem (DNS, refused,
+        // timeout); it is raised before any response, so it carries no key data.
+        SdkError::DispatchFailure(_) | SdkError::TimeoutError(_) => (
+            KmsFailure::Networking,
+            format!(
+                "kms connection failed: {}",
+                aws_sdk_kms::error::DisplayErrorContext(&err)
+            ),
+        ),
         SdkError::ServiceError(service_err) => {
             let service = service_err.err();
             let code = service.code().unwrap_or("KmsServiceError").to_string();

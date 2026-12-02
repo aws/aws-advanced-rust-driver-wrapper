@@ -66,6 +66,17 @@ pub enum AnalysisLimitation {
         /// Every column written, as `"table.column"`, in statement order.
         columns: Vec<String>,
     },
+    /// A select-list item may compute its value from a column rather than
+    /// return the column itself: an expression (`length(ssn)`, `COALESCE`,
+    /// `CASE`, `||`, an aggregate) or any item of a set operation (`UNION`,
+    /// `INTERSECT`, `EXCEPT`). `count(..)`, `IS NULL` and `IS NOT NULL` are not
+    /// recorded. An unqualified name cannot always be attributed, so every
+    /// identifier in the item is recorded against every table in scope; a
+    /// consumer matches the candidates it cares about.
+    ColumnReadThroughExpression {
+        /// The candidate column as `"table.column"`.
+        column: String,
+    },
 }
 
 /// SQL analysis results for the current operation.

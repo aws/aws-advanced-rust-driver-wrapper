@@ -18,8 +18,9 @@
 //! application connection. This source opens its own short-lived connection
 //! whose plugin chain excludes the KMS encryption plugin, so a metadata read is
 //! never itself intercepted and re-encrypted. The connection is opened through
-//! the standard open pipeline so authentication plugins contribute credentials
-//! exactly as they do for application connections.
+//! the force-open pipeline so authentication plugins contribute credentials
+//! exactly as they do for application connections, while failover and initial
+//! connection routing do not act on it.
 //!
 //! `SqlValue` carries no binary variant, so the `hmac_key` `bytea` column is read
 //! as base64 text via `encode(hmac_key, 'base64')` and decoded here into the
@@ -53,7 +54,7 @@ use crate::encryption::schema_validator::{MetadataError, Row, SchemaQueryExecuto
 use crate::errors::plugin_error::{DriverError, PluginError};
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
-use crate::plugin_manager::{build_plugin_chain, run_open};
+use crate::plugin_manager::{build_plugin_chain, run_force_open};
 use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
@@ -220,7 +221,10 @@ where
             self.credentials_handler.as_deref(),
         );
 
-        run_open::<D, P>(&plugins, &self.host, &ctx, None, true).await
+        // Force-open: authentication plugins still supply credentials, while
+        // plugins that manage the application connection (failover, initial
+        // connection routing) leave this side connection alone.
+        run_force_open::<D, P>(&plugins, &self.host, &ctx, None, true).await
     }
 }
 
@@ -761,5 +765,62 @@ mod tests {
     fn sql_escape_doubles_single_quotes() {
         assert_eq!(sql_escape("O'Brien"), "O''Brien");
         assert_eq!(sql_escape("plain"), "plain");
+    }
+
+    mod open_connection {
+        use std::sync::Arc;
+
+        use rstest::rstest;
+
+        use super::super::WrapperMetadataSource;
+        use crate::core_services_container::CoreServicesContainer;
+        use crate::database_dialect::DatabaseDialect;
+        use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+        use crate::encryption::schema_name::SchemaName;
+        use crate::host_info::{HostRole, HostSpec};
+        use crate::properties::Properties;
+        use crate::property_definition;
+        use crate::tests::mock::{MockDialect, MockParser};
+
+        const CLUSTER: &str = "my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com";
+
+        fn source(plugins: &str) -> WrapperMetadataSource<MockDialect, MockParser> {
+            let mut props = Properties::new();
+            props.set("host", CLUSTER);
+            props.set("port", "5432");
+            props.set(property_definition::PLUGINS.name, plugins);
+            WrapperMetadataSource::new(
+                Arc::new(MockDialect),
+                Arc::new(MockParser),
+                format!("mock://{CLUSTER}:5432"),
+                None,
+                Arc::new(CoreServicesContainer::new()),
+                DatabaseDialect::AuroraPg(AuroraPgDialect),
+                HostSpec::new(
+                    "my-cluster".to_string(),
+                    CLUSTER.to_string(),
+                    5432,
+                    HostRole::Writer,
+                    0,
+                ),
+                props,
+                SchemaName::default(),
+                #[cfg(feature = "iam")]
+                None,
+            )
+        }
+
+        // The metadata connection is a side connection: plugins that only make
+        // sense on the application connection, such as failover, must not stop it
+        // from opening.
+        #[rstest]
+        #[case::kms_only("sqlParser,kmsEncryption")]
+        #[case::failover_before_kms("sqlParser,failover,kmsEncryption")]
+        #[case::failover_after_kms("sqlParser,kmsEncryption,failover")]
+        #[tokio::test]
+        async fn test_open_connection_with_plugin_chain_opens(#[case] plugins: &str) {
+            let result = source(plugins).open_connection().await;
+            assert!(result.is_ok(), "open_connection failed: {:?}", result.err());
+        }
     }
 }

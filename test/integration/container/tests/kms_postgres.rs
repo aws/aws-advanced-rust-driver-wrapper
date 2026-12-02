@@ -40,7 +40,8 @@ use aws_advanced_rust_driver_wrapper_core::{
     EncryptionConfig, Properties, SchemaName, install_column_trigger, install_enforcement_function,
 };
 use aws_rust_integration_tests::{
-    Target, TestDriver, TestEnvironmentInfo, require_driver, rustls_config,
+    Target, TestDriver, TestEnvironmentFeatures, TestEnvironmentInfo, require_driver,
+    require_feature, rustls_config,
 };
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{
@@ -50,6 +51,7 @@ use aws_tokio_postgres::{
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rand::Rng;
+use rstest::rstest;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -93,9 +95,19 @@ fn base_conn_str(target: &Target) -> String {
 /// The wrapper connection string: the base libpq string plus the plugin chain
 /// and encryption properties, with any extra properties appended.
 fn wrapper_conn_str(target: &Target, region: &str, extra: &str) -> String {
+    wrapper_conn_str_with_plugins(target, region, "sqlParser,kmsEncryption", extra)
+}
+
+/// Like [`wrapper_conn_str`], with an explicit `wrapperPlugins` list.
+fn wrapper_conn_str_with_plugins(
+    target: &Target,
+    region: &str,
+    plugins: &str,
+    extra: &str,
+) -> String {
     let base = base_conn_str(target);
     let mut conn = format!(
-        "{base} wrapperPlugins=sqlParser,kmsEncryption \
+        "{base} wrapperPlugins={plugins} \
          encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
     );
     if !extra.is_empty() {
@@ -353,19 +365,33 @@ async fn kms_round_trip() {
         "the wrapper must decrypt the stored value"
     );
 
-    // A NULL in an encrypted column skips decryption and delegates to the raw
-    // bytea column, so it reads back as a bytea-typed None rather than a
-    // decrypted String.
-    let null_value: Option<Vec<u8>> = client
-        .query_one(
-            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
-            &[&"Bob"],
+    // One Option type reads every row of the column: the NULL row and the
+    // non-NULL row both decode as Option<String>.
+    let rows = client
+        .query(
+            &format!("SELECT name, {COLUMN} FROM {TABLE} ORDER BY name"),
+            &[],
         )
         .await
-        .expect("read null failed")
-        .try_get::<_, Option<Vec<u8>>>(COLUMN)
-        .expect("read null column failed");
-    assert_eq!(null_value, None, "a NULL column reads back as None");
+        .expect("read all failed");
+    let values: Vec<(String, Option<String>)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.try_get::<_, String>("name").expect("read name failed"),
+                row.try_get::<_, Option<String>>(COLUMN)
+                    .expect("read encrypted column as Option<String> failed"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            ("Alice".to_string(), Some(secret.to_string())),
+            ("Bob".to_string(), None),
+        ],
+        "a NULL row reads None and a non-NULL row reads its value through the same type"
+    );
 
     // The stored bytes are ciphertext at rest over the plain connection.
     let stored: Vec<u8> = plain
@@ -396,6 +422,76 @@ async fn kms_round_trip() {
     assert!(
         plaintext_write.is_err(),
         "the enforcement trigger must reject a plaintext write to the column"
+    );
+
+    teardown(&plain).await;
+    drop(plain);
+    let _ = plain_join.await;
+}
+
+/// With the failover plugin in the chain, on either side of the KMS plugin, the
+/// connection opens and an encrypted value round-trips. The plugin's metadata
+/// connection reuses the chain, so failover must not reject that side connection
+/// when the first statement loads the metadata.
+#[rstest]
+#[case::failover_before_kms("sqlParser,failover,kmsEncryption")]
+#[case::failover_after_kms("sqlParser,kmsEncryption,failover")]
+#[tokio::test]
+async fn kms_round_trip_with_failover_plugin(#[case] plugins: &str) {
+    let info = common::env_info();
+    if require_feature(&info, TestEnvironmentFeatures::FailoverSupported).skip_logged() {
+        return;
+    }
+    let Some((target, key_arn, region)) = kms_setup(&info) else {
+        return;
+    };
+
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let (plain, plain_join) = plain_connect(&target, &tls).await;
+    teardown(&plain).await;
+    provision(&plain, &key_arn, &region).await;
+
+    let wrapper_conn = wrapper_conn_str_with_plugins(&target, &region, plugins, "");
+    let app = App::new();
+    let mut client = connect(&app, &wrapper_conn, tls.clone())
+        .await
+        .expect("wrapper connect failed");
+
+    let secret = "333-33-3333";
+    client
+        .execute(
+            &format!("INSERT INTO {TABLE} (name, {COLUMN}) VALUES ($1, $2)"),
+            &[&"Carol", &secret],
+        )
+        .await
+        .expect("encrypted insert failed");
+
+    let decrypted: String = client
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"Carol"],
+        )
+        .await
+        .expect("read failed")
+        .try_get::<_, String>(COLUMN)
+        .expect("decrypt failed");
+    assert_eq!(
+        decrypted, secret,
+        "the wrapper must decrypt the stored value"
+    );
+
+    // The value reached the server as ciphertext, not plaintext.
+    let stored: Vec<u8> = plain
+        .query_one(
+            &format!("SELECT {COLUMN} FROM {TABLE} WHERE name = $1"),
+            &[&"Carol"],
+        )
+        .await
+        .expect("plain read failed")
+        .get(0);
+    assert!(
+        !contains(&stored, secret.as_bytes()),
+        "the plaintext must not appear in the stored bytes"
     );
 
     teardown(&plain).await;

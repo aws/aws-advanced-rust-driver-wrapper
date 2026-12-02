@@ -23,6 +23,11 @@
 //!
 //! The write-side encryption is layered on top in a later change; for now
 //! `execute` initializes once and passes through after the backstop.
+//!
+//! Views are not supported. A column read through a view is not matched to its
+//! base table's encryption metadata, so it is returned as stored ciphertext, and
+//! a write through a view is not encrypted by the wrapper. Read and write the
+//! base table directly.
 
 use std::collections::HashSet;
 
@@ -423,6 +428,21 @@ fn refuse_unsafe_shapes(
                         "a write to a table with encrypted columns has target columns that could \
                          not be established; it runs as written and relies on the enforcement \
                          trigger to reject plaintext"
+                    );
+                }
+            }
+            // A computed select-list item over an encrypted column is evaluated
+            // by the server on ciphertext, and the result column carries no
+            // base column to decrypt. The statement runs; warn that the value
+            // returned is not the decrypted column.
+            AnalysisLimitation::ColumnReadThroughExpression { column } => {
+                if let Some((table, column_name)) = split_table_column(column)
+                    && metadata.is_column_encrypted(table, column_name)
+                {
+                    log::warn!(
+                        "encrypted column {column} is used in an expression or set operation \
+                         in the select list; the server computes that value from ciphertext, \
+                         so it is returned as computed and not decrypted"
                     );
                 }
             }
@@ -972,6 +992,30 @@ mod tests {
             .await
             .unwrap();
         assert!(plan.is_empty());
+    }
+
+    // A computed read of an encrypted column is warned about, never refused,
+    // and substitutes nothing.
+    #[rstest::rstest]
+    #[case::encrypted("users.ssn")]
+    #[case::unencrypted("users.name")]
+    #[tokio::test]
+    async fn column_read_through_expression_runs_unchanged(#[case] column: &str) {
+        let services = services_with_columns(&[("users", "ssn", 1)]).await;
+        let encoder = MockEncoder::new(&[]);
+        let ctx = SqlContext {
+            statement_types: Some(vec![StatementType::Read]),
+            limitations: Some(vec![AnalysisLimitation::ColumnReadThroughExpression {
+                column: column.to_string(),
+            }]),
+            ..Default::default()
+        };
+
+        let plan = plan_substitution(&ctx, Some(&encoder), &services)
+            .await
+            .expect("a computed read is not refused");
+        assert!(plan.is_empty());
+        assert!(encoder.encode_calls().is_empty());
     }
 
     #[tokio::test]

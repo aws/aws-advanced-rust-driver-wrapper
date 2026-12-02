@@ -32,13 +32,14 @@
 //! is in scope. Comparisons that cannot be attributed are skipped.
 
 use crate::driver_dialect::DatabaseFamily;
-use crate::parser::sql_analysis::parse_statements;
+use crate::parser::sql_analysis::{identifier_words, parse_statements};
 use crate::parser::sql_context::AnalysisLimitation;
 use sqlparser::ast::{
     Assignment, AssignmentTarget, BinaryOperator, CopySource, Delete, Expr, FromTable, Ident,
     InTarget, Insert, JoinConstraint, JoinOperator, Merge, MergeAction, MergeInsertKind,
-    MergeUpdateKind, ObjectName, OnConflictAction, OnInsert, Query, Select, SetExpr, Statement,
-    TableFactor, TableObject, TableWithJoins, Update, UpdateTableFromKind, Value, Values,
+    MergeUpdateKind, ObjectName, OnConflictAction, OnInsert, Query, Select, SelectItem, SetExpr,
+    Statement, TableFactor, TableObject, TableWithJoins, Update, UpdateTableFromKind, Value,
+    Values,
 };
 use std::collections::HashMap;
 
@@ -273,21 +274,27 @@ impl Walker {
     }
 
     fn query(&mut self, query: &Query, parent: Option<&Scope<'_>>) {
+        self.query_in(query, parent, false);
+    }
+
+    /// Walks a query; `in_set_operation` marks a query that is one side of a
+    /// set operation, whose select-list items are all computed by the server.
+    fn query_in(&mut self, query: &Query, parent: Option<&Scope<'_>>, in_set_operation: bool) {
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
                 self.query(&cte.query, parent);
             }
         }
-        self.set_expr(&query.body, parent);
+        self.set_expr(&query.body, parent, in_set_operation);
     }
 
-    fn set_expr(&mut self, body: &SetExpr, parent: Option<&Scope<'_>>) {
+    fn set_expr(&mut self, body: &SetExpr, parent: Option<&Scope<'_>>, in_set_operation: bool) {
         match body {
-            SetExpr::Select(select) => self.select(select, parent),
-            SetExpr::Query(query) => self.query(query, parent),
+            SetExpr::Select(select) => self.select(select, parent, in_set_operation),
+            SetExpr::Query(query) => self.query_in(query, parent, in_set_operation),
             SetExpr::SetOperation { left, right, .. } => {
-                self.set_expr(left, parent);
-                self.set_expr(right, parent);
+                self.set_expr(left, parent, true);
+                self.set_expr(right, parent, true);
             }
             SetExpr::Insert(statement)
             | SetExpr::Update(statement)
@@ -297,11 +304,12 @@ impl Walker {
         }
     }
 
-    fn select(&mut self, select: &Select, parent: Option<&Scope<'_>>) {
+    fn select(&mut self, select: &Select, parent: Option<&Scope<'_>>, in_set_operation: bool) {
         let mut scope = Scope::new(parent);
         for from in &select.from {
             scope.push_from(from);
         }
+        self.projection(select, &scope, in_set_operation);
         for from in &select.from {
             self.walk_from_item(from, &scope);
         }
@@ -310,6 +318,45 @@ impl Walker {
         }
         if let Some(having) = &select.having {
             self.compare(having, &scope);
+        }
+    }
+
+    /// Record the columns a select list may read through a computed item. A
+    /// bare column reference is returned as the column itself, except as part
+    /// of a set operation, where the server builds a new result column.
+    fn projection(&mut self, select: &Select, scope: &Scope<'_>, in_set_operation: bool) {
+        let tables: Vec<&str> = scope
+            .relations
+            .iter()
+            .filter_map(|r| r.table.as_deref())
+            .collect();
+        if tables.is_empty() {
+            return;
+        }
+        for item in &select.projection {
+            let expr = match item {
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+                _ => continue,
+            };
+            let computed = match column_ref(expr) {
+                Some(_) => in_set_operation,
+                None => !reads_no_column_value(expr),
+            };
+            if !computed {
+                continue;
+            }
+            // The rendered expression is re-tokenized so every identifier in
+            // it is found without walking each expression kind.
+            let Some(words) = identifier_words(&expr.to_string()) else {
+                continue;
+            };
+            for word in words {
+                for table in &tables {
+                    self.limit(AnalysisLimitation::ColumnReadThroughExpression {
+                        column: format!("{table}.{word}"),
+                    });
+                }
+            }
         }
     }
 
@@ -724,6 +771,18 @@ fn column_ref(expr: &Expr) -> Option<(Option<String>, String)> {
     }
 }
 
+/// Whether a select-list item reads no column value, only whether one exists:
+/// `count(..)`, `x IS NULL` and `x IS NOT NULL` give the same answer on
+/// ciphertext as on plaintext.
+fn reads_no_column_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::IsNull(_) | Expr::IsNotNull(_) => true,
+        Expr::Function(function) => object_last(&function.name).as_deref() == Some("count"),
+        Expr::Nested(inner) => reads_no_column_value(inner),
+        _ => false,
+    }
+}
+
 fn is_null(expr: &Expr) -> bool {
     matches!(expr, Expr::Value(value) if matches!(value.value, Value::Null))
 }
@@ -1134,6 +1193,67 @@ mod tests {
         assert!(analysis.param_mapping.is_empty());
         assert!(analysis.tables.is_empty());
         assert_eq!(analysis.limitations, expected, "sql = {sql:?}");
+    }
+
+    fn through_expression(column: &str) -> AnalysisLimitation {
+        AnalysisLimitation::ColumnReadThroughExpression {
+            column: column.to_string(),
+        }
+    }
+
+    #[rstest]
+    #[case::function("SELECT length(ssn) FROM users")]
+    #[case::coalesce("SELECT COALESCE(ssn, 'none') FROM users")]
+    #[case::case_expr("SELECT CASE WHEN ssn IS NULL THEN 'x' ELSE ssn END FROM users")]
+    #[case::concat("SELECT ssn || '-x' FROM users")]
+    #[case::aggregate("SELECT max(ssn) FROM users")]
+    #[case::aliased("SELECT upper(ssn) AS s FROM users")]
+    #[case::qualified("SELECT length(u.ssn) FROM users u")]
+    #[case::union_bare("SELECT ssn FROM users UNION SELECT ssn FROM users")]
+    #[case::intersect_bare("SELECT ssn FROM users INTERSECT SELECT ssn FROM users")]
+    fn computed_select_item_records_the_column(#[case] sql: &str) {
+        let analysis = pg(sql);
+        assert!(
+            analysis
+                .limitations
+                .contains(&through_expression("users.ssn")),
+            "sql = {sql:?}, limitations = {:?}",
+            analysis.limitations
+        );
+    }
+
+    #[rstest]
+    #[case::bare("SELECT ssn FROM users")]
+    #[case::bare_qualified("SELECT u.ssn FROM users u")]
+    #[case::aliased_bare("SELECT ssn AS s FROM users")]
+    #[case::count("SELECT count(ssn) FROM users")]
+    #[case::is_null("SELECT ssn IS NULL FROM users")]
+    #[case::is_not_null("SELECT ssn IS NOT NULL FROM users")]
+    #[case::other_column("SELECT length(name) FROM users")]
+    fn select_item_returning_the_column_records_nothing_for_it(#[case] sql: &str) {
+        let analysis = pg(sql);
+        assert!(
+            !analysis
+                .limitations
+                .contains(&through_expression("users.ssn")),
+            "sql = {sql:?}, limitations = {:?}",
+            analysis.limitations
+        );
+    }
+
+    #[rstest]
+    fn computed_item_over_a_join_records_each_table_in_scope() {
+        let analysis = pg("SELECT length(ssn) FROM users JOIN orders ON orders.uid = users.id");
+        assert!(
+            analysis
+                .limitations
+                .contains(&through_expression("users.ssn"))
+        );
+        assert!(
+            analysis
+                .limitations
+                .contains(&through_expression("orders.ssn"))
+        );
     }
 
     #[rstest]
