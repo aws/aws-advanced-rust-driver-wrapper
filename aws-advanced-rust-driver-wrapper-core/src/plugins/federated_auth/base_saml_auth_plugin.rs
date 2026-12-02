@@ -31,6 +31,7 @@ use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPlugi
 #[cfg(feature = "federated-auth")]
 use crate::plugins::federated_auth::adfs_credentials_provider_factory;
 use crate::plugins::federated_auth::credentials_provider_factory::CredentialsProviderFactory;
+use crate::plugins::federated_auth::http_client_factory::MAX_TIMEOUT_MS;
 #[cfg(feature = "okta")]
 use crate::plugins::federated_auth::okta_credentials_provider_factory;
 use crate::plugins::federated_auth::properties::DEFAULT_HTTP_TIMEOUT_MS;
@@ -50,7 +51,7 @@ use crate::plugins::iam::iam_auth_plugin::{
 use crate::plugins::iam::iam_auth_utils;
 use crate::plugins::iam::iam_token_utility::generate_rds_iam_token;
 use crate::plugins::token_info::TokenInfo;
-use crate::properties::Properties;
+use crate::properties::{Properties, WrapperProperty};
 use crate::property_definition::{PASSWORD, USER};
 use crate::rds_utils::{self, RdsUrlType};
 use crate::storage::StorageService;
@@ -60,11 +61,35 @@ use aws_credential_types::provider::SharedCredentialsProvider;
 // ─── Configuration properties shared by both ADFS and Okta authentication plugins ────────────────
 
 /// The Identity Provider HTTP timeouts, as `(socket, connect)` milliseconds.
-pub(crate) fn http_timeouts(props: &Properties) -> (u64, u64) {
+pub(crate) fn http_timeouts(plugin_code: &str, props: &Properties) -> (u64, u64) {
     (
-        HTTP_CLIENT_SOCKET_TIMEOUT.get_positive_ms(props, DEFAULT_HTTP_TIMEOUT_MS),
-        HTTP_CLIENT_CONNECT_TIMEOUT.get_positive_ms(props, DEFAULT_HTTP_TIMEOUT_MS),
+        http_timeout_ms(plugin_code, &HTTP_CLIENT_SOCKET_TIMEOUT, props),
+        http_timeout_ms(plugin_code, &HTTP_CLIENT_CONNECT_TIMEOUT, props),
     )
+}
+
+/// Read one timeout, warning when a set value is replaced by the default or the cap.
+fn http_timeout_ms(plugin_code: &str, property: &WrapperProperty, props: &Properties) -> u64 {
+    match property.get_i64(props) {
+        Some(ms) if ms > MAX_TIMEOUT_MS as i64 => {
+            log::warn!(
+                "[{plugin_code}] '{}' of {ms} is above {MAX_TIMEOUT_MS} milliseconds and was \
+                 capped at {MAX_TIMEOUT_MS}.",
+                property.name
+            );
+            MAX_TIMEOUT_MS
+        }
+        Some(ms) if ms > 0 => ms as u64,
+        _ => {
+            log::warn!(
+                "[{plugin_code}] '{}' of '{}' is not a positive number of milliseconds. \
+                 Using {DEFAULT_HTTP_TIMEOUT_MS}.",
+                property.name,
+                property.get_string(props).unwrap_or_default()
+            );
+            DEFAULT_HTTP_TIMEOUT_MS
+        }
+    }
 }
 
 // ─── Cache key ──────────────────────────────────────────────────────────────
@@ -723,7 +748,7 @@ mod tests {
     #[rstest]
     fn http_timeouts_fall_back_to_the_property_defaults() {
         assert_eq!(
-            http_timeouts(&Properties::new()),
+            http_timeouts("okta", &Properties::new()),
             (DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)
         );
     }
@@ -733,11 +758,11 @@ mod tests {
         let mut props = Properties::new();
         props.set("httpClientSocketTimeout", "1000");
         props.set("httpClientConnectTimeout", "2000");
-        assert_eq!(http_timeouts(&props), (1000, 2000));
+        assert_eq!(http_timeouts("okta", &props), (1000, 2000));
     }
 
-    /// The only path `DEFAULT_HTTP_TIMEOUT_MS` is on: a value that is present but not
-    /// usable, which `get_positive_ms` reports as the fallback rather than as an error.
+    /// A set value that is not a positive number falls back to the default rather
+    /// than failing the connection.
     #[rstest]
     #[case::not_a_number("30s")]
     #[case::empty("")]
@@ -748,8 +773,19 @@ mod tests {
         props.set("httpClientSocketTimeout", value);
         props.set("httpClientConnectTimeout", value);
         assert_eq!(
-            http_timeouts(&props),
+            http_timeouts("okta", &props),
             (DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)
+        );
+    }
+
+    #[rstest]
+    fn a_timeout_above_the_cap_is_capped() {
+        let mut props = Properties::new();
+        props.set("httpClientSocketTimeout", "600001");
+        props.set("httpClientConnectTimeout", "600000");
+        assert_eq!(
+            http_timeouts("okta", &props),
+            (MAX_TIMEOUT_MS, MAX_TIMEOUT_MS)
         );
     }
 
