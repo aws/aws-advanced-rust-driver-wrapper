@@ -693,7 +693,8 @@ impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
 
 impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
     fn is_static_host_list_provider(&self) -> bool {
-        // TODO: implement once StaticHostListProvider has concrete implementations
+        // TODO: implement once StaticHostListProvider has concrete implementations.
+        // Also remove related note in [`crate::plugins::read_write_splitting::seams::InitialConnectionHandler`]
         false
     }
 
