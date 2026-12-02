@@ -30,21 +30,15 @@ jobs:
           echo "metadata=$(cargo metadata --format-version=1 --no-deps)" >> "$GITHUB_OUTPUT" 
 
   msrv:
-
     runs-on: ubuntu-latest
-    needs: fetch-metadata
-    strategy:
-      matrix:
-        crate: ${{ fromJSON(needs.fetch-metadata.outputs.metadata).packages.*.name }}
-
     steps:
     - uses: actions/checkout@v7.0.1
     - name: Install cargo-msrv
       uses: taiki-e/install-action@v2
       with:
         tool: cargo-msrv
-    - name: Verify MSRV of crates 
-      run: cargo msrv verify --path ${{ matrix.crate }} 
+    - name: Verify MSRV of crates
+      run: cargo +1.95 check --workspace --all-features --all-targets
 
   linting:
     name: "Linting"
