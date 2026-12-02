@@ -73,10 +73,10 @@ pub enum TransactionState {
 /// then update the local value).
 ///
 /// The getters and `set_auto_commit` have defaults over the local values. The other
-/// setters default to no-ops because applying them needs driver-specific SQL.
-//
-// TODO: implement the remaining setters against the real driver connection per wrapper.
-// Session-state transfer cannot apply read-only, catalog, schema or isolation until they do.
+/// setters need driver-specific SQL, so they default to no-ops and each driver wrapper
+/// implements the ones its database supports (the SQL comes from
+/// [`session_state_sql`](crate::states::session_state_sql)). A setter updates the local
+/// value only after its statement succeeds.
 pub trait SessionStateMutable: Send {
     /// The session values tracked locally for this connection.
     fn session_values(&self) -> &SessionValues;
@@ -85,8 +85,10 @@ pub trait SessionStateMutable: Send {
     /// the connection.
     fn session_values_mut(&mut self) -> &mut SessionValues;
 
-    /// Autocommit is a client-side flag with no server-side effect, so the default only
-    /// updates the local value.
+    /// The default only updates the local value, which is right for drivers where
+    /// autocommit is a client-side flag (Postgres has no server-side autocommit). A
+    /// driver whose server keeps autocommit as a session setting (MySQL) overrides this
+    /// to run the statement first.
     fn set_auto_commit(&mut self, auto_commit: bool) -> SessionStateFuture<'_> {
         self.session_values_mut().auto_commit = Some(auto_commit);
         session_state_ready()
@@ -94,6 +96,20 @@ pub trait SessionStateMutable: Send {
 
     fn get_auto_commit(&self) -> bool {
         self.session_values().auto_commit.unwrap_or(true)
+    }
+
+    /// Roll back any transaction left open on the connection, so the session settings
+    /// applied after it do not run inside that transaction.
+    ///
+    /// The session-state service calls this only when the connection has autocommit off
+    /// (`auto_commit == Some(false)`), before it applies or restores the other settings.
+    /// The default does nothing, which is right for drivers where autocommit is a
+    /// client-side flag (Postgres): with autocommit on the server, nothing opens a
+    /// transaction implicitly. A driver whose server keeps autocommit as a session
+    /// setting (MySQL) overrides this, because there any statement opens a transaction
+    /// that the wrapper does not track.
+    fn discard_open_transaction(&mut self) -> SessionStateFuture<'_> {
+        session_state_ready()
     }
 
     fn set_read_only(&mut self, _read_only: bool) -> SessionStateFuture<'_> {
