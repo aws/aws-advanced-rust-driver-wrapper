@@ -31,13 +31,13 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::client_wrapper::{ClientWrapper, TransactionState};
 use crate::connection_props::ConnectionStringParser;
-use crate::db_method;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
+use crate::{SessionStateMutable, db_method};
 
 use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
@@ -290,7 +290,11 @@ impl RwSplitEngine {
             in_transaction: current
                 .as_ref()
                 .is_some_and(|w| w.transaction_state() == TransactionState::Active),
-            autocommit_off: false,
+            // Unknown (`None`) means the default, autocommit on. A closed connection
+            // (`current` is `None`) has no autocommit setting to pin on.
+            autocommit_off: current
+                .as_ref()
+                .is_some_and(|w| w.session_values().auto_commit == Some(false)),
         };
         if !helpers.switch_gate.can_switch(role, gate_cx) {
             log::debug!("[RwSplit] perform_switch() - switch to {role:?} vetoed by gate");
