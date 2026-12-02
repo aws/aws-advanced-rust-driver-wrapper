@@ -16,36 +16,48 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  msrv:
-
+  fetch-metadata:
+    name: "Fetch cargo metadata"
     runs-on: ubuntu-latest
+    outputs:
+      metadata: ${{ steps.metadata.outputs.metadata }}
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Run cargo metadata
+        id: metadata
+        run: |
+          echo "metadata=$(cargo metadata --format-version=1 --no-deps)" >> "$GITHUB_OUTPUT" 
 
+  msrv:
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
     - name: Install cargo-msrv
       uses: taiki-e/install-action@v2
       with:
         tool: cargo-msrv
-    - name: Verify MSRV of aws-advanced-rust-driver-wrapper-core
-      run: cargo msrv verify --path aws-advanced-rust-driver-wrapper-core --all-features
-    - name: Verify MSRV of aws-sqlx-mysql
-      run: cargo msrv verify --path aws-sqlx-mysql --all-features
-    - name: Verify MSRV of aws-sqlx-postgres
-      run: cargo msrv verify --path aws-sqlx-postgres --all-features
-    - name: Verify MSRV of aws-tokio-postgres
-      run: cargo msrv verify --path aws-tokio-postgres --all-features
-    - name: Verify MSRV of aws-deadpool
-      run: cargo msrv verify --path aws-deadpool --all-features
-    - name: Verify MSRV of deadpool-aws-postgres
-      run: cargo msrv verify --path deadpool-aws-postgres --all-features
-    - name: Verify MSRV of deadpool-aws-sqlx-mysql
-      run: cargo msrv verify --path deadpool-aws-sqlx-mysql --all-features
-    - name: Verify MSRV of deadpool-aws-sqlx-postgres
-      run: cargo msrv verify --path deadpool-aws-sqlx-postgres --all-features
+    - name: Verify MSRV of crates
+      run: cargo +1.95 check --workspace --all-features --all-targets
+
+  linting:
+    name: "Linting"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Check license headers
+        run: bash .github/scripts/check-license-headers.sh
+      - name: Run clippy
+        run: cargo clippy --workspace --all-features --all-targets -- -Dwarnings
 
   build:
 
     runs-on: ubuntu-latest
+    needs: fetch-metadata
+    strategy:
+      matrix:
+        crate: ${{ fromJSON(needs.fetch-metadata.outputs.metadata).packages.*.name }}
 
     # Scope two cargo knobs to the whole job to keep the target tree within the
     # runner's disk budget: disable incremental compilation (no benefit in CI,
@@ -75,59 +87,38 @@ jobs:
       run: bash .github/scripts/check-license-headers.sh
     - name: Run clippy
       run: cargo clippy --workspace --all-features --all-targets -- -Dwarnings
-    - name: Run aws-advanced-rust-driver-wrapper-core tests
-      run: cargo test -p aws-advanced-rust-driver-wrapper-core --all-features
-    - name: Check formatting of aws-advanced-rust-driver-wrapper-core
-      run: cargo fmt --check -p aws-advanced-rust-driver-wrapper-core
-    - name: Run aws-sqlx-mysql tests
-      run: cargo test -p aws-sqlx-mysql --verbose --all-features
-    - name: Check formatting of aws-sqlx-mysql
-      run: cargo fmt --check -p aws-sqlx-mysql
-    - name: Run aws-sqlx-postgres tests
-      run: cargo test -p aws-sqlx-postgres --verbose --all-features
-    - name: Check formatting of aws-sqlx-postgres
-      run: cargo fmt --check -p aws-sqlx-postgres
-    - name: Run aws-tokio-postgres tests
-      run: cargo test -p aws-tokio-postgres --verbose --all-features
-    - name: Check formatting of aws-tokio-postgres
-      run: cargo fmt --check -p aws-tokio-postgres
-    - name: Run aws-deadpool tests
-      run: cargo test -p aws-deadpool --verbose --all-features
-    - name: Check formatting of aws-deadpool
-      run: cargo fmt --check -p aws-deadpool
-    - name: Run deadpool-aws-postgres tests
-      run: cargo test -p deadpool-aws-postgres --verbose --all-features
-    - name: Check formatting of deadpool-aws-postgres
-      run: cargo fmt --check -p deadpool-aws-postgres
-    - name: Run deadpool-aws-sqlx-mysql tests
-      run: cargo test -p deadpool-aws-sqlx-mysql --verbose --all-features
-    - name: Check formatting of deadpool-aws-sqlx-mysql
-      run: cargo fmt --check -p deadpool-aws-sqlx-mysql
-    - name: Run deadpool-aws-sqlx-postgres tests
-      run: cargo test -p deadpool-aws-sqlx-postgres --verbose --all-features
-    - name: Check formatting of deadpool-aws-sqlx-postgres
-      run: cargo fmt --check -p deadpool-aws-sqlx-postgres
-    - name: Install cargo-llvm-cov
-      uses: taiki-e/install-action@cargo-llvm-cov
-    # The coverage build compiles the whole workspace into its own
-    # `llvm-cov-target` dir, alongside the `target/` tree left by the earlier
-    # test/clippy steps. Drop that stale tree to give coverage room to finish.
-    - name: Reclaim stale target tree
-      run: cargo clean
-    - name: Report available disk space
-      run: df -h /
-    - name: Generate code coverage
-      # Cover all wrapper logic by enabling every feature across the workspace
-      # (iam, aws-deadpool, aws-secrets-manager). `--all-features` keeps the set
-      # complete as new features are added.
-      run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
-    - name: Upload Rust coverage results
-      if: always()
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: Rust-Coverage-Results
-        path: |
-          ${{ github.workspace }}/.test/coverage/html
+    - name: Run tests
+      run: cargo test -p ${{ matrix.crate }} --all-features
+    - name: Check formatting of crates 
+      run: cargo fmt --check -p ${{ matrix.crate }}
+
+  code-coverage:
+    name: "Code Coverage"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      # The coverage build compiles the whole workspace into its own
+      # `llvm-cov-target` dir, alongside the `target/` tree left by the earlier
+      # test/clippy steps. Drop that stale tree to give coverage room to finish.
+      - name: Reclaim stale target tree
+        run: cargo clean
+      - name: Report available disk space
+        run: df -h /
+      - name: Generate code coverage
+        # Cover all wrapper logic by enabling every feature across the workspace
+        # (iam, aws-deadpool, aws-secrets-manager). `--all-features` keeps the set
+        # complete as new features are added.
+        run: cargo llvm-cov --fail-under-lines 55 --fail-under-regions 65 --ignore-run-fail --all-features --workspace --html --output-dir ${{ github.workspace }}/.test/coverage
+      - name: Upload Rust coverage results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Rust-Coverage-Results
+          path: |
+            ${{ github.workspace }}/.test/coverage/html
 
   integration-crate:
     name: Integration test crate
