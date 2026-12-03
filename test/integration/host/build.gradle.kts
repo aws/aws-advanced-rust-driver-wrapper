@@ -341,12 +341,11 @@ tasks.register<Test>("test-all-multi-az-instance-sqlx-mysql") {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Scaffolding for FUTURE Rust test suites (performance, read-write-splitting,
-// blue-green). These tasks provision the environments those suites will need and
-// already run `runTests`; today the container has no such tests, so only the
-// connectivity tests (which self-gate) run in these cells. When the corresponding
-// Rust tests land, they self-gate on the relevant features and start running here
-// with no host changes required.
+// Performance and other specialized environments. The failover performance test
+// (tests/performance.rs) self-gates on PERFORMANCE and runs in the two performance
+// cells below; the suites that crash instances skip themselves there. The
+// advanced-performance and read-write-splitting tasks are scaffolding: no Rust
+// tests target them yet, so only the self-gating connectivity tests run in them.
 // ═════════════════════════════════════════════════════════════════════════════
 
 // ===== Performance =====
@@ -366,6 +365,9 @@ tasks.register<Test>("test-aurora-mysql-performance") {
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-bg", "true")
+        // No telemetry support yet; see test-all-aurora-tokio-postgres.
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 
@@ -383,6 +385,9 @@ tasks.register<Test>("test-aurora-pg-performance") {
         systemProperty("test-no-instances-1", "true")
         systemProperty("test-no-instances-2", "true")
         systemProperty("test-no-bg", "true")
+        // No telemetry support yet; see test-all-aurora-tokio-postgres.
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
     }
 }
 

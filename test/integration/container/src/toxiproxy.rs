@@ -154,9 +154,8 @@ impl ToxiproxyClient {
     }
 }
 
-/// Build a `bandwidth` toxic with `rate: 0`. Retained for wire-format coverage;
-/// connectivity is now cut by disabling the proxy.
-#[cfg(test)]
+/// A `bandwidth` toxic with `rate: 0`: no data passes on `stream`, and the
+/// connection stays open.
 fn bandwidth_zero(name: &str, stream: &str) -> Toxic {
     let mut attributes = HashMap::new();
     attributes.insert("rate".to_string(), serde_json::json!(0));
@@ -196,8 +195,24 @@ impl ProxyEntry {
         Ok(())
     }
 
-    /// Restore connectivity by re-enabling the proxy. Idempotent, and clears any
-    /// lingering bandwidth toxics from older runs.
+    /// Stall connectivity without closing the socket, so only a client-side
+    /// timeout can end a call on it. Disabling the proxy would close it instead.
+    async fn stall(&self) -> Result<(), BoxError> {
+        let proxy = self
+            .client
+            .find_proxy_by_upstream(&self.upstream_host, self.upstream_port)
+            .await?;
+        self.client
+            .add_toxic(&proxy.name, &bandwidth_zero(DOWN_STREAM, "downstream"))
+            .await?;
+        self.client
+            .add_toxic(&proxy.name, &bandwidth_zero(UP_STREAM, "upstream"))
+            .await?;
+        Ok(())
+    }
+
+    /// Restore connectivity by re-enabling the proxy and removing the stall
+    /// toxics. Idempotent.
     async fn enable(&self) -> Result<(), BoxError> {
         let proxy = self
             .client
@@ -432,6 +447,14 @@ impl ProxyRegistry {
     pub async fn disable_connectivity(&self, instance_id: &str) -> Result<(), BoxError> {
         self.instance(instance_id)?.disable().await?;
         log::info!("[toxiproxy] disabled connectivity to instance '{instance_id}'");
+        Ok(())
+    }
+
+    /// Stall connectivity to one instance: open sockets hang and new connections
+    /// never answer. Undone by [`Self::enable_connectivity`].
+    pub async fn stall_connectivity(&self, instance_id: &str) -> Result<(), BoxError> {
+        self.instance(instance_id)?.stall().await?;
+        log::info!("[toxiproxy] stalled connectivity to instance '{instance_id}'");
         Ok(())
     }
 

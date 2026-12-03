@@ -1351,9 +1351,13 @@ public class TestEnvironmentConfig implements AutoCloseable {
           .getRequest()
           .getFeatures()
           .contains(TestEnvironmentFeatures.PERFORMANCE)) {
-      env.testContainer
-          .withEnv("PERF_RESULTS_DIR", System.getenv("PERF_RESULTS_DIR"))
-          .withEnv("LOG_LEVEL", System.getenv("LOG_LEVEL"));
+      for (String name :
+          new String[] {"PERF_RESULTS_DIR", "LOG_LEVEL", "REPEAT_TIMES", "INTER_ITERATION_SLEEP"}) {
+        final String value = System.getenv(name);
+        if (!StringUtils.isNullOrEmpty(value)) {
+          env.testContainer.withEnv(name, value);
+        }
+      }
     }
 
     env.testContainer.start();

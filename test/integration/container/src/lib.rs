@@ -92,6 +92,8 @@ pub struct TestEnvironmentInfo {
     /// host does not provision in AWS.
     #[serde(default)]
     pub rds_db_name: Option<String>,
+    #[serde(default)]
+    pub database_engine_version: Option<String>,
     /// AWS credentials passed from the host runner.
     #[serde(default)]
     pub aws_access_key_id: Option<String>,
