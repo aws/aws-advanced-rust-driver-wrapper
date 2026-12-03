@@ -95,6 +95,15 @@ impl RoutingSignalSeam {
 const SQL_ROUTED_METHODS: &[&str] = &[
     db_method::PREPARE,
     db_method::PREPARE_TYPED,
+    db_method::EXECUTE,
+    db_method::EXECUTE_WITH,
+    db_method::QUERY,
+    db_method::QUERY_ONE,
+    db_method::QUERY_OPT,
+    db_method::BATCH_EXECUTE,
+    db_method::SIMPLE_QUERY,
+    db_method::FETCH_MANY,
+    db_method::FETCH_OPTIONAL,
 ];
 
 /// SQL-driven routing: reads the parsed `SqlContext` (routing hint, statement types,
