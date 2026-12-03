@@ -26,8 +26,8 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -188,7 +188,8 @@ impl MonitorSharedState {
 // ─── ClusterTopologyMonitorImpl ───────────────────────────────────────────────
 
 pub struct ClusterTopologyMonitorConfig {
-    pub core_services: Arc<CoreServicesContainer>,
+    /// Weak: the container owns the monitor cache that owns this monitor.
+    pub core_services: Weak<CoreServicesContainer>,
     pub cluster_id: String,
     pub initial_host_spec: HostSpec,
     pub instance_template: HostSpec,
@@ -212,7 +213,7 @@ pub struct ClusterTopologyMonitorConfig {
 }
 
 pub struct ClusterTopologyMonitorImpl {
-    core_services: Arc<CoreServicesContainer>,
+    core_services: Weak<CoreServicesContainer>,
     cluster_id: String,
     initial_host_spec: HostSpec,
     instance_template: HostSpec,
@@ -270,16 +271,17 @@ impl ClusterTopologyMonitorImpl {
     // ─── Topology cache operations ──────────────────────────────────────────
 
     fn get_stored_hosts(&self) -> Option<Vec<HostSpec>> {
-        self.core_services
-            .storage_service
+        let core = self.core_services.upgrade()?;
+        core.storage_service
             .get_cluster_topology(&self.cluster_id, false)
             .map(|t| t.hosts)
     }
 
     fn clear_topology_cache(&self) {
-        self.core_services
-            .storage_service
-            .remove_cluster_topology(&self.cluster_id);
+        if let Some(core) = self.core_services.upgrade() {
+            core.storage_service
+                .remove_cluster_topology(&self.cluster_id);
+        }
         self.request_to_update.store(false, Ordering::SeqCst);
         self.topology_watch_tx.send_modify(|g| *g += 1);
     }
@@ -301,7 +303,7 @@ impl Monitor for ClusterTopologyMonitorImpl {
         }
 
         let ctx = MonitorLoopContext {
-            core_services: Arc::clone(&self.core_services),
+            core_services: Weak::clone(&self.core_services),
             cluster_id: self.cluster_id.clone(),
             initial_host_spec: self.initial_host_spec.clone(),
             instance_template: self.instance_template.clone(),
@@ -462,7 +464,7 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
 // ─── Monitor loop context ─────────────────────────────────────────────────────
 
 struct MonitorLoopContext {
-    core_services: Arc<CoreServicesContainer>,
+    core_services: Weak<CoreServicesContainer>,
     cluster_id: String,
     initial_host_spec: HostSpec,
     instance_template: HostSpec,
@@ -529,17 +531,6 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
         },
     };
 
-    let topo_ctx = TopologyRefreshContext {
-        topology_utils: topology_utils.as_ref(),
-        initial_host_spec: &ctx.initial_host_spec,
-        instance_template: &ctx.instance_template,
-        core_services: &ctx.core_services,
-        cluster_id: &ctx.cluster_id,
-        dialect: ctx.dialect,
-        request_to_update: &ctx.request_to_update,
-        topology_watch_tx: &ctx.topology_watch_tx,
-    };
-
     let mut monitoring_conn: Option<Box<dyn MonitoringConnection>> = None;
     let mut submitted_nodes: HashSet<String> = HashSet::new();
     let mut node_handles: Vec<JoinHandle<()>> = Vec::new();
@@ -560,6 +551,27 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
 
     while !ctx.stopped.load(Ordering::SeqCst) {
         *ctx.last_activity.lock() = Instant::now();
+
+        // The container owns the monitor cache that owns this monitor, so the loop holds
+        // it weakly and takes a strong handle only for the length of one iteration. Once
+        // the container is gone there is nothing left to publish to.
+        let Some(core) = ctx.core_services.upgrade() else {
+            log::debug!(
+                "[{label}] core services dropped, stopping monitor for cluster '{}'",
+                ctx.cluster_id
+            );
+            break;
+        };
+        let topo_ctx = TopologyRefreshContext {
+            topology_utils: topology_utils.as_ref(),
+            initial_host_spec: &ctx.initial_host_spec,
+            instance_template: &ctx.instance_template,
+            core_services: &core,
+            cluster_id: &ctx.cluster_id,
+            dialect: ctx.dialect,
+            request_to_update: &ctx.request_to_update,
+            topology_watch_tx: &ctx.topology_watch_tx,
+        };
 
         // Check if a reset was requested (e.g., from a MonitorResetEvent).
         // When set, stop all in-flight node workers and clear local state so
@@ -600,7 +612,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                 *ctx.shared.node_threads_writer.lock() = None;
                 *ctx.shared.node_threads_latest_topology.lock() = None;
 
-                let mut hosts = get_stored_hosts_static(&ctx.core_services, &ctx.cluster_id);
+                let mut hosts = get_stored_hosts_static(&core, &ctx.cluster_id);
 
                 if hosts.is_none() {
                     // No cached topology. Try connecting to initial host.
@@ -657,7 +669,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                         connect_fn: ctx.connect_fn.clone(),
                         shared: Arc::clone(&ctx.shared),
                         topology_utils: Arc::clone(&topology_utils),
-                        core_services: Arc::clone(&ctx.core_services),
+                        core_services: Weak::clone(&ctx.core_services),
                         cluster_id: ctx.cluster_id.clone(),
                         topology_watch_tx: Arc::clone(&ctx.topology_watch_tx),
                         request_to_update: Arc::clone(&ctx.request_to_update),
@@ -735,7 +747,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
                             connect_fn: ctx.connect_fn.clone(),
                             shared: Arc::clone(&ctx.shared),
                             topology_utils: Arc::clone(&topology_utils),
-                            core_services: Arc::clone(&ctx.core_services),
+                            core_services: Weak::clone(&ctx.core_services),
                             cluster_id: ctx.cluster_id.clone(),
                             topology_watch_tx: Arc::clone(&ctx.topology_watch_tx),
                             request_to_update: Arc::clone(&ctx.request_to_update),
@@ -1212,7 +1224,9 @@ fn check_stable_reader_topologies(
     ctx: &MonitorLoopContext,
     submitted_nodes: &HashSet<String>,
 ) -> bool {
-    let core_services = &ctx.core_services;
+    let Some(core_services) = ctx.core_services.upgrade() else {
+        return false;
+    };
     let cluster_id = &ctx.cluster_id;
     let shared = &ctx.shared;
 
@@ -1311,13 +1325,16 @@ fn check_stable_reader_topologies(
 /// Storing is unconditional: a blocked refresh only needs the host list, and a worker
 /// hands off its connection once it stops, having withdrawn its topology first.
 fn publish_stable_reader_topology(ctx: &MonitorLoopContext, hosts: &[HostSpec]) -> bool {
+    let Some(core_services) = ctx.core_services.upgrade() else {
+        return false;
+    };
     let demoted = demote_unconfirmed_writer(ctx, hosts);
     let hosts = demoted.as_deref().unwrap_or(hosts);
 
     update_hosts_availability(hosts, &ctx.shared);
 
     update_topology_cache_static(
-        &ctx.core_services,
+        &core_services,
         &ctx.cluster_id,
         hosts,
         &ctx.request_to_update,
@@ -1413,7 +1430,7 @@ struct NodeMonitoringWorker {
     connect_fn: MonitoringConnectFn,
     shared: Arc<MonitorSharedState>,
     topology_utils: Arc<dyn TopologyUtils>,
-    core_services: Arc<CoreServicesContainer>,
+    core_services: Weak<CoreServicesContainer>,
     cluster_id: String,
     topology_watch_tx: Arc<watch::Sender<u64>>,
     request_to_update: Arc<AtomicBool>,
@@ -1631,6 +1648,11 @@ impl NodeMonitoringWorker {
             Ok(Some(h)) if !h.is_empty() => h,
             _ => return,
         };
+        // The monitor loop stops its workers once the container is gone; until then a
+        // worker that finds it gone has nowhere to publish the topology.
+        let Some(core_services) = self.core_services.upgrade() else {
+            return;
+        };
 
         *self.shared.node_threads_latest_topology.lock() = Some(hosts.clone());
         self.shared
@@ -1642,7 +1664,7 @@ impl NodeMonitoringWorker {
             update_hosts_availability(&hosts, &self.shared);
 
             update_topology_cache_static(
-                &self.core_services,
+                &core_services,
                 &self.cluster_id,
                 &hosts,
                 &self.request_to_update,
@@ -1667,7 +1689,7 @@ impl NodeMonitoringWorker {
 
             // Update the topology cache so waiting callers see the change immediately.
             update_topology_cache_static(
-                &self.core_services,
+                &core_services,
                 &self.cluster_id,
                 &hosts,
                 &self.request_to_update,
@@ -1894,7 +1916,7 @@ mod tests {
 
     fn store_topology(monitor: &ClusterTopologyMonitorImpl, hosts: &[HostSpec]) {
         update_topology_cache_static(
-            &monitor.core_services,
+            &monitor.core_services.upgrade().unwrap(),
             &monitor.cluster_id,
             hosts,
             &monitor.request_to_update,
@@ -1902,9 +1924,16 @@ mod tests {
         );
     }
 
+    /// The monitors hold the container weakly, so the tests keep one alive for the whole run.
+    /// Every monitor uses its own cluster ID, so sharing it does not couple the tests.
+    fn test_core_services() -> Arc<CoreServicesContainer> {
+        static CORE: std::sync::OnceLock<Arc<CoreServicesContainer>> = std::sync::OnceLock::new();
+        Arc::clone(CORE.get_or_init(|| Arc::new(CoreServicesContainer::new())))
+    }
+
     fn make_monitor() -> ClusterTopologyMonitorImpl {
         ClusterTopologyMonitorImpl::new(ClusterTopologyMonitorConfig {
-            core_services: Arc::new(CoreServicesContainer::new()),
+            core_services: Arc::downgrade(&test_core_services()),
             cluster_id: unique_cluster_id(),
             initial_host_spec: test_host_spec(),
             instance_template: test_instance_template(),
@@ -1920,7 +1949,7 @@ mod tests {
 
     fn make_restricted_monitor() -> ClusterTopologyMonitorImpl {
         ClusterTopologyMonitorImpl::new(ClusterTopologyMonitorConfig {
-            core_services: Arc::new(CoreServicesContainer::new()),
+            core_services: Arc::downgrade(&test_core_services()),
             cluster_id: unique_cluster_id(),
             initial_host_spec: test_host_spec(),
             instance_template: test_instance_template(),
@@ -2516,7 +2545,7 @@ mod tests {
 
     fn loop_context(monitor: &ClusterTopologyMonitorImpl) -> MonitorLoopContext {
         MonitorLoopContext {
-            core_services: Arc::clone(&monitor.core_services),
+            core_services: Weak::clone(&monitor.core_services),
             cluster_id: monitor.cluster_id.clone(),
             initial_host_spec: monitor.initial_host_spec.clone(),
             instance_template: monitor.instance_template.clone(),
