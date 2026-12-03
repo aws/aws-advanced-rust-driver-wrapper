@@ -188,8 +188,6 @@ impl MockDialect {
 impl DriverDialect for MockDialect {
     type Wrapper = MockWrapper;
     type Executor<'a> = MockExecutor;
-    #[cfg(feature = "kms")]
-    type ParamEncoder<'p> = aws_advanced_rust_driver_wrapper_core::NoParamEncoder;
 
     fn database_family(&self) -> DatabaseFamily {
         DatabaseFamily::Postgres

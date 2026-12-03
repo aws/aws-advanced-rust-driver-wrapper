@@ -56,7 +56,7 @@ pub use metadata::{
     MetadataQueryExecutor, MetadataRow, RefreshHandle, WrapperKeyStorage, WrapperMetadataBootstrap,
     WrapperMetadataExecutor, WrapperMetadataSource, WrapperSchemaExecutor, spawn_refresh,
 };
-pub use param_encoder::{EncodedParam, NoParamEncoder, ParamEncoder};
+pub use param_encoder::{EncodedParam, ParamEncoder};
 pub use read_path::{
     ResultKeyCache, UnverifiedAction, build_result_keys, peek_value_key_id, unverified_action,
 };

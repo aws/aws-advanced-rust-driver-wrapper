@@ -55,12 +55,13 @@ pub trait ParamEncoder {
     }
 }
 
-/// The encoder a driver with no encryption support uses: it reports no
-/// parameters, so a plugin skips every ordinal, and any `encode` call is an
-/// error because there is nothing to encode.
+/// A test encoder with no parameters: a plugin skips every ordinal, and any
+/// `encode` call is an error because there is nothing to encode.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
-pub struct NoParamEncoder;
+pub(crate) struct NoParamEncoder;
 
+#[cfg(test)]
 impl ParamEncoder for NoParamEncoder {
     fn encode(&self, _ordinal: u32) -> Result<EncodedParam, EncryptionError> {
         Err(EncryptionError::UnsupportedParameterType)

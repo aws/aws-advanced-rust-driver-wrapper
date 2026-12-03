@@ -57,7 +57,7 @@ pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
 #[cfg(feature = "kms")]
-pub use encode_probe::{TokioParamEncoder, encode_param, wire_type};
+pub use encode_probe::{encode_param, wire_type};
 pub use generic_client::AwsGenericClient;
 #[cfg(feature = "aws-deadpool")]
 pub use pooled::TokioPooledConn;
