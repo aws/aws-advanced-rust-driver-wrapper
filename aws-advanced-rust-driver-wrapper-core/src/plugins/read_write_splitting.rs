@@ -77,10 +77,6 @@ pub(crate) mod context;
     )
 )]
 pub(crate) mod engine;
-#[expect(
-    dead_code,
-    reason = "read/write splitting scaffolding used by later stages"
-)]
 pub(crate) mod helpers;
 #[expect(
     dead_code,

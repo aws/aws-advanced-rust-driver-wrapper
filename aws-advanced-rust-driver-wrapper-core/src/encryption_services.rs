@@ -202,7 +202,7 @@ impl EncryptionServices {
     /// Called at connect time once the metadata connection source is built;
     /// without it, [`ensure_metadata_loaded`](Self::ensure_metadata_loaded) is a
     /// no-op and the metadata index stays empty.
-    pub fn with_metadata_bootstrap(mut self, bootstrap: Box<dyn MetadataBootstrap>) -> Self {
+    pub(crate) fn with_metadata_bootstrap(mut self, bootstrap: Box<dyn MetadataBootstrap>) -> Self {
         self.bootstrap = Some(bootstrap);
         self
     }
