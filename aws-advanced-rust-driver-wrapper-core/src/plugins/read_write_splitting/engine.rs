@@ -404,23 +404,24 @@ impl RwSplitEngine {
     /// target host, and, if a switch is warranted and allowed, switch the connection the
     /// pipeline is carrying to it (see [`install_connection`](Self::install_connection)).
     ///
-    /// Returns `Ok(true)` when the connection was switched and `Ok(false)` when no switch
-    /// was warranted: the call has no routing decision, the switch gate vetoes it (an open
+    /// Returns `Ok(true)` when the connection was switched and `Ok(false)` when it was
+    /// not: the call has no routing decision, the switch gate vetoes it (an open
     /// transaction), `current` is already on a host with the target role or on the target
-    /// host, there is no target host, or a reader cannot be opened.
+    /// host, there is no target host, or a read could be served by neither a reader nor
+    /// the writer.
     ///
     /// A read whose reader fails to open is **retried against another reader**, chosen by
-    /// the configured strategy from the candidates minus every reader already tried (JDBC
-    /// `openNewReaderConnection`). When every reader has failed the read falls back to the
-    /// **writer** (JDBC `performSwitch`'s catch around `switchToReader`); if the writer
-    /// cannot be opened either, the read runs on the current connection.
+    /// the configured strategy from the candidates minus every reader already tried. A
+    /// read that cannot be served by a reader falls back to the **writer**: no reader can
+    /// be selected, every reader has failed to open, or a reader rejected the login (which
+    /// also stops the retries, since the other readers would most likely reject it too).
+    /// If the writer cannot be opened either, the read runs on the current connection.
     ///
-    /// Returns `Err` when a warranted switch **fails fatally**, matching the JDBC plugin,
-    /// which throws rather than running the statement on the wrong connection:
+    /// Returns `Err` when a warranted switch **fails fatally**, rather than running the
+    /// statement on the wrong connection:
     /// - the topology refresh fails (empty host list / no writer),
-    /// - the first host resolution fails (no reader in a multi-host cluster, or no writer),
-    /// - opening the target **writer** connection fails, and
-    /// - opening a reader fails with a **login** error (it would fail on every reader).
+    /// - a write's target host cannot be resolved (no writer), and
+    /// - opening the target **writer** connection fails.
     ///
     /// The caller surfaces the error *instead of* executing the statement. In every case
     /// `current` is left as it was unless the switch succeeded, so the pipeline always
@@ -476,7 +477,7 @@ impl RwSplitEngine {
             return Ok(false);
         }
 
-        // 3. Refresh topology before selecting. Matching JDBC, an empty host list or a
+        // 3. Refresh topology before selecting. An empty host list or a
         //    topology with no writer is fatal to the switch — a writer is required even
         //    when switching to a reader. Surface the error rather than route against an
         //    unusable topology.
@@ -545,25 +546,30 @@ impl RwSplitEngine {
         let mut tried: Vec<HostSpec> = Vec::new();
 
         loop {
-            // 6. Resolve the concrete target host, excluding readers already tried. A
-            //    resolution error on the first attempt (e.g. a read against a multi-host
-            //    cluster with no readers, or a single-host cluster with no writer to fall
-            //    back to) is fatal: surface it rather than run the statement against an
-            //    unroutable topology (JDBC `noReadersAvailable`). After at least one
-            //    failed reader, an error just means the readers are exhausted, which falls
-            //    back to the writer below.
+            // 6. Resolve the concrete target host, excluding readers already tried. For a
+            //    read, a resolution error falls back to the writer below, on the first
+            //    attempt as on later ones: no reader could be selected (e.g. a multi-host
+            //    cluster with no eligible reader), or every reader has been tried. For a
+            //    write, a resolution error (no writer) is fatal: surface it rather than
+            //    run the write on the current, non-writer connection.
             let resolved = match self.resolve_target_host(plugins, role, &tried, ctx) {
                 // A strategy that returns a host we already excluded would never end;
                 // treat it as exhausted rather than loop.
-                Ok(Some(host)) if tried.contains(&host) => None,
-                Ok(Some(host)) => Some(host),
+                Ok(Some(host)) if tried.contains(&host) => {
+                    Err(format!("no reader could be opened ({} tried)", tried.len()))
+                }
+                Ok(Some(host)) => Ok(host),
                 Ok(None) => {
                     log::debug!(
                         "[RwSplit] perform_switch() - no target host for {role:?}, staying put"
                     );
                     return Ok(false);
                 }
-                Err(_) if !tried.is_empty() => None,
+                Err(error) if role == TargetRole::Reader => Err(if tried.is_empty() {
+                    format!("no reader could be selected: {error}")
+                } else {
+                    format!("no reader could be opened ({} tried)", tried.len())
+                }),
                 Err(error) => {
                     log::debug!(
                         "[RwSplit] perform_switch() - could not resolve a {role:?} host: \
@@ -572,10 +578,13 @@ impl RwSplitEngine {
                     return Err(error);
                 }
             };
-            let Some(target_host) = resolved else {
-                return Ok(self
-                    .fall_back_to_writer(plugins, current, ctx, tried.len())
-                    .await);
+            let target_host = match resolved {
+                Ok(host) => host,
+                Err(reason) => {
+                    return Ok(self
+                        .fall_back_to_writer(plugins, current, ctx, &reason)
+                        .await);
+                }
             };
 
             // 7. Already on the resolved host? Nothing to do. This backstops the role
@@ -595,7 +604,7 @@ impl RwSplitEngine {
                     return Ok(true);
                 }
                 Err(error) => {
-                    // Matching JDBC, a failed switch to the **writer** is fatal
+                    // A failed switch to the **writer** is fatal
                     // (`errorSwitchingToWriter`): a write must not run on the current
                     // (non-writer) connection.
                     if target_host.role == HostRole::Writer {
@@ -606,15 +615,17 @@ impl RwSplitEngine {
                         );
                         return Err(error);
                     }
-                    // A login failure would fail identically on every reader (bad
-                    // credentials), so retrying is pointless: fail fast.
+                    // A login failure would most likely fail the same way on every other
+                    // reader (e.g. bad credentials), so stop trying readers. It does not
+                    // prove the writer would reject the login (an IAM token, say, is
+                    // generated per host), and the session may already be on the writer,
+                    // so fall back to it rather than fail the read.
                     if ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login {
-                        log::debug!(
-                            "[RwSplit] perform_switch() - login failure opening reader {}: \
-                             {error}; surfacing error",
-                            target_host.host
-                        );
-                        return Err(error);
+                        let reason =
+                            format!("login failed on reader {}: {error}", target_host.host);
+                        return Ok(self
+                            .fall_back_to_writer(plugins, current, ctx, &reason)
+                            .await);
                     }
                     // Any other failure: drop this reader from the candidates and retry
                     // with another.
@@ -686,30 +697,28 @@ impl RwSplitEngine {
         Ok(wrapper)
     }
 
-    /// Every reader failed to open: fall back to the writer, as JDBC's `performSwitch`
-    /// does when `switchToReader` throws (it logs a WARNING and serves the read from the
-    /// writer). Returns whether `current` was switched.
+    /// A read could not be served by a reader: fall back to the writer and serve the read
+    /// from it. Returns whether `current` was switched. `reason` says why no reader was
+    /// used (none could be selected, every reader failed to open, or a reader rejected
+    /// the login) and is logged.
     ///
     /// If the writer cannot be resolved or opened either, stay on the current connection
-    /// and run the read there. JDBC throws at that point only when the current connection
-    /// is unusable; that check needs a `ClientWrapper::is_closed()`-style primitive the
-    /// trait does not expose yet, so this path stays non-fatal (deferred, see
-    /// `perform_switch`).
+    /// and run the read there. Failing the read at that point would only be right when
+    /// the current connection is unusable; that check needs a
+    /// `ClientWrapper::is_closed()`-style primitive the trait does not expose yet, so this
+    /// path stays non-fatal (deferred, see `perform_switch`).
     async fn fall_back_to_writer<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         current: &mut Option<D::Wrapper>,
         ctx: &PipelineContext<'_, D, P>,
-        tried_count: usize,
+        reason: &str,
     ) -> bool
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        log::warn!(
-            "[RwSplit] perform_switch() - no reader could be opened ({tried_count} tried); \
-             falling back to the writer"
-        );
+        log::warn!("[RwSplit] perform_switch() - {reason}; falling back to the writer");
 
         let writer = match self
             .helpers_for(ctx)

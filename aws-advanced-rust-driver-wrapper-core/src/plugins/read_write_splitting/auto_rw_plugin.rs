@@ -843,18 +843,70 @@ mod tests {
         assert_eq!(env.holder.current_host().unwrap().host, "stale.example.com");
     }
 
-    /// A login failure is fatal: no retry on other readers, no writer fallback.
+    /// A login failure on a reader stops the retries on other readers, but the read still
+    /// falls back to the writer instead of failing.
     #[tokio::test]
-    async fn login_failure_is_not_retried() {
+    async fn login_failure_stops_reader_retries_and_falls_back_to_the_writer() {
         let env = retry_env(|d| {
             d.failing_connect_to("reader-1.example.com")
                 .failing_connect_with_sql_state("28P01")
         })
         .await;
 
-        assert!(run_read(&env).await.is_err());
-        assert_eq!(env.dialect.attempted_hosts(), vec!["reader-1.example.com"]);
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(
+            env.dialect.attempted_hosts(),
+            vec!["reader-1.example.com", "writer.example.com"],
+            "no other reader is tried after a login failure"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    /// If the writer also rejects the login, the read runs on the current connection.
+    #[tokio::test]
+    async fn login_failure_on_the_writer_too_keeps_the_current_connection() {
+        let env = retry_env(|d| {
+            d.failing_connect_to("reader-1.example.com")
+                .failing_connect_to("writer.example.com")
+                .failing_connect_with_sql_state("28P01")
+        })
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(
+            env.dialect.attempted_hosts(),
+            vec!["reader-1.example.com", "writer.example.com"]
+        );
         assert_eq!(env.current_tag(), TAG_OLD);
+        assert_eq!(env.holder.current_host().unwrap().host, "stale.example.com");
+    }
+
+    /// When no reader can be selected at all (a multi-host cluster with no eligible
+    /// reader), the read falls back to the writer instead of failing.
+    #[tokio::test]
+    async fn read_with_no_selectable_reader_falls_back_to_the_writer() {
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("unknown.example.com", HostRole::Unknown),
+        ]);
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("stale.example.com", HostRole::Unknown),
+        )
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(env.dialect.attempted_hosts(), vec!["writer.example.com"]);
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
     }
 
     // ─── Stage 4: reader/writer host resolution ──────────────────────────────
