@@ -28,8 +28,8 @@ mod common;
 
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentFeatures, TestEnvironmentInfo,
-    aurora_util, instance_id_sql, require_deployment_any, require_feature, sqlx_mysql_url,
-    sqlx_pg_url, toxiproxy::ProxyRegistry,
+    aurora_util, instance_id_sql, require_deployment_any, require_feature, skip_for_feature,
+    sqlx_mysql_url, sqlx_pg_url, toxiproxy::ProxyRegistry,
 };
 use aws_sqlx_mysql::{App as MysqlApp, AwsMySqlConnection};
 use aws_sqlx_postgres::{App as PgApp, AwsPgConnection};
@@ -73,6 +73,9 @@ async fn multi_instance_cluster_preflight() {
         return;
     }
     if require_feature(&info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
+        return;
+    }
+    if skip_for_feature(&info, TestEnvironmentFeatures::Performance).skip_logged() {
         return;
     }
     // Same deployment gate as the failover suite. A single-instance deployment

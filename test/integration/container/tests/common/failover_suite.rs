@@ -32,7 +32,8 @@ use aws_rust_integration_tests::{
     ACTIVE_HOME_FAILOVER_MODE, DatabaseEngineDeployment, FailoverKind, INACTIVE_HOME_FAILOVER_MODE,
     Target, TestDriver, TestEnvironmentFeatures, TestEnvironmentInfo, allowed_drivers,
     failover_conn_str, install_proxied_host_hook, instance_id_sql, proxied_host_pattern,
-    rds_proxy_shaped_target, require_deployment_any, require_feature, toxiproxy::ProxyRegistry,
+    rds_proxy_shaped_target, require_deployment_any, require_feature, skip_for_feature,
+    toxiproxy::ProxyRegistry,
 };
 
 use super::{ProxiedTls, TestApp, TestConn, TestError, classify};
@@ -194,6 +195,9 @@ async fn setup(variant: Variant, info: &TestEnvironmentInfo) -> Option<FailoverC
         return None;
     }
     if require_feature(info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
+        return None;
+    }
+    if skip_for_feature(info, TestEnvironmentFeatures::Performance).skip_logged() {
         return None;
     }
     // Failover needs a writer and at least one reader; the single-instance
