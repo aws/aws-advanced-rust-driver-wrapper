@@ -471,10 +471,13 @@ where
     <Tls::TlsConnect as tokio_postgres::tls::TlsConnect<Socket>>::Future: Send,
 {
     fn drop(&mut self) {
+        // Drop cannot await, so queue a ROLLBACK on the connection the way the
+        // driver's own transaction guard does. It is sent ahead of the next call.
         self.container
             .plugin_service()
             .with_client_wrapper_mut(|w| {
                 if w.transaction_state() == TransactionState::Active {
+                    w.inner_mut().__private_api_rollback(None);
                     w.set_transaction_state(TransactionState::None);
                 }
             });

@@ -79,7 +79,8 @@ where
         self
     }
 
-    /// Starts the transaction. It rolls back unless committed.
+    /// Starts the transaction. Dropping the returned guard without calling
+    /// `commit` or `rollback` rolls it back.
     ///
     /// Fails if a transaction is already open on this connection, for example
     /// one opened with a raw `BEGIN`: starting another would leave the server

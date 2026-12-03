@@ -298,7 +298,7 @@ async fn tokio_postgres_build_transaction_applies_options() {
     tx.rollback().await.expect("rollback");
 
     assert!(
-        !client.is_in_transaction(),
+        !client.in_transaction(),
         "rollback must clear the in-transaction flag"
     );
 }
@@ -319,7 +319,7 @@ async fn tokio_postgres_build_transaction_refuses_an_open_transaction() {
         .expect("tokio-postgres connect");
 
     client.batch_execute("BEGIN").await.expect("raw BEGIN");
-    assert!(client.is_in_transaction());
+    assert!(client.in_transaction());
 
     let refused = client
         .build_transaction()
@@ -332,7 +332,7 @@ async fn tokio_postgres_build_transaction_refuses_an_open_transaction() {
         "a second transaction must not start inside the first"
     );
     assert!(
-        client.is_in_transaction(),
+        client.in_transaction(),
         "the refused start must leave the open transaction tracked"
     );
 
@@ -340,6 +340,48 @@ async fn tokio_postgres_build_transaction_refuses_an_open_transaction() {
         .batch_execute("ROLLBACK")
         .await
         .expect("cleanup ROLLBACK");
+}
+
+/// Dropping a transaction guard without commit or rollback ends the server-side
+/// transaction, so later calls on the client do not run inside it.
+#[tokio::test]
+async fn tokio_postgres_dropped_transaction_rolls_back() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    {
+        let mut tx = client
+            .build_transaction()
+            .start()
+            .await
+            .expect("start transaction");
+        // A SET LOCAL lasts only until the transaction ends.
+        tx.batch_execute("SET LOCAL application_name = 'dropped_tx_probe'")
+            .await
+            .expect("SET LOCAL");
+    }
+
+    assert!(
+        !client.in_transaction(),
+        "dropping the guard must clear the in-transaction flag"
+    );
+    let app_name: String = client
+        .query_one("SHOW application_name", &[])
+        .await
+        .expect("read application_name")
+        .get(0);
+    assert_ne!(
+        app_name, "dropped_tx_probe",
+        "the dropped transaction must be rolled back on the server"
+    );
 }
 
 /// A closure passed to `execute_with` can borrow the driver client and await

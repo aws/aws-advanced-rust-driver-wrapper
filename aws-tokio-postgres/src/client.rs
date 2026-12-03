@@ -197,16 +197,6 @@ where
         .await
     }
 
-    /// Whether a transaction is open on this connection.
-    ///
-    /// Reads the wrapper's tracked state, so a connection replaced by a failover
-    /// is not reported as still carrying the transaction it lost. A `false`
-    /// means "not open" or "no longer knowable": [`AwsTransaction::commit`]
-    /// separates those; this does not.
-    pub fn is_in_transaction(&self) -> bool {
-        self.container.plugin_service().is_in_transaction()
-    }
-
     pub fn mark_transaction_unknown(&self) {
         self.container
             .plugin_service()
