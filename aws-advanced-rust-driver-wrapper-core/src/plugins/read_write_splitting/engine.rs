@@ -14,9 +14,8 @@
 
 //! `RwSplitEngine` — shared orchestration for every read/write splitting variant.
 //!
-//! Rust analog of the JDBC `UnifiedReadWriteSplittingPlugin`. It owns the shared state
-//! ([`RwSplitContext`]) and the seam bundle ([`RwSplitHelpers`]) and will drive the
-//! route/switch/cache orchestration. The leaf plugins ([`AutoReadWriteSplittingPlugin`]
+//! The engine owns the shared state ([`RwSplitContext`]) and the seam bundle
+//! ([`RwSplitHelpers`]) and drives the route/switch/cache orchestration. The leaf plugins ([`AutoReadWriteSplittingPlugin`]
 //! and future variants) hold an engine built for their variant and forward the
 //! `ConnectionPlugin` hooks to it.
 //!
@@ -365,8 +364,7 @@ impl RwSplitEngine {
     ///   cannot be routed).
     /// - `Reader` → a reader selected by the configured strategy over the allowed host
     ///   list; a single-host cluster falls back to the writer. No reader (multi-host) or
-    ///   no writer (single-host) is an `Err` — the read cannot be routed (JDBC
-    ///   `noReadersAvailable`).
+    ///   no writer (single-host) is an `Err` — the read cannot be routed.
     /// - `Keep` / `NoDecision` → `Ok(None)`: stay on the current connection.
     ///
     /// `tried` lists reader hosts that already failed to open during the current switch;
@@ -430,8 +428,8 @@ impl RwSplitEngine {
     /// `current` is `None` when the connection the pipeline carried was already closed;
     /// it is then treated as not being in a transaction.
     //
-    // JDBC also throws when a reader switch fails with no usable fallback, and when
-    // switching on a closed current connection; both need a `ClientWrapper` usability
+    // A reader switch that fails with no usable fallback, and a switch on a closed
+    // current connection, should also be fatal; both need a `ClientWrapper` usability
     // check the trait does not expose yet, so they remain non-fatal here.
     pub async fn perform_switch<D, P>(
         &self,
@@ -483,7 +481,7 @@ impl RwSplitEngine {
         //    unusable topology.
         match helpers.topology_refresher.refresh(plugins, ctx).await {
             Ok(RefreshOutcome::Writer(writer)) => {
-                // Record the confirmed writer host (JDBC `setWriterHostSpec`).
+                // Record the confirmed writer host.
                 self.with_state(|state| state.set_writer_host(Some(writer)));
             }
             // Endpoint variants have no topology; nothing to record.
@@ -513,12 +511,12 @@ impl RwSplitEngine {
 
         // 5. Reuse: if a live connection to the target role is parked and still valid,
         //    swap it back in without resolving or opening anything — the point of the
-        //    cache, and what JDBC's `switchToReader`/`switchToWriter` do (reuse the cached
-        //    connection whenever it is usable, before any host selection). The parked
-        //    connection's own host becomes current. "Valid" means its host still carries
-        //    the slot's role in the freshly refreshed topology (so a failover promotion
-        //    that moved the role invalidates it) and, for the reader slot, it is within
-        //    keep-alive. A connection that fails this check is dropped and we open fresh.
+        //    cache (reuse the cached connection whenever it is usable, before any host
+        //    selection). The parked connection's own host becomes current. "Valid"
+        //    means its host still carries the slot's role in the freshly refreshed
+        //    topology (so a failover promotion that moved the role invalidates it) and,
+        //    for the reader slot, it is within keep-alive. A connection that fails this
+        //    check is dropped and we open fresh.
         if let Some(slot) = Self::slot_for_role(role)
             && let Some((parked, parked_host)) = self.take_valid_cached(slot, ctx)
         {
@@ -542,7 +540,7 @@ impl RwSplitEngine {
         //
         // Readers that failed to open during this switch. Each is excluded from the next
         // selection, so the loop below visits every reader at most once and ends when the
-        // candidates run out (JDBC `openNewReaderConnection`'s bounded attempt loop).
+        // candidates run out.
         let mut tried: Vec<HostSpec> = Vec::new();
 
         loop {

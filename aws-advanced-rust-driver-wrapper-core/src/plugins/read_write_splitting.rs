@@ -14,8 +14,7 @@
 
 //! Read/write splitting plugins — route reads to readers and writes to the writer.
 //!
-//! This module ports the AWS Advanced JDBC Wrapper's read/write splitting family.
-//! It is built around one shared orchestration engine
+//! The module is built around one shared orchestration engine
 //! ([`RwSplitEngine`](engine::RwSplitEngine)) that delegates every decision that
 //! varies between plugin variants to a bundle of injected helpers
 //! ([`RwSplitHelpers`](helpers::RwSplitHelpers)). The variants differ only in which
@@ -98,7 +97,7 @@ pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
 /// Whether to verify the role of the initial connection by querying the database.
 ///
 /// The read/write splitting plugin owns this verification itself rather than relying
-/// on the initial-connection plugin. Defaults to `true`, matching the JDBC reference.
+/// on the initial-connection plugin. Defaults to `true`.
 pub const VERIFY_INITIAL_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
     "verifyInitialConnectionRole",
     Some("true"),
@@ -124,7 +123,7 @@ pub const ASSUME_WRITE_TRANSACTION: WrapperProperty = WrapperProperty::with_choi
 /// before it is considered stale and dropped on the next flip.
 ///
 /// `0` (the default) keeps a cached connection indefinitely — it is reused until a
-/// topology change invalidates it — matching the JDBC default. A positive value bounds
+/// topology change invalidates it. A positive value bounds
 /// how long a parked connection is held, which also bounds how long a pooled connection
 /// stays checked out while parked.
 pub const CACHED_READER_KEEP_ALIVE_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(

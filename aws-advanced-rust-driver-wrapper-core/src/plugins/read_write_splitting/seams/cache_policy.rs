@@ -16,7 +16,7 @@
 //!
 //! The `auto` variant uses [`DefaultCachePolicy`], configured from
 //! `cachedReaderKeepAliveTimeoutMs`. A keep-alive of zero means the cached reader
-//! connection is reused indefinitely (the JDBC default).
+//! connection is reused indefinitely.
 
 use std::time::Duration;
 

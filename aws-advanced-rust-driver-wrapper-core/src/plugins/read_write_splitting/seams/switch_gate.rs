@@ -61,14 +61,14 @@ impl SwitchGateSeam {
 
 /// Blocks switching while a transaction is active.
 ///
-/// Mirrors the JDBC `TransactionAwareGate`: a switch is always refused while a
-/// transaction is open (JDBC's `isInTransaction()` pin — unconditional, no flag), so an
-/// in-progress transaction is never stranded on the connection being switched away from.
+/// A switch is always refused while a transaction is open (unconditionally, with no
+/// flag), so an in-progress transaction is never stranded on the connection being
+/// switched away from.
 /// `pin_on_autocommit_off` additionally refuses a switch to a reader while autocommit is
 /// off (a switch to the writer is still allowed); it is opt-in
 /// because it depends on session-state tracking that is not wired yet.
 //
-// TODO(bound-statement rerouting): JDBC's gate also consults `honorKeepHint` to decide
+// TODO(bound-statement rerouting): also consult an `honorKeepHint` flag to decide
 // whether an explicit `Keep` decision pins to the current connection. We don't carry that
 // flag yet because the engine's `perform_switch` short-circuits `TargetRole::Keep` (and
 // `NoDecision`) *before* the gate is consulted, so the gate never sees `Keep`. When
@@ -93,7 +93,7 @@ impl TransactionAwareGate {
 impl SwitchGate for TransactionAwareGate {
     fn can_switch(&self, desired: TargetRole, cx: SwitchContext) -> bool {
         // Always refuse the switch while a transaction is active, so it is never stranded
-        // on the connection being switched away from (JDBC pins unconditionally here).
+        // on the connection being switched away from.
         if cx.in_transaction {
             return false;
         }

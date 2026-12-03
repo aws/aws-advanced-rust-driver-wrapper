@@ -76,7 +76,7 @@ impl InitialConnectionHandlerSeam {
     /// Validate the host role / reader strategy, open the connection, and on the initial
     /// connection with verification enabled, verify its role against the database.
     ///
-    /// Steps, mirroring the JDBC `VerifyRoleOnConnect.onConnect`:
+    /// Steps:
     /// 1. **Strategy guard (always):** before opening and regardless of `verify_role`, a
     ///    host with an unknown role or a reader strategy the chain does not
     ///    [`accept`](crate::connection_plugin_service::PluginService::accepts_strategy) is
@@ -158,12 +158,11 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        // Strategy-acceptance guard (JDBC `onConnect` first step), run unconditionally —
+        // Strategy-acceptance guard, run unconditionally —
         // before opening and regardless of `verify_role`. A host whose role is unknown
         // cannot be matched to a reader-selection strategy, and a strategy the chain does
         // not accept cannot be used to pick a reader later; either way fail fast rather
-        // than discover it during a read switch. `HostRole::Unknown` is the analog of
-        // JDBC's null role.
+        // than discover it during a read switch.
         if host_spec.role == HostRole::Unknown
             || !ctx.plugin_service.accepts_strategy(
                 plugins,
@@ -192,7 +191,7 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         // topology-backed. A topology provider re-reads roles from the database, so a
         // role it cannot measure means the connection is unusable for routing and the
         // attempt fails; a static list carries a declared role, so a probe that cannot
-        // confirm it is tolerated and the declared role is kept (JDBC's distinction).
+        // confirm it is tolerated and the declared role is kept.
         //
         // NOTE: `is_static_host_list_provider()` is currently a stub that always returns
         // `false`, so only the strict (topology) branch is live today. The static-list

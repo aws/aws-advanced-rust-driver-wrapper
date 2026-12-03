@@ -99,10 +99,10 @@ impl ReaderResolverSeam {
     /// Returns the host only; the engine opens a connection to it. The generic lives on
     /// the enum (not the trait) so the trait stays a simple non-generic contract.
     ///
-    /// Mirrors JDBC's `TopologyReaderResolver`:
+    /// Resolution depends on the cluster size:
     /// - a **multi-host** cluster selects a reader via the configured strategy over the
     ///   allowed host list; an unusable strategy or no eligible reader is a
-    ///   `PluginError` (JDBC `noReadersAvailable`);
+    ///   `PluginError`;
     /// - a **single-host** cluster has no reader, so it falls back to the writer; no
     ///   writer is a `PluginError`.
     ///
@@ -154,13 +154,12 @@ impl ReaderResolver for TopologyReaderResolver {
         "TopologyReaderResolver"
     }
 
-    /// Resolve a reader from the allowed host list, mirroring JDBC's
-    /// `TopologyReaderResolver`:
+    /// Resolve a reader from the allowed host list:
     ///
     /// - **Multi-host cluster** (`hosts.len() > 1`): select a reader over that host list
     ///   via the configured strategy (`get_host_spec_by_strategy_from_hosts` with
     ///   `role = Reader`). Any error — an unusable strategy, or no eligible reader — is
-    ///   propagated (JDBC `noReadersAvailable`).
+    ///   propagated.
     /// - **Single-host cluster** (`hosts.len() <= 1`): there is no reader, so fall back to
     ///   the writer. No writer is a `PluginError`.
     fn resolve_reader_host<D, P>(

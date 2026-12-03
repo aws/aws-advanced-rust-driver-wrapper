@@ -14,7 +14,7 @@
 
 //! `RwSplitHelpers` — the bundle of seams that defines a read/write splitting variant.
 //!
-//! Rust analog of the JDBC `RwSplitHelpers`. A variant's factory builds one of these;
+//! A variant's factory builds one of these;
 //! the engine holds it and delegates every varying decision to it.
 //!
 //! The seams are stored as enum-dispatched values (not `Box<dyn Trait>`), matching the

@@ -493,8 +493,8 @@ mod tests {
         );
     }
 
-    /// Strict JDBC parity: a topology with no writer is a fatal refresh failure. The
-    /// topology refresh requires a writer; without one, `perform_switch` surfaces an error
+    /// A topology with no writer is a fatal refresh failure. The topology refresh
+    /// requires a writer; without one, `perform_switch` surfaces an error
     /// and the statement does NOT run on the current connection
     #[tokio::test]
     async fn read_with_no_writer_in_topology_surfaces_an_error() {
@@ -528,8 +528,8 @@ mod tests {
     }
 
     /// A failed switch to the **writer** surfaces an error instead of running the write on
-    /// the current (reader) connection, mirroring JDBC's `errorSwitchingToWriter`. The
-    /// current connection is kept so the pipeline still has a live wrapper.
+    /// the current (reader) connection. The current connection is kept so the pipeline
+    /// still has a live wrapper.
     #[tokio::test]
     async fn failed_writer_switch_surfaces_an_error() {
         // An env whose dialect fails to connect to the writer host, with the current
@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn resolve_reader_role_errors_on_multi_host_with_no_reader() {
         // Multi-host cluster but every host is a writer (no reader): a read cannot be
-        // routed, so resolution errors (JDBC `noReadersAvailable`), rather than falling
+        // routed, so resolution errors rather than falling
         // back — fallback is only for a single-host cluster.
         let env = Env::new().with_topology(vec![
             host("writer.example.com", HostRole::Writer),
@@ -1151,8 +1151,8 @@ mod tests {
     }
 
     /// The writer slot never expires: even with a 1ms keep-alive configured, a parked
-    /// writer is reused on the flip back (matching JDBC, where only the reader carries a
-    /// keep-alive deadline).
+    /// writer is reused on the flip back (only the reader carries a keep-alive
+    /// deadline).
     #[tokio::test]
     async fn the_writer_slot_is_reused_regardless_of_keep_alive() {
         let mut env = Env::new();

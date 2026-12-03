@@ -16,8 +16,7 @@
 //!
 //! Each seam is a trait with one topology-based implementation today (used by the
 //! `auto` variant). The future `simple` and GDB variants supply different
-//! implementations of the same traits without touching the engine. The seam set
-//! mirrors the JDBC `RwSplitHelpers`:
+//! implementations of the same traits without touching the engine. The seams:
 //!
 //! | Seam                      | Decides                                             |
 //! |---------------------------|-----------------------------------------------------|

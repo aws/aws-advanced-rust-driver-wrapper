@@ -82,12 +82,11 @@ impl TopologyRefresherSeam {
 
     /// Refresh the cached topology before a routing decision.
     ///
-    /// Mirrors the JDBC `TopologyRefresherImpl.refresh`: the topology-backed variant does
-    /// a plain host-list refresh (a refresh error is swallowed, matching JDBC), then
-    /// requires a non-empty host list containing a writer — both conditions are hard
-    /// errors otherwise — and returns the writer host for the engine to record. The role
-    /// being switched to is irrelevant: a writer is required even for a reader switch
-    /// (strict JDBC parity). The no-op (endpoint) variant returns
+    /// The topology-backed variant does a plain host-list refresh (a refresh error is
+    /// swallowed), then requires a non-empty host list containing a writer — both
+    /// conditions are hard errors otherwise — and returns the writer host for the engine
+    /// to record. The role being switched to is irrelevant: a writer is required even for
+    /// a reader switch. The no-op (endpoint) variant returns
     /// [`RefreshOutcome::NoTopology`].
     pub async fn refresh<D, P>(
         &self,
@@ -124,8 +123,7 @@ impl TopologyRefresher for TopologyRefresherImpl {
         P: ConnectionStringParser + 'static,
     {
         // Refresh the host list; a refresh failure is non-fatal (the provider may not
-        // depend on the current connection, and a stale list may still have a writer),
-        // matching JDBC which ignores the refresh exception.
+        // depend on the current connection, and a stale list may still have a writer).
         let props = ctx.props();
         if let Err(error) = ctx.plugin_service.refresh_host_list(plugins, &props).await {
             log::debug!("[RwSplit] topology refresh failed (ignored): {error}");
