@@ -67,7 +67,7 @@ The user guide, plugin reference, compatibility matrices, and development guide 
 
 ## Building and testing
 
-Requires Rust 1.95 or later.
+Requires Rust 1.100 or later.
 
 ```bash
 cargo build --workspace --all-features

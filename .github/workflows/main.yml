@@ -38,7 +38,7 @@ jobs:
       with:
         tool: cargo-msrv
     - name: Verify MSRV of crates
-      run: cargo +1.95 check --workspace --all-features --all-targets
+      run: cargo +1.100 check --workspace --all-features --all-targets
 
   linting:
     name: "Linting"
