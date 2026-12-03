@@ -73,6 +73,10 @@ tasks.test {
 }
 
 tasks.withType<Test> {
+    // Custom Test tasks get no test classes by default on Gradle 9 and are skipped as
+    // NO-SOURCE, so point every task at the `test` source set explicitly.
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform()
     outputs.upToDateWhen { false }
     testLogging {

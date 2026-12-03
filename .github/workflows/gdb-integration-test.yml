@@ -110,6 +110,12 @@ jobs:
         run: |
           cd test/integration/host
           ./gradlew --no-parallel --no-daemon ${{ matrix.task }} --info
+          # A Test task with no test classes is skipped as NO-SOURCE and still reports
+          # BUILD SUCCESSFUL. Fail the job when no JUnit results were written.
+          if ! find build/test-results -name '*.xml' -print -quit 2>/dev/null | grep -q .; then
+            echo "::error::Gradle wrote no JUnit results; the test task ran no tests."
+            exit 1
+          fi
         env:
           RDS_DB_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           GDB_SECONDARY_REGION: ${{ steps.params.outputs.secondaryRegion }}
