@@ -47,12 +47,10 @@
 //!
 //! Longer-term deferrals (no stage assigned yet):
 //!
-//! - **`setReadOnly`-driven routing.** [`ClientWrapper::set_read_only`](crate::client_wrapper::ClientWrapper::set_read_only)
-//!   is a no-op stub today and no `setReadOnly` method is routed through the pipeline,
-//!   so [`ReadOnlyFlagSignal`](seams::routing_signal::ReadOnlyFlagSignal) is a no-op and
-//!   routing is SQL-driven only.
-//! - **`assumeWriteTransaction`.** Needs session-state read-only/autocommit tracking,
-//!   which is only partially wired.
+//! - **Routing on a read-only API call.** The driver wrappers expose no public call to
+//!   mark a connection read-only, so routing is SQL-driven only. Applications declare
+//!   read-only in SQL, which the SQL signal routes, and which `assumeWriteTransaction`
+//!   honors.
 //! - **Query-level load balancing** (per-query reader rotation).
 //! - **Simple and GDB variants** — each is a new helper bundle plus a thin assembling
 //!   plugin; the engine does not change.
@@ -109,5 +107,19 @@ pub const VERIFY_INITIAL_CONNECTION_ROLE: WrapperProperty = WrapperProperty::wit
     "verifyInitialConnectionRole",
     Some("true"),
     "Whether to verify the role of the initial connection by querying the database.",
+    &["true", "false"],
+);
+
+/// Whether a transaction that was not declared read-only is treated as read-write.
+///
+/// When enabled, a plain read inside an open transaction, or with autocommit off, is
+/// routed to the writer, so the transaction never starts on a reader it cannot finish
+/// on. A session declared read-only is exempt. Disabled by default: it gives up read
+/// offloading for transactional reads.
+pub const ASSUME_WRITE_TRANSACTION: WrapperProperty = WrapperProperty::with_choices(
+    "assumeWriteTransaction",
+    Some("false"),
+    "Treat a transaction that was not declared read-only as read-write, routing its \
+     reads to the writer.",
     &["true", "false"],
 );

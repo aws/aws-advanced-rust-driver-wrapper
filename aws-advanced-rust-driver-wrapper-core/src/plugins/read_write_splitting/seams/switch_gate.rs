@@ -29,9 +29,6 @@ pub struct SwitchContext {
     /// Whether the current connection is inside an active transaction.
     pub in_transaction: bool,
     /// Whether autocommit is currently off.
-    ///
-    // TODO(deferred): not populated yet — needs session-state autocommit tracking.
-    // `TransactionAwareGate` reads it only when `pin_on_autocommit_off` is set.
     pub autocommit_off: bool,
 }
 

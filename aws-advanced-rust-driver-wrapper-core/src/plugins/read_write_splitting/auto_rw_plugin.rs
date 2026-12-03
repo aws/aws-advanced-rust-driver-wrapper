@@ -359,6 +359,53 @@ mod tests {
         );
     }
 
+    /// Plant a plain, non-locking read in the shared SqlContext, with no routing hint.
+    fn plant_plain_read(ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
+        ctx.update_sql_context(|sql| {
+            sql.statement_types = Some(vec![crate::parser::statement_type::StatementType::Read]);
+            sql.for_update = Some(false);
+        });
+    }
+
+    /// Run a plain read on a connection seeded on a reader with autocommit off, with
+    /// `assumeWriteTransaction` set to `assume`. Returns the host the read ran on.
+    async fn plain_read_with_autocommit_off_on_a_reader(assume: &str) -> HostSpec {
+        let mut env = Env::new();
+        env.props.set("assumeWriteTransaction", assume);
+        let env = env.with_topology(multi_host_topology());
+        let mut old = MockWrapper::new();
+        crate::client_wrapper::SessionStateMutable::session_values_mut(&mut old).auto_commit =
+            Some(false);
+        env.seed_old_on(old, host("reader-1.example.com", HostRole::Reader))
+            .await;
+
+        let ctx = env.ctx();
+        plant_plain_read(&ctx);
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                (w, Ok(2u8))
+            })
+            .await;
+        assert_eq!(result.unwrap(), 2);
+        env.holder.current_host().unwrap()
+    }
+
+    /// With `assumeWriteTransaction`, the read about to open a transaction (autocommit
+    /// off) moves to the writer, so the transaction starts there.
+    #[tokio::test]
+    async fn assumed_write_transaction_moves_the_read_to_the_writer() {
+        let host = plain_read_with_autocommit_off_on_a_reader("true").await;
+        assert_eq!(host.role, HostRole::Writer);
+    }
+
+    /// Without the setting, the same read stays on the reader.
+    #[tokio::test]
+    async fn without_assume_write_transaction_the_read_stays_on_the_reader() {
+        let host = plain_read_with_autocommit_off_on_a_reader("false").await;
+        assert_eq!(host.host, "reader-1.example.com");
+    }
+
     /// A read while in a transaction is pinned by the switch gate: no switch happens.
     #[tokio::test]
     async fn read_in_transaction_does_not_switch() {

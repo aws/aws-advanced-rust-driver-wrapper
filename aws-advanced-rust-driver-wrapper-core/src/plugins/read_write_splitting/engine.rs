@@ -29,7 +29,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::client_wrapper::{ClientWrapper, SessionValues, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
@@ -43,26 +43,27 @@ use crate::{SessionStateMutable, db_method};
 use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
-    CompositeSignal, ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
-    InitialConnectionHandlerSeam, ReadOnlyFlagSignal, ReaderResolution, ReaderResolverSeam,
-    RefreshOutcome, RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal,
-    SwitchContext, SwitchGateSeam, TargetRole, TopologyReaderResolver, TopologyRefresherImpl,
+    ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, DefaultCachePolicy,
+    InitialConnectionHandlerSeam, ReaderResolution, ReaderResolverSeam, RefreshOutcome,
+    RoleBasedUpdatePolicy, RoleClassifierSeam, RoutingSignalSeam, SqlRoutingSignal, SwitchContext,
+    SwitchGateSeam, TargetRole, TopologyReaderResolver, TopologyRefresherImpl,
     TopologyRefresherSeam, TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate,
     VerifyRoleOnConnect, WriterResolverSeam,
 };
-use super::{READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE};
+use super::{
+    ASSUME_WRITE_TRANSACTION, READER_HOST_SELECTOR_STRATEGY, VERIFY_INITIAL_CONNECTION_ROLE,
+};
 
 /// The methods a read/write splitting plugin subscribes to.
 ///
 /// Lifecycle hooks (`open`, `notify_connection_changed`), statement preparation
-/// (`prepare`, `prepare_typed`), and the execute-family. `set_read_only` /
-/// `set_auto_commit` are intentionally absent: no such routable method is wired through
-/// the pipeline yet (see the module deferral notes).
+/// (`prepare`, `prepare_typed`), and the execute-family. No read-only or autocommit API
+/// call is routed through the pipeline, so there is no such method to subscribe to (see
+/// the module deferral notes).
 //
-// The set is kept fixed here rather than composed from the routing signals. Each signal
+// The set is kept fixed here rather than composed from the routing signal. The signal
 // decides only on the methods it routes on (see `SqlRoutingSignal`) and abstains on the
-// rest, so a method a signal does not use can still be subscribed. Once `setReadOnly` is
-// wired, add that method here.
+// rest, so a method it does not use can still be subscribed.
 pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
     HashSet::from([
         db_method::OPEN,
@@ -107,11 +108,10 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
         .to_string();
     let verify_role = VERIFY_INITIAL_CONNECTION_ROLE.get_bool(props);
 
-    // auto routing is SQL-first with a (currently no-op) setReadOnly fallback.
-    let routing_signal = RoutingSignalSeam::Composite(CompositeSignal::new(vec![
-        RoutingSignalSeam::Sql(SqlRoutingSignal::new(false)),
-        RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
-    ]));
+    // auto routing is SQL-driven.
+    let routing_signal = RoutingSignalSeam::Sql(SqlRoutingSignal::new(
+        ASSUME_WRITE_TRANSACTION.get_bool(props),
+    ));
 
     RwSplitHelpers {
         role_classifier: RoleClassifierSeam::Topology(TopologyRoleClassifier),
@@ -206,9 +206,10 @@ impl RwSplitEngine {
         f(&mut state)
     }
 
-    /// Resolve the role the current call should run against, from the method being run
-    /// and the parsed SQL analysis (`ctx.sql_context()`, produced by the `sqlParser`
-    /// plugin), by delegating to the configured routing-signal seam.
+    /// Resolve the role the current call should run against, from the method being run,
+    /// the parsed SQL analysis (`ctx.sql_context()`, produced by the `sqlParser`
+    /// plugin), and the session of the connection the call runs on, by delegating to the
+    /// configured routing-signal seam.
     ///
     /// This is the pure decision; it performs no switch.
     /// [`perform_switch`](Self::perform_switch) consumes the result to drive an actual
@@ -216,15 +217,20 @@ impl RwSplitEngine {
     pub fn resolve_target_role<D, P>(
         &self,
         method: &DBMethod,
+        in_transaction: bool,
+        session: &SessionValues,
         ctx: &PipelineContext<'_, D, P>,
     ) -> TargetRole
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.helpers_for(ctx)
-            .routing_signal
-            .resolve(method, &ctx.sql_context())
+        self.helpers_for(ctx).routing_signal.resolve(
+            method,
+            &ctx.sql_context(),
+            in_transaction,
+            session,
+        )
     }
 
     /// Resolve the concrete target host for a routing decision, by delegating to the
@@ -284,25 +290,31 @@ impl RwSplitEngine {
     {
         let helpers = self.helpers_for(ctx);
 
-        // 1. Decide the target role from the method and the parsed SQL.
-        let role = self.resolve_target_role(method, ctx);
+        // The routing decision and the gate both read the transaction state and the
+        // session values from the wrapper the pipeline is carrying: during `execute` it
+        // is out of the service, so the service cannot report them (the same reason the
+        // failover plugin reads the transaction state off the wrapper it holds).
+        // A closed connection (`current` is `None`) is not in a transaction and has no
+        // tracked session values, so the defaults (nothing set) apply.
+        let in_transaction = current
+            .as_ref()
+            .is_some_and(|w| w.transaction_state() == TransactionState::Active);
+        let no_session_values = SessionValues::default();
+        let session = current
+            .as_ref()
+            .map_or(&no_session_values, |w| w.session_values());
+
+        // 1. Decide the target role from the method, the parsed SQL, and the session.
+        let role = self.resolve_target_role(method, in_transaction, session, ctx);
         if matches!(role, TargetRole::Keep | TargetRole::NoDecision) {
             return false;
         }
 
-        // 2. Gate: never switch mid-transaction (it would strand the transaction). The
-        //    transaction state is read from the wrapper the pipeline is carrying: during
-        //    `execute` it is out of the service, so the service cannot report it (the
-        //    same reason the failover plugin reads it off the wrapper it holds).
+        // 2. Gate: never switch mid-transaction (it would strand the transaction).
         let gate_cx = SwitchContext {
-            in_transaction: current
-                .as_ref()
-                .is_some_and(|w| w.transaction_state() == TransactionState::Active),
-            // Unknown (`None`) means the default, autocommit on. A closed connection
-            // (`current` is `None`) has no autocommit setting to pin on.
-            autocommit_off: current
-                .as_ref()
-                .is_some_and(|w| w.session_values().auto_commit == Some(false)),
+            in_transaction,
+            // Unknown (`None`) means the default, autocommit on.
+            autocommit_off: session.auto_commit == Some(false),
         };
         if !helpers.switch_gate.can_switch(role, gate_cx) {
             log::debug!("[RwSplit] perform_switch() - switch to {role:?} vetoed by gate");
@@ -454,24 +466,38 @@ mod tests {
             for_update: Some(false),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&execute, &read), TargetRole::Reader);
+        assert_eq!(
+            signal.resolve(&execute, &read, false, &SessionValues::default()),
+            TargetRole::Reader
+        );
 
         let write = SqlContext {
             statement_types: Some(vec![StatementType::Write]),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&execute, &write), TargetRole::Writer);
+        assert_eq!(
+            signal.resolve(&execute, &write, false, &SessionValues::default()),
+            TargetRole::Writer
+        );
 
         let hinted = SqlContext {
             routing_hint: Some(RoutingHint::Reader),
             statement_types: Some(vec![StatementType::Write]),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&execute, &hinted), TargetRole::Reader);
+        assert_eq!(
+            signal.resolve(&execute, &hinted, false, &SessionValues::default()),
+            TargetRole::Reader
+        );
 
         // No parse result → safe fallback to the writer.
         assert_eq!(
-            signal.resolve(&execute, &SqlContext::default()),
+            signal.resolve(
+                &execute,
+                &SqlContext::default(),
+                false,
+                &SessionValues::default()
+            ),
             TargetRole::Writer
         );
     }
@@ -488,7 +514,40 @@ mod tests {
             statement_types: Some(vec![StatementType::Write]),
             ..SqlContext::default()
         };
-        assert_eq!(signal.resolve(&describe, &write), TargetRole::NoDecision);
+        assert_eq!(
+            signal.resolve(&describe, &write, false, &SessionValues::default()),
+            TargetRole::NoDecision
+        );
+    }
+
+    /// `assumeWriteTransaction` is off by default, and the bundle honors it when set: a
+    /// plain read inside a transaction goes to a reader by default and to the writer
+    /// when the setting is on.
+    #[test]
+    fn auto_bundle_reads_assume_write_transaction() {
+        let execute = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+        let read = SqlContext {
+            statement_types: Some(vec![StatementType::Read]),
+            for_update: Some(false),
+            ..SqlContext::default()
+        };
+        let session = SessionValues::default();
+
+        let default_signal = RwSplitVariant::Auto
+            .build_helpers(&Properties::new())
+            .routing_signal;
+        assert_eq!(
+            default_signal.resolve(&execute, &read, true, &session),
+            TargetRole::Reader
+        );
+
+        let mut props = Properties::new();
+        props.set(ASSUME_WRITE_TRANSACTION.name, "true");
+        let signal = RwSplitVariant::Auto.build_helpers(&props).routing_signal;
+        assert_eq!(
+            signal.resolve(&execute, &read, true, &session),
+            TargetRole::Writer
+        );
     }
 
     #[test]

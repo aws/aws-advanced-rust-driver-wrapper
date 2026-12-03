@@ -14,15 +14,15 @@
 
 //! Routing signal seam — decides which role a call should run against.
 //!
-//! The `auto` variant uses [`SqlRoutingSignal`] (reads the shared `SqlContext` the SQL
-//! parser plugin produced) composed with [`ReadOnlyFlagSignal`] via [`CompositeSignal`].
-//! `ReadOnlyFlagSignal` is a no-op stub until `setReadOnly` is routed through the
-//! pipeline (see the module-level deferral notes).
+//! The `auto` variant uses [`SqlRoutingSignal`], which reads the shared `SqlContext` the
+//! SQL parser plugin produced, plus the transaction state and session values of the
+//! connection the call runs on.
 
 use crate::db_method::{self, DBMethod};
 use crate::parser::routing_hint::RoutingHint;
 use crate::parser::sql_context::SqlContext;
 use crate::parser::statement_type::StatementType;
+use crate::states::session_state::SessionValues;
 
 /// The role a routing signal wants a call to run against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +33,7 @@ pub enum TargetRole {
     Writer,
     /// Keep the current connection; the call is pinned (e.g. inside a transaction).
     Keep,
-    /// This signal has no opinion; try the next signal. If no signal decides, the call
-    /// stays on the current connection.
+    /// The signal has no opinion: the call stays on the current connection.
     NoDecision,
 }
 
@@ -43,38 +42,46 @@ pub enum TargetRole {
 /// `Strategy` trait behind `HostSelector`). Signals are pure decisions: they do not
 /// perform the switch, they only report the desired role.
 pub(crate) trait RoutingSignal {
-    /// The target role for the current call, given the method being run and the parsed
-    /// SQL analysis.
+    /// The target role for the current call, given the method being run, the parsed SQL
+    /// analysis, and the session the call runs on.
     ///
-    /// Takes the method the plugin was called for and the per-call [`SqlContext`]
-    /// (produced upstream by the `sqlParser` plugin). Each signal decides only on the
-    /// methods it routes on and returns [`TargetRole::NoDecision`] for any other, so the
-    /// next signal can decide. It is infallible: a signal that cannot decide returns
-    /// [`TargetRole::NoDecision`] too.
-    fn resolve(&self, method: &DBMethod, sql: &SqlContext) -> TargetRole;
+    /// Takes the method the plugin was called for, the per-call [`SqlContext`] (produced
+    /// upstream by the `sqlParser` plugin), whether the connection is inside an active
+    /// transaction, and the connection's locally tracked [`SessionValues`]. The engine
+    /// reads the last two from the wrapper the pipeline is carrying, the same source the
+    /// switch gate uses. A signal decides only on the methods it routes on and returns
+    /// [`TargetRole::NoDecision`] for any other. It is infallible: a signal that cannot
+    /// decide returns [`TargetRole::NoDecision`] too.
+    fn resolve(
+        &self,
+        method: &DBMethod,
+        sql: &SqlContext,
+        in_transaction: bool,
+        session: &SessionValues,
+    ) -> TargetRole;
 }
 
 /// Enum-dispatched routing signal.
 ///
 /// Enum dispatch (rather than `Box<dyn RoutingSignal>`) matches the house pattern used
 /// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
-/// is only an internal contract the variants satisfy. The [`Composite`](Self::Composite)
-/// variant holds its inner signals in a `Vec`, whose heap indirection breaks the
-/// otherwise self-referential type.
+/// is only an internal contract the variants satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingSignalSeam {
     Sql(SqlRoutingSignal),
-    ReadOnlyFlag(ReadOnlyFlagSignal),
-    Composite(CompositeSignal),
 }
 
 impl RoutingSignalSeam {
     /// The target role this signal resolves for the current call.
-    pub fn resolve(&self, method: &DBMethod, sql: &SqlContext) -> TargetRole {
+    pub fn resolve(
+        &self,
+        method: &DBMethod,
+        sql: &SqlContext,
+        in_transaction: bool,
+        session: &SessionValues,
+    ) -> TargetRole {
         match self {
-            Self::Sql(s) => s.resolve(method, sql),
-            Self::ReadOnlyFlag(s) => s.resolve(method, sql),
-            Self::Composite(s) => s.resolve(method, sql),
+            Self::Sql(s) => s.resolve(method, sql, in_transaction, session),
         }
     }
 }
@@ -112,7 +119,9 @@ const SQL_ROUTED_METHODS: &[&str] = &[
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqlRoutingSignal {
     /// When true, a transaction with no explicit read-only declaration is treated as
-    /// read-write (routed to the writer). Opt-in; deferred until session state exists.
+    /// read-write, so a plain read that belongs to it is routed to the writer (see
+    /// [`is_write_transaction_assumed`](Self::is_write_transaction_assumed)). Opt-in,
+    /// from the `assumeWriteTransaction` property.
     pub assume_write_transaction: bool,
 }
 
@@ -121,6 +130,32 @@ impl SqlRoutingSignal {
         Self {
             assume_write_transaction,
         }
+    }
+
+    /// Whether the current (or imminent) transaction has to be treated as read-write, so
+    /// a read that would otherwise go to a reader goes to the writer instead.
+    ///
+    /// Applications announce read-only transactions but not read-write ones, so write
+    /// intent is inferred from the absence of a read-only declaration. That is a guess,
+    /// which is why it is opt-in: it gives up read offloading for transactional reads in
+    /// exchange for never starting a read-write transaction on a reader it cannot finish
+    /// on. In order:
+    ///
+    /// 1. The setting is off: no.
+    /// 2. The session is explicitly read-only: no (the application stated read intent).
+    /// 3. A transaction is open: yes.
+    /// 4. Autocommit is off: yes. This counts as a transaction before its first
+    ///    statement runs, because the statement being routed is the one that opens it,
+    ///    and once it has run on a reader the transaction cannot move.
+    /// 5. Otherwise (autocommit on, or never set so the default applies): no.
+    fn is_write_transaction_assumed(&self, in_transaction: bool, session: &SessionValues) -> bool {
+        if !self.assume_write_transaction {
+            return false;
+        }
+        if session.read_only == Some(true) {
+            return false;
+        }
+        in_transaction || session.auto_commit == Some(false)
     }
 }
 
@@ -132,13 +167,22 @@ impl RoutingSignal for SqlRoutingSignal {
     ///    `/*@keep*/` → Keep).
     /// 2. Otherwise, a locking read (`FOR UPDATE`/`FOR SHARE`) routes to the Writer.
     /// 3. By statement classification: a set that is entirely non-locking reads routes
-    ///    to the Reader; any write or non-read kind routes to the Writer.
+    ///    to the Reader, unless a write transaction is assumed (see
+    ///    [`is_write_transaction_assumed`](SqlRoutingSignal::is_write_transaction_assumed)),
+    ///    in which case it routes to the Writer; any write or non-read kind routes to the
+    ///    Writer.
     /// 4. When there is no usable classification (no parse result or empty), route to
     ///    the Writer as the safe fallback.
     ///
     /// Only the methods in [`SQL_ROUTED_METHODS`] are routed. Any other method returns
-    /// [`TargetRole::NoDecision`], so the next signal can decide.
-    fn resolve(&self, method: &DBMethod, sql: &SqlContext) -> TargetRole {
+    /// [`TargetRole::NoDecision`].
+    fn resolve(
+        &self,
+        method: &DBMethod,
+        sql: &SqlContext,
+        in_transaction: bool,
+        session: &SessionValues,
+    ) -> TargetRole {
         if !SQL_ROUTED_METHODS.contains(&method.name()) {
             return TargetRole::NoDecision;
         }
@@ -170,56 +214,19 @@ impl RoutingSignal for SqlRoutingSignal {
                 // deliberately conservative: a write, or any TransactionControl /
                 // SessionControl / Unknown statement, pins to the writer.
                 if types.iter().all(|t| *t == StatementType::Read) {
-                    // TODO(deferred): when `assume_write_transaction` is honored (needs
-                    // session-state read-only/autocommit tracking), a plain read that
-                    // opens an undeclared transaction routes to the writer instead.
-                    TargetRole::Reader
+                    // A plain read goes to a reader, unless it belongs to a transaction
+                    // that has to be assumed read-write: then the whole transaction must
+                    // start on the writer.
+                    if self.is_write_transaction_assumed(in_transaction, session) {
+                        TargetRole::Writer
+                    } else {
+                        TargetRole::Reader
+                    }
                 } else {
                     TargetRole::Writer
                 }
             }
         }
-    }
-}
-
-/// `setReadOnly`-driven routing. A no-op stub today: no `setReadOnly` method is routed
-/// through the Rust pipeline yet, so it never produces a decision.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReadOnlyFlagSignal;
-
-impl RoutingSignal for ReadOnlyFlagSignal {
-    fn resolve(&self, _method: &DBMethod, _sql: &SqlContext) -> TargetRole {
-        // TODO(deferred): implement once `setReadOnly` is routed through the pipeline
-        // and `ClientWrapper::set_read_only` is wired per driver. Until then this
-        // signal always abstains, making the `auto` composite effectively SQL-only.
-        // Once implemented, it decides only on the `setReadOnly` method, which
-        // `SqlRoutingSignal` does not route on, so the composite reaches it.
-        TargetRole::NoDecision
-    }
-}
-
-/// Tries each inner signal in order, returning the first non-[`TargetRole::NoDecision`]
-/// result. Used by the `auto` variant to combine SQL routing with `setReadOnly`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CompositeSignal {
-    signals: Vec<RoutingSignalSeam>,
-}
-
-impl CompositeSignal {
-    pub fn new(signals: Vec<RoutingSignalSeam>) -> Self {
-        Self { signals }
-    }
-}
-
-impl RoutingSignal for CompositeSignal {
-    fn resolve(&self, method: &DBMethod, sql: &SqlContext) -> TargetRole {
-        for signal in &self.signals {
-            let decision = signal.resolve(method, sql);
-            if decision != TargetRole::NoDecision {
-                return decision;
-            }
-        }
-        TargetRole::NoDecision
     }
 }
 
@@ -257,7 +264,12 @@ mod tests {
         let sql = sql_with(None, Some(vec![StatementType::Read]), Some(false));
         for name in SQL_ROUTED_METHODS {
             assert_eq!(
-                SqlRoutingSignal::default().resolve(&method(name), &sql),
+                SqlRoutingSignal::default().resolve(
+                    &method(name),
+                    &sql,
+                    false,
+                    &SessionValues::default()
+                ),
                 TargetRole::Reader,
                 "{name} should be routed"
             );
@@ -283,26 +295,16 @@ mod tests {
             db_method::NOTIFY_CONNECTION_CHANGED,
         ] {
             assert_eq!(
-                SqlRoutingSignal::default().resolve(&method(name), &sql),
+                SqlRoutingSignal::default().resolve(
+                    &method(name),
+                    &sql,
+                    false,
+                    &SessionValues::default()
+                ),
                 TargetRole::NoDecision,
                 "{name} should not be routed"
             );
         }
-    }
-
-    /// On a method the SQL signal does not route on, the composite falls through to the
-    /// next signal (here, an abstaining one, so the whole composite abstains).
-    #[test]
-    fn composite_falls_through_when_the_sql_signal_abstains_on_the_method() {
-        let composite = CompositeSignal::new(vec![
-            RoutingSignalSeam::Sql(SqlRoutingSignal::default()),
-            RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
-        ]);
-        let sql = sql_with(None, Some(vec![StatementType::Write]), None);
-        assert_eq!(
-            composite.resolve(&method(db_method::DESCRIBE), &sql),
-            TargetRole::NoDecision
-        );
     }
 
     // ─── Explicit hint wins ───────────────────────────────────────────────────
@@ -315,7 +317,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Reader
         );
     }
@@ -328,7 +330,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Writer
         );
     }
@@ -341,7 +343,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Keep
         );
     }
@@ -352,7 +354,7 @@ mod tests {
     fn plain_read_routes_to_reader() {
         let sql = sql_with(None, Some(vec![StatementType::Read]), Some(false));
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Reader
         );
     }
@@ -362,7 +364,7 @@ mod tests {
         // FOR UPDATE on an otherwise-read statement must go to the writer.
         let sql = sql_with(None, Some(vec![StatementType::Read]), Some(true));
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Writer
         );
     }
@@ -371,7 +373,7 @@ mod tests {
     fn write_statement_routes_to_writer() {
         let sql = sql_with(None, Some(vec![StatementType::Write]), Some(false));
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Writer
         );
     }
@@ -384,7 +386,7 @@ mod tests {
             Some(false),
         );
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Writer
         );
     }
@@ -398,7 +400,12 @@ mod tests {
         ] {
             let sql = sql_with(None, Some(vec![kind]), None);
             assert_eq!(
-                SqlRoutingSignal::default().resolve(&execute(), &sql),
+                SqlRoutingSignal::default().resolve(
+                    &execute(),
+                    &sql,
+                    false,
+                    &SessionValues::default()
+                ),
                 TargetRole::Writer,
                 "{kind:?} should route to the writer"
             );
@@ -411,7 +418,7 @@ mod tests {
     fn no_parse_result_falls_back_to_writer() {
         let sql = sql_with(None, None, None);
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Writer
         );
     }
@@ -420,40 +427,112 @@ mod tests {
     fn empty_classification_falls_back_to_writer() {
         let sql = sql_with(None, Some(vec![]), None);
         assert_eq!(
-            SqlRoutingSignal::default().resolve(&execute(), &sql),
+            SqlRoutingSignal::default().resolve(&execute(), &sql, false, &SessionValues::default()),
             TargetRole::Writer
         );
     }
 
-    // ─── ReadOnlyFlagSignal is a no-op stub ───────────────────────────────────
+    // ─── assumeWriteTransaction ───────────────────────────────────────────────
 
+    fn plain_read() -> SqlContext {
+        sql_with(None, Some(vec![StatementType::Read]), Some(false))
+    }
+
+    fn assume_write() -> SqlRoutingSignal {
+        SqlRoutingSignal::new(true)
+    }
+
+    /// Session values with autocommit and read-only set as given.
+    fn values(auto_commit: Option<bool>, read_only: Option<bool>) -> SessionValues {
+        SessionValues {
+            auto_commit,
+            read_only,
+            ..SessionValues::default()
+        }
+    }
+
+    /// With the setting off, a plain read goes to a reader even inside a transaction or
+    /// with autocommit off.
     #[test]
-    fn read_only_flag_signal_abstains() {
-        let sql = sql_with(Some(RoutingHint::Reader), None, None);
+    fn setting_off_routes_transactional_reads_to_a_reader() {
+        for (in_transaction, session) in [
+            (true, SessionValues::default()),
+            (false, values(Some(false), None)),
+        ] {
+            assert_eq!(
+                SqlRoutingSignal::new(false).resolve(
+                    &execute(),
+                    &plain_read(),
+                    in_transaction,
+                    &session
+                ),
+                TargetRole::Reader,
+                "in_transaction = {in_transaction}, {session:?}"
+            );
+        }
+    }
+
+    /// A plain read inside an open transaction goes to the writer.
+    #[test]
+    fn read_in_a_transaction_routes_to_the_writer() {
         assert_eq!(
-            ReadOnlyFlagSignal.resolve(&execute(), &sql),
-            TargetRole::NoDecision
+            assume_write().resolve(&execute(), &plain_read(), true, &SessionValues::default()),
+            TargetRole::Writer
         );
     }
 
-    // ─── CompositeSignal fall-through ─────────────────────────────────────────
-
+    /// With autocommit off, the read about to open the transaction goes to the writer.
     #[test]
-    fn composite_returns_first_decisive_signal() {
-        // ReadOnlyFlag abstains, so the SQL signal's decision is used.
-        let composite = CompositeSignal::new(vec![
-            RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
-            RoutingSignalSeam::Sql(SqlRoutingSignal::default()),
-        ]);
-        let sql = sql_with(None, Some(vec![StatementType::Read]), Some(false));
-        assert_eq!(composite.resolve(&execute(), &sql), TargetRole::Reader);
+    fn read_with_autocommit_off_routes_to_the_writer() {
+        assert_eq!(
+            assume_write().resolve(&execute(), &plain_read(), false, &values(Some(false), None)),
+            TargetRole::Writer
+        );
     }
 
+    /// An explicit read-only declaration wins: the read goes to a reader.
     #[test]
-    fn composite_with_only_abstaining_signals_abstains() {
-        let composite =
-            CompositeSignal::new(vec![RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal)]);
-        let sql = sql_with(Some(RoutingHint::Writer), None, None);
-        assert_eq!(composite.resolve(&execute(), &sql), TargetRole::NoDecision);
+    fn read_only_session_routes_to_a_reader() {
+        assert_eq!(
+            assume_write().resolve(
+                &execute(),
+                &plain_read(),
+                true,
+                &values(Some(false), Some(true))
+            ),
+            TargetRole::Reader
+        );
+    }
+
+    /// Outside a transaction with autocommit on, or never set, a read is not part of a
+    /// transaction and goes to a reader.
+    #[test]
+    fn read_outside_a_transaction_routes_to_a_reader() {
+        for auto_commit in [None, Some(true)] {
+            assert_eq!(
+                assume_write().resolve(
+                    &execute(),
+                    &plain_read(),
+                    false,
+                    &values(auto_commit, None)
+                ),
+                TargetRole::Reader,
+                "auto_commit = {auto_commit:?}"
+            );
+        }
+    }
+
+    /// The setting only changes plain reads: an explicit reader hint still wins.
+    #[test]
+    fn reader_hint_wins_over_an_assumed_write_transaction() {
+        let sql = sql_with(
+            Some(RoutingHint::Reader),
+            Some(vec![StatementType::Read]),
+            None,
+        );
+        assert_eq!(
+            assume_write().resolve(&execute(), &sql, true, &SessionValues::default()),
+            TargetRole::Reader
+        );
     }
 }
