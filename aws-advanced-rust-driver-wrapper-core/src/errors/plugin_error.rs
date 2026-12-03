@@ -64,7 +64,20 @@ impl DriverError {
 
 impl std::fmt::Display for DriverError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "driver error: {}", self.source)
+        let mut shown = self.source.to_string();
+        write!(f, "driver error: {shown}")?;
+        // Some drivers keep the server's message only in the source chain,
+        // so we need to append the chain to keep the reason of the failure visible.
+        let mut cause = self.source.source();
+        while let Some(err) = cause {
+            let msg = err.to_string();
+            if !shown.contains(&msg) {
+                write!(f, ": {msg}")?;
+            }
+            shown = msg;
+            cause = err.source();
+        }
+        Ok(())
     }
 }
 
@@ -187,5 +200,54 @@ impl From<Box<dyn std::error::Error + Send + Sync + 'static>> for PluginError {
 impl From<ConnectionUrlParseError> for PluginError {
     fn from(err: ConnectionUrlParseError) -> Self {
         PluginError::ParseError(Box::new(err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Inner(&'static str, Option<Box<Inner>>);
+
+    impl std::fmt::Display for Inner {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Inner {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|e| e as _)
+        }
+    }
+
+    #[test]
+    fn driver_error_display_includes_the_source_chain() {
+        let server = Inner(r#"FATAL: database "test_database" does not exist"#, None);
+        let err = DriverError::without_info(Inner("db error", Some(Box::new(server))));
+        assert_eq!(
+            err.to_string(),
+            r#"driver error: db error: FATAL: database "test_database" does not exist"#
+        );
+    }
+
+    #[test]
+    fn driver_error_display_does_not_repeat_a_source_already_in_the_message() {
+        let server = Inner("boom", None);
+        let err = DriverError::without_info(Inner(
+            "error returned from database: boom",
+            Some(Box::new(server)),
+        ));
+        assert_eq!(
+            err.to_string(),
+            "driver error: error returned from database: boom"
+        );
+    }
+
+    #[test]
+    fn driver_error_display_without_a_source_is_unchanged() {
+        let err = DriverError::without_info(Inner("connection refused", None));
+        assert_eq!(err.to_string(), "driver error: connection refused");
     }
 }
