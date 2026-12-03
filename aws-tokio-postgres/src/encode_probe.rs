@@ -80,13 +80,13 @@ pub fn wire_type(marker: TypeMarker) -> Option<Type> {
 /// A [`ParamEncoder`] over a tokio-postgres parameter slice. It borrows the
 /// application's parameters and probes each by ordinal without exposing the
 /// typed value to the caller.
-pub struct TokioParamEncoder<'p> {
+pub(crate) struct TokioParamEncoder<'p> {
     params: &'p [&'p (dyn ToSql + Sync)],
 }
 
 impl<'p> TokioParamEncoder<'p> {
     /// Wrap a parameter slice for probing. Ordinals are 1-based `$N` positions.
-    pub fn new(params: &'p [&'p (dyn ToSql + Sync)]) -> Self {
+    pub(crate) fn new(params: &'p [&'p (dyn ToSql + Sync)]) -> Self {
         Self { params }
     }
 }

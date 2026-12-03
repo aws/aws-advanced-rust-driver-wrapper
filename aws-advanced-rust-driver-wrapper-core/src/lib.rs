@@ -102,14 +102,14 @@ pub use encryption::{
     EncryptionAlgorithm, EncryptionConfig, EncryptionError, GeneratedKey, GeneratedKms,
     InMemoryMetadataSource, KeyManagementError, KeyManager, KeyMetadata, KeyStorage,
     KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource,
-    MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, NoParamEncoder,
-    ParamEncoder, RefreshHandle, ResultKeyCache, SchemaName, SchemaValidator, SdkKmsClient,
-    TypeMarker, UnsupportedAlgorithm, UnverifiedAction, backoff, build_result_keys,
-    columns_using_key, create_master_key, data_key_cache_key, decrypt, encrypt,
-    generate_and_store_data_key, generate_key_id, initialize_encryption_for_column,
-    install_column_trigger, install_enforcement_function, is_retryable, looks_encrypted,
-    peek_key_id, peek_value_key_id, remove_encryption_for_column, rotate_data_key, spawn_refresh,
-    unverified_action, validate_master_key,
+    MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, ParamEncoder,
+    RefreshHandle, ResultKeyCache, SchemaName, SchemaValidator, SdkKmsClient, TypeMarker,
+    UnsupportedAlgorithm, UnverifiedAction, backoff, build_result_keys, columns_using_key,
+    create_master_key, data_key_cache_key, decrypt, encrypt, generate_and_store_data_key,
+    generate_key_id, initialize_encryption_for_column, install_column_trigger,
+    install_enforcement_function, is_retryable, looks_encrypted, peek_key_id, peek_value_key_id,
+    remove_encryption_for_column, rotate_data_key, spawn_refresh, unverified_action,
+    validate_master_key,
 };
 #[cfg(feature = "kms")]
 pub use encryption_services::{

@@ -24,8 +24,7 @@ description = "Deadpool-backed connection provider for the AWS Advanced Rust Dri
 [features]
 default = []
 # Forwards to the core crate's `kms` feature. This provider does not encrypt
-# parameters, but the forward keeps feature unification consistent so the mock
-# dialect's `NoParamEncoder` associated type is present when core's `kms` is on.
+# parameters itself.
 kms = ["aws-advanced-rust-driver-wrapper-core/kms"]
 
 [dependencies]
