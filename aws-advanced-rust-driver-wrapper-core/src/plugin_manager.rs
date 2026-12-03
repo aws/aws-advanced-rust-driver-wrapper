@@ -410,7 +410,9 @@ where
 /// successful result wins. Plugins that don't support the strategy return an
 /// error, which is caught and the next plugin is tried.
 ///
-/// If no plugin can handle the strategy, returns an error.
+/// If no plugin returns a host, the error of the last plugin that accepts the
+/// strategy is returned (for example "no eligible hosts" when every reader is
+/// unavailable); only when none accepts it is the strategy reported unsupported.
 pub fn get_host_spec_by_strategy_from_hosts<D, P>(
     plugins: &[ConnectionPlugin],
     hosts: &[HostSpec],
@@ -422,6 +424,7 @@ where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
+    let mut accepted_error = None;
     for plugin in plugins {
         if is_subscribed(
             plugin.subscribed_methods(),
@@ -429,14 +432,19 @@ where
         ) {
             match plugin.get_host_spec_by_strategy_from_hosts(hosts, role, strategy, ctx) {
                 Ok(host) => return Ok(host),
+                Err(error) if plugin.accepts_strategy(role, strategy, ctx) => {
+                    accepted_error = Some(error);
+                }
                 Err(_) => continue,
             }
         }
     }
-    Err(PluginError::configuration(format!(
-        "No plugin supports the requested host selection strategy: {}",
-        strategy
-    )))
+    Err(accepted_error.unwrap_or_else(|| {
+        PluginError::configuration(format!(
+            "No plugin supports the requested host selection strategy: {}",
+            strategy
+        ))
+    }))
 }
 
 pub fn notify_node_list_changed(

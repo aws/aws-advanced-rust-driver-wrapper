@@ -957,8 +957,9 @@ mod tests {
             &ctx,
         );
         assert!(
-            result.is_err(),
-            "a multi-host cluster with no reader must error, got {result:?}"
+            matches!(result, Err(PluginError::HostSelection(_))),
+            "a multi-host cluster with no reader must report the selection error, \
+             not an unsupported strategy, got {result:?}"
         );
     }
 
