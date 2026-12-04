@@ -32,7 +32,7 @@
 //! PluginService, moved through the plugin chain, and put back after.
 
 use crate::ConfigurationProfile;
-use crate::client_wrapper::{SessionStateMutable, SessionValues};
+use crate::client_wrapper::{ClientWrapper, SessionStateMutable, SessionValues};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
@@ -42,7 +42,9 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::parser::session_change::{SessionChange, detect_session_changes};
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, PluginType};
+use crate::plugins::connection_plugin::{
+    AnyResult, ConnectionPlugin, ExecuteFunc, ExecuteOutput, PluginType,
+};
 use crate::plugins::connection_plugin_chain_builder::ConnectionPluginChainBuilder;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::properties::Properties;
@@ -50,23 +52,15 @@ use crate::sql_method_analyzer;
 use crate::states::session_state_tracking::{
     SessionChangeUndo, record_session_changes, undo_session_changes,
 };
+use crate::timeouts;
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 /// Boxed future for execute chain results.
-type ChainFuture<'a, D> = Pin<
-    Box<
-        dyn Future<
-                Output = (
-                    <D as DriverDialect>::Wrapper,
-                    Result<AnyResult, PluginError>,
-                ),
-            > + Send
-            + 'a,
-    >,
->;
+type ChainFuture<'a, D> = Pin<Box<dyn Future<Output = ExecuteOutput<D>> + Send + 'a>>;
 
 /// The plugin chain — an owned list of plugins built once per connection (or
 /// per monitor). Monitors create their own independent chain via
@@ -205,6 +199,30 @@ where
     Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
+    run_execute_closing(plugins, ctx, method, |wrapper| async move {
+        let (wrapper, result) = f(wrapper).await;
+        (Some(wrapper), result)
+    })
+    .await
+}
+
+/// Like [`run_execute`], for a call that may consume its connection.
+///
+/// The closure returns `None` in place of the wrapper when it closed the
+/// connection, so there is nothing to put back into the plugin service.
+pub async fn run_execute_closing<'a, D, P, F, Fut, R>(
+    plugins: &'a PluginChain,
+    ctx: &'a PipelineContext<'a, D, P>,
+    method: &'a DBMethod,
+    f: F,
+) -> Result<R, PluginError>
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+    F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, PluginError>)> + Send + 'a,
+    R: Send + 'static,
+{
     log::trace!("[pipeline] run_execute() called for method=\"{}\"", method);
     log::trace!(
         "[pipeline] run_execute() - borrowing client wrapper for {} plugin(s)",
@@ -245,8 +263,10 @@ where
             let (mut wrapper, result) =
                 execute_inner::<D, P, F, Fut, R>(plugins, method, ctx, f, wrapper).await;
 
+            // An abandoned call returns no wrapper, so there are no local values to restore.
             if result.is_err()
                 && let Some(snapshot) = snapshot
+                && let Some(wrapper) = wrapper.as_mut()
                 && !connection_changed_since(ctx, recorded_switch_counter).await
             {
                 let auto_commit = wrapper.session_values().auto_commit;
@@ -458,12 +478,12 @@ async fn execute_inner<'a, D, P, F, Fut, R>(
     ctx: &'a PipelineContext<'a, D, P>,
     f: F,
     wrapper: D::Wrapper,
-) -> (D::Wrapper, Result<R, PluginError>)
+) -> (Option<D::Wrapper>, Result<R, PluginError>)
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, PluginError>)> + Send + 'a,
     R: Send + 'static,
 {
     let subscribed: Vec<usize> = plugins
@@ -479,18 +499,27 @@ where
         method.name()
     );
 
+    let socket_timeout = if ctx
+        .driver_dialect
+        .network_bound_methods()
+        .contains(&method.name())
+    {
+        timeouts::socket_timeout(&ctx.props())
+    } else {
+        None
+    };
+
     if subscribed.is_empty() {
         log::trace!(
             "[pipeline] execute_inner: no subscribed plugins, calling user closure directly"
         );
-        let (wrapper, result) = f(wrapper).await;
-        return (wrapper, result);
+        return call_with_socket_timeout(ctx, socket_timeout, f, wrapper).await;
     }
 
     // Wrap the user closure as the terminal function.
     let terminal: ExecuteFunc<'_, D> = Box::new(move |w: D::Wrapper| -> ChainFuture<'_, D> {
         Box::pin(async move {
-            let (w, result) = f(w).await;
+            let (w, result) = call_with_socket_timeout(ctx, socket_timeout, f, w).await;
             (w, result.map(|v| Box::new(v) as AnyResult))
         })
     });
@@ -509,6 +538,48 @@ where
             ),
         },
         Err(e) => (wrapper, Err(e)),
+    }
+}
+
+/// Runs the user's driver call, bounded by `socket_timeout` when one applies.
+///
+/// On expiry the call is abandoned: its wrapper's abandon signal is set so the
+/// connection is closed rather than pooled or kept alive, the wrapper is
+/// dropped, and the plugin service is told to dispose of the connection. The
+/// returned wrapper is then `None` and the error carries SQLSTATE 08006, so
+/// failover treats it like a severed socket.
+async fn call_with_socket_timeout<D, P, F, Fut, R>(
+    ctx: &PipelineContext<'_, D, P>,
+    socket_timeout: Option<Duration>,
+    f: F,
+    wrapper: D::Wrapper,
+) -> (Option<D::Wrapper>, Result<R, PluginError>)
+where
+    D: DriverDialect + 'static,
+    P: ConnectionStringParser + 'static,
+    F: FnOnce(D::Wrapper) -> Fut,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, PluginError>)>,
+{
+    let Some(limit) = socket_timeout else {
+        return f(wrapper).await;
+    };
+
+    let signal = wrapper.abandon_signal();
+    let call = std::pin::pin!(f(wrapper));
+    match tokio::time::timeout(limit, call).await {
+        Ok(output) => output,
+        Err(_) => {
+            // The flag must be set before the call (and the wrapper it owns) is
+            // dropped, so the drop sees it. `timeout` only borrowed the pinned
+            // call, which stays alive until this function returns.
+            if let Some(signal) = signal {
+                signal.abandon();
+            }
+            let err = timeouts::socket_timeout_error(limit);
+            log::warn!("[pipeline] {err}; closing the connection");
+            ctx.plugin_service.request_dispose(err.to_string());
+            (None, Err(err))
+        }
     }
 }
 
@@ -766,6 +837,222 @@ mod tests {
     use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
     use crate::profile::builder::Builder;
     use crate::tests::mock::MockDialect;
+
+    mod socket_timeout {
+        use super::*;
+        use crate::client_wrapper::AbandonSignal;
+        use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
+        use crate::connection_provider::manager::ConnectionProviderManager;
+        use crate::core_services_container::CoreServicesContainer;
+        use crate::driver_dialect::DatabaseFamily;
+        use crate::errors::sql_state;
+        use crate::host_info::HostRole;
+        use crate::tests::mock::{MockParser, MockWrapper};
+        use rstest::rstest;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Records, when dropped, whether the abandon signal was already set.
+        struct DropProbe {
+            signal: AbandonSignal,
+            abandoned_at_drop: Arc<AtomicBool>,
+        }
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.abandoned_at_drop
+                    .store(self.signal.is_abandoned(), Ordering::SeqCst);
+            }
+        }
+
+        struct Fixture {
+            dialect: MockDialect,
+            parser: MockParser,
+            holder: PluginServiceHolder<MockDialect>,
+            cpm: ConnectionProviderManager<MockDialect>,
+            props: Properties,
+            plugins: PluginChain,
+        }
+
+        impl Fixture {
+            fn new(socket_timeout: Option<&str>, with_plugins: bool) -> Self {
+                let mut props = Properties::new();
+                if let Some(ms) = socket_timeout {
+                    props.set("socketTimeout", ms);
+                }
+                let plugin_service = PluginService::<MockDialect>::new(
+                    props.clone(),
+                    "mock://db:5432".to_string(),
+                    DatabaseFamily::Postgres,
+                    None,
+                )
+                .expect("plugin service");
+                let plugins = if with_plugins {
+                    build_plugin_chain::<MockDialect>(&props, None, &[]).expect("plugin chain")
+                } else {
+                    Vec::new()
+                };
+                Self {
+                    dialect: MockDialect,
+                    parser: MockParser,
+                    holder: PluginServiceHolder::Full(plugin_service),
+                    cpm: ConnectionProviderManager::new(),
+                    props,
+                    plugins,
+                }
+            }
+
+            async fn install(&self, wrapper: MockWrapper) {
+                let host = HostSpec::new("h".into(), "h".into(), 5432, HostRole::Writer, 0);
+                self.holder
+                    .set_initial_connection(&self.plugins, wrapper, host, None)
+                    .await;
+            }
+
+            fn ctx(&self) -> PipelineContext<'_, MockDialect, MockParser> {
+                PipelineContext::new(
+                    self.props.clone(),
+                    &self.dialect,
+                    &self.parser,
+                    &self.holder,
+                    Arc::new(CoreServicesContainer::new()),
+                    &self.cpm,
+                    #[cfg(feature = "iam")]
+                    None,
+                )
+            }
+        }
+
+        fn method(name: &'static str) -> DBMethod {
+            DBMethod::new(name, false, false, false, false)
+        }
+
+        #[rstest]
+        #[case::through_plugins(true)]
+        #[case::no_subscribed_plugins(false)]
+        #[tokio::test]
+        async fn test_run_execute_call_exceeding_socket_timeout_closes_connection(
+            #[case] with_plugins: bool,
+        ) {
+            let fixture = Fixture::new(Some("20"), with_plugins);
+            let signal = AbandonSignal::new();
+            fixture
+                .install(MockWrapper::with_abandon_signal(signal.clone()))
+                .await;
+            let abandoned_at_drop = Arc::new(AtomicBool::new(false));
+            let probe = DropProbe {
+                signal: signal.clone(),
+                abandoned_at_drop: Arc::clone(&abandoned_at_drop),
+            };
+
+            let ctx = fixture.ctx();
+            let result: Result<(), PluginError> = run_execute(
+                &fixture.plugins,
+                &ctx,
+                &method(db_method::EXECUTE),
+                |w| async move {
+                    let _probe = probe;
+                    std::future::pending::<()>().await;
+                    (w, Ok(()))
+                },
+            )
+            .await;
+
+            let err = result.expect_err("the socket timeout should fire");
+            assert_eq!(
+                err.error_info().sql_state.as_deref(),
+                Some(sql_state::CONNECTION_FAILURE)
+            );
+            assert!(signal.is_abandoned());
+            assert!(
+                abandoned_at_drop.load(Ordering::SeqCst),
+                "the signal must be set before the wrapper is dropped"
+            );
+            assert!(
+                !fixture.holder.has_client_wrapper(),
+                "the abandoned wrapper must not be restored"
+            );
+            assert!(
+                fixture
+                    .holder
+                    .dispose_reason()
+                    .is_some_and(|r| r.contains("socketTimeout"))
+            );
+        }
+
+        #[rstest]
+        #[tokio::test]
+        async fn test_run_execute_after_socket_timeout_reports_the_reason() {
+            let fixture = Fixture::new(Some("20"), true);
+            fixture.install(MockWrapper::new()).await;
+            let ctx = fixture.ctx();
+            let first: Result<(), PluginError> = run_execute(
+                &fixture.plugins,
+                &ctx,
+                &method(db_method::EXECUTE),
+                |w| async move {
+                    std::future::pending::<()>().await;
+                    (w, Ok(()))
+                },
+            )
+            .await;
+            assert!(first.is_err());
+
+            let second: Result<(), PluginError> = run_execute(
+                &fixture.plugins,
+                &ctx,
+                &method(db_method::EXECUTE),
+                |w| async move { (w, Ok(())) },
+            )
+            .await;
+            assert!(
+                matches!(&second, Err(PluginError::Configuration(r)) if r.contains("socketTimeout")),
+                "got {second:?}"
+            );
+        }
+
+        #[rstest]
+        #[case::not_network_bound(Some("20"), db_method::CONNECTION_CLOSE)]
+        #[case::unset(None, db_method::EXECUTE)]
+        #[case::zero_disables(Some("0"), db_method::EXECUTE)]
+        #[tokio::test]
+        async fn test_run_execute_unbounded_call_keeps_its_connection(
+            #[case] socket_timeout: Option<&str>,
+            #[case] name: &'static str,
+        ) {
+            let fixture = Fixture::new(socket_timeout, true);
+            fixture.install(MockWrapper::new()).await;
+            let ctx = fixture.ctx();
+            let result: Result<u8, PluginError> =
+                run_execute(&fixture.plugins, &ctx, &method(name), |w| async move {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    (w, Ok(7))
+                })
+                .await;
+            assert_eq!(result.ok(), Some(7));
+            assert!(fixture.holder.has_client_wrapper());
+            assert!(fixture.holder.dispose_reason().is_none());
+        }
+
+        #[rstest]
+        #[case::closed(false)]
+        #[case::kept(true)]
+        #[tokio::test]
+        async fn test_run_execute_closing_restores_only_a_returned_wrapper(#[case] keep: bool) {
+            let fixture = Fixture::new(None, true);
+            fixture.install(MockWrapper::new()).await;
+            let ctx = fixture.ctx();
+            let result: Result<(), PluginError> = run_execute_closing(
+                &fixture.plugins,
+                &ctx,
+                &method(db_method::CONNECTION_CLOSE),
+                |w| async move { (keep.then_some(w), Ok(())) },
+            )
+            .await;
+            assert!(result.is_ok());
+            assert_eq!(fixture.holder.has_client_wrapper(), keep);
+        }
+    }
 
     /// A profile with an empty plugin list (e.g. preset A0) must still yield a
     /// chain ending in the terminal DefaultConnectionPlugin, otherwise nothing

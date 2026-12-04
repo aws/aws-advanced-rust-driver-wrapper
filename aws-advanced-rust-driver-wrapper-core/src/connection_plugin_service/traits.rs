@@ -89,12 +89,14 @@ pub trait PluginServiceTrait<D>: Send + Sync {
     ///
     /// `current` is the wrapper the pipeline is carrying. It is replaced in place,
     /// so the rest of the chain runs on the new connection and the pipeline stores
-    /// it back into the service when it finishes.
+    /// it back into the service when it finishes. It is `None` when the failed
+    /// call already closed its connection, so there is no old connection to
+    /// dispose of.
     #[allow(async_fn_in_trait)]
     async fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut D::Wrapper,
+        current: &mut Option<D::Wrapper>,
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
         skip: Option<PluginType>,

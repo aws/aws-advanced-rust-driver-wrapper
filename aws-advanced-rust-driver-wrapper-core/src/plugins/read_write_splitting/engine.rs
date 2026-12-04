@@ -238,7 +238,7 @@ impl RwSplitEngine {
     pub async fn switch_connection<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut D::Wrapper,
+        current: &mut Option<D::Wrapper>,
         target_host: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
     ) -> Result<(), PluginError>

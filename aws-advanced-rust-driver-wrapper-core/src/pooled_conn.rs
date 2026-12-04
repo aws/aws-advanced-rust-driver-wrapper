@@ -19,6 +19,8 @@
 //! Returning the connection to its pool on drop is provided by the concrete adapter,
 //! which lives in a pool-library crate; this trait names no pool library.
 
+use crate::client_wrapper::AbandonSignal;
+
 /// Neutral guard over a checked-out connection of type `C`.
 ///
 /// The pooled wrapper variant holds a `Box<dyn PooledConn<C>>` and reaches the
@@ -27,6 +29,12 @@
 pub trait PooledConn<C>: Send {
     /// Mutable reference to the checked-out connection.
     fn inner_mut(&mut self) -> &mut C;
+
+    /// Signal that, once set, makes the guard discard the connection on drop
+    /// instead of returning it to the pool. `None` when the guard cannot discard.
+    fn abandon_signal(&self) -> Option<AbandonSignal> {
+        None
+    }
 }
 
 #[cfg(test)]

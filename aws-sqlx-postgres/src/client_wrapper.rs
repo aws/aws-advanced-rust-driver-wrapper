@@ -27,7 +27,7 @@ use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
 use aws_advanced_rust_driver_wrapper_core::states::session_state::IsolationLevel;
 use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::postgres;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
+    AbandonSignal, ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
 };
 use futures_core::future::BoxFuture;
 use sqlx::postgres::{PgConnection, PgTransactionManager};
@@ -38,9 +38,7 @@ pub enum SqlxPgConnectionWrapper {
     /// A directly-opened connection: owns the PgConnection opened during
     /// construction.
     Direct {
-        /// `None` only after `close_connection` took it; that caller disposes of
-        /// the wrapper in the same pipeline call, so nothing observes the hole.
-        conn: Option<PgConnection>,
+        conn: PgConnection,
         tx_state: TransactionState,
         session_values: SessionValues,
     },
@@ -66,7 +64,7 @@ impl SqlxPgConnectionWrapper {
         Box::pin(async move {
             let conn = PgConnection::connect(&url).await?;
             Ok(Self::Direct {
-                conn: Some(conn),
+                conn,
                 tx_state: TransactionState::None,
                 session_values: SessionValues::default(),
             })
@@ -76,21 +74,12 @@ impl SqlxPgConnectionWrapper {
     /// Close the connection gracefully so the server frees its backend at once
     /// rather than waiting to notice a dropped socket.
     ///
-    /// The `bool` is whether the connection was taken out of the wrapper; a
-    /// `true` obliges the caller to dispose of it. A pooled checkout is left for
-    /// the pool to reclaim on drop, so nothing is taken and nothing is reported.
-    pub(crate) async fn close_connection(&mut self) -> (bool, Result<(), PluginError>) {
+    /// A direct connection is consumed, so no wrapper comes back. A pooled
+    /// checkout is left for the pool to reclaim on drop and is returned as is.
+    pub(crate) async fn close_connection(self) -> (Option<Self>, Result<(), PluginError>) {
         match self {
-            Self::Direct { conn, tx_state, .. } => {
-                // The connection is going away, so no transaction survives it.
-                *tx_state = TransactionState::None;
-                let result = match conn.take() {
-                    Some(conn) => conn.close().await.map_err(sqlx_plugin_error),
-                    None => Ok(()),
-                };
-                (true, result)
-            }
-            Self::Pooled { .. } => (false, Ok(())),
+            Self::Direct { conn, .. } => (None, conn.close().await.map_err(sqlx_plugin_error)),
+            pooled @ Self::Pooled { .. } => (Some(pooled), Ok(())),
         }
     }
 
@@ -166,9 +155,7 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
 
     fn inner_mut(&mut self) -> &mut Self::Inner {
         match self {
-            Self::Direct { conn, .. } => conn
-                .as_mut()
-                .expect("connection used after close; close disposes the wrapper"),
+            Self::Direct { conn, .. } => conn,
             Self::Pooled { guard, .. } => guard.inner_mut(),
         }
     }
@@ -196,6 +183,15 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
             self.set_transaction_state(TransactionState::None);
             Ok(())
         })
+    }
+
+    /// Dropping a direct connection closes its socket, so only a pooled one
+    /// needs the signal (to be discarded rather than returned to the pool).
+    fn abandon_signal(&self) -> Option<AbandonSignal> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::Pooled { guard, .. } => guard.abandon_signal(),
+        }
     }
 }
 
@@ -281,36 +277,11 @@ mod tests {
     /// never touched; the pool reclaims it on drop.
     #[tokio::test]
     async fn close_leaves_a_pooled_checkout_to_the_pool() {
-        let mut wrapper = pooled_wrapper();
-        let (taken, result) = wrapper.close_connection().await;
+        let (wrapper, result) = pooled_wrapper().close_connection().await;
         assert!(
-            !taken,
-            "a pooled checkout must not be taken out of the wrapper"
+            matches!(wrapper, Some(SqlxPgConnectionWrapper::Pooled { .. })),
+            "a pooled checkout must be handed back, not consumed"
         );
         result.expect("closing a pooled connection must not be an error");
-    }
-
-    /// Still reports `taken` with nothing to take: the obligation to dispose of
-    /// the wrapper does not depend on whether a connection was there.
-    #[tokio::test]
-    async fn closing_an_emptied_direct_connection_succeeds() {
-        let mut wrapper = SqlxPgConnectionWrapper::Direct {
-            conn: None,
-            tx_state: TransactionState::Active,
-            session_values: SessionValues {
-                auto_commit: Some(false),
-                ..SessionValues::default()
-            },
-        };
-
-        let (taken, result) = wrapper.close_connection().await;
-
-        assert!(taken, "a direct connection obliges the caller to dispose");
-        result.expect("closing an already-closed connection is not an error");
-        assert_eq!(
-            wrapper.transaction_state(),
-            TransactionState::None,
-            "no transaction outlives the connection that carried it"
-        );
     }
 }

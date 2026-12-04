@@ -26,7 +26,7 @@ use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, PluginError, TransactionState,
-    create_standard_service_container, run_execute,
+    create_standard_service_container, run_execute, run_execute_closing,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -305,16 +305,16 @@ impl AwsPgConnection {
                 return Ok(());
             }
             let ctx = self.container.pipeline_context();
-            run_execute(
+            run_execute_closing(
                 self.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::CONNECTION_CLOSE, false, false, false, false),
-                |mut w| async move {
-                    let (taken, r) = w.close_connection().await;
-                    // Dispose whenever it was taken, even if the termination
-                    // message failed: it is gone either way, and the emptied
-                    // wrapper must not be restored.
-                    if taken {
+                |w| async move {
+                    let (w, r) = w.close_connection().await;
+                    // Record the reason whenever the connection was consumed,
+                    // even if the termination message failed: it is gone either
+                    // way, and later calls report why.
+                    if w.is_none() {
                         service.request_dispose("connection closed by close()");
                     }
                     (w, r)

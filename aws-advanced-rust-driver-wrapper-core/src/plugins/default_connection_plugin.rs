@@ -23,7 +23,7 @@
 
 use std::collections::HashSet;
 
-use super::connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, OpenFunc};
+use super::connection_plugin::{ConnectionPlugin, ExecuteFunc, ExecuteOutput, OpenFunc};
 use crate::client_wrapper::{
     ClientWrapper as ClientWrapperTrait, SessionStateMutable, TransactionState,
 };
@@ -82,7 +82,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         method_name: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -110,8 +110,11 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         // Execute the actual operation
         let (mut wrapper, result) = execute_func(wrapper).await;
 
-        // Track transaction state after execution (only if the call succeeded)
-        if result.is_ok() {
+        // Track transaction state after execution (only if the call succeeded,
+        // which also means the wrapper came back)
+        if result.is_ok()
+            && let Some(wrapper) = wrapper.as_mut()
+        {
             // Record an autocommit change before deciding on transaction state,
             // so the next statement sees the value this one established.
             if let Some(new_ac) = sql_method_analyzer::autocommit_value_set_by(

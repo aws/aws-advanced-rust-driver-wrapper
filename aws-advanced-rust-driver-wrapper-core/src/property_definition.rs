@@ -123,9 +123,10 @@ pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
 pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
     "socketTimeout",
     None,
-    "Socket timeout in msec for topology and blue/green monitor queries. Unset or 0 \
-     disables the timeout. Topology monitors default to 5000 and blue/green status \
-     monitors to 10000.",
+    "Socket timeout in msec for each network-bound call and monitor query. A call \
+     that exceeds it fails as a connection failure and its connection is closed. \
+     Unset or 0 disables the timeout. Topology monitors default to 5000 and \
+     blue/green status monitors to 10000.",
 );
 
 pub const TRANSFER_SESSION_STATE_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(

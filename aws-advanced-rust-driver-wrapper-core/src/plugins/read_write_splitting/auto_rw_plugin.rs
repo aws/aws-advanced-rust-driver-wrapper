@@ -37,7 +37,7 @@ use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{
-    AnyResult, ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc,
+    ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc, ExecuteOutput,
 };
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 
@@ -147,26 +147,28 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
-        mut wrapper: D::Wrapper,
+        wrapper: D::Wrapper,
         _method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
+        let mut current = Some(wrapper);
         if let Some(target) = self.pending_switch_target()
             && let Err(error) = self
                 .engine
-                .switch_connection(plugins, &mut wrapper, &target, ctx)
+                .switch_connection(plugins, &mut current, &target, ctx)
                 .await
         {
             // Could not open the target; keep running on the current connection.
             log::debug!("[AutoRwSplit] switch skipped, open failed: {error}");
         }
 
+        let wrapper = current.expect("a connection switch always leaves a connection in place");
         execute_func(wrapper).await
     }
 }

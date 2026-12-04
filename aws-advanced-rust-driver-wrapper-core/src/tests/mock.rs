@@ -42,6 +42,7 @@ pub struct MockWrapper {
     inner: Vec<u8>,
     transaction_state: TransactionState,
     session_values: SessionValues,
+    abandon: Option<crate::client_wrapper::AbandonSignal>,
 }
 
 impl MockWrapper {
@@ -50,6 +51,7 @@ impl MockWrapper {
             inner: Vec::new(),
             transaction_state: TransactionState::None,
             session_values: SessionValues::default(),
+            abandon: None,
         }
     }
 
@@ -60,6 +62,17 @@ impl MockWrapper {
             inner: Vec::new(),
             transaction_state: TransactionState::Active,
             session_values: SessionValues::default(),
+            abandon: None,
+        }
+    }
+
+    /// A wrapper that reports `signal` as its abandon signal.
+    pub fn with_abandon_signal(signal: crate::client_wrapper::AbandonSignal) -> Self {
+        Self {
+            inner: Vec::new(),
+            transaction_state: TransactionState::None,
+            session_values: SessionValues::default(),
+            abandon: Some(signal),
         }
     }
 }
@@ -87,6 +100,9 @@ impl ClientWrapper for MockWrapper {
     fn rollback(&mut self) -> crate::client_wrapper::RollbackFuture<'_> {
         self.transaction_state = TransactionState::None;
         Box::pin(async { Ok(()) })
+    }
+    fn abandon_signal(&self) -> Option<crate::client_wrapper::AbandonSignal> {
+        self.abandon.clone()
     }
 }
 #[derive(Debug, Clone)]

@@ -198,11 +198,12 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     /// notifying plugins of the change and deciding the fate of the old connection.
     ///
     /// `current` is replaced in place; the pipeline stores it back into the
-    /// service when it finishes.
+    /// service when it finishes. `None` means the old connection is already
+    /// closed.
     pub async fn set_current_connection(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut D::Wrapper,
+        current: &mut Option<D::Wrapper>,
         new_wrapper: D::Wrapper,
         new_host: HostSpec,
         skip: Option<PluginType>,
@@ -521,11 +522,12 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Run an async closure with owned ownership of the client wrapper, taking it
-    /// out of the service and restoring it afterwards.
+    /// out of the service and restoring it afterwards. A closure that returns no
+    /// wrapper leaves nothing to restore.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(D::Wrapper) -> Fut,
-        Fut: Future<Output = (D::Wrapper, R)>,
+        Fut: Future<Output = (Option<D::Wrapper>, R)>,
     {
         full_only_async!(self, with_client_wrapper_async, f)
     }

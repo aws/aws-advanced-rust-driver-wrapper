@@ -18,9 +18,10 @@
 //! core's `PooledConn<C>`. The pooled unit `M::Type` is not itself the driver
 //! connection `C`, so the adapter carries a projection closure that reaches `C`
 //! inside the pooled unit. Return-to-pool happens by RAII: dropping the adapter
-//! drops the `Object`, which returns the connection to its pool.
+//! drops the `Object`, which returns the connection to its pool. A connection
+//! whose abandon signal was set is detached from the pool and closed instead.
 
-use aws_advanced_rust_driver_wrapper_core::PooledConn;
+use aws_advanced_rust_driver_wrapper_core::{AbandonSignal, PooledConn};
 use deadpool::managed::{Manager, Object};
 
 /// Wraps a deadpool checkout guard and exposes it as the pool-neutral `PooledConn<C>`.
@@ -33,8 +34,10 @@ where
     M: Manager,
     F: Fn(&mut M::Type) -> &mut C + Send,
 {
-    guard: Object<M>,
+    /// Always `Some` until drop, which may take it to detach the connection.
+    guard: Option<Object<M>>,
     project: F,
+    abandon: AbandonSignal,
     _marker: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -46,9 +49,26 @@ where
     /// Build an adapter over a checked-out `Object`, projecting to the driver connection.
     pub fn new(guard: Object<M>, project: F) -> Self {
         Self {
-            guard,
+            guard: Some(guard),
             project,
+            abandon: AbandonSignal::new(),
             _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<M, C, F> Drop for DeadpoolGuardAdapter<M, C, F>
+where
+    M: Manager,
+    F: Fn(&mut M::Type) -> &mut C + Send,
+{
+    fn drop(&mut self) {
+        if self.abandon.is_abandoned()
+            && let Some(guard) = self.guard.take()
+        {
+            // Detach from the pool and drop the connection itself, which closes it
+            // and frees its pool slot.
+            drop(Object::take(guard));
         }
     }
 }
@@ -62,7 +82,15 @@ where
 {
     fn inner_mut(&mut self) -> &mut C {
         // `Object` DerefMuts to `M::Type`; the projection yields `&mut C`.
-        (self.project)(&mut self.guard)
+        let guard = self
+            .guard
+            .as_mut()
+            .expect("the guard is only taken during drop");
+        (self.project)(guard)
+    }
+
+    fn abandon_signal(&self) -> Option<AbandonSignal> {
+        Some(self.abandon.clone())
     }
 }
 
@@ -136,6 +164,24 @@ mod tests {
         // Dropping the adapter drops the Object, returning the connection via RAII.
         drop(adapter);
         assert_eq!(pool.status().available, 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_abandoned_adapter_discards_connection() {
+        let pool: Pool<FakeManager> = Pool::builder(FakeManager).max_size(1).build().unwrap();
+        let guard = pool.get().await.unwrap();
+        assert_eq!(pool.status().size, 1);
+
+        let adapter = DeadpoolGuardAdapter::new(guard, |u: &mut FakeUnit| &mut u.value);
+        adapter
+            .abandon_signal()
+            .expect("the adapter supports discard")
+            .abandon();
+        drop(adapter);
+
+        // The connection left the pool instead of returning to it.
+        assert_eq!(pool.status().size, 0);
+        assert_eq!(pool.status().available, 0);
     }
 
     // The adapter must be Send so a boxed guard can cross threads with the wrapper.

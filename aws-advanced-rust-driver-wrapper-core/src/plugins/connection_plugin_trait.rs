@@ -33,12 +33,14 @@ use async_trait::async_trait;
 use enumset::EnumSet;
 
 use crate::{
-    AnyResult, ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext,
-    PluginError,
+    ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext, PluginError,
     db_method::DBMethod,
     node_change_options::NodeChangeOptions,
     old_connection_suggested_action::OldConnectionSuggestedAction,
-    plugins::{ExecuteFunc, OpenFunc, connection_plugin::ConnectionPlugin as ConnectionPluginEnum},
+    plugins::{
+        ExecuteFunc, ExecuteOutput, OpenFunc,
+        connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
+    },
 };
 
 /// Plugin interface for the connection plugin chain.
@@ -72,8 +74,8 @@ pub trait ConnectionPlugin: Send + Sync {
     }
 
     /// Execute pipeline: run an operation on the existing connection.
-    /// Takes owned wrapper and owned next-function. Always returns the wrapper
-    /// alongside the result so the connection is never lost, even on error.
+    /// Takes owned wrapper and owned next-function, and returns the wrapper
+    /// alongside the result. See [`ExecuteOutput`] for when the wrapper is absent.
     /// Default: delegate to the next plugin via `execute_func`.
     async fn execute<'a, D, P>(
         &'a self,
@@ -82,7 +84,7 @@ pub trait ConnectionPlugin: Send + Sync {
         _method: &DBMethod,
         _ctx: &PipelineContext<'_, D, P>,
         execute_func: ExecuteFunc<'a, D>,
-    ) -> (D::Wrapper, Result<AnyResult, PluginError>)
+    ) -> ExecuteOutput<D>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

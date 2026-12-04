@@ -93,6 +93,11 @@ where
     }
 }
 
+/// The error for a call that exceeded `socketTimeout` (SQLSTATE 08006).
+pub(crate) fn socket_timeout_error(limit: Duration) -> PluginError {
+    timeout_error(SOCKET_TIMEOUT.name, limit, sql_state::CONNECTION_FAILURE)
+}
+
 fn timeout_error(property: &str, limit: Duration, state: &str) -> PluginError {
     PluginError::driver_with_info(
         std::io::Error::new(
