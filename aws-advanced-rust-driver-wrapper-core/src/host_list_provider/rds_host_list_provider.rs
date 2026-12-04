@@ -14,8 +14,8 @@
 
 //! RdsHostListProvider — dynamic topology discovery for Aurora clusters.
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -33,7 +33,8 @@ use crate::host_info::{HostRole, HostSpec, NO_PORT};
 use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
 use crate::monitoring::{
-    Monitor, MonitorClass, MonitorErrorResponse, MonitorInitContext, MonitorTypeConfig,
+    Monitor, MonitorClass, MonitorErrorResponse, MonitorInitContext, MonitorServiceError,
+    MonitorTypeConfig,
 };
 use crate::properties::Properties;
 use crate::property_definition;
@@ -320,7 +321,7 @@ impl RdsHostListProvider {
                 MonitorClass::ClusterTopologyMonitor,
                 &self.cluster_id,
                 MonitorInitContext {
-                    core_services: Some(Arc::clone(core)),
+                    core_services: Some(Arc::downgrade(core)),
                     original_url: None,
                     properties: Some(self.props.clone()),
                     database_dialect: Some(dialect),
@@ -328,11 +329,16 @@ impl RdsHostListProvider {
                 Arc::new(move |ctx| {
                     let core = ctx
                         .core_services
-                        .clone()
-                        .expect("core_services must be set in MonitorInitContext");
+                        .as_ref()
+                        .and_then(Weak::upgrade)
+                        .ok_or_else(|| {
+                            MonitorServiceError::InitializationFailed(
+                                "core services were dropped before the monitor started".to_string(),
+                            )
+                        })?;
                     Ok(Arc::new(ClusterTopologyMonitorImpl::new(
                         ClusterTopologyMonitorConfig {
-                            core_services: core,
+                            core_services: Arc::downgrade(&core),
                             cluster_id: cluster_id.clone(),
                             initial_host_spec: initial_host_spec.clone(),
                             instance_template: instance_template.clone(),

@@ -23,8 +23,8 @@
 //! - Propagate other events to monitors that opt in.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -81,7 +81,9 @@ pub type MonitorInitializer =
 
 /// Context provided to a [`MonitorInitializer`] when creating a new monitor.
 pub struct MonitorInitContext {
-    pub core_services: Option<Arc<crate::core_services_container::CoreServicesContainer>>,
+    /// Weak because the container owns the monitor cache that owns this context.
+    /// A strong handle here would keep the container alive for as long as the monitor lives.
+    pub core_services: Option<Weak<crate::core_services_container::CoreServicesContainer>>,
     pub original_url: Option<String>,
     pub properties: Option<crate::properties::Properties>,
     pub database_dialect: Option<crate::database_dialect::DatabaseDialect>,
