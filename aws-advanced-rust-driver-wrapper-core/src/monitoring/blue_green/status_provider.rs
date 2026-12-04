@@ -83,6 +83,7 @@ const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_SOCKET_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_SWITCHOVER_TIMEOUT_MS: u64 = 180_000; // 3 minutes
+const DEFAULT_DEPLOYMENT_REMOVED_GRACE_MS: u64 = 30_000;
 
 use crate::property_definition::BLUE_GREEN_MONITORING_PREFIX as MONITORING_PROPERTY_PREFIX;
 
@@ -108,6 +109,12 @@ pub const BG_SWITCHOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
     "bgSwitchoverTimeoutMs",
     Some("180000"),
     "Blue/Green Deployment switchover timeout (in msec).",
+);
+pub const BG_DEPLOYMENT_REMOVED_GRACE_MS: WrapperProperty = WrapperProperty::new(
+    "bgDeploymentRemovedGraceMs",
+    Some("30000"),
+    "Time (in msec) that a Blue/Green Deployment must stay absent from the status \
+     information reported by the blue database before the monitoring context is reset.",
 );
 
 pub const BG_DROP_BLUE_CONNECTIONS: WrapperProperty = WrapperProperty::new(
@@ -247,6 +254,15 @@ struct ProviderState {
     phase_times: Mutex<Vec<PhaseTimeEntry>>,
     has_active_switchover_phases: AtomicBool,
 
+    // When the blue database stopped reporting the deployment after a finished
+    // switchover. The context reset waits out `deployment_removed_grace` from here.
+    deployment_absent_since: Mutex<Option<Instant>>,
+    deployment_removed_grace: Duration,
+
+    // Whether the blue database has ever reported a real phase for this deployment.
+    // Absence counts as a deletion only after membership has been confirmed once.
+    source_deployment_seen: AtomicBool,
+
     // Green topology recognized (one-time log)
     green_topology_recognized_logged: AtomicBool,
 
@@ -294,6 +310,10 @@ impl BlueGreenStatusProvider {
         let switchover_timeout_ms =
             BG_SWITCHOVER_TIMEOUT_MS.get_positive_ms(&props, DEFAULT_SWITCHOVER_TIMEOUT_MS);
         let switchover_timeout = Duration::from_millis(switchover_timeout_ms);
+        let deployment_removed_grace = Duration::from_millis(
+            BG_DEPLOYMENT_REMOVED_GRACE_MS
+                .get_positive_ms(&props, DEFAULT_DEPLOYMENT_REMOVED_GRACE_MS),
+        );
 
         let drop_blue_connections_enabled = BG_DROP_BLUE_CONNECTIONS.get_bool(&props);
 
@@ -324,6 +344,9 @@ impl BlueGreenStatusProvider {
             process_status_lock: tokio::sync::Mutex::new(()),
             phase_times: Mutex::new(Vec::new()),
             has_active_switchover_phases: AtomicBool::new(false),
+            deployment_absent_since: Mutex::new(None),
+            deployment_removed_grace,
+            source_deployment_seen: AtomicBool::new(false),
             green_topology_recognized_logged: AtomicBool::new(false),
             needs_reinit: AtomicBool::new(false),
             switchover_epoch: AtomicU64::new(0),
@@ -686,6 +709,8 @@ impl StatusProvider for PrepareStatusCallback {
         if previous_hash == status_hash && previous_context_hash == context_hash {
             // Already holding process_status_lock.
             self.inner.enforce_switchover_timeout_locked();
+            self.inner.reset_when_rolled_back_locked();
+            self.inner.reset_when_deployment_removed_locked();
             return Ok(());
         }
 
@@ -700,6 +725,20 @@ impl StatusProvider for PrepareStatusCallback {
         match role {
             BlueGreenRole::Source => *self.inner.source_status.lock() = Some(status.clone()),
             BlueGreenRole::Target => *self.inner.target_status.lock() = Some(status.clone()),
+        }
+
+        // The blue database has confirmed the deployment exists. RDS provisions the
+        // metadata on the two environments independently, so an absent blue report
+        // before that is a deployment still arriving, not one that went away.
+        if role == BlueGreenRole::Source
+            && !matches!(
+                status.phase,
+                BlueGreenPhase::NotCreated | BlueGreenPhase::Unknown
+            )
+        {
+            self.inner
+                .source_deployment_seen
+                .store(true, Ordering::Release);
         }
 
         // The phase is timed when it is published, in `store_summary`, so that events
@@ -774,27 +813,8 @@ impl StatusProvider for PrepareStatusCallback {
         // Log final switchover summary
         self.inner.log_switchover_final_summary();
 
-        // Context reset on completion — also reinit monitors.
-        // Gated on the published phase, which stays at Post until DNS has fully
-        // propagated, so monitors survive long enough to observe green DNS removal.
-        let phase = self
-            .inner
-            .status_tx
-            .borrow()
-            .as_ref()
-            .map(|s| s.phase)
-            .unwrap_or(BlueGreenPhase::NotCreated);
-        let rollback = *self.inner.rollback.lock();
-        let switchover_completed = (!rollback && phase == BlueGreenPhase::Completed)
-            || (rollback && phase == BlueGreenPhase::Created);
-        let has_active = self
-            .inner
-            .has_active_switchover_phases
-            .load(Ordering::Acquire);
-
-        if switchover_completed && has_active {
-            self.inner.reset_context();
-        }
+        self.inner.reset_when_rolled_back_locked();
+        self.inner.reset_when_deployment_removed_locked();
 
         Ok(())
     }
@@ -1240,7 +1260,9 @@ impl ProviderState {
                     m.set_interval_rate(IntervalRate::High);
                     m.set_collect_ip_addresses(false);
                     m.set_collect_topology(false);
-                    m.set_use_ip_address(true);
+                    // A name: an address cannot satisfy TLS server-identity
+                    // verification, and an address attempt has no fallback to the name.
+                    m.set_use_ip_address(false);
                 }
             }
             BlueGreenPhase::Completed => {
@@ -1336,37 +1358,8 @@ impl ProviderState {
         (BlueGreenPhase::Created, Vec::new(), Vec::new())
     }
 
-    fn get_status_of_preparation(&self, ctx: &RoutingContext) -> RoutingDecision {
-        let mut connect_routing = Vec::new();
-
-        // Substitute blue connections with blue node's own IP to avoid stale DNS.
-        // Only create routing for hosts that have a corresponding_nodes entry.
-        for (host, role) in &ctx.role_by_host {
-            if *role != BlueGreenRole::Source {
-                continue;
-            }
-            if !ctx.corresponding_nodes.contains_key(host) {
-                continue;
-            }
-            if let Some(Some(ip)) = ctx.host_ip_addresses.get(host) {
-                connect_routing.push(ConnectRoutingRule {
-                    host_match: Some(host.clone()),
-                    role_match: Some(BlueGreenRole::Source),
-                    action: ConnectAction::Substitute {
-                        target_host: ip.to_string(),
-                        // Reaching a blue node by its own address still needs that
-                        // node's hostname to generate a token for. Nothing about the
-                        // green nodes is learned here, so nothing is reported.
-                        iam_hosts: IamHostPlan {
-                            candidates: vec![host.clone()],
-                            report_as: None,
-                        },
-                    },
-                });
-            }
-        }
-
-        (BlueGreenPhase::Preparation, connect_routing, Vec::new())
+    fn get_status_of_preparation(&self, _ctx: &RoutingContext) -> RoutingDecision {
+        (BlueGreenPhase::Preparation, Vec::new(), Vec::new())
     }
 
     fn get_status_of_in_progress(&self, ctx: &RoutingContext) -> RoutingDecision {
@@ -1436,18 +1429,13 @@ impl ProviderState {
                     continue;
                 }
                 if let Some((_, Some(target_host))) = ctx.corresponding_nodes.get(host) {
-                    let target_ip = ctx
-                        .host_ip_addresses
-                        .get(target_host)
-                        .and_then(|opt| opt.as_ref())
-                        .map(|ip| ip.to_string())
-                        .unwrap_or_else(|| target_host.clone());
-
                     connect_routing.push(ConnectRoutingRule {
                         host_match: Some(host.clone()),
                         role_match: Some(BlueGreenRole::Source),
                         action: ConnectAction::Substitute {
-                            target_host: target_ip,
+                            // A name: an address cannot satisfy TLS server-identity
+                            // verification, and the routing layer cannot see the config.
+                            target_host: target_host.clone(),
                             // Gated on the blue host being a single instance: only then
                             // does a green node have one blue name to assume.
                             iam_hosts: self
@@ -1465,22 +1453,17 @@ impl ProviderState {
         }
 
         if !ctx.green_topology_changed {
-            // Green topology not yet updated — route green endpoints to their IP
+            // Green topology not yet updated — keep green endpoints on the substitute
+            // path, which is what applies the guard and retries a refused connect.
             for (host, role) in &ctx.role_by_host {
                 if *role != BlueGreenRole::Target {
                     continue;
                 }
-                let target_ip = ctx
-                    .host_ip_addresses
-                    .get(host)
-                    .and_then(|opt| opt.as_ref())
-                    .map(|ip| ip.to_string())
-                    .unwrap_or_else(|| host.clone());
                 connect_routing.push(ConnectRoutingRule {
                     host_match: Some(host.clone()),
                     role_match: Some(BlueGreenRole::Target),
                     action: ConnectAction::Substitute {
-                        target_host: target_ip,
+                        target_host: host.clone(),
                         // Gated on the green host itself here, since this rule is
                         // keyed on the green endpoint rather than its blue counterpart.
                         iam_hosts: self.green_iam_plan(host, rds_utils::is_rds_instance(host)),
@@ -2054,6 +2037,101 @@ impl ProviderState {
         log::info!("{}", lines.join("\n"));
     }
 
+    /// Resets the context for a switchover that rolled back. Its status information
+    /// stays in place, so the wait for absence below can never end this one, and
+    /// `reset_context` is the only thing that clears `rollback`.
+    ///
+    /// Safe to run at once, unlike the completion path: the deployment reports itself
+    /// AVAILABLE, which parses to `Created`, so replacement monitors cannot read it
+    /// back as an active phase. The caller must hold `process_status_lock`.
+    fn reset_when_rolled_back_locked(&self) {
+        let phase = self
+            .status_tx
+            .borrow()
+            .as_ref()
+            .map(|s| s.phase)
+            .unwrap_or(BlueGreenPhase::NotCreated);
+
+        if phase == BlueGreenPhase::Created
+            && *self.rollback.lock()
+            && self.has_active_switchover_phases.load(Ordering::Acquire)
+        {
+            log::info!(
+                "[bgdId: '{}'] Blue/Green switchover rolled back; resetting context",
+                self.bgd_id
+            );
+            self.reset_context();
+        }
+    }
+
+    /// Waits for the blue database to stop reporting a deployment before resetting.
+    /// Resetting the moment a switchover completes leaves its status information in
+    /// place for replacement monitors to read back as an active phase. The same wait
+    /// covers a deployment that is discarded before it ever starts a switchover.
+    ///
+    /// `NotCreated` is the authoritative absence signal; a monitor that has lost
+    /// contact reports `Unknown` instead.
+    ///
+    /// Runs on every callback, including the unchanged-status path, because the grace
+    /// period is elapsed time. The caller must hold `process_status_lock`.
+    fn reset_when_deployment_removed_locked(&self) {
+        let phase = self
+            .status_tx
+            .borrow()
+            .as_ref()
+            .map(|s| s.phase)
+            .unwrap_or(BlueGreenPhase::NotCreated);
+        let rollback = *self.rollback.lock();
+        let has_active = self.has_active_switchover_phases.load(Ordering::Acquire);
+
+        // Either a switchover completed, or one that never started was discarded.
+        let deployment_ended = match phase {
+            BlueGreenPhase::Completed => has_active && !rollback,
+            BlueGreenPhase::Created => !has_active,
+            _ => false,
+        };
+
+        if !deployment_ended || !self.source_deployment_seen.load(Ordering::Acquire) {
+            return;
+        }
+
+        let absent = self
+            .source_status
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.phase == BlueGreenPhase::NotCreated);
+
+        if !absent {
+            *self.deployment_absent_since.lock() = None;
+            return;
+        }
+
+        // The guard is released before `reset_context`, which locks the same fields.
+        let elapsed = {
+            let mut since = self.deployment_absent_since.lock();
+            match *since {
+                None => {
+                    *since = Some(Instant::now());
+                    log::info!(
+                        "[bgdId: '{}'] Blue/Green deployment no longer reported; resetting in {}ms if it stays absent",
+                        self.bgd_id,
+                        self.deployment_removed_grace.as_millis()
+                    );
+                    Duration::ZERO
+                }
+                Some(start) => start.elapsed(),
+            }
+        };
+
+        if elapsed >= self.deployment_removed_grace {
+            log::info!(
+                "[bgdId: '{}'] Blue/Green deployment removed; resetting context",
+                self.bgd_id
+            );
+            self.reset_context();
+        }
+    }
+
     // Reset all state and stop monitors for the next deployment cycle
     fn reset_context(&self) {
         *self.source_status.lock() = None;
@@ -2079,6 +2157,8 @@ impl ProviderState {
         self.phase_times.lock().clear();
         self.has_active_switchover_phases
             .store(false, Ordering::Release);
+        *self.deployment_absent_since.lock() = None;
+        self.source_deployment_seen.store(false, Ordering::Release);
         self.green_topology_recognized_logged
             .store(false, Ordering::Release);
 
@@ -2177,6 +2257,20 @@ mod tests {
     /// empty list — the state machine and the routing builders are what these tests
     /// exercise, and neither depends on a live monitor.
     fn state_with_timeout(switchover_timeout: Duration) -> Arc<ProviderState> {
+        state_with_timeouts(
+            switchover_timeout,
+            Duration::from_millis(DEFAULT_DEPLOYMENT_REMOVED_GRACE_MS),
+        )
+    }
+
+    fn state_with_removal_grace(deployment_removed_grace: Duration) -> Arc<ProviderState> {
+        state_with_timeouts(Duration::from_secs(180), deployment_removed_grace)
+    }
+
+    fn state_with_timeouts(
+        switchover_timeout: Duration,
+        deployment_removed_grace: Duration,
+    ) -> Arc<ProviderState> {
         Arc::new(ProviderState {
             bgd_id: "1".to_string(),
             source_status: Mutex::new(None),
@@ -2202,6 +2296,9 @@ mod tests {
             process_status_lock: tokio::sync::Mutex::new(()),
             phase_times: Mutex::new(Vec::new()),
             has_active_switchover_phases: AtomicBool::new(false),
+            deployment_absent_since: Mutex::new(None),
+            deployment_removed_grace,
+            source_deployment_seen: AtomicBool::new(false),
             green_topology_recognized_logged: AtomicBool::new(false),
             needs_reinit: AtomicBool::new(false),
             switchover_epoch: AtomicU64::new(0),
@@ -2658,6 +2755,20 @@ mod tests {
         c
     }
 
+    // Nothing is renamed yet, so a blue host needs no redirection and the initial
+    // connection plugin is left to select a host as configured.
+    #[test]
+    fn preparation_installs_no_routing() {
+        let state = state();
+
+        let (phase, connect, execute) =
+            state.get_status_of_preparation(&blue_green_ctx(BlueGreenPhase::Preparation));
+
+        assert_eq!(phase, BlueGreenPhase::Preparation);
+        assert!(connect.is_empty());
+        assert!(execute.is_empty());
+    }
+
     #[test]
     fn created_installs_no_routing() {
         let state = state();
@@ -2665,42 +2776,6 @@ mod tests {
         assert_eq!(phase, BlueGreenPhase::Created);
         assert!(connect.is_empty());
         assert!(execute.is_empty());
-    }
-
-    // Blue hosts are pinned to their own IP so a stale DNS entry cannot send a new
-    // connection to the wrong cluster mid-switchover.
-    #[test]
-    fn preparation_substitutes_blue_hosts_with_their_ip() {
-        let state = state();
-        let (phase, connect, execute) =
-            state.get_status_of_preparation(&blue_green_ctx(BlueGreenPhase::Preparation));
-
-        assert_eq!(phase, BlueGreenPhase::Preparation);
-        assert!(execute.is_empty(), "preparation holds no execute calls");
-        assert_eq!(connect.len(), 1);
-        assert_eq!(connect[0].host_match.as_deref(), Some(BLUE_CLUSTER));
-        assert_eq!(connect[0].role_match, Some(BlueGreenRole::Source));
-        assert_eq!(
-            connect[0].action,
-            ConnectAction::Substitute {
-                target_host: ip(1).to_string(),
-                iam_hosts: IamHostPlan {
-                    candidates: vec![BLUE_CLUSTER.to_string()],
-                    report_as: None,
-                },
-            }
-        );
-    }
-
-    #[test]
-    fn preparation_skips_hosts_without_a_corresponding_node() {
-        let state = state();
-        let mut c = blue_green_ctx(BlueGreenPhase::Preparation);
-        c.corresponding_nodes.clear();
-
-        let (_, connect, _) = state.get_status_of_preparation(&c);
-
-        assert!(connect.is_empty());
     }
 
     #[test]
@@ -2762,7 +2837,7 @@ mod tests {
     }
 
     #[test]
-    fn post_routes_blue_to_the_green_node_ip() {
+    fn post_routes_blue_to_the_green_node_name() {
         let state = state();
         let (phase, connect, execute) =
             state.get_status_of_post(&blue_green_ctx(BlueGreenPhase::Post));
@@ -2780,7 +2855,7 @@ mod tests {
         assert_eq!(
             blue.action,
             ConnectAction::Substitute {
-                target_host: ip(2).to_string(),
+                target_host: GREEN_CLUSTER.to_string(),
                 iam_hosts: IamHostPlan {
                     // Both names are tried, and the cluster endpoint is not an
                     // instance, so a success here reports nothing.
@@ -2868,22 +2943,6 @@ mod tests {
         let plan = state.green_iam_plan(BLUE_WRITER_INST, false);
 
         assert_eq!(plan.candidates, vec![BLUE_WRITER_INST.to_string()]);
-    }
-
-    // Reaching a blue node by its own address still needs that node's name for the
-    // token, but nothing about the green nodes is learned, so nothing is reported —
-    // even where the endpoint is an instance and the gate would otherwise hold.
-    #[test]
-    fn preparation_names_the_blue_host_itself_and_never_reports() {
-        let state = state();
-        let mut c = instance_post_ctx();
-        c.phase = BlueGreenPhase::Preparation;
-
-        let (_, connect, _) = state.get_status_of_preparation(&c);
-
-        let plan = substitute_plan(&connect, BLUE_WRITER_INST, BlueGreenRole::Source);
-        assert_eq!(plan.candidates, vec![BLUE_WRITER_INST.to_string()]);
-        assert_eq!(plan.report_as, None);
     }
 
     #[test]
@@ -3343,19 +3402,19 @@ mod tests {
         assert_eq!(state.switchover_epoch.load(Ordering::Acquire), 1);
     }
 
-    #[tokio::test]
-    async fn a_completed_deployment_resets_the_context() {
-        let state = state();
-        let cb = callback(&state);
+    /// Drives a switchover to completion. Completion is only published once DNS has
+    /// settled on both sides, so this reports it twice.
+    async fn state_after_a_completed_switchover(
+        state: &Arc<ProviderState>,
+    ) -> PrepareStatusCallback {
+        let cb = callback(state);
 
         let mut in_progress = interim(BlueGreenPhase::Switchover);
         in_progress.tracked_hostnames = hosts(&[BLUE_CLUSTER]);
         cb.prepare_status(BlueGreenRole::Source, &in_progress)
             .await
             .unwrap();
-        assert!(state.has_active_switchover_phases.load(Ordering::Acquire));
 
-        // Completion is only published once DNS has settled on both sides.
         let mut done = interim(BlueGreenPhase::Completed);
         done.tracked_hostnames = hosts(&[BLUE_CLUSTER]);
         done.all_start_topology_ip_changed = true;
@@ -3370,11 +3429,216 @@ mod tests {
             .await
             .unwrap();
 
+        cb
+    }
+
+    // Resetting on completion is what let monitors read the status back as active.
+    #[tokio::test]
+    async fn a_completed_switchover_does_not_reset_while_the_deployment_is_reported() {
+        let state = state();
+        let _cb = state_after_a_completed_switchover(&state).await;
+
         assert!(
-            state.needs_reinit.load(Ordering::Acquire),
-            "a completed switchover must reset the context"
+            !state.needs_reinit.load(Ordering::Acquire),
+            "the deployment is still reported, so the context must stand"
         );
+        assert_eq!(*state.latest_phase.lock(), BlueGreenPhase::Completed);
+    }
+
+    #[tokio::test]
+    async fn a_removed_deployment_resets_the_context_after_the_grace_period() {
+        let state = state_with_removal_grace(Duration::ZERO);
+        let cb = state_after_a_completed_switchover(&state).await;
+
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::NotCreated))
+            .await
+            .unwrap();
+
+        assert!(state.needs_reinit.load(Ordering::Acquire));
         assert_eq!(*state.latest_phase.lock(), BlueGreenPhase::NotCreated);
+    }
+
+    #[tokio::test]
+    async fn absence_that_does_not_persist_does_not_reset_the_context() {
+        let state = state_with_removal_grace(Duration::from_secs(300));
+        let cb = state_after_a_completed_switchover(&state).await;
+
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::NotCreated))
+            .await
+            .unwrap();
+        assert!(state.deployment_absent_since.lock().is_some());
+
+        let mut back = interim(BlueGreenPhase::Completed);
+        back.tracked_hostnames = hosts(&[BLUE_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Source, &back)
+            .await
+            .unwrap();
+
+        assert!(
+            state.deployment_absent_since.lock().is_none(),
+            "the deployment came back, so the removal timer must restart"
+        );
+        assert!(!state.needs_reinit.load(Ordering::Acquire));
+    }
+
+    // Checking only when the status hash changed meant the reset never fired, because
+    // an absent deployment reports the same status every poll.
+    #[tokio::test]
+    async fn a_repeated_absent_report_still_completes_the_removal() {
+        let state = state_with_removal_grace(Duration::from_millis(50));
+        let cb = state_after_a_completed_switchover(&state).await;
+
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::NotCreated))
+            .await
+            .unwrap();
+        assert!(
+            !state.needs_reinit.load(Ordering::Acquire),
+            "the grace period has not passed yet"
+        );
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        // Identical to the previous report, so this takes the unchanged-hash path.
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::NotCreated))
+            .await
+            .unwrap();
+
+        assert!(state.needs_reinit.load(Ordering::Acquire));
+        assert_eq!(*state.latest_phase.lock(), BlueGreenPhase::NotCreated);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_report_does_not_count_as_a_removed_deployment() {
+        let state = state_with_removal_grace(Duration::ZERO);
+        let cb = state_after_a_completed_switchover(&state).await;
+
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::Unknown))
+            .await
+            .unwrap();
+
+        assert!(!state.needs_reinit.load(Ordering::Acquire));
+    }
+
+    // A deployment deleted before it ever switches over also has to be let go, or the
+    // monitors keep polling a deployment that no longer exists.
+    #[tokio::test]
+    async fn an_idle_deployment_that_is_removed_resets_the_context() {
+        let state = state_with_removal_grace(Duration::ZERO);
+        let cb = callback(&state);
+
+        let mut created = interim(BlueGreenPhase::Created);
+        created.tracked_hostnames = hosts(&[BLUE_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Source, &created)
+            .await
+            .unwrap();
+        assert_eq!(published_phase(&state), Some(BlueGreenPhase::Created));
+        assert!(
+            !state.has_active_switchover_phases.load(Ordering::Acquire),
+            "no switchover has started, so the reset cannot depend on that flag"
+        );
+
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::NotCreated))
+            .await
+            .unwrap();
+
+        assert!(state.needs_reinit.load(Ordering::Acquire));
+        assert_eq!(*state.latest_phase.lock(), BlueGreenPhase::NotCreated);
+    }
+
+    // A rollback keeps its status information, so waiting for absence cannot end it.
+    #[tokio::test]
+    async fn a_rolled_back_switchover_resets_the_context() {
+        let state = state();
+        let cb = callback(&state);
+
+        let mut started = interim(BlueGreenPhase::Preparation);
+        started.tracked_hostnames = hosts(&[GREEN_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Target, &started)
+            .await
+            .unwrap();
+        assert!(state.has_active_switchover_phases.load(Ordering::Acquire));
+
+        let mut rolled_back = interim(BlueGreenPhase::Created);
+        rolled_back.tracked_hostnames = hosts(&[GREEN_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Target, &rolled_back)
+            .await
+            .unwrap();
+
+        assert!(state.needs_reinit.load(Ordering::Acquire));
+        assert!(!*state.rollback.lock(), "the reset must clear the flag");
+        assert_eq!(*state.latest_phase.lock(), BlueGreenPhase::NotCreated);
+        assert!(state.switchover_deadline.lock().is_none());
+    }
+
+    // While `rollback` is set, `update_phase` accepts a lower phase only, so a retried
+    // switchover would get no routing at all.
+    #[tokio::test]
+    async fn a_switchover_retried_after_a_rollback_still_advances_the_phase() {
+        let state = state();
+        let cb = callback(&state);
+
+        let mut started = interim(BlueGreenPhase::Preparation);
+        started.tracked_hostnames = hosts(&[GREEN_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Target, &started)
+            .await
+            .unwrap();
+
+        let mut rolled_back = interim(BlueGreenPhase::Created);
+        rolled_back.tracked_hostnames = hosts(&[GREEN_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Target, &rolled_back)
+            .await
+            .unwrap();
+
+        let mut retried = interim(BlueGreenPhase::Preparation);
+        retried.tracked_hostnames = hosts(&[BLUE_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Source, &retried)
+            .await
+            .unwrap();
+
+        assert_eq!(published_phase(&state), Some(BlueGreenPhase::Preparation));
+    }
+
+    // The green side can be given its metadata first. Reading the silent blue side as a
+    // deletion would reset, rediscover the same deployment, and reset again on a loop.
+    #[tokio::test]
+    async fn absence_before_the_blue_side_reports_does_not_reset_the_context() {
+        let state = state_with_removal_grace(Duration::ZERO);
+        let cb = callback(&state);
+
+        let mut created = interim(BlueGreenPhase::Created);
+        created.tracked_hostnames = hosts(&[GREEN_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Target, &created)
+            .await
+            .unwrap();
+
+        cb.prepare_status(BlueGreenRole::Source, &interim(BlueGreenPhase::NotCreated))
+            .await
+            .unwrap();
+
+        assert_eq!(published_phase(&state), Some(BlueGreenPhase::Created));
+        assert!(
+            !state.needs_reinit.load(Ordering::Acquire),
+            "the blue side has never reported this deployment, so it is arriving"
+        );
+        assert!(
+            state.deployment_absent_since.lock().is_none(),
+            "the removal timer must not even start"
+        );
+    }
+
+    // A process that starts mid-switchover has never reset, so its first phase is real.
+    #[tokio::test]
+    async fn a_first_active_phase_without_a_reset_still_arms_the_active_flag() {
+        let state = state();
+        let cb = callback(&state);
+
+        let mut post = interim(BlueGreenPhase::Post);
+        post.tracked_hostnames = hosts(&[BLUE_CLUSTER]);
+        cb.prepare_status(BlueGreenRole::Source, &post)
+            .await
+            .unwrap();
+
+        assert!(state.has_active_switchover_phases.load(Ordering::Acquire));
     }
 
     // An unknown report carries no information and must not disturb a phase already
@@ -3569,9 +3833,9 @@ mod tests {
         for (phase, collect_ip, collect_topology, use_ip) in [
             (BlueGreenPhase::NotCreated, false, false, false),
             (BlueGreenPhase::Created, true, true, false),
-            (BlueGreenPhase::Preparation, false, false, true),
-            (BlueGreenPhase::Switchover, false, false, true),
-            (BlueGreenPhase::Post, false, false, true),
+            (BlueGreenPhase::Preparation, false, false, false),
+            (BlueGreenPhase::Switchover, false, false, false),
+            (BlueGreenPhase::Post, false, false, false),
             (BlueGreenPhase::Completed, false, false, false),
         ] {
             publish_bare_phase(&state, phase);

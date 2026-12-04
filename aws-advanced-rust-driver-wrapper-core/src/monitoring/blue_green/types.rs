@@ -109,8 +109,8 @@ pub struct InterimBlueGreenStatus {
 /// Which token hosts to try for a substituted connection, and whether a success is
 /// worth reporting back to the provider.
 ///
-/// A substitution commonly targets an IP address, which cannot serve as the host an
-/// IAM token is generated for. The plan names the hostnames to try instead, in order.
+/// A substitution targets a name, but during a rename that name is not always the one
+/// the node authenticates under, so the plan lists the token hosts to try, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IamHostPlan {
     /// Token hosts in the order they should be attempted. Never empty.
@@ -118,7 +118,7 @@ pub struct IamHostPlan {
     /// Green host to record a winning candidate under, or `None` to never record one.
     ///
     /// `None` where a success carries no information about a node changing name —
-    /// a blue node reached by its own address, or an endpoint that is not a single
+    /// a blue node reached by its own name, or an endpoint that is not a single
     /// instance and so has no name of its own to change.
     pub report_as: Option<String>,
 }
@@ -129,9 +129,9 @@ pub struct IamHostPlan {
 pub enum ConnectAction {
     /// Suspend the connection until the status changes.
     Suspend,
-    /// Redirect the connection to a different host, commonly the target's IP address.
-    /// `iam_hosts` names the hostnames to generate an authentication token for, since
-    /// an address cannot serve as one.
+    /// Redirect the connection to a different host. The target is a name, since TLS
+    /// server-identity verification cannot be satisfied by an address. `iam_hosts`
+    /// names the hosts to generate a token for, in case the target is being renamed.
     Substitute {
         target_host: String,
         iam_hosts: IamHostPlan,
