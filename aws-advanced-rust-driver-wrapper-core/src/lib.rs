@@ -21,24 +21,24 @@
 //! Each driver crate (aws-tokio-postgres, aws-sqlx-postgres) provides its own ClientWrapper
 //! and user-facing API.
 
-pub mod allowed_blocked_hosts;
-pub mod app;
+pub(crate) mod allowed_blocked_hosts;
+pub(crate) mod app;
 #[cfg(feature = "iam")]
-pub mod authentication;
+pub(crate) mod authentication;
 pub mod client_wrapper;
 pub mod connection_props;
 pub mod connection_provider;
-pub mod connection_url_parser;
+pub(crate) mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
 pub mod db_method;
-pub mod decryption_context;
+pub(crate) mod decryption_context;
 pub mod driver_dialect;
 #[cfg(feature = "kms")]
 pub mod encryption;
 pub mod encryption_properties;
 #[cfg(feature = "kms")]
-pub mod encryption_services;
+pub(crate) mod encryption_services;
 pub mod errors;
 pub mod events;
 pub mod profile;
@@ -47,31 +47,31 @@ pub use errors::error_manager;
 pub mod connection_plugin_service;
 pub mod failover_error;
 pub(crate) mod gdb;
-pub mod host_availability_cache;
+pub(crate) mod host_availability_cache;
 pub mod host_info;
 pub mod host_list_provider;
 pub mod host_selector;
 pub mod monitoring;
-pub mod node_change_options;
-pub mod node_list_diff;
-pub mod old_connection_suggested_action;
-pub mod parameter_substitution;
+pub(crate) mod node_change_options;
+pub(crate) mod node_list_diff;
+pub(crate) mod old_connection_suggested_action;
+pub(crate) mod parameter_substitution;
 pub mod parser;
-pub mod pipeline_context;
-pub mod plugin_manager;
+pub(crate) mod pipeline_context;
+pub(crate) mod plugin_manager;
 pub mod plugins;
-pub mod pooled_conn;
+pub(crate) mod pooled_conn;
 pub mod properties;
 pub mod property_definition;
 pub mod rds_utils;
-pub mod retry_util;
-pub mod service_container;
-pub mod service_utility;
-pub mod sql_method_analyzer;
+pub(crate) mod retry_util;
+pub(crate) mod service_container;
+pub(crate) mod service_utility;
+pub(crate) mod sql_method_analyzer;
 pub mod states;
 pub mod storage;
-pub mod timeouts;
-pub mod utils;
+pub(crate) mod timeouts;
+pub(crate) mod utils;
 
 #[cfg(test)]
 mod tests;

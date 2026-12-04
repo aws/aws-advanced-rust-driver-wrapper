@@ -25,8 +25,8 @@ use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_u
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
-    service_utility,
+    ClientWrapper, FullServiceContainer, PluginError, TransactionState,
+    create_standard_service_container, run_execute,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -123,7 +123,7 @@ impl AwsPgConnection {
             let configuration_profile = app
                 .resolve_profile_for(profile_name, &parser, url)
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
-            let container = service_utility::create_standard_service_container(
+            let container = create_standard_service_container(
                 SqlxPgDriverDialect,
                 parser,
                 url,

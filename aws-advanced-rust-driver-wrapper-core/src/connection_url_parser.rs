@@ -98,6 +98,10 @@ pub enum ConnectionUrlParseError {
 ///
 /// Returns an empty list if the URL does not match the expected format or contains
 /// no hosts.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "URL-level parsing with no caller yet")
+)]
 pub fn get_hosts_from_connection_url(url: &str, single_writer: bool) -> Vec<HostSpec> {
     let Some(caps) = CONNECTION_STRING_PATTERN.captures(url) else {
         return Vec::new();
@@ -225,6 +229,10 @@ pub fn parse_host_port_pair_with_region_prefix(
 ///
 /// Expects the format: `protocol//hosts/database?params`
 /// Returns `None` if no database is present in the URL.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "URL-level parsing with no caller yet")
+)]
 pub fn parse_database_from_url(url: &str) -> Option<String> {
     // Split on "//" to get past the protocol, then take the path portion
     let after_protocol = url.split("//").nth(1)?;
@@ -243,6 +251,10 @@ pub fn parse_database_from_url(url: &str) -> Option<String> {
 /// Parses the query string portion (after `?`) of the URL. Parameters are
 /// split by `&` and values are URL-decoded. Empty values are supported
 /// (e.g., `key=` produces an empty string value).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "URL-level parsing with no caller yet")
+)]
 pub fn parse_properties_from_url(url: &str, props: &mut Properties) {
     let Some(query_start) = url.find('?') else {
         return;
@@ -290,6 +302,10 @@ pub fn parse_properties_from_url(url: &str, props: &mut Properties) {
 /// # Errors
 ///
 /// Returns [`ConnectionUrlParseError::MissingProtocol`] if `//` is not found.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "URL-level parsing with no caller yet")
+)]
 pub fn get_protocol(url: &str) -> Result<&str, ConnectionUrlParseError> {
     let index = url.find("//");
     match index {

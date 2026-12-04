@@ -17,7 +17,8 @@ use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, TransactionState, run_execute, service_utility,
+    ClientWrapper, FullServiceContainer, TransactionState, create_standard_service_container,
+    run_execute,
 };
 use tokio_postgres::SimpleQueryMessage;
 use tokio_postgres::types::{ToSql, Type};
@@ -76,7 +77,7 @@ where
         let core_services = app.core_services();
         let configuration_profile = app.resolve_profile_for(profile_name, &parser, conn_str)?;
 
-        let container = service_utility::create_standard_service_container(
+        let container = create_standard_service_container(
             dialect,
             parser,
             conn_str,
