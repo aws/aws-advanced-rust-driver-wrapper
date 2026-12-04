@@ -16,7 +16,7 @@
 //!
 //! `TokioPooledConn` is the self-contained poolable unit a pool manager stores
 //! between checkouts: it owns the Client plus the spawned Connection task's
-//! `JoinHandle`, so dropping the unit tears the background task down with it.
+//! `JoinHandle`, and aborts that task on drop so the socket closes with the unit.
 //! `PooledDialect` for `TokioDriverDialect` opens raw connections (`create_pooled`),
 //! prepares them for reuse (`recycle_pooled`), and builds the pooled wrapper
 //! variant (`wrap_pooled`). This crate depends on no pool library.
@@ -36,11 +36,15 @@ use tokio_postgres::Socket;
 /// Self-contained poolable unit: owns the Client and the spawned Connection task.
 pub struct TokioPooledConn {
     pub(crate) client: tokio_postgres::Client,
-    // Held for its ownership/drop side-effect: keeps the connection-driver task
-    // alive while the unit is pooled and tears it down when the unit is dropped.
-    // A pool crate reaches it by field access; it is not read within this crate.
-    #[allow(dead_code)]
+    // The connection-driver task. Dropping a JoinHandle only detaches the task,
+    // so `Drop` aborts it to close the socket.
     pub(crate) conn_handle: JoinHandle<()>,
+}
+
+impl Drop for TokioPooledConn {
+    fn drop(&mut self) {
+        self.conn_handle.abort();
+    }
 }
 
 impl<T> PooledDialect for TokioDriverDialect<T>
