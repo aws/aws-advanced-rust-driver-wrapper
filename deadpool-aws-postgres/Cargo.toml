@@ -34,7 +34,7 @@ kms = ["aws-tokio-postgres/kms"]
 aws-tokio-postgres = { version = "1.0.0", path = "../aws-tokio-postgres" }
 deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
 log = "0.4"
-tokio-postgres = { version = "0.7", features = ["with-jiff-0_2"] }
+tokio-postgres = { version = "0.7.19", features = ["with-jiff-1"] }
 
 [dev-dependencies]
 rstest = "0.29"
