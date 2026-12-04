@@ -50,7 +50,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::mem::DropGuard;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Default timeout for topology queries during a force refresh (5 seconds).
@@ -296,11 +296,8 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// If the caller drops this future before it completes (a timeout, `select!`,
     /// or an aborted task), the in-flight wrapper is abandoned and dropped, and
     /// [`CANCELLED_CALL_REASON`] is recorded so later calls report why the
-    /// connection is gone.
-    ///
-    /// If the call panics, [`PANICKED_CALL_REASON`] is recorded, but the wrapper
-    /// is not abandoned: unwinding drops it inside the call before the guard
-    /// runs, so a pooled connection goes back to its pool.
+    /// connection is gone. A panic in the call is a bug and is left to surface
+    /// on its own: nothing is recorded.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(D::Wrapper) -> Fut,
@@ -311,8 +308,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         let mut call = std::pin::pin!(f(wrapper));
         // Runs only if the call never finished. Declared after `call` so that on
         // cancellation it drops first, and the abandon signal is set before the
-        // wrapper inside `call` is dropped. A panic unwinds `call` first, so this
-        // ordering only holds for cancellation.
+        // wrapper inside `call` is dropped.
         let guard = DropGuard::new(self, Self::record_lost_call);
         // The closure hands back whichever connection the call ended on. A plugin
         // that switched connections mid-call (e.g. failover) replaced the wrapper
@@ -736,30 +732,21 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 pub const CANCELLED_CALL_REASON: &str = "the previous call on this connection was cancelled before it completed; \
      the connection was closed. Open a new connection.";
 
-/// Dispose reason recorded when an in-flight call panics.
-pub const PANICKED_CALL_REASON: &str = "the previous call on this connection panicked before it completed; \
-     the connection was released. Open a new connection.";
-
 impl<D: DriverDialect + 'static> PluginService<D> {
     /// Called when [`with_client_wrapper_async`](Self::with_client_wrapper_async)
     /// is dropped before its call finished, so the wrapper the call owned is lost
-    /// along with it.
-    ///
-    /// On cancellation this runs before the wrapper drops, so it abandons the
-    /// connection first. On a panic the wrapper has already been dropped by the
-    /// time this runs, so it only records the reason.
+    /// along with it. This runs before the wrapper drops, so it abandons the
+    /// connection first.
     // TODO: pass the chain a lease that puts the wrapper back into the service when
     // dropped, so a cancelled call keeps its connection instead of closing it. This
-    // would then only cover wrappers the lease cannot restore. The lease could
-    // also abandon the connection on a panic, since it drops with the wrapper.
+    // would then only cover wrappers the lease cannot restore.
     fn record_lost_call(&self) {
-        let reason = if std::thread::panicking() {
-            PANICKED_CALL_REASON
-        } else {
-            CANCELLED_CALL_REASON
-        };
-        // Never panic here: this can run while unwinding.
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // A panic is a bug; leave it to surface on its own.
+        if std::thread::panicking() {
+            return;
+        }
+        let reason = CANCELLED_CALL_REASON;
+        let mut state = self.state.lock().unwrap();
         // The call stopped mid-request, so the connection it carries must be
         // closed rather than returned to a pool or kept alive.
         if let Some(signal) = state.in_flight_signal.take() {

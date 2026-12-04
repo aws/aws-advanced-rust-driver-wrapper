@@ -1066,7 +1066,7 @@ mod tests {
         use super::socket_timeout::{DropProbe, Fixture, method};
         use super::*;
         use crate::client_wrapper::AbandonSignal;
-        use crate::connection_plugin_service::full::{CANCELLED_CALL_REASON, PANICKED_CALL_REASON};
+        use crate::connection_plugin_service::full::CANCELLED_CALL_REASON;
         use crate::tests::mock::MockWrapper;
         use rstest::rstest;
         use std::panic::AssertUnwindSafe;
@@ -1223,7 +1223,7 @@ mod tests {
 
         #[rstest]
         #[tokio::test]
-        async fn test_run_execute_panicked_reports_panic_reason() {
+        async fn test_run_execute_panicked_records_no_reason() {
             let fixture = Fixture::new(None, true);
             fixture.install(MockWrapper::new()).await;
 
@@ -1239,10 +1239,9 @@ mod tests {
             let polled = std::panic::catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(&mut cx)));
             assert!(polled.is_err(), "the call should panic");
 
-            let next = execute_ok(&fixture).await;
             assert!(
-                matches!(&next, Err(PluginError::Configuration(r)) if r == PANICKED_CALL_REASON),
-                "got {next:?}"
+                fixture.holder.dispose_reason().is_none(),
+                "a panic is a bug and must not be reported as a cancellation"
             );
         }
     }
