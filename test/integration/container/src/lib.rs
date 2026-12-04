@@ -1456,21 +1456,123 @@ pub fn require_driver(info: &TestEnvironmentInfo, driver: TestDriver) -> GuardOu
     }
 }
 
-/// Build a connection URL with B/G plugins for the given driver + target.
+/// How a blue/green connection authenticates. The non-`Password` variants omit from
+/// the URL whatever their plugin supplies, so a successful connect proves it supplied it.
+#[derive(Clone, Copy, Debug)]
+pub enum BgAuth<'a> {
+    Password,
+    Iam { user: &'a str, region: &'a str },
+    SecretsManager { secret_id: &'a str, region: &'a str },
+}
+
+impl BgAuth<'_> {
+    fn plugins(&self) -> &'static str {
+        match self {
+            BgAuth::Password => "initialConnection,failover,bg",
+            BgAuth::Iam { .. } => "initialConnection,failover,bg,iam",
+            BgAuth::SecretsManager { .. } => "initialConnection,failover,bg,awsSecretsManager",
+        }
+    }
+
+    /// URL userinfo, empty where the plugin injects the credentials.
+    fn userinfo(&self, target: &Target) -> String {
+        match self {
+            BgAuth::Password => format!(
+                "{}:{}@",
+                encode_userinfo(&target.user),
+                encode_userinfo(&target.password)
+            ),
+            BgAuth::Iam { user, .. } => format!("{}@", encode_userinfo(user)),
+            BgAuth::SecretsManager { .. } => String::new(),
+        }
+    }
+
+    fn auth_query(&self) -> String {
+        match self {
+            BgAuth::Password => String::new(),
+            BgAuth::Iam { region, .. } => format!("&iamRegion={region}"),
+            BgAuth::SecretsManager { secret_id, region } => {
+                format!("&secretsManagerSecretId={secret_id}&secretsManagerRegion={region}")
+            }
+        }
+    }
+
+    /// IAM carries the token in the password field, so MySQL needs cleartext auth, and
+    /// TLS is then explicit because that password goes over the wire in the clear.
+    fn mysql_tls_opts(&self) -> &'static str {
+        match self {
+            BgAuth::Password => "",
+            BgAuth::Iam { .. } => "ssl-mode=required&allowsCleartextPassword=true&",
+            BgAuth::SecretsManager { .. } => "ssl-mode=required&",
+        }
+    }
+}
+
+/// Build a connection URL with B/G plugins for the given driver + target, in the
+/// given authentication mode.
 ///
 /// Both Postgres drivers take the `postgres://` form: the wrapper parses
 /// `wrapperPlugins` only out of URL query parameters.
-pub fn bg_conn_str(driver: TestDriver, target: &Target) -> String {
+pub fn bg_conn_str_with_auth(driver: TestDriver, target: &Target, auth: BgAuth<'_>) -> String {
+    let userinfo = auth.userinfo(target);
+    let plugins = auth.plugins();
+    let auth_query = auth.auth_query();
     match driver {
         TestDriver::TokioPostgres | TestDriver::SqlxPostgres => format!(
-            "postgres://{}:{}@{}:{}/{}?sslmode=require&wrapperPlugins=initialConnection,failover,bg",
-            target.user, target.password, target.host, target.port, target.dbname
+            "postgres://{userinfo}{}:{}/{}?sslmode=require&wrapperPlugins={plugins}{auth_query}",
+            target.host, target.port, target.dbname
         ),
         TestDriver::SqlxMysql => format!(
-            "mysql://{}:{}@{}:{}/{}?wrapperPlugins=initialConnection,failover,bg",
-            target.user, target.password, target.host, target.port, target.dbname
+            "mysql://{userinfo}{}:{}/{}?{}wrapperPlugins={plugins}{auth_query}",
+            target.host,
+            target.port,
+            target.dbname,
+            auth.mysql_tls_opts()
         ),
     }
+}
+
+/// Authentication mode for the switchover test, from `BG_AUTH_MODE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BgAuthMode {
+    Password,
+    Iam,
+}
+
+/// An unrecognized value is a host misconfiguration: falling back to a password
+/// would report a pass for an authentication path the cell never exercised.
+pub fn bg_auth_mode() -> BgAuthMode {
+    match std::env::var("BG_AUTH_MODE") {
+        Err(_) => BgAuthMode::Password,
+        Ok(value) => match value.trim() {
+            "" | "password" => BgAuthMode::Password,
+            "iam" => BgAuthMode::Iam,
+            other => panic!("BG_AUTH_MODE must be \"password\" or \"iam\", got {other:?}"),
+        },
+    }
+}
+
+/// Whether the blue/green IAM cases apply. Pairs both requirements rather than reusing
+/// [`iam_enabled`], which deliberately skips blue/green environments.
+pub fn bg_iam_enabled(info: &TestEnvironmentInfo) -> bool {
+    let guards = [
+        require_feature(info, TestEnvironmentFeatures::BlueGreenDeployment),
+        require_feature(info, TestEnvironmentFeatures::Iam),
+        skip_for_feature(info, TestEnvironmentFeatures::Performance),
+    ];
+    !guards.into_iter().any(GuardOutcome::skip_logged)
+}
+
+/// Whether the blue/green Secrets Manager cases apply. `Iam` is required alongside
+/// `SecretsManager` for the reason given on [`secrets_manager_enabled`].
+pub fn bg_secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
+    let guards = [
+        require_feature(info, TestEnvironmentFeatures::BlueGreenDeployment),
+        require_feature(info, TestEnvironmentFeatures::SecretsManager),
+        require_feature(info, TestEnvironmentFeatures::Iam),
+        skip_for_feature(info, TestEnvironmentFeatures::Performance),
+    ];
+    !guards.into_iter().any(GuardOutcome::skip_logged)
 }
 
 // ===== Failover test helpers =====
@@ -2382,6 +2484,87 @@ mod tests {
             "{url}"
         );
     }
+
+    // ===== Blue/green connection URLs =====
+
+    /// A password carrying URL-reserved characters, so the encoding is observable.
+    fn bg_target() -> Target {
+        Target {
+            host: "cluster.cluster-xyz.us-east-2.rds.amazonaws.com".into(),
+            port: 3306,
+            user: "admin".into(),
+            password: "p@ss/word".into(),
+            dbname: "test_db".into(),
+        }
+    }
+
+    #[test]
+    fn bg_password_url_percent_encodes_userinfo() {
+        let url = bg_conn_str_with_auth(TestDriver::SqlxMysql, &bg_target(), BgAuth::Password);
+        assert!(url.contains("admin:p%40ss%2Fword@"), "{url}");
+        assert!(
+            url.contains("wrapperPlugins=initialConnection,failover,bg"),
+            "{url}"
+        );
+        assert!(!url.contains("allowsCleartextPassword"), "{url}");
+    }
+
+    /// The token travels in the password field, so MySQL needs cleartext auth over
+    /// TLS, and the target's own password must not appear.
+    #[test]
+    fn bg_iam_mysql_url_requests_cleartext_over_tls_without_the_password() {
+        let url = bg_conn_str_with_auth(
+            TestDriver::SqlxMysql,
+            &bg_target(),
+            BgAuth::Iam {
+                user: "jane_doe",
+                region: "us-east-2",
+            },
+        );
+        assert!(url.contains("jane_doe@"), "{url}");
+        assert!(!url.contains("p%40ss"), "{url}");
+        assert!(
+            url.contains("ssl-mode=required&allowsCleartextPassword=true"),
+            "{url}"
+        );
+        assert!(
+            url.contains("wrapperPlugins=initialConnection,failover,bg,iam"),
+            "{url}"
+        );
+        assert!(url.contains("&iamRegion=us-east-2"), "{url}");
+    }
+
+    /// Both credentials come from the secret, so no userinfo may appear; and unlike
+    /// IAM the password is real, so cleartext auth must not be requested.
+    #[test]
+    fn bg_secrets_manager_url_omits_userinfo_and_cleartext() {
+        let url = bg_conn_str_with_auth(
+            TestDriver::SqlxMysql,
+            &bg_target(),
+            BgAuth::SecretsManager {
+                secret_id: "my-secret",
+                region: "us-east-2",
+            },
+        );
+        assert_eq!(url.matches('@').count(), 0, "{url}");
+        assert!(url.contains("ssl-mode=required"), "{url}");
+        assert!(!url.contains("allowsCleartextPassword"), "{url}");
+        assert!(
+            url.contains("wrapperPlugins=initialConnection,failover,bg,awsSecretsManager"),
+            "{url}"
+        );
+        assert!(url.contains("&secretsManagerSecretId=my-secret"), "{url}");
+        assert!(url.contains("&secretsManagerRegion=us-east-2"), "{url}");
+    }
+
+    #[test]
+    fn bg_postgres_url_carries_the_plugin_list_and_tls() {
+        let url = bg_conn_str_with_auth(TestDriver::TokioPostgres, &bg_target(), BgAuth::Password);
+        assert!(url.starts_with("postgres://admin:p%40ss%2Fword@"), "{url}");
+        assert!(url.contains("sslmode=require"), "{url}");
+        assert!(!url.contains("ssl-mode"), "{url}");
+    }
+
     // ===== Failover outcome classification =====
     //
     // `classify_sqlx_error` matches substrings of `FailoverError`'s `#[error]`

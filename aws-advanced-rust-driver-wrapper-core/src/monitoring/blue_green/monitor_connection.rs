@@ -18,15 +18,12 @@
 //! queries. The returned closures are type-erased (`MonitorConnectFn`) so the
 //! monitor doesn't need to know the concrete driver type.
 //!
-//! Two ways to open the underlying connection are offered. [`MonitorConnectContext`]
-//! opens through the plugin chain, so auth plugins inject credentials into monitor
-//! connections just as they do for user connections. [`make_monitor_connect_fn`]
-//! connects directly via the dialect, and is the fallback for callers that cannot
-//! supply the owned handles a plugin chain needs.
+//! [`MonitorConnectContext`] opens connections through the plugin chain, so auth
+//! plugins supply monitor credentials exactly as they do for user connections.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use tokio::sync::Mutex;
@@ -105,13 +102,15 @@ pub type BlueGreenConnectFactory =
 ///
 /// A plugin only ever borrows these from its [`PipelineContext`], and the monitor's
 /// factories outlive any single pipeline call, so they are gathered where the
-/// handles are owned and reach the blue/green plugin through the plugin service.
+/// handles are owned and reach the blue/green plugin through the core service container.
 pub struct MonitorConnectContext<D: DriverDialect, P> {
     dialect: Arc<D>,
     parser: Arc<P>,
     original_url: String,
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
-    core_services: Arc<CoreServicesContainer>,
+    /// Non-owning: the factory this context becomes is stored on the container, so a
+    /// strong handle here would keep the container alive for ever.
+    core_services: Weak<CoreServicesContainer>,
     #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
 }
@@ -126,7 +125,7 @@ where
         parser: Arc<P>,
         original_url: String,
         configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
-        core_services: Arc<CoreServicesContainer>,
+        core_services: Weak<CoreServicesContainer>,
         #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
     ) -> Self {
         Self {
@@ -162,6 +161,13 @@ where
         host: &HostSpec,
         props: Properties,
     ) -> Result<D::Wrapper, PluginError> {
+        let core_services = self.core_services.upgrade().ok_or_else(|| {
+            PluginError::Configuration(
+                "the shared service container was dropped, so no monitor connection can be opened"
+                    .to_string(),
+            )
+        })?;
+
         let partial =
             PartialPluginService::new(props.clone(), self.original_url.clone(), db_dialect);
         let holder = PluginServiceHolder::<D>::Partial(partial);
@@ -178,7 +184,7 @@ where
             &*self.dialect,
             &*self.parser,
             &holder,
-            Arc::clone(&self.core_services),
+            core_services,
             &cpm,
             #[cfg(feature = "iam")]
             self.credentials_handler.as_deref(),
@@ -253,48 +259,6 @@ where
                 >
         })
     }
-}
-
-/// Build a [`MonitorConnectFn`] closure that creates monitor connections using
-/// the given `DriverDialect`.
-///
-/// Captures the dialect, base properties, and blue/green queries at creation time.
-/// Each invocation opens a new connection to the specified host.
-///
-/// Connects directly, bypassing the plugin chain, so no auth plugin contributes
-/// credentials. Prefer [`MonitorConnectContext`] where the handles for a plugin
-/// chain are available.
-///
-/// The token host argument is ignored: nothing in this path generates a token, so
-/// there is no consumer for it.
-pub fn make_monitor_connect_fn<D: DriverDialect + 'static>(
-    dialect: Arc<D>,
-    props: Properties,
-    bg_info: BlueGreenInfo,
-) -> MonitorConnectFn {
-    Arc::new(move |host: &HostSpec, _iam_host: Option<&str>| {
-        let dialect = Arc::clone(&dialect);
-        let mut connect_props = props.clone();
-        let status_query = bg_info.status_query.clone();
-        let status_exists_query = bg_info.status_exists_query;
-
-        connect_props.set("host", &host.host);
-        connect_props.set("port", host.port.to_string());
-
-        Box::pin(async move {
-            let wrapper = dialect
-                .create_client_wrapper(&connect_props)
-                .await
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
-
-            Ok(Box::new(DialectMonitorConnection {
-                wrapper: Mutex::new(Some(wrapper)),
-                dialect,
-                status_query,
-                status_exists_query,
-            }) as Box<dyn MonitorConnection>)
-        })
-    })
 }
 
 /// A monitor connection backed by a `DriverDialect::Wrapper`.

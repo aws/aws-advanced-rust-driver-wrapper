@@ -16,7 +16,7 @@ mod config;
 mod dns;
 mod interval_map;
 mod monitor;
-pub mod monitor_connection;
+mod monitor_connection;
 mod monitor_utils;
 pub(crate) mod status;
 pub mod status_provider;
@@ -30,9 +30,7 @@ pub use config::BlueGreenMonitorConfig;
 pub use error::BlueGreenMonitorError;
 pub use interval_map::StatusCheckIntervalMap;
 pub use monitor::BlueGreenStatusMonitor;
-pub use monitor_connection::{
-    BlueGreenConnectFactory, BlueGreenConnectFns, MonitorConnectContext, make_monitor_connect_fn,
-};
+pub(crate) use monitor_connection::{BlueGreenConnectFactory, MonitorConnectContext};
 pub use status::StatusRowData;
 pub(crate) use status_provider::build_monitoring_properties;
 pub use status_provider::{

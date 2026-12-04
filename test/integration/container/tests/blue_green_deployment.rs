@@ -31,11 +31,11 @@
 //! The timing tables show phase transitions and operation latencies that a
 //! human reviewer should verify are within expected bounds.
 
-// TODO: The green node rename is not timed independently. Timing it needs an IAM token bound
-//   to a specific hostname and a connect to the node by IP, so that the token starts or stops
-//   authenticating at the instant the node is renamed. The environment is provisioned with
-//   IAM disabled, so there is no IAM database user to authenticate as. The rename itself is
-//   still detected by the status provider; only the independent timing is missing.
+// TODO: The green node rename is not timed independently. Timing it needs a token bound to a
+//   specific hostname and a connect to the node by IP, so the token starts or stops
+//   authenticating at the instant of the rename. The IAM database user this needs exists only
+//   in the `test-bgd-aurora-sqlx-mysql-auth` cell; the other cells authenticate with a
+//   password. The rename is still detected by the status provider; only the timing is missing.
 
 mod common;
 
@@ -50,9 +50,9 @@ use aws_advanced_rust_driver_wrapper_core::monitoring::blue_green::BlueGreenPhas
 use aws_advanced_rust_driver_wrapper_core::plugins::blue_green_plugin::BGD_ID;
 use aws_rust_integration_tests::aurora_util::build_rds_client;
 use aws_rust_integration_tests::{
-    DatabaseEngine, DatabaseEngineDeployment, RDS_CA_BUNDLE, Target, TestDriver,
-    TestEnvironmentFeatures, allowed_drivers, bg_conn_str, require_deployment_any, require_feature,
-    tokio_conn_str,
+    BgAuth, BgAuthMode, DatabaseEngine, DatabaseEngineDeployment, RDS_CA_BUNDLE, Target,
+    TestDriver, TestEnvironmentFeatures, allowed_drivers, bg_auth_mode, bg_conn_str_with_auth,
+    iam_username, require_deployment_any, require_feature, tokio_conn_str,
 };
 use aws_sdk_rds::Client as RdsClient;
 use aws_sqlx_mysql::AwsMySqlConnection;
@@ -282,6 +282,34 @@ impl BlueGreenResults {
 // Test entry point
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Owned form of [`BgAuth`], which borrows its values.
+#[derive(Debug)]
+enum BgAuthChoice {
+    Password,
+    Iam { user: String, region: String },
+}
+
+impl BgAuthChoice {
+    fn as_auth(&self) -> BgAuth<'_> {
+        match self {
+            BgAuthChoice::Password => BgAuth::Password,
+            BgAuthChoice::Iam { user, region } => BgAuth::Iam { user, region },
+        }
+    }
+}
+
+/// This run's authentication mode. A static because six independent tasks build
+/// connection strings and none of them sees the environment info.
+static AUTH: std::sync::OnceLock<BgAuthChoice> = std::sync::OnceLock::new();
+
+/// Connection URL for `target` using this run's authentication mode.
+fn bg_url(driver: TestDriver, target: &Target) -> String {
+    let auth = AUTH
+        .get()
+        .expect("the authentication mode is resolved before any connection");
+    bg_conn_str_with_auth(driver, target, auth.as_auth())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn test_blue_green_switchover() {
     common::init_logging();
@@ -319,6 +347,28 @@ async fn test_blue_green_switchover() {
             "B/G requires exactly one enabled driver, but this environment enables {drivers:?}"
         ),
     };
+
+    // `iam` without the IAM feature is a host misconfiguration: there is no IAM database
+    // user, so fail rather than silently pass with a password.
+    let auth = match bg_auth_mode() {
+        BgAuthMode::Password => BgAuthChoice::Password,
+        BgAuthMode::Iam => {
+            assert!(
+                info.has_feature(TestEnvironmentFeatures::Iam),
+                "BG_AUTH_MODE=iam needs an environment carrying the IAM feature"
+            );
+            BgAuthChoice::Iam {
+                user: iam_username(&info),
+                region: info
+                    .region
+                    .clone()
+                    .expect("region is required when the IAM feature is enabled"),
+            }
+        }
+    };
+    log::info!("[BlueGreen] authenticating with {auth:?}");
+    AUTH.set(auth)
+        .expect("the authentication mode is resolved once per run");
 
     let bg_id = info
         .blue_green_deployment_id
@@ -437,7 +487,7 @@ async fn test_blue_green_switchover() {
             let mut green_target = target.clone();
             green_target.host = endpoint.host.clone();
             green_target.port = endpoint.port;
-            (endpoint.host.clone(), bg_conn_str(driver, &green_target))
+            (endpoint.host.clone(), bg_url(driver, &green_target))
         })
         .collect();
 
@@ -672,7 +722,7 @@ async fn wrapper_blue_execute_task(
     target: Target,
     ctx: TaskContext,
 ) -> TaskResult {
-    let conn_str = bg_conn_str(driver, &target);
+    let conn_str = bg_url(driver, &target);
     let sleep_query = bg_sleep_query(driver);
 
     let mut client = ctx
@@ -775,7 +825,7 @@ async fn host_verification_task(
         let mut endpoint_target = target.clone();
         endpoint_target.host = host.clone();
         endpoint_target.port = *port;
-        let conn_str = bg_conn_str(driver, &endpoint_target);
+        let conn_str = bg_url(driver, &endpoint_target);
 
         match bg_connect(&app, &conn_str).await {
             Ok(mut client) => match bg_query_scalar(&mut client, hostname_query).await {
@@ -862,7 +912,7 @@ async fn wrapper_blue_new_connection_task(
     target: Target,
     ctx: TaskContext,
 ) -> TaskResult {
-    let conn_str = bg_conn_str(driver, &target);
+    let conn_str = bg_url(driver, &target);
 
     ctx.sync().await;
     log::info!("[WrapperBlueNewConn] Starting monitoring");
@@ -909,7 +959,7 @@ async fn idle_blue_connection_task(
     target: Target,
     ctx: TaskContext,
 ) -> TaskResult {
-    let conn_str = bg_conn_str(driver, &target);
+    let conn_str = bg_url(driver, &target);
 
     let mut client = ctx
         .setup(bg_connect(&app, &conn_str))
@@ -1333,7 +1383,7 @@ async fn green_wrapper_connectivity_task(
         let mut green_target = target.clone();
         green_target.host = endpoint.host.clone();
         green_target.port = endpoint.port;
-        let conn_str = bg_conn_str(driver, &green_target);
+        let conn_str = bg_url(driver, &green_target);
 
         match bg_connect(&app, &conn_str).await {
             Ok(client) => {

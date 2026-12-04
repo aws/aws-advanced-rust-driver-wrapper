@@ -549,6 +549,38 @@ tasks.register<Test>("test-bgd-aurora-sqlx-mysql") {
     }
 }
 
+// The only B/G cell with IAM and Secrets Manager left on, so the only one running the
+// blue_green_auth suite and the only switchover that authenticates with IAM. MySQL because
+// it adds the cleartext-password auth switch and its own login-error classification on top
+// of the shared routing path.
+tasks.register<Test>("test-bgd-aurora-sqlx-mysql-auth") {
+    group = "verification"
+    filter.includeTestsMatching("integration.host.TestRunner.runTests")
+    doFirst {
+        systemProperty("test-no-docker", "true")
+        systemProperty("test-no-performance", "true")
+        systemProperty("test-no-pg-engine", "true")
+        systemProperty("test-no-multi-az-instance", "true")
+        systemProperty("test-no-multi-az-cluster", "true")
+        systemProperty("test-bg-only", "true")
+
+        systemProperty("test-no-tokio-postgres-driver", "true")
+        systemProperty("test-no-sqlx-postgres-driver", "true")
+
+        systemProperty("test-no-instances-1", "true")
+        systemProperty("test-no-instances-2", "false")
+        systemProperty("test-no-instances-3", "true")
+        systemProperty("test-no-instances-5", "true")
+
+        // IAM and Secrets Manager left enabled, unlike the other B/G cells: the IAM
+        // database user and the AWS credentials both come with those features.
+        systemProperty("test-bg-auth-mode", "iam")
+        systemProperty("test-no-failover", "true")
+        systemProperty("test-no-traces-telemetry", "true")
+        systemProperty("test-no-metrics-telemetry", "true")
+    }
+}
+
 // Multi-AZ Instance B/G tasks are not wired into CI yet; they are kept runnable on demand.
 // Like the Aurora tasks above, each enables exactly one driver: the B/G test requires an
 // unambiguous driver and fails fast if a cell enables more than one.

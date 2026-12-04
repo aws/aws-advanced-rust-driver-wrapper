@@ -37,7 +37,6 @@ use crate::host_list_provider::MonitoringConnectFn;
 use crate::monitoring::blue_green::{
     BlueGreenPhase, BlueGreenStatusProvider, BlueGreenSummaryStatus, ConnectAction, ExecuteAction,
     IamHostPlan, MonitorConnectFn, build_monitoring_properties, get_or_create_provider,
-    make_monitor_connect_fn,
 };
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
@@ -134,49 +133,9 @@ impl<D: DriverDialect, P: ConnectionStringParser> Drop for IamHostGuard<'_, D, P
     }
 }
 
-/// A topology connection factory that connects straight to the driver.
-///
-/// The fallback for when no plugin-chain factory was installed. Sufficient for
-/// topology queries on a deployment whose properties already carry a usable
-/// credential, since no plugin contributes one here.
-fn direct_monitoring_connect_fn<D: DriverDialect + 'static>(
-    dialect: Arc<D>,
-) -> MonitoringConnectFn {
-    Arc::new(
-        move |host_spec: crate::host_info::HostSpec, mut props: crate::properties::Properties| {
-            let dialect = Arc::clone(&dialect);
-            Box::pin(async move {
-                props.set("host", &host_spec.host);
-                props.set("port", host_spec.port.to_string());
-                let socket_timeout = crate::timeouts::socket_timeout(&props);
-                let wrapper = dialect
-                    .create_client_wrapper(&props)
-                    .await
-                    .map_err(PluginError::from)?;
-                let conn: Box<dyn crate::host_list_provider::MonitoringConnection> = Box::new(
-                    crate::host_list_provider::monitoring_connection_adapter::MonitoringConnectionAdapter::new(
-                        wrapper, dialect, socket_timeout,
-                    ),
-                );
-                Ok(conn)
-            })
-                as std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<
-                                Output = Result<
-                                    Box<dyn crate::host_list_provider::MonitoringConnection>,
-                                    PluginError,
-                                >,
-                            > + Send,
-                    >,
-                >
-        },
-    )
-}
-
 /// Blue/Green deployment identifier from `props`, trimmed and lowercased so values
 /// differing only in case or surrounding whitespace select the same provider.
-fn resolve_bgd_id(props: &Properties) -> String {
+pub(crate) fn resolve_bgd_id(props: &Properties) -> String {
     BGD_ID
         .get_string(props)
         .unwrap_or("1")
@@ -353,40 +312,28 @@ impl BlueGreenPlugin {
         // `blue-green-monitoring-*` overrides actually reach them.
         let monitoring_props = build_monitoring_properties(&props);
 
-        // Prefer connections opened through the plugin chain, so an auth plugin in the
-        // chain supplies credentials for the monitors' own connections. The factory is
-        // installed by the service container; without it the monitors fall back to
-        // connecting directly, which works only where the properties already carry a
-        // usable credential.
-        let (connection_provider, monitoring_connect_fn): (MonitorConnectFn, MonitoringConnectFn) =
-            match ctx.plugin_service.bg_connect_factory() {
-                Some(factory) => {
-                    let fns = factory(monitoring_props, db_dialect, bg_info);
-                    (fns.status, fns.topology)
-                }
-                None => {
-                    log::debug!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] no monitor connection factory was \
-                         installed; monitor connections will bypass the plugin chain and will not \
-                         receive plugin-supplied credentials"
-                    );
-                    (
-                        make_monitor_connect_fn(
-                            Arc::new(ctx.driver_dialect.clone()),
-                            monitoring_props,
-                            bg_info,
-                        ),
-                        direct_monitoring_connect_fn(Arc::new(ctx.driver_dialect.clone())),
-                    )
-                }
-            };
+        // Container initialization installs one of these under the bgdId of every
+        // connection whose chain holds this plugin, and this runs only on such a chain,
+        // so an absent factory means the container was built some other way.
+        let Some(factory) = ctx.core_services.bg_connect_factory(&bgd_id) else {
+            debug_assert!(
+                false,
+                "container initialization did not install the bg connect factory"
+            );
+            log::warn!(
+                "[BlueGreenPlugin, bgdId: '{bgd_id}'] no monitor connection factory on the \
+                 shared container; a switchover will not be detected"
+            );
+            return;
+        };
+        let fns = factory(monitoring_props, db_dialect, bg_info);
 
         self.init_provider(
             &bgd_id,
             initial_host,
             props.clone(),
-            connection_provider,
-            monitoring_connect_fn,
+            fns.status,
+            fns.topology,
             db_dialect,
             &ctx.core_services.storage_service,
             Arc::clone(&ctx.core_services),

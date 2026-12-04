@@ -24,8 +24,9 @@
 //! Holds the shared `StorageService` (TTL caches), `MonitorService` (background
 //! monitor lifecycle), and `EventPublisher` (pub/sub event bus).
 
-#[cfg(feature = "aws-secrets-manager")]
 use std::sync::Arc;
+
+use dashmap::DashMap;
 
 #[cfg(feature = "aws-secrets-manager")]
 use dashmap::DashSet;
@@ -52,6 +53,11 @@ pub struct CoreServicesContainer {
     /// though a fresh plugin core is built on every open.
     #[cfg(feature = "aws-secrets-manager")]
     pub secrets_refresh_in_flight: Arc<DashSet<String>>,
+    /// Opens blue/green monitor connections through the plugin chain so an auth plugin
+    /// supplies their credentials. Keyed by `bgdId` like the provider it configures, so one
+    /// deployment's monitors never use another's chain. Within a key the first install
+    /// wins, which is also how that provider is created.
+    bg_connect_factories: DashMap<String, crate::monitoring::blue_green::BlueGreenConnectFactory>,
 }
 
 impl CoreServicesContainer {
@@ -70,6 +76,85 @@ impl CoreServicesContainer {
             event_publisher,
             #[cfg(feature = "aws-secrets-manager")]
             secrets_refresh_in_flight: Arc::new(DashSet::new()),
+            bg_connect_factories: DashMap::new(),
         }
+    }
+
+    /// Install the monitor connection factory for `bgd_id`; the first install wins.
+    ///
+    /// `build` runs only when the key is vacant, so a later connection to the same
+    /// deployment never constructs a factory that would be dropped. It runs while the
+    /// shard lock is held, so it must not touch this map.
+    pub(crate) fn set_bg_connect_factory(
+        &self,
+        bgd_id: String,
+        build: impl FnOnce() -> crate::monitoring::blue_green::BlueGreenConnectFactory,
+    ) {
+        self.bg_connect_factories
+            .entry(bgd_id)
+            .or_insert_with(build);
+    }
+
+    /// The monitor connection factory installed for `bgd_id`, if any.
+    pub(crate) fn bg_connect_factory(
+        &self,
+        bgd_id: &str,
+    ) -> Option<crate::monitoring::blue_green::BlueGreenConnectFactory> {
+        self.bg_connect_factories
+            .get(bgd_id)
+            .map(|entry| Arc::clone(entry.value()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitoring::blue_green::BlueGreenConnectFactory;
+
+    /// Never invoked: these tests compare factory identity, not behaviour.
+    fn unused_factory() -> BlueGreenConnectFactory {
+        Arc::new(|_props, _dialect, _info| unreachable!("factory is not called"))
+    }
+
+    #[test]
+    fn bg_connect_factory_is_absent_until_installed() {
+        let container = CoreServicesContainer::new();
+        assert!(container.bg_connect_factory("1").is_none());
+    }
+
+    #[test]
+    fn each_bgd_id_resolves_its_own_bg_connect_factory() {
+        let container = CoreServicesContainer::new();
+        let blue = unused_factory();
+        let green = unused_factory();
+
+        container.set_bg_connect_factory("blue".to_string(), || Arc::clone(&blue));
+        container.set_bg_connect_factory("green".to_string(), || Arc::clone(&green));
+
+        let installed_blue = container
+            .bg_connect_factory("blue")
+            .expect("a factory was installed for 'blue'");
+        let installed_green = container
+            .bg_connect_factory("green")
+            .expect("a factory was installed for 'green'");
+
+        assert!(Arc::ptr_eq(&installed_blue, &blue));
+        assert!(Arc::ptr_eq(&installed_green, &green));
+    }
+
+    #[test]
+    fn first_installed_bg_connect_factory_wins_within_one_bgd_id() {
+        let container = CoreServicesContainer::new();
+        let first = unused_factory();
+
+        container.set_bg_connect_factory("1".to_string(), || Arc::clone(&first));
+        container.set_bg_connect_factory("1".to_string(), || {
+            panic!("the factory must not be built when the key is already occupied")
+        });
+
+        let installed = container
+            .bg_connect_factory("1")
+            .expect("a factory was installed");
+        assert!(Arc::ptr_eq(&installed, &first));
     }
 }

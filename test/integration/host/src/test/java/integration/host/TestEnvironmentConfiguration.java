@@ -64,6 +64,10 @@ public class TestEnvironmentConfiguration {
   public boolean testBlueGreenOnly =
       Boolean.parseBoolean(System.getProperty("test-bg-only", "false"));
 
+  // How the blue/green switchover test authenticates: "password" (default) or "iam".
+  // Forwarded to the test container as BG_AUTH_MODE.
+  public String blueGreenAuthMode = System.getProperty("test-bg-auth-mode", "password");
+
   // Defaults to true: a global database bills for a cluster in every region it spans for the
   // whole run, so opting in has to be deliberate.
   public boolean noGlobalDatabase =
