@@ -24,3 +24,14 @@ pub const DEFAULT_EXPIRE: Duration = Duration::from_secs(5 * 60);
 
 /// Global expiring cache for host availability.
 pub static CACHE: LazyLock<CacheMap<String, HostAvailability>> = LazyLock::new(CacheMap::new);
+
+/// Remove every entry from the global host availability cache.
+///
+/// Not part of the supported API. It exists for the integration tests, which run
+/// many tests in one process: without a reset, a host that one test's failover
+/// marked unavailable stays hidden from host selection in the next test until its
+/// entry expires ([`DEFAULT_EXPIRE`]).
+#[doc(hidden)]
+pub fn clear_host_availability_cache() {
+    CACHE.clear();
+}

@@ -119,6 +119,8 @@ pub use encryption_services::{
 pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
+#[doc(hidden)]
+pub use host_availability_cache::clear_host_availability_cache;
 pub use host_info::{
     HostAvailability, HostAvailabilityStrategy, HostRole, HostSpec, HostSpecBuilder,
 };
