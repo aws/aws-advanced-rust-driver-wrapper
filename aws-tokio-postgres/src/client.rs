@@ -12,6 +12,7 @@ use crate::statement::{
     prepared_statement, seed_prepared_analysis,
 };
 use crate::transaction::AwsTransaction;
+use crate::transaction_builder::AwsTransactionBuilder;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::PluginError;
@@ -20,8 +21,15 @@ use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, create_standard_service_container,
     run_execute,
 };
+use std::future::Future;
+use std::pin::Pin;
 use tokio_postgres::SimpleQueryMessage;
 use tokio_postgres::types::{ToSql, Type};
+
+/// The future an [`AwsClient::execute_with`] closure returns. It may borrow the
+/// driver client for `'c`, so it can await calls on it.
+pub type ExecuteWithFuture<'c, R> =
+    Pin<Box<dyn Future<Output = Result<R, PluginError>> + Send + 'c>>;
 
 #[derive(Debug)]
 pub struct AwsClient<Tls>
@@ -147,6 +155,49 @@ where
         Ok(AwsTransaction::new(&self.container))
     }
 
+    /// Returns a builder for a transaction with an isolation level, access mode,
+    /// or deferrability.
+    ///
+    /// ```no_run
+    /// # use aws_tokio_postgres::{AwsClient, IsolationLevel, NoTls, PluginError};
+    /// # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), PluginError> {
+    /// let tx = client
+    ///     .build_transaction()
+    ///     .isolation_level(IsolationLevel::Serializable)
+    ///     .read_only(true)
+    ///     .start()
+    ///     .await?;
+    /// tx.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn build_transaction(&mut self) -> AwsTransactionBuilder<'_, Tls> {
+        AwsTransactionBuilder::new(self)
+    }
+
+    /// Checks that the connection is still usable with a minimal round trip.
+    ///
+    /// Routed through the plugin chain like any other call, so a probe that
+    /// fails on a broken connection lets failover replace it instead of only
+    /// reporting the failure.
+    pub async fn check_connection(&mut self) -> Result<(), PluginError> {
+        let ctx = self.container.pipeline_context();
+        run_execute(
+            self.container.plugins(),
+            &ctx,
+            &DBMethod::new(db_method::CONNECTION_PING, false, false, false, false),
+            |mut w| async move {
+                let r = w
+                    .inner_mut()
+                    .check_connection()
+                    .await
+                    .map_err(pg_plugin_error);
+                (w, r)
+            },
+        )
+        .await
+    }
+
     pub fn mark_transaction_unknown(&self) {
         self.container
             .plugin_service()
@@ -160,14 +211,80 @@ where
     /// Runs a closure against the raw `tokio_postgres::Client` inside the plugin
     /// pipeline.
     ///
-    /// The closure receives the underlying driver client directly, so column
-    /// encryption does not apply: writes through it are not encrypted and reads
-    /// are not decrypted. Do not use it on an encrypted table expecting the
-    /// encryption plugin to act.
-    pub async fn execute_with<F, Fut, R>(&mut self, f: F) -> Result<R, PluginError>
+    /// Plugins cover the closure only while it runs. Failover sees a network
+    /// error raised inside it; once it returns, they no longer see anything.
+    ///
+    /// # Finish all network work inside the closure
+    ///
+    /// Several driver types keep reading from or writing to the connection
+    /// after the call that created them returns: [`RowStream`] (from
+    /// `query_raw` and `query_typed_raw`), [`SimpleQueryStream`] (from
+    /// `simple_query_raw`), [`CopyOutStream`] (from `copy_out`) and
+    /// [`CopyInSink`] (from `copy_in`). They carry no lifetime, so the compiler
+    /// lets the closure return one. Do not: read each stream to the end, and
+    /// `finish` each sink, before the closure returns.
+    ///
+    /// A stream or sink that escapes the closure causes these problems:
+    ///
+    /// - A network error while it is polled reaches the caller as a raw driver
+    ///   error, and failover does not run.
+    /// - While it is held but not polled, the connection stops delivering
+    ///   replies, so every later call on this client waits behind it. A later
+    ///   call awaited on the same task never completes.
+    /// - An unfinished `CopyInSink` leaves the session in COPY mode, where the
+    ///   server rejects ordinary statements.
+    /// - If a failover replaces the connection, a stream still attached to the
+    ///   old one can finish reading from it, possibly from a demoted writer.
+    ///
+    /// The closure returns a boxed future so it can borrow the client:
+    ///
+    /// ```no_run
+    /// # use aws_tokio_postgres::{AwsClient, NoTls, PluginError};
+    /// # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), PluginError> {
+    /// use futures_util::TryStreamExt;
+    ///
+    /// let count = client
+    ///     .execute_with(|c| {
+    ///         Box::pin(async move {
+    ///             let stream = c
+    ///                 .query_raw("SELECT generate_series(1, 1000)", std::iter::empty::<i32>())
+    ///                 .await
+    ///                 .map_err(|e| PluginError::configuration(e.to_string()))?;
+    ///             // Drained here, inside the pipeline.
+    ///             let rows: Vec<_> = stream
+    ///                 .try_collect()
+    ///                 .await
+    ///                 .map_err(|e| PluginError::configuration(e.to_string()))?;
+    ///             Ok(rows.len())
+    ///         })
+    ///     })
+    ///     .await?;
+    /// # let _ = count;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # What the plugins do not see
+    ///
+    /// The call carries no SQL, so plugins and transaction tracking cannot
+    /// inspect what the closure runs:
+    ///
+    /// - A `BEGIN`, `COMMIT`, `ROLLBACK` or `SET` issued inside it is not
+    ///   tracked. Use [`transaction`](Self::transaction),
+    ///   [`build_transaction`](Self::build_transaction) and the
+    ///   [`AwsGenericClient`] methods for statements that change transaction or
+    ///   session state.
+    /// - Column encryption does not apply: writes through it are not encrypted
+    ///   and reads are not decrypted. Do not use it on an encrypted table
+    ///   expecting the encryption plugin to act.
+    ///
+    /// [`RowStream`]: tokio_postgres::RowStream
+    /// [`SimpleQueryStream`]: tokio_postgres::SimpleQueryStream
+    /// [`CopyOutStream`]: tokio_postgres::CopyOutStream
+    /// [`CopyInSink`]: tokio_postgres::CopyInSink
+    pub async fn execute_with<F, R>(&mut self, f: F) -> Result<R, PluginError>
     where
-        F: FnOnce(&mut tokio_postgres::Client) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<R, PluginError>> + Send,
+        F: for<'c> FnOnce(&'c mut tokio_postgres::Client) -> ExecuteWithFuture<'c, R> + Send,
         R: Send + 'static,
     {
         let ctx = self.container.pipeline_context();

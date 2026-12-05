@@ -16,10 +16,41 @@
 
 //! AWS Advanced Rust Driver Wrapper for tokio-postgres.
 //!
-//! Use `aws_tokio_postgres::connect(&app, conn_str, tls)` to get an `AwsClient`.
-//! The connection is driven inside the wrapper (background task).
+//! Use [`connect`] to get an [`AwsClient`], a wrapper for
+//! `tokio_postgres::Client` that routes every operation through the plugin
+//! chain (topology, failover, auth, etc.). The connection is driven inside the
+//! wrapper by a background task. Methods return `Result<T, PluginError>`.
+//! Drop the client to close the connection.
 //!
-//! Query methods on `AwsClient` return `Result<T, PluginError>`.
+//! Driver calls without a wrapper method, such as `query_raw` or `copy_in`, go
+//! through [`execute_with`](AwsClient::execute_with); read its limits first.
+//!
+//! # Transactions
+//!
+//! [`transaction`](AwsClient::transaction) and
+//! [`build_transaction`](AwsClient::build_transaction) return an
+//! [`AwsTransaction`] guard:
+//!
+//! ```no_run
+//! # use aws_tokio_postgres::{AwsClient, AwsGenericClient, IsolationLevel, NoTls, PluginError};
+//! # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), PluginError> {
+//! let mut tx = client
+//!     .build_transaction()
+//!     .isolation_level(IsolationLevel::RepeatableRead)
+//!     .start()
+//!     .await?;
+//! tx.execute("UPDATE t SET n = n + 1", &[]).await?;
+//! tx.commit().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A failover inside a transaction fails the call with
+//! [`FailoverError::TransactionStateUnknown`]; start a new transaction to retry.
+//!
+//! See the [documentation site](https://aws.github.io/aws-advanced-wrapper-docs/rust/overview)
+//! for failover behavior, savepoints, query cancellation and unsupported
+//! features.
 
 mod bound_params;
 mod client;
@@ -41,6 +72,7 @@ mod statement;
 #[cfg(test)]
 mod test_support;
 mod transaction;
+mod transaction_builder;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
 pub use aws_advanced_rust_driver_wrapper_core::PluginError;
@@ -52,7 +84,7 @@ pub use aws_advanced_rust_driver_wrapper_core::{
 };
 #[cfg(feature = "aws-deadpool")]
 pub use aws_deadpool::PoolSizing;
-pub use client::AwsClient;
+pub use client::{AwsClient, ExecuteWithFuture};
 pub use client_wrapper::TokioPgClientWrapper;
 pub use connection_props::TokioPgConnectionStringParser;
 pub use dialect::TokioDriverDialect;
@@ -67,8 +99,9 @@ pub use query_executor::TokioPgQueryExecutor;
 pub use row::{AwsRowIndex, Row, RowError};
 pub use statement::{AwsStatement, ToAwsStatement, ToAwsStatementType};
 pub use transaction::AwsTransaction;
+pub use transaction_builder::AwsTransactionBuilder;
 
-pub use tokio_postgres::NoTls;
+pub use tokio_postgres::{IsolationLevel, NoTls};
 
 /// Connect using a libpq-style connection string and TLS connector, applying
 /// the default configuration.

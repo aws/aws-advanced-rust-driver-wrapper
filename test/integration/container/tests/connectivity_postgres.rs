@@ -35,7 +35,7 @@ use aws_rust_integration_tests::{
     require_single_region_target, rustls_config, sqlx_pg_url, tokio_conn_str,
 };
 use aws_sqlx_postgres::{App as SqlxApp, AwsPgConnection};
-use aws_tokio_postgres::{App as TokioApp, AwsGenericClient, connect};
+use aws_tokio_postgres::{App as TokioApp, AwsGenericClient, IsolationLevel, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Run the deployment-appropriate connectivity query on a tokio connection and
@@ -238,6 +238,180 @@ async fn tokio_postgres_sql_visibility_transaction_state() {
         .execute("ROLLBACK", &[])
         .await
         .expect("cleanup ROLLBACK");
+}
+
+/// `check_connection` reaches the server on a healthy tokio-postgres connection.
+#[tokio::test]
+async fn tokio_postgres_check_connection() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    client
+        .check_connection()
+        .await
+        .expect("check_connection on a healthy connection");
+}
+
+/// A built transaction applies its options on the server and is tracked as open
+/// until it ends.
+#[tokio::test]
+async fn tokio_postgres_build_transaction_applies_options() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    let mut tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::Serializable)
+        .read_only(true)
+        .start()
+        .await
+        .expect("start a serializable read-only transaction");
+
+    let isolation: String = tx
+        .query_one("SHOW transaction_isolation", &[])
+        .await
+        .expect("read isolation level")
+        .get(0);
+    assert_eq!(isolation, "serializable");
+    let read_only: String = tx
+        .query_one("SHOW transaction_read_only", &[])
+        .await
+        .expect("read access mode")
+        .get(0);
+    assert_eq!(read_only, "on");
+    tx.rollback().await.expect("rollback");
+
+    assert!(
+        !client.in_transaction(),
+        "rollback must clear the in-transaction flag"
+    );
+}
+
+/// Starting a built transaction while one is already open is refused, so the
+/// requested options are never silently dropped.
+#[tokio::test]
+async fn tokio_postgres_build_transaction_refuses_an_open_transaction() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    client.batch_execute("BEGIN").await.expect("raw BEGIN");
+    assert!(client.in_transaction());
+
+    let refused = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::Serializable)
+        .start()
+        .await
+        .is_err();
+    assert!(
+        refused,
+        "a second transaction must not start inside the first"
+    );
+    assert!(
+        client.in_transaction(),
+        "the refused start must leave the open transaction tracked"
+    );
+
+    client
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("cleanup ROLLBACK");
+}
+
+/// Dropping a transaction guard without commit or rollback ends the server-side
+/// transaction, so later calls on the client do not run inside it.
+#[tokio::test]
+async fn tokio_postgres_dropped_transaction_rolls_back() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    {
+        let mut tx = client
+            .build_transaction()
+            .start()
+            .await
+            .expect("start transaction");
+        // A SET LOCAL lasts only until the transaction ends.
+        tx.batch_execute("SET LOCAL application_name = 'dropped_tx_probe'")
+            .await
+            .expect("SET LOCAL");
+    }
+
+    assert!(
+        !client.in_transaction(),
+        "dropping the guard must clear the in-transaction flag"
+    );
+    let app_name: String = client
+        .query_one("SHOW application_name", &[])
+        .await
+        .expect("read application_name")
+        .get(0);
+    assert_ne!(
+        app_name, "dropped_tx_probe",
+        "the dropped transaction must be rolled back on the server"
+    );
+}
+
+/// A closure passed to `execute_with` can borrow the driver client and await
+/// calls on it.
+#[tokio::test]
+async fn tokio_postgres_execute_with_runs_driver_calls() {
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::TokioPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
+    let app = TokioApp::new();
+    let mut client = connect(&app, &tokio_conn_str(&target), tls)
+        .await
+        .expect("tokio-postgres connect");
+
+    let value: i32 = client
+        .execute_with(|c| {
+            Box::pin(async move {
+                let row = c
+                    .query_one("SELECT $1::int", &[&7i32])
+                    .await
+                    .map_err(|e| aws_tokio_postgres::PluginError::configuration(e.to_string()))?;
+                Ok(row.get(0))
+            })
+        })
+        .await
+        .expect("execute_with query");
+    assert_eq!(value, 7);
 }
 
 /// Parameterized query via sqlx-postgres.

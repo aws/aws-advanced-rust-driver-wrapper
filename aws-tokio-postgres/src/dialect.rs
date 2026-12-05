@@ -194,6 +194,27 @@ mod tests {
     }
 
     // =========================================================================
+    // network_bound_methods
+    // =========================================================================
+
+    /// A liveness probe must report the connection as it is, so no plugin keyed
+    /// off this list may hold it back, and the analyzer must not read SQL from it.
+    #[rstest]
+    fn connection_ping_is_neither_network_bound_nor_sql(dialect: TokioDriverDialect<NoTls>) {
+        assert!(
+            !dialect
+                .network_bound_methods()
+                .contains(&db_method::CONNECTION_PING)
+        );
+        let methods = dialect.execute_sql_methods();
+        assert!(
+            !methods
+                .iter()
+                .any(|m| m.name() == db_method::CONNECTION_PING)
+        );
+    }
+
+    // =========================================================================
     // Debug impl
     // =========================================================================
 
