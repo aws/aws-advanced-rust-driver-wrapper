@@ -41,6 +41,7 @@ use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
+use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
 use crate::{SessionStateMutable, db_method};
@@ -305,6 +306,28 @@ impl RwSplitEngine {
         }
 
         OldConnectionSuggestedAction::NoOpinion
+    }
+
+    /// Open a connection through the open pipeline, verifying the initial connection's
+    /// role when configured. Delegates to the initial-connection-handler seam; the
+    /// plugin's `open` hook forwards here. See
+    /// [`InitialConnectionHandlerSeam::on_connect`](super::seams::InitialConnectionHandlerSeam::on_connect).
+    pub async fn verify_initial_connection<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        host_spec: &HostSpec,
+        ctx: &PipelineContext<'_, D, P>,
+        is_initial_connection: bool,
+        open_func: &OpenFunc<'_, D>,
+    ) -> Result<D::Wrapper, PluginError>
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        self.helpers_for(ctx)
+            .initial_connection_handler
+            .on_connect(plugins, host_spec, ctx, is_initial_connection, open_func)
+            .await
     }
 
     /// Resolve the role the current call should run against, from the method being run,

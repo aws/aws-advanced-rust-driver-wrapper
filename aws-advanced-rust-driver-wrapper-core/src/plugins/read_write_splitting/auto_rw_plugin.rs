@@ -38,9 +38,8 @@ use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
-use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{
-    ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc, ExecuteOutput,
+    ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc, ExecuteOutput, OpenFunc,
 };
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 
@@ -98,26 +97,33 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         &self.subscribed_methods
     }
 
-    /// Build the engine's seam bundle from this connection's properties, then open
-    /// through the rest of the chain. The initial connection always comes through here,
-    /// so the bundle exists before any statement runs.
-    ///
-    // TODO(Stage 7): verify the initial connection's role with the bundle's
-    //   `initial_connection_handler`.
+    /// Opens a connection and, on the initial connection with `verifyInitialConnectionRole`
+    /// enabled, verifies the opened connection's actual role against the database,
+    /// correcting the recorded role on a mismatch. All logic lives in
+    /// [`RwSplitEngine::verify_initial_connection`], which also builds the engine's seam
+    /// bundle from this connection's properties; this hook just forwards. A later
+    /// read/write switch needs no verification (its target host's role is known from
+    /// topology), so only the initial connection is probed.
     async fn open<D, P>(
         &self,
-        _plugins: &[ConnectionPluginEnum],
+        plugins: &[ConnectionPluginEnum],
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-        _is_initial_connection: bool,
+        is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
     ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        self.engine.helpers_for(ctx);
-        open_func(host_spec).await
+        log::debug!(
+            "[AutoRwSplit] open() host={}:{} initial={is_initial_connection}",
+            host_spec.host,
+            host_spec.port
+        );
+        self.engine
+            .verify_initial_connection(plugins, host_spec, ctx, is_initial_connection, open_func)
+            .await
     }
 
     /// Routes the call: resolves the target role from the parsed SQL analysis
@@ -126,8 +132,6 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// connection the pipeline is carrying to the target. All orchestration lives in
     /// [`RwSplitEngine::perform_switch`]; `execute` hands it the plugin chain and the
     /// in-flight wrapper, then runs the operation on whichever connection results.
-    ///
-    // TODO(Stage 7): override `open` to verify the initial connection's role.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -514,6 +518,9 @@ mod tests {
             "readerHostSelectorStrategy",
             crate::host_selector::STRATEGY_ROUND_ROBIN,
         );
+        // This test is about where the bundle comes from, not role verification (which
+        // has its own tests and would need a scripted role answer here).
+        env.props.set("verifyInitialConnectionRole", "false");
         assert!(env.auto_plugin().engine().helpers().is_none());
 
         let ctx = env.ctx();
@@ -1175,6 +1182,150 @@ mod tests {
                 .cached_host(CacheSlot::Writer)
                 .is_none(),
             "nothing may be parked when the switch was vetoed"
+        );
+    }
+
+    // ─── Stage 7: initial-connection role verification ────────────────────────
+
+    /// An env on a plain PostgreSQL deployment with the dialect pinned (so opening runs no
+    /// dialect-detection probe, leaving the role probe as the sole consumer of the
+    /// scripted roles), the given scripted `host_role` answers, and extra properties.
+    fn rw_env(roles: impl IntoIterator<Item = bool>, props: &[(&str, &str)]) -> Env {
+        let mut env = PluginEnv::with_dialect("writer.example.com", "pg", roles);
+        for (name, value) in props {
+            env.props.set(*name, *value);
+        }
+        env.plugins = vec![
+            ConnectionPlugin::AutoReadWriteSplittingPlugin(AutoReadWriteSplittingPlugin::new()),
+            ConnectionPlugin::DefaultConnectionPlugin(DefaultConnectionPlugin::new()),
+        ];
+        Env(env)
+    }
+
+    /// An env whose scripted `host_role` probe reports `is_reader`; `verify` controls
+    /// `verifyInitialConnectionRole`.
+    fn verify_env(is_reader: bool, verify: bool) -> Env {
+        rw_env(
+            [is_reader],
+            &[(
+                "verifyInitialConnectionRole",
+                if verify { "true" } else { "false" },
+            )],
+        )
+    }
+
+    /// Open the initial connection through the chain to the given host.
+    async fn open_initial(env: &Env, target: &HostSpec) -> Result<(), PluginError> {
+        let ctx = env.ctx();
+        crate::plugin_manager::run_open(&env.plugins, target, &ctx, None, true)
+            .await
+            .map(|_wrapper| ())
+    }
+
+    /// When the probed role disagrees with the topology-attributed role, the routed host
+    /// spec is corrected to the probed role so the connection is registered as what it
+    /// actually is. Here the host is labelled Writer but the server reports a reader.
+    #[tokio::test]
+    async fn initial_connection_role_mismatch_corrects_the_routed_role() {
+        let env = verify_env(/* is_reader */ true, /* verify */ true);
+        // The host we try to open is labelled a writer...
+        let target = host("writer.example.com", HostRole::Writer);
+        open_initial(&env, &target).await.unwrap();
+
+        // ...but the probe said reader, so the routed host is corrected to Reader.
+        let routed = env
+            .holder
+            .routed_host_spec()
+            .expect("the handler records a routed host after verification");
+        assert_eq!(
+            routed.role,
+            HostRole::Reader,
+            "the routed role must be corrected to the probed role"
+        );
+    }
+
+    /// When the probed role matches the attributed role, the routed host keeps that role.
+    #[tokio::test]
+    async fn initial_connection_role_match_keeps_the_role() {
+        let env = verify_env(/* is_reader */ false, /* verify */ true);
+        let target = host("writer.example.com", HostRole::Writer);
+        open_initial(&env, &target).await.unwrap();
+
+        let routed = env
+            .holder
+            .routed_host_spec()
+            .expect("a routed host is recorded");
+        assert_eq!(
+            routed.role,
+            HostRole::Writer,
+            "a matching role is left unchanged"
+        );
+    }
+
+    /// With `verifyInitialConnectionRole=false`, no probe runs and the role is not
+    /// touched — even though the scripted probe (were it consulted) would say reader.
+    #[tokio::test]
+    async fn verification_disabled_does_not_probe_or_correct() {
+        let env = verify_env(/* is_reader */ true, /* verify */ false);
+        let target = host("writer.example.com", HostRole::Writer);
+        open_initial(&env, &target).await.unwrap();
+
+        // No routed host recorded by the handler (it short-circuited before the probe),
+        // so the current host keeps the attributed writer role after registration.
+        assert!(
+            env.holder.routed_host_spec().is_none(),
+            "verification disabled must not record a corrected routed host"
+        );
+    }
+
+    /// The strategy guard runs before opening, regardless of verification: a host whose
+    /// role is `Unknown` cannot be matched to a reader strategy, so the connection is
+    /// rejected with a configuration error.
+    #[tokio::test]
+    async fn unknown_host_role_is_rejected_before_opening() {
+        // verify=false to prove the guard is independent of role verification.
+        let env = verify_env(/* is_reader */ false, /* verify */ false);
+        let target = host("some-host.example.com", HostRole::Unknown);
+        let err = open_initial(&env, &target)
+            .await
+            .expect_err("an unknown host role must be rejected");
+        assert!(
+            matches!(err, PluginError::Configuration(_)),
+            "expected a configuration error, got {err:?}"
+        );
+    }
+
+    /// A reader strategy the chain does not recognize is rejected up front.
+    #[tokio::test]
+    async fn unsupported_reader_strategy_is_rejected() {
+        let env = rw_env(
+            [false],
+            &[("readerHostSelectorStrategy", "definitely-not-a-strategy")],
+        );
+
+        let target = host("writer.example.com", HostRole::Writer);
+        let err = open_initial(&env, &target)
+            .await
+            .expect_err("an unsupported reader strategy must be rejected");
+        assert!(
+            matches!(err, PluginError::Configuration(_)),
+            "expected a configuration error, got {err:?}"
+        );
+    }
+
+    /// On a topology-backed host list (the only live kind today), a role probe that
+    /// cannot be answered is fatal: the connection attempt fails rather than routing
+    /// against an unverifiable role. An empty role script makes `query_bool` return
+    /// `None`, which the dialect maps to a host-role error.
+    #[tokio::test]
+    async fn topology_probe_failure_fails_the_connection() {
+        // Empty script → query_bool yields None → host_role errors.
+        let env = rw_env(std::iter::empty::<bool>(), &[]);
+
+        let target = host("writer.example.com", HostRole::Writer);
+        assert!(
+            open_initial(&env, &target).await.is_err(),
+            "a topology-provider probe failure must fail the connection"
         );
     }
 }
