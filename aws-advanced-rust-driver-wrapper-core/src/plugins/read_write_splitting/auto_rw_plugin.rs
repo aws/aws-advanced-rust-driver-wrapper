@@ -28,12 +28,15 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
+use enumset::EnumSet;
 
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
+use crate::node_change_options::NodeChangeOptions;
+use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{
@@ -124,8 +127,7 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// [`RwSplitEngine::perform_switch`]; `execute` hands it the plugin chain and the
     /// in-flight wrapper, then runs the operation on whichever connection results.
     ///
-    // TODO(Stage 6): override `notify_connection_changed` for sticky-cache lifecycle, and
-    //   cache the replaced connection for reuse on the next flip.
+    // TODO(Stage 7): override `open` to verify the initial connection's role.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -152,6 +154,18 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
 
         let wrapper = current.expect("a connection switch always leaves a connection in place");
         execute_func(wrapper).await
+    }
+
+    /// Reacts to a connection change notified by the pipeline (e.g. a failover that
+    /// promoted a reader to writer): delegates to the engine, which invalidates any
+    /// parked connection whose host's new role no longer matches the cache slot it sits
+    /// in, so a stale reader/writer is never reused after a role change.
+    fn notify_connection_changed(
+        &self,
+        changes: EnumSet<NodeChangeOptions>,
+    ) -> OldConnectionSuggestedAction {
+        log::debug!("[AutoRwSplit] notify_connection_changed() changes={changes:?}");
+        self.engine.handle_connection_changed(changes)
     }
 }
 
@@ -741,6 +755,426 @@ mod tests {
                 .engine()
                 .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
                 .is_none()
+        );
+    }
+
+    // ─── Stage 6: connection reuse + notify_connection_changed ────────────────
+
+    use crate::node_change_options::NodeChangeOptions;
+    use crate::plugins::read_write_splitting::connection_cache::CacheSlot;
+    use enumset::EnumSet;
+
+    const TAG_READER: &[u8] = b"reader-connection";
+
+    /// A writer + a single reader, so the reader host a read routes to is deterministic
+    /// (reuse assertions compare the exact parked host).
+    fn single_reader_topology() -> Vec<HostSpec> {
+        vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Reader),
+        ]
+    }
+
+    /// Force a write decision by planting a writer routing hint.
+    fn plant_write_decision(ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
+        ctx.update_sql_context(|sql| sql.routing_hint = Some(RoutingHint::Writer));
+    }
+
+    /// Overwrite the current connection's identity tag (replacing any existing bytes), so
+    /// a later reuse can be recognized by that exact tag.
+    fn retag_current(env: &Env, tag: &[u8]) {
+        env.holder
+            .with_client_wrapper_mut(|w| {
+                let inner = w.inner_mut();
+                inner.clear();
+                inner.extend_from_slice(tag);
+            })
+            .expect("a current connection is present");
+    }
+
+    /// Run one execute call on `env` with the SqlContext already planted on `ctx`.
+    async fn run_once(env: &Env, ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
+        let method = exec_method();
+        let _: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, ctx, &method, |w| async move {
+                (w, Ok(0u8))
+            })
+            .await;
+    }
+
+    /// Flipping read → write → read reuses the parked connections: the writer parked on
+    /// the first read comes back on the write (recognized by its tag, which a fresh
+    /// connect would not carry), and the reader parked on the write comes back on the
+    /// second read. This is the whole point of the cache.
+    #[tokio::test]
+    async fn flipping_roles_reuses_parked_connections() {
+        let env = Env::new().with_topology(single_reader_topology());
+        env.seed_old_connection().await; // current = writer, tagged TAG_OLD
+
+        // 1. Read: switch to a freshly opened reader; the writer (TAG_OLD) is parked.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        assert_ne!(env.current_tag(), TAG_OLD, "on a fresh reader now");
+        // Tag the reader so its reuse is recognizable.
+        retag_current(&env, TAG_READER);
+
+        // 2. Write: must reuse the parked writer — recognized by TAG_OLD. A fresh connect
+        //    would produce an empty tag, so this proves reuse, not reopen.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Writer);
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "the write must reuse the parked writer connection, not open a new one"
+        );
+
+        // 3. Read again: must reuse the parked reader — recognized by TAG_READER.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        assert_eq!(
+            env.current_tag(),
+            TAG_READER,
+            "the read must reuse the parked reader connection, not open a new one"
+        );
+    }
+
+    /// With a short keep-alive, a parked **reader** that has expired is not reused: the
+    /// flip back to a reader opens a fresh connection instead (empty tag). The keep-alive
+    /// applies to the reader slot only (the writer never expires — see
+    /// `the_writer_slot_is_reused_regardless_of_keep_alive`).
+    #[tokio::test]
+    async fn an_expired_cached_reader_is_not_reused() {
+        // 1ms keep-alive so the parked reader expires before the second read. The seam
+        // bundle is built from the connection properties on first use.
+        let mut env = Env::new();
+        env.props.set("cachedReaderKeepAliveTimeoutMs", "1");
+        let env = env.with_topology(single_reader_topology());
+        env.seed_old_connection().await; // current = writer, tagged TAG_OLD
+
+        // 1. Read: open a reader; tag it so a reuse would be recognizable.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        retag_current(&env, TAG_READER);
+
+        // 2. Write: reuse the parked writer; the reader (TAG_READER) is now parked with a
+        //    1ms keep-alive.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Writer);
+
+        // 3. Let the reader keep-alive lapse, then read again: the expired reader is
+        //    evicted, so a fresh reader is opened (not the parked TAG_READER).
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        assert_ne!(
+            env.current_tag(),
+            TAG_READER,
+            "an expired parked reader must not be reused"
+        );
+    }
+
+    /// The writer slot never expires: even with a 1ms keep-alive configured, a parked
+    /// writer is reused on the flip back (matching JDBC, where only the reader carries a
+    /// keep-alive deadline).
+    #[tokio::test]
+    async fn the_writer_slot_is_reused_regardless_of_keep_alive() {
+        let mut env = Env::new();
+        env.props.set("cachedReaderKeepAliveTimeoutMs", "1");
+        let env = env.with_topology(single_reader_topology());
+        env.seed_old_connection().await; // current = writer, tagged TAG_OLD
+
+        // Read: park the writer (TAG_OLD).
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+
+        // Let the (writer-irrelevant) keep-alive lapse, then write: the writer is reused.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Writer);
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "the writer slot must be reused regardless of keep-alive"
+        );
+    }
+
+    /// A role-changing `notify_connection_changed` conservatively drops the cache: the
+    /// hook has no live topology, so rather than risk reusing a connection whose host was
+    /// promoted, it invalidates both slots. The next flip reopens. (The authoritative,
+    /// per-host staleness check runs at reuse time against live topology; see
+    /// `a_cached_connection_whose_host_changed_role_is_not_reused`.)
+    #[tokio::test]
+    async fn notify_connection_changed_drops_the_cache_on_a_role_change() {
+        let env = Env::new().with_topology(single_reader_topology());
+        env.seed_old_connection().await;
+
+        // Read: park the writer (TAG_OLD).
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Writer)
+                .is_some(),
+            "the writer is parked after the read"
+        );
+
+        // A role-changing notification drops both cached slots.
+        let action = env
+            .auto_plugin()
+            .notify_connection_changed(EnumSet::only(NodeChangeOptions::PromotedToWriter));
+        assert_eq!(action, OldConnectionSuggestedAction::NoOpinion);
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Writer)
+                .is_none(),
+            "a role change drops the cached writer"
+        );
+
+        // Write: nothing to reuse, so a fresh writer is opened (empty tag, not TAG_OLD).
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Writer);
+        assert_ne!(
+            env.current_tag(),
+            TAG_OLD,
+            "the dropped writer must not be reused after a role-change notification"
+        );
+    }
+
+    /// A non-role-changing notification leaves the cache intact: the parked writer is
+    /// still reused on the flip back.
+    #[tokio::test]
+    async fn notify_connection_changed_keeps_the_cache_when_no_role_changed() {
+        let env = Env::new().with_topology(single_reader_topology());
+        env.seed_old_connection().await;
+
+        // Read: park the writer (TAG_OLD).
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+
+        // An empty change set is not a role change: the cache survives.
+        let action = env
+            .auto_plugin()
+            .notify_connection_changed(EnumSet::empty());
+        assert_eq!(action, OldConnectionSuggestedAction::NoOpinion);
+
+        // Write: the still-parked writer is reused.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "a cached connection survives a non-role-changing notification"
+        );
+    }
+
+    /// Reuse-time staleness: a reader parked in the Reader slot whose host is later
+    /// re-reported as a **writer** in the topology is not reused. The reuse path
+    /// re-validates the parked host's role against the live topology and, finding a
+    /// mismatch, drops it and opens fresh.
+    #[tokio::test]
+    async fn a_cached_connection_whose_host_changed_role_is_not_reused() {
+        let env = Env::new().with_topology(single_reader_topology());
+        env.seed_old_connection().await;
+
+        // Read: open reader-1 and park the writer; tag the reader.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        retag_current(&env, TAG_READER);
+
+        // Write: reuse the writer; reader-1 is now parked in the Reader slot.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Reader)
+                .unwrap()
+                .host,
+            "reader-1.example.com"
+        );
+
+        // Topology changes: reader-1 is now a WRITER (a promotion). The parked reader's
+        // slot no longer matches its live role.
+        env.holder.set_hosts(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Writer),
+        ]);
+
+        // Read again: the parked reader-1 is stale (now a writer), so it must not be
+        // reused. With no other reader, resolution falls back to the writer.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_ne!(
+            env.current_tag(),
+            TAG_READER,
+            "a parked reader whose host became a writer must not be reused"
+        );
+        // And the stale entry was dropped from the slot.
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Reader)
+                .is_none(),
+            "the stale reader entry is invalidated at reuse time"
+        );
+    }
+
+    /// A reader parked in the Reader slot whose host has left the topology entirely is not
+    /// reused: the reuse path looks the parked host up in the live topology, finds no
+    /// entry, and drops the parked connection. A fresh reader is then opened from the
+    /// hosts that remain.
+    #[tokio::test]
+    async fn a_cached_reader_whose_host_left_the_topology_is_dropped() {
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Reader),
+        ]);
+        env.seed_old_connection().await;
+
+        // Read: open reader-1 and park the writer; tag the reader.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "reader-1.example.com"
+        );
+        retag_current(&env, TAG_READER);
+
+        // Write: reuse the writer; reader-1 is now parked in the Reader slot.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Reader)
+                .unwrap()
+                .host,
+            "reader-1.example.com"
+        );
+
+        // Topology changes: reader-1 is gone and reader-2 takes its place.
+        env.holder.set_hosts(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-2.example.com", HostRole::Reader),
+        ]);
+
+        // Read again: the parked reader-1 is no longer in the topology, so it must not be
+        // reused; a fresh connection to reader-2 is opened instead.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "reader-2.example.com",
+            "a reader missing from the topology must be replaced by one that is present"
+        );
+        assert_ne!(
+            env.current_tag(),
+            TAG_READER,
+            "a parked reader whose host left the topology must not be reused"
+        );
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Reader)
+                .is_none(),
+            "the departed reader's entry is dropped from the slot"
+        );
+    }
+
+    /// Reuse rate: with multiple readers, the parked reader is reused on every read↔write
+    /// flip, not re-selected. Reuse restores the parked reader's own host regardless of
+    /// what the strategy would pick, so flipping back lands on the same reader (recognized
+    /// by its tag) rather than reopening a possibly-different one.
+    #[tokio::test]
+    async fn a_parked_reader_is_reused_with_multiple_readers() {
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("reader-1.example.com", HostRole::Reader),
+            host("reader-2.example.com", HostRole::Reader),
+            host("reader-3.example.com", HostRole::Reader),
+        ]);
+        env.seed_old_connection().await;
+
+        // 1. Read: open some reader; tag it so a reuse is recognizable.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        let first_reader = env.holder.current_host().unwrap().host;
+        retag_current(&env, TAG_READER);
+
+        // 2. Write: reuse the parked writer; the reader is parked.
+        let ctx = env.ctx();
+        plant_write_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Writer);
+
+        // 3. Read again: must reuse the *same* parked reader (TAG_READER), not re-select
+        //    among the three readers and reopen.
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+        assert_eq!(env.holder.current_host().unwrap().role, HostRole::Reader);
+        assert_eq!(
+            env.current_tag(),
+            TAG_READER,
+            "the parked reader must be reused on every flip, not re-selected"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            first_reader,
+            "reuse restores the parked reader's own host"
+        );
+    }
+
+    /// A connection is never parked while a transaction is in progress. The gate blocks a
+    /// switch mid-transaction, so no park happens, and nothing is cached to reuse.
+    #[tokio::test]
+    async fn no_connection_is_parked_mid_transaction() {
+        let env = Env::new().with_topology(single_reader_topology());
+        env.seed_old_connection_in_transaction().await;
+
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        run_once(&env, &ctx).await;
+
+        // No switch happened (gate pinned it), so the writer slot holds nothing.
+        assert_eq!(env.current_tag(), TAG_OLD, "stayed put mid-transaction");
+        assert!(
+            env.auto_plugin()
+                .engine()
+                .cached_host(CacheSlot::Writer)
+                .is_none(),
+            "nothing may be parked when the switch was vetoed"
         );
     }
 }

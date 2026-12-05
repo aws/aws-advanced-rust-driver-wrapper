@@ -24,12 +24,12 @@
 //! assembly of enum variants, with no change to the engine.
 
 use super::seams::{
-    ConnectionCachePolicySeam, ConnectionUpdatePolicySeam, InitialConnectionHandlerSeam,
-    ReaderResolverSeam, RoleClassifierSeam, RoutingSignalSeam, SwitchGateSeam,
-    TopologyRefresherSeam, WriterResolverSeam,
+    ConnectionCachePolicySeam, InitialConnectionHandlerSeam, ReaderResolverSeam,
+    RoleClassifierSeam, RoutingSignalSeam, SwitchGateSeam, TopologyRefresherSeam,
+    WriterResolverSeam,
 };
 
-/// Immutable bundle of the nine seams for a read/write splitting assembly.
+/// Immutable bundle of the eight seams for a read/write splitting assembly.
 ///
 /// Every seam is required, so a variant's factory builds the bundle as a struct
 /// literal: a missing seam is a compile error rather than a runtime panic.
@@ -43,16 +43,14 @@ pub struct RwSplitHelpers {
     pub reader_resolver: ReaderResolverSeam,
     pub cache_policy: ConnectionCachePolicySeam,
     pub initial_connection_handler: InitialConnectionHandlerSeam,
-    pub connection_update_policy: ConnectionUpdatePolicySeam,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plugins::read_write_splitting::seams::{
-        DefaultCachePolicy, RoleBasedUpdatePolicy, SqlRoutingSignal, TopologyReaderResolver,
-        TopologyRefresherImpl, TopologyRoleClassifier, TopologyWriterResolver,
-        TransactionAwareGate, VerifyRoleOnConnect,
+        DefaultCachePolicy, SqlRoutingSignal, TopologyReaderResolver, TopologyRefresherImpl,
+        TopologyRoleClassifier, TopologyWriterResolver, TransactionAwareGate, VerifyRoleOnConnect,
     };
 
     fn helpers() -> RwSplitHelpers {
@@ -67,7 +65,6 @@ mod tests {
             initial_connection_handler: InitialConnectionHandlerSeam::VerifyRole(
                 VerifyRoleOnConnect::new("random", true),
             ),
-            connection_update_policy: ConnectionUpdatePolicySeam::RoleBased(RoleBasedUpdatePolicy),
         }
     }
 
