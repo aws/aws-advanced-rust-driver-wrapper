@@ -12,11 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Reader resolver seam — selects (and later opens) a reader connection.
+//! Reader resolver seam — selects a reader host (and, from Stage 5, opens it).
 //!
 //! The `auto` variant uses [`TopologyReaderResolver`], which selects a reader from the
 //! topology using the configured `readerHostSelectorStrategy`. The future `simple`
-//! variant connects to a configured read endpoint instead.
+//! variant resolves a configured read endpoint instead.
+
+use crate::connection_props::ConnectionStringParser;
+use crate::driver_dialect::DriverDialect;
+use crate::host_info::{HostRole, HostSpec};
+use crate::pipeline_context::PipelineContext;
+use crate::plugins::connection_plugin::ConnectionPlugin;
+
+/// The outcome of resolving a reader host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReaderResolution {
+    /// A reader host was selected.
+    Reader(HostSpec),
+    /// No reader was available (single-host cluster, or no reader in the topology), so
+    /// the writer host is used instead. Mirrors the JDBC writer-fallback behavior.
+    WriterFallback(HostSpec),
+    /// Neither a reader nor a writer could be found in the topology.
+    None,
+}
 
 /// Internal contract every reader-resolver variant implements. Not part of the public
 /// API: the enum [`ReaderResolverSeam`] is the dispatch surface (mirrors the private
@@ -25,10 +43,6 @@ pub(crate) trait ReaderResolver {
     /// A human-readable name for logs and tests.
     fn name(&self) -> &'static str;
 
-    // TODO(Stage 4): add the JDBC `switch_to_reader` member — an async, fallible
-    // method taking the call-time context that selects a reader via
-    // `PluginService::get_host_spec_by_strategy`, opens a connection to it, and
-    // switches the current connection (with single-host-cluster -> writer fallback).
     // TODO(Stage 6): add `close_stale_reader_if_necessary` for the sticky-cache
     // lifecycle (close the cached reader when its host leaves the allowed host list).
 
@@ -39,6 +53,17 @@ pub(crate) trait ReaderResolver {
     fn is_per_query(&self) -> bool {
         false
     }
+
+    /// Resolve the reader host to route a read to. See
+    /// [`ReaderResolverSeam::resolve_reader_host`] for the semantics.
+    fn resolve_reader_host<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> ReaderResolution
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static;
 }
 
 /// Enum-dispatched reader resolver.
@@ -65,12 +90,33 @@ impl ReaderResolverSeam {
             Self::Topology(s) => s.is_per_query(),
         }
     }
+
+    /// Resolve the reader host to route a read to.
+    ///
+    /// Returns the host only; the engine opens a connection to it. The generic lives on
+    /// the enum (not the trait) so the trait stays a simple non-generic contract.
+    ///
+    /// Selection routes through `PluginService::get_host_spec_by_strategy`, so any plugin
+    /// in the chain that provides the configured strategy participates (matching JDBC's
+    /// `StickyReaderPolicy.pickReader`).
+    pub fn resolve_reader_host<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> ReaderResolution
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        match self {
+            Self::Topology(s) => s.resolve_reader_host(plugins, ctx),
+        }
+    }
 }
 
 /// Topology-based reader resolver used by the `auto` variant.
 ///
-/// Holds the host-selection strategy name read from `readerHostSelectorStrategy`, which
-/// the Stage 4 `switch_to_reader` implementation will pass to the host selector.
+/// Holds the host-selection strategy name read from `readerHostSelectorStrategy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopologyReaderResolver {
     reader_strategy: String,
@@ -92,5 +138,36 @@ impl TopologyReaderResolver {
 impl ReaderResolver for TopologyReaderResolver {
     fn name(&self) -> &'static str {
         "TopologyReaderResolver"
+    }
+
+    /// Select a reader using the configured strategy via the plugin-service strategy
+    /// dispatch, falling back to the writer when no reader is available (single-host
+    /// cluster or a topology with no readers), matching the JDBC behavior.
+    fn resolve_reader_host<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        ctx: &PipelineContext<'_, D, P>,
+    ) -> ReaderResolution
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        // `get_host_spec_by_strategy` filters by role (Reader) and availability. An error
+        // (unknown strategy, or no eligible reader) lands in the writer-fallback below.
+        let selected = ctx
+            .plugin_service
+            .get_host_spec_by_strategy(plugins, Some(&HostRole::Reader), &self.reader_strategy, ctx)
+            .ok();
+
+        if let Some(reader) = selected {
+            return ReaderResolution::Reader(reader);
+        }
+
+        // No reader available: fall back to the writer, as the legacy read/write
+        // splitting behavior does.
+        match ctx.plugin_service.writer() {
+            Some(writer) => ReaderResolution::WriterFallback(writer),
+            None => ReaderResolution::None,
+        }
     }
 }

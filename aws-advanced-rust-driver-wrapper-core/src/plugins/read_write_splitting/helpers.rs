@@ -50,7 +50,7 @@ pub struct RwSplitHelpers {
 mod tests {
     use super::*;
     use crate::plugins::read_write_splitting::seams::{
-        DefaultCachePolicy, ReadOnlyFlagSignal, RoleBasedUpdatePolicy, TopologyReaderResolver,
+        DefaultCachePolicy, RoleBasedUpdatePolicy, SqlRoutingSignal, TopologyReaderResolver,
         TopologyRefresherImpl, TopologyRoleClassifier, TopologyWriterResolver,
         TransactionAwareGate, VerifyRoleOnConnect,
     };
@@ -58,8 +58,8 @@ mod tests {
     fn helpers() -> RwSplitHelpers {
         RwSplitHelpers {
             role_classifier: RoleClassifierSeam::Topology(TopologyRoleClassifier),
-            routing_signal: RoutingSignalSeam::ReadOnlyFlag(ReadOnlyFlagSignal),
-            switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(false, false)),
+            routing_signal: RoutingSignalSeam::Sql(SqlRoutingSignal::default()),
+            switch_gate: SwitchGateSeam::TransactionAware(TransactionAwareGate::new(false)),
             topology_refresher: TopologyRefresherSeam::Topology(TopologyRefresherImpl),
             writer_resolver: WriterResolverSeam::Topology(TopologyWriterResolver),
             reader_resolver: ReaderResolverSeam::Topology(TopologyReaderResolver::new("random")),

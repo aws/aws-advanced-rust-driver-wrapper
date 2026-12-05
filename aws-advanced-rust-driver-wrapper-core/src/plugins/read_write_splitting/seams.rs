@@ -54,11 +54,11 @@ pub use connection_update_policy::{
     ConnectionUpdatePolicySeam, RoleBasedUpdatePolicy, UpdateTarget,
 };
 pub use initial_connection_handler::{InitialConnectionHandlerSeam, VerifyRoleOnConnect};
-pub use reader_resolver::{ReaderResolverSeam, TopologyReaderResolver};
+pub use reader_resolver::{ReaderResolution, ReaderResolverSeam, TopologyReaderResolver};
 pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};
-pub use routing_signal::{
-    CompositeSignal, ReadOnlyFlagSignal, RoutingSignalSeam, SqlRoutingSignal, TargetRole,
+pub use routing_signal::{RoutingSignalSeam, SqlRoutingSignal, TargetRole};
+pub use switch_gate::{SwitchContext, SwitchGateSeam, TransactionAwareGate};
+pub use topology_refresher::{
+    NoOpTopologyRefresher, RefreshOutcome, TopologyRefresherImpl, TopologyRefresherSeam,
 };
-pub use switch_gate::{SwitchGateSeam, TransactionAwareGate};
-pub use topology_refresher::{NoOpTopologyRefresher, TopologyRefresherImpl, TopologyRefresherSeam};
 pub use writer_resolver::{TopologyWriterResolver, WriterResolverSeam};
