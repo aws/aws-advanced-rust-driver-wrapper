@@ -53,6 +53,9 @@ pub struct CoreServicesContainer {
     /// though a fresh plugin core is built on every open.
     #[cfg(feature = "aws-secrets-manager")]
     pub secrets_refresh_in_flight: Arc<DashSet<String>>,
+    /// Default-chain AWS credentials the IAM plugin reuses, keyed by `awsProfile`.
+    #[cfg(feature = "iam")]
+    pub(crate) default_aws_credentials: DashMap<Option<String>, aws_credential_types::Credentials>,
     /// Opens blue/green monitor connections through the plugin chain so an auth plugin
     /// supplies their credentials. Keyed by `bgdId` like the provider it configures, so one
     /// deployment's monitors never use another's chain. Within a key the first install
@@ -76,6 +79,8 @@ impl CoreServicesContainer {
             event_publisher,
             #[cfg(feature = "aws-secrets-manager")]
             secrets_refresh_in_flight: Arc::new(DashSet::new()),
+            #[cfg(feature = "iam")]
+            default_aws_credentials: DashMap::new(),
             bg_connect_factories: DashMap::new(),
         }
     }

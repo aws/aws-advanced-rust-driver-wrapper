@@ -19,7 +19,7 @@
 //! with a sliding TTL to avoid redundant SigV4 signing on every connection.
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use jiff::{Span, Timestamp};
@@ -43,12 +43,16 @@ pub use crate::plugins::iam::properties::{
 };
 use crate::plugins::token_info::TokenInfo;
 use crate::properties::Properties;
+use crate::property_definition::AWS_PROFILE;
 use crate::rds_utils::{self, RdsUrlType};
 
-use aws_credential_types::provider::SharedCredentialsProvider;
+use aws_credential_types::Credentials;
+use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 
 pub(crate) const DEFAULT_TOKEN_EXPIRATION_SEC: i64 = 870;
 pub(crate) const MAX_TOKEN_EXPIRATION_SEC: i64 = 86_400;
+/// Refresh reused credentials this long before they expire.
+const CREDENTIALS_REFRESH_MARGIN: Duration = Duration::from_secs(300);
 
 // ─── Configuration Properties ───────────────────────────────────────────────
 
@@ -68,8 +72,25 @@ struct IamTokenContext {
     region: String,
     /// Database username the token authenticates.
     username: String,
-    /// Cache key: `host:port/username/region`.
-    cache_key: String,
+}
+
+impl IamTokenContext {
+    fn cache_key(&self, credentials: &Credentials) -> String {
+        IamAuthPlugin::build_cache_key(
+            &self.host,
+            self.port,
+            &self.username,
+            &self.region,
+            &iam_auth_utils::credentials_identity(credentials),
+        )
+    }
+}
+
+/// Credentials without an expiry are reused until a login failure drops them.
+fn is_reusable(credentials: &Credentials) -> bool {
+    credentials
+        .expiry()
+        .is_none_or(|expiry| expiry > SystemTime::now() + CREDENTIALS_REFRESH_MARGIN)
 }
 
 // ─── IamAuthPlugin ──────────────────────────────────────────────────────────
@@ -81,8 +102,9 @@ struct IamTokenContext {
 ///
 /// # How it works
 ///
-/// 1. On `open`, resolves the AWS credentials provider (custom handler or default chain).
-/// 2. Builds a cache key from the target host, port, username, and region.
+/// 1. On `open`, resolves the AWS credentials (custom handler or default chain).
+/// 2. Builds a cache key from the target host, port, username, region, and a keyed
+///    hash of the credentials.
 /// 3. If a valid cached token exists, reuses it.
 /// 4. Otherwise, generates a fresh token via SigV4 presigning.
 /// 5. Sets the token on the configured property (default: `password`) using
@@ -199,14 +221,14 @@ impl IamAuthPlugin {
         } else {
             iam_auth_utils::get_region_from_host(&host)?
         };
-        let cache_key = Self::build_cache_key(&host, port, &username, &region);
-
+        let credentials = self
+            .resolve_credentials(host_spec, &props, ctx, false)
+            .await?;
         let token_ctx = IamTokenContext {
             host,
             port,
             region,
             username,
-            cache_key,
         };
 
         let property_name = self.get_token_property_name(&props);
@@ -217,7 +239,7 @@ impl IamAuthPlugin {
         // when the token we used came from the cache, since a freshly generated
         // token that fails to log in will not succeed on a second attempt.
         let cached_token = storage_service
-            .get_token_info(&token_ctx.cache_key, true)
+            .get_token_info(&token_ctx.cache_key(&credentials), true)
             .filter(|token_info| !token_info.is_expired());
 
         let is_cached_token = if let Some(token_info) = cached_token {
@@ -229,7 +251,7 @@ impl IamAuthPlugin {
             self.set_token_property(ctx, &property_name, token_info.token());
             true
         } else {
-            self.generate_and_cache_token(host_spec, ctx, &props, &token_ctx)
+            self.generate_and_cache_token(ctx, &props, &token_ctx, &credentials)
                 .await?;
             false
         };
@@ -244,6 +266,12 @@ impl IamAuthPlugin {
                 // used was a cached one. Otherwise, propagate the error as-is.
                 let is_login_error =
                     ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login;
+                if is_login_error {
+                    // The reused credentials may have been rotated or revoked.
+                    ctx.core_services
+                        .default_aws_credentials
+                        .remove(&AWS_PROFILE.get_string(&props).map(str::to_string));
+                }
                 if !is_login_error || !is_cached_token {
                     return Err(error);
                 }
@@ -255,7 +283,10 @@ impl IamAuthPlugin {
                     token_ctx.host,
                     token_ctx.port
                 );
-                self.generate_and_cache_token(host_spec, ctx, &props, &token_ctx)
+                let credentials = self
+                    .resolve_credentials(host_spec, &props, ctx, true)
+                    .await?;
+                self.generate_and_cache_token(ctx, &props, &token_ctx, &credentials)
                     .await?;
                 open_func(host_spec).await
             }
@@ -265,10 +296,10 @@ impl IamAuthPlugin {
     /// Generate a fresh IAM auth token, cache it, and inject it into the properties.
     async fn generate_and_cache_token<D: DriverDialect, P: ConnectionStringParser>(
         &self,
-        host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         props: &Properties,
         token_ctx: &IamTokenContext,
+        credentials: &Credentials,
     ) -> Result<(), PluginError> {
         let storage_service = &ctx.core_services.storage_service;
 
@@ -291,11 +322,6 @@ impl IamAuthPlugin {
             .checked_add(Span::new().seconds(iam_expiration_secs))
             .unwrap_or_else(|_| Timestamp::now());
 
-        // Resolve credentials provider.
-        let credentials_provider = self
-            .resolve_credentials_provider(host_spec, props, ctx.credentials_handler)
-            .await?;
-
         // Generate a fresh token.
         log::debug!(
             "[IamAuthPlugin] Generating new IAM token for {}:{} region={}",
@@ -305,7 +331,7 @@ impl IamAuthPlugin {
         );
 
         let token = generate_rds_iam_token(
-            &credentials_provider,
+            &SharedCredentialsProvider::new(credentials.clone()),
             &token_ctx.region,
             &token_ctx.host,
             token_ctx.port,
@@ -318,7 +344,7 @@ impl IamAuthPlugin {
 
         // Cache the token.
         storage_service.set_token_info(
-            token_ctx.cache_key.clone(),
+            token_ctx.cache_key(credentials),
             TokenInfo::new(token.clone(), expiration),
             expiration_duration,
         );
@@ -398,6 +424,51 @@ impl IamAuthPlugin {
             })
     }
 
+    /// The credentials that sign the token and form its cache key.
+    ///
+    /// The default chain does not cache, so its credentials are reused per `awsProfile` in the
+    /// `App` until shortly before they expire or a login fails, and `refresh` resolves them
+    /// again. Resolving the chain on every connect would call IMDS or STS each time and change
+    /// the cache key of temporary credentials. A custom handler's credentials are never reused,
+    /// because the handler can return a different identity for each connection.
+    async fn resolve_credentials<D: DriverDialect, P: ConnectionStringParser>(
+        &self,
+        host_spec: &HostSpec,
+        props: &Properties,
+        ctx: &PipelineContext<'_, D, P>,
+        refresh: bool,
+    ) -> Result<Credentials, PluginError> {
+        let custom = match ctx.credentials_handler {
+            Some(handler) => handler.get_aws_credentials_provider(host_spec, props).await,
+            None => None,
+        };
+        let reused = &ctx.core_services.default_aws_credentials;
+        let profile = AWS_PROFILE.get_string(props).map(str::to_string);
+        if custom.is_none()
+            && !refresh
+            && let Some(credentials) = reused.get(&profile).map(|entry| entry.clone())
+            && is_reusable(&credentials)
+        {
+            return Ok(credentials);
+        }
+
+        let is_default = custom.is_none();
+        let provider = match custom {
+            Some(provider) => provider,
+            None => {
+                self.resolve_credentials_provider(host_spec, props, None)
+                    .await?
+            }
+        };
+        let credentials = provider.provide_credentials().await.map_err(|e| {
+            PluginError::configuration(format!("Failed to load AWS credentials: {e}"))
+        })?;
+        if is_default {
+            reused.insert(profile, credentials.clone());
+        }
+        Ok(credentials)
+    }
+
     /// Get the property name to set the token on.
     fn get_token_property_name(&self, props: &Properties) -> String {
         IAM_ACCESS_TOKEN_PROPERTY_NAME
@@ -407,9 +478,16 @@ impl IamAuthPlugin {
     }
 
     /// Build the cache key for a token.
-    /// Format: `host:port/username/region`
-    pub(crate) fn build_cache_key(host: &str, port: u16, username: &str, region: &str) -> String {
-        format!("{}:{}/{}/{}", host, port, username, region)
+    /// Format: `host:port/username/region/identity`, where `identity` comes from
+    /// `iam_auth_utils::credentials_identity`.
+    pub(crate) fn build_cache_key(
+        host: &str,
+        port: u16,
+        username: &str,
+        region: &str,
+        identity: &str,
+    ) -> String {
+        format!("{host}:{port}/{username}/{region}/{identity}")
     }
 
     /// Clear the token cache. Useful for testing or credential rotation.
@@ -513,14 +591,23 @@ mod tests {
         IamAuthPlugin::new()
     }
 
-    fn make_test_credentials_provider() -> SharedCredentialsProvider {
-        SharedCredentialsProvider::new(Credentials::new(
+    fn test_credentials() -> Credentials {
+        Credentials::new(
             "AKIAIOSFODNN7EXAMPLE",
             "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
             None,
             None,
             "test-provider",
-        ))
+        )
+    }
+
+    fn make_test_credentials_provider() -> SharedCredentialsProvider {
+        SharedCredentialsProvider::new(test_credentials())
+    }
+
+    fn test_cache_key(host: &str, port: u16, username: &str, region: &str) -> String {
+        let identity = iam_auth_utils::credentials_identity(&test_credentials());
+        IamAuthPlugin::build_cache_key(host, port, username, region, &identity)
     }
 
     fn make_pipeline_context<'a>(
@@ -698,23 +785,30 @@ mod tests {
 
     #[rstest]
     fn build_cache_key_format() {
-        let key =
-            IamAuthPlugin::build_cache_key("myhost.rds.amazonaws.com", 5432, "admin", "us-east-1");
-        assert_eq!(key, "myhost.rds.amazonaws.com:5432/admin/us-east-1");
+        let key = IamAuthPlugin::build_cache_key(
+            "myhost.rds.amazonaws.com",
+            5432,
+            "admin",
+            "us-east-1",
+            "id",
+        );
+        assert_eq!(key, "myhost.rds.amazonaws.com:5432/admin/us-east-1/id");
     }
 
     #[rstest]
     fn build_cache_key_different_inputs_produce_different_keys() {
-        let key1 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "us-east-1");
-        let key2 = IamAuthPlugin::build_cache_key("host-b", 3306, "user1", "us-east-1");
-        let key3 = IamAuthPlugin::build_cache_key("host-a", 5432, "user1", "us-east-1");
-        let key4 = IamAuthPlugin::build_cache_key("host-a", 3306, "user2", "us-east-1");
-        let key5 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "eu-west-1");
+        let key1 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "us-east-1", "id");
+        let key2 = IamAuthPlugin::build_cache_key("host-b", 3306, "user1", "us-east-1", "id");
+        let key3 = IamAuthPlugin::build_cache_key("host-a", 5432, "user1", "us-east-1", "id");
+        let key4 = IamAuthPlugin::build_cache_key("host-a", 3306, "user2", "us-east-1", "id");
+        let key5 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "eu-west-1", "id");
+        let key6 = IamAuthPlugin::build_cache_key("host-a", 3306, "user1", "us-east-1", "id-2");
 
         assert_ne!(key1, key2);
         assert_ne!(key1, key3);
         assert_ne!(key1, key4);
         assert_ne!(key1, key5);
+        assert_ne!(key1, key6);
     }
 
     // ─── get_token_property_name ────────────────────────────────────────────
@@ -954,7 +1048,7 @@ mod tests {
         assert!(!password.is_empty());
 
         // Verify the token is cached.
-        let cache_key = IamAuthPlugin::build_cache_key(
+        let cache_key = test_cache_key(
             "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
             5432,
             "generates_and_caches_user",
@@ -1031,8 +1125,7 @@ mod tests {
         assert_eq!(lookup.calls.load(Ordering::SeqCst), 1);
         // Once for the lookup, once for signing.
         assert_eq!(hosts, vec![GLOBAL_HOST, GLOBAL_HOST]);
-        let cache_key =
-            IamAuthPlugin::build_cache_key(GLOBAL_HOST, 5432, "global_user", "eu-west-2");
+        let cache_key = test_cache_key(GLOBAL_HOST, 5432, "global_user", "eu-west-2");
         assert!(
             core_services
                 .storage_service
@@ -1081,8 +1174,7 @@ mod tests {
 
         assert!(result.is_ok());
         assert_eq!(lookup.calls.load(Ordering::SeqCst), 1);
-        let cache_key =
-            IamAuthPlugin::build_cache_key(GLOBAL_HOST, 5432, "global_user", "eu-west-2");
+        let cache_key = test_cache_key(GLOBAL_HOST, 5432, "global_user", "eu-west-2");
         assert!(
             core_services
                 .storage_service
@@ -1162,13 +1254,30 @@ mod tests {
             .await;
         assert!(result.is_ok());
         assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // Replace the cached token with a sentinel, since a regenerated token can equal the first.
+        core_services.storage_service.set_token_info(
+            test_cache_key(
+                "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+                5432,
+                "cache_test_user",
+                "us-east-1",
+            ),
+            TokenInfo::new(
+                "sentinel-token",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
 
-        // Second call — should use cached token (handler not called again).
+        // Second call — the credentials are resolved for the key, and the cached token is reused.
         let result2 = plugin
             .open_internal(&host_spec, &ctx, &open_func, &RdsGlobalClusterLookup)
             .await;
         assert!(result2.is_ok());
-        assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(call_count.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(ctx.props().get("password"), Some("sentinel-token"));
 
         // Both calls delegate downstream regardless of cache hit/miss.
         assert_eq!(open_calls.load(Ordering::Relaxed), 2);
@@ -1239,7 +1348,7 @@ mod tests {
         props.set("iamRegion", "us-east-1");
 
         // Pre-seed the cache so the plugin uses a cached token on the first attempt.
-        let cache_key = IamAuthPlugin::build_cache_key(
+        let cache_key = test_cache_key(
             "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
             5432,
             "retry_login_user",
@@ -1298,6 +1407,410 @@ mod tests {
             .get_token_info(&cache_key, false)
             .unwrap();
         assert_ne!(cached.token(), "stale-cached-token");
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_token_cached_for_another_identity_is_not_used() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let host = "mydb.cluster-abc.us-east-1.rds.amazonaws.com";
+        let other = Credentials::new("AKIAOTHER", "other-secret", None, None, "other");
+        let other_key = IamAuthPlugin::build_cache_key(
+            host,
+            5432,
+            "shared_user",
+            "us-east-1",
+            &iam_auth_utils::credentials_identity(&other),
+        );
+        core_services.storage_service.set_token_info(
+            other_key,
+            TokenInfo::new(
+                "other-identity-token",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+
+        let test_provider = make_test_credentials_provider();
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(test_provider.clone()));
+        let password = open_once(reuse_props("shared_user"), core_services, Some(&handler))
+            .await
+            .unwrap();
+
+        assert_ne!(password.as_deref(), Some("other-identity-token"));
+    }
+
+    /// Runs `open_internal` once against the test cluster host and returns the injected password.
+    async fn open_once(
+        props: Properties,
+        core_services: Arc<CoreServicesContainer>,
+        handler: Option<&dyn AwsCredentialsProviderHandler>,
+    ) -> Result<Option<String>, PluginError> {
+        open_with(props, core_services, handler, &make_open_func().0).await
+    }
+
+    /// `open_once` with the caller's `open_func`.
+    async fn open_with(
+        props: Properties,
+        core_services: Arc<CoreServicesContainer>,
+        handler: Option<&dyn AwsCredentialsProviderHandler>,
+        open_func: &OpenFunc<'_, MockDialect>,
+    ) -> Result<Option<String>, PluginError> {
+        let dialect = MockDialect;
+        let parser = MockParser;
+        let plugin_service = PluginService::<MockDialect>::new(
+            props.clone(),
+            "mock://mydb:5432".to_string(),
+            DatabaseFamily::Postgres,
+            None,
+        )
+        .unwrap();
+        let holder = PluginServiceHolder::Full(plugin_service);
+        let cpm = ConnectionProviderManager::<MockDialect>::new();
+        let ctx = make_pipeline_context(
+            props,
+            &dialect,
+            &parser,
+            &holder,
+            core_services,
+            &cpm,
+            handler,
+        );
+        make_plugin()
+            .open_internal(
+                &make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 5432),
+                &ctx,
+                open_func,
+                &RdsGlobalClusterLookup,
+            )
+            .await?;
+        Ok(ctx.props().get("password").map(str::to_string))
+    }
+
+    fn reuse_props(user: &str) -> Properties {
+        let mut props = Properties::new();
+        props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
+        props.set("user", user);
+        props.set("iamRegion", "us-east-1");
+        props
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn reused_default_chain_credentials_key_the_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let reused = Credentials::new(
+            "AKIAREUSED",
+            "reused-secret",
+            None,
+            Some(SystemTime::now() + Duration::from_secs(3600)),
+            "reused",
+        );
+        core_services
+            .default_aws_credentials
+            .insert(None, reused.clone());
+
+        open_once(reuse_props("reuse_user"), Arc::clone(&core_services), None)
+            .await
+            .unwrap();
+
+        let key = IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            "reuse_user",
+            "us-east-1",
+            &iam_auth_utils::credentials_identity(&reused),
+        );
+        assert!(
+            core_services
+                .storage_service
+                .get_token_info(&key, false)
+                .is_some()
+        );
+    }
+
+    #[rstest]
+    #[case::no_expiry(None, true)]
+    #[case::far_from_expiry(Some(3600), true)]
+    #[case::near_expiry(Some(60), false)]
+    fn credentials_are_reused_until_near_expiry(#[case] secs: Option<u64>, #[case] expected: bool) {
+        let expiry = secs.map(|s| SystemTime::now() + Duration::from_secs(s));
+        let credentials = Credentials::new("AKIA", "secret", None, expiry, "test");
+        assert_eq!(is_reusable(&credentials), expected);
+    }
+
+    /// Returns a new access key on every call, like an STS-backed provider.
+    #[derive(Debug)]
+    struct RotatingProvider(Arc<AtomicU32>);
+
+    impl ProvideCredentials for RotatingProvider {
+        fn provide_credentials<'a>(
+            &'a self,
+        ) -> aws_credential_types::provider::future::ProvideCredentials<'a>
+        where
+            Self: 'a,
+        {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            aws_credential_types::provider::future::ProvideCredentials::ready(Ok(Credentials::new(
+                format!("ASIA{n}"),
+                "secret",
+                None,
+                None,
+                "rotating",
+            )))
+        }
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_cache_miss_resolves_the_credentials_once() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let provider = SharedCredentialsProvider::new(RotatingProvider(Arc::clone(&calls)));
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(provider.clone()));
+        let core_services = Arc::new(CoreServicesContainer::new());
+
+        open_once(
+            reuse_props("miss_user"),
+            Arc::clone(&core_services),
+            Some(&handler),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let key = IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            "miss_user",
+            "us-east-1",
+            &iam_auth_utils::credentials_identity(&Credentials::new(
+                "ASIA0", "secret", None, None, "rotating",
+            )),
+        );
+        assert!(
+            core_services
+                .storage_service
+                .get_token_info(&key, false)
+                .is_some()
+        );
+    }
+
+    fn key_for(user: &str, credentials: &Credentials) -> String {
+        IamAuthPlugin::build_cache_key(
+            "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
+            5432,
+            user,
+            "us-east-1",
+            &iam_auth_utils::credentials_identity(credentials),
+        )
+    }
+
+    fn rotating(n: u32) -> Credentials {
+        Credentials::new(format!("ASIA{n}"), "secret", None, None, "rotating")
+    }
+
+    fn expiring_in(akid: &str, secs: u64) -> Credentials {
+        let expiry = SystemTime::now() + Duration::from_secs(secs);
+        Credentials::new(akid, "secret", None, Some(expiry), "test")
+    }
+
+    fn seed_token(core_services: &CoreServicesContainer, key: String, token: &str) {
+        core_services.storage_service.set_token_info(
+            key,
+            TokenInfo::new(
+                token,
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+    }
+
+    fn has_token(core_services: &CoreServicesContainer, key: &str) -> bool {
+        core_services
+            .storage_service
+            .get_token_info(key, false)
+            .is_some()
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_custom_handlers_credentials_are_never_reused() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let provider = SharedCredentialsProvider::new(RotatingProvider(Arc::clone(&calls)));
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(provider.clone()));
+        let core_services = Arc::new(CoreServicesContainer::new());
+
+        for _ in 0..2 {
+            open_once(
+                reuse_props("handler_user"),
+                Arc::clone(&core_services),
+                Some(&handler),
+            )
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(core_services.default_aws_credentials.is_empty());
+        assert!(has_token(
+            &core_services,
+            &key_for("handler_user", &rotating(1))
+        ));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_login_retry_caches_the_token_under_the_refreshed_identity() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let provider = SharedCredentialsProvider::new(RotatingProvider(Arc::clone(&calls)));
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(provider.clone()));
+        let core_services = Arc::new(CoreServicesContainer::new());
+        seed_token(
+            &core_services,
+            key_for("retry_user", &rotating(0)),
+            "stale-cached-token",
+        );
+
+        let (open_func, _) = make_failing_open_func(1, login_error);
+        open_with(
+            reuse_props("retry_user"),
+            Arc::clone(&core_services),
+            Some(&handler),
+            &open_func,
+        )
+        .await
+        .unwrap();
+
+        let token = core_services
+            .storage_service
+            .get_token_info(&key_for("retry_user", &rotating(1)), false)
+            .expect("token cached under the refreshed identity");
+        assert!(token.token().contains("X-Amz-Credential=ASIA1%2F"));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn reused_credentials_are_kept_per_aws_profile() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let profile = expiring_in("AKIAPROFILE", 3600);
+        core_services
+            .default_aws_credentials
+            .insert(None, expiring_in("AKIADEFAULT", 3600));
+        core_services
+            .default_aws_credentials
+            .insert(Some("other".to_string()), profile.clone());
+        let mut props = reuse_props("profile_user");
+        props.set("awsProfile", "other");
+
+        open_once(props, Arc::clone(&core_services), None)
+            .await
+            .unwrap();
+
+        assert!(has_token(
+            &core_services,
+            &key_for("profile_user", &profile)
+        ));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_custom_handler_is_used_over_reused_default_chain_credentials() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let provider = SharedCredentialsProvider::new(RotatingProvider(Arc::clone(&calls)));
+        let handler =
+            FnCredentialsHandler(move |_: &HostSpec, _: &Properties| Some(provider.clone()));
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let reused = expiring_in("AKIAREUSED", 3600);
+        core_services
+            .default_aws_credentials
+            .insert(None, reused.clone());
+
+        open_once(
+            reuse_props("override_user"),
+            Arc::clone(&core_services),
+            Some(&handler),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(has_token(
+            &core_services,
+            &key_for("override_user", &rotating(0))
+        ));
+        assert!(!has_token(
+            &core_services,
+            &key_for("override_user", &reused)
+        ));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_login_failure_drops_reused_credentials() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        core_services.default_aws_credentials.insert(
+            None,
+            Credentials::new("AKIASTATIC", "secret", None, None, "test"),
+        );
+        let mut props = reuse_props("rotated_user");
+        props.set("iamExpiration", "0");
+
+        let (open_func, _) = make_failing_open_func(1, login_error);
+        let _ = open_with(props, Arc::clone(&core_services), None, &open_func).await;
+
+        assert!(core_services.default_aws_credentials.is_empty());
+    }
+
+    // The two tests below reach the default chain. Whether it fails or resolves other
+    // credentials, the seeded credentials must not sign a token.
+
+    #[rstest]
+    #[tokio::test]
+    async fn credentials_near_expiry_are_not_reused() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let near = expiring_in("AKIANEAR", 60);
+        core_services
+            .default_aws_credentials
+            .insert(None, near.clone());
+
+        let _ = open_once(reuse_props("near_user"), Arc::clone(&core_services), None).await;
+
+        assert!(!has_token(&core_services, &key_for("near_user", &near)));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_login_retry_does_not_reuse_the_default_chain_credentials() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        let reused = expiring_in("AKIAREUSED", 3600);
+        core_services
+            .default_aws_credentials
+            .insert(None, reused.clone());
+        let key = key_for("refresh_user", &reused);
+        seed_token(&core_services, key.clone(), "stale-cached-token");
+
+        let (open_func, _) = make_failing_open_func(1, login_error);
+        let _ = open_with(
+            reuse_props("refresh_user"),
+            Arc::clone(&core_services),
+            None,
+            &open_func,
+        )
+        .await;
+
+        let cached = core_services
+            .storage_service
+            .get_token_info(&key, false)
+            .unwrap();
+        assert_eq!(cached.token(), "stale-cached-token");
     }
 
     #[rstest]
@@ -1361,7 +1874,7 @@ mod tests {
         props.set("iamRegion", "us-east-1");
 
         // Pre-seed the cache so a cached token is used on the first attempt.
-        let cache_key = IamAuthPlugin::build_cache_key(
+        let cache_key = test_cache_key(
             "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
             5432,
             "non_login_user",
@@ -1427,7 +1940,7 @@ mod tests {
         props.set("iamRegion", "us-east-1");
 
         // Pre-seed the cache with an already-expired token.
-        let cache_key = IamAuthPlugin::build_cache_key(
+        let cache_key = test_cache_key(
             "mydb.cluster-abc.us-east-1.rds.amazonaws.com",
             5432,
             "expired_token_user",

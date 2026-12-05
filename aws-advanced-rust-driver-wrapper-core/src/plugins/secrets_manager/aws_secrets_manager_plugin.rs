@@ -439,7 +439,6 @@ mod tests {
         // will compute from `props`.
         let key = SecretsManagerConfig::from_props(&props, |s| s.max(300))
             .unwrap()
-            .key
             .cache_key();
         let fresh = Secret::new(
             "cached-user",

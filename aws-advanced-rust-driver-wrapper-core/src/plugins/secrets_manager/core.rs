@@ -166,7 +166,7 @@ impl SecretsManagerCore {
         core_services: &Arc<CoreServicesContainer>,
         force_refetch: bool,
     ) -> Result<SecretOutcome, PluginError> {
-        let cache_key = self.config.key.cache_key();
+        let cache_key = self.config.cache_key();
         let cached = core_services.storage_service.get_secrets(&cache_key, true);
 
         if force_refetch {
@@ -226,7 +226,7 @@ impl SecretsManagerCore {
         let secret_string = fetcher.fetch_secret_string(config).await?;
         let secret = Self::parse_secret(config, &secret_string)?;
         core_services.storage_service.set_secrets(
-            config.key.cache_key(),
+            config.cache_key(),
             secret.clone(),
             CACHE_DISPOSAL_TIME,
         );
@@ -267,16 +267,16 @@ impl SecretsManagerCore {
 
     /// Trigger a single deduplicated background refresh for this secret's key.
     ///
-    /// Serves the SWR contract: at most one in-flight refresh per `(secret_id,
-    /// region)` key across all connections. The in-flight set lives in the
-    /// shared [`CoreServicesContainer`], so concurrent stale-serves for the same
-    /// key collapse to a single fetch.
+    /// Serves the SWR contract: at most one in-flight refresh per cache key across
+    /// all connections. The in-flight set lives in the shared
+    /// [`CoreServicesContainer`], so concurrent stale-serves for the same key
+    /// collapse to a single fetch.
     ///
     /// The spawned task fetches the latest credentials, stores them in the
     /// shared cache, and clears the in-flight marker on completion (success or
     /// failure) so a later staleness can trigger a fresh refresh.
     fn trigger_async_refresh(&self, core_services: &Arc<CoreServicesContainer>) {
-        let cache_key = self.config.key.cache_key();
+        let cache_key = self.config.cache_key();
         let in_flight = Arc::clone(&core_services.secrets_refresh_in_flight);
 
         // Claim the key. `insert` returns false if it was already present, in
@@ -545,7 +545,7 @@ mod tests {
             jiff::Timestamp::from_second(0).unwrap(),
         );
         services.storage_service.set_secrets(
-            core.config().key.cache_key(),
+            core.config().cache_key(),
             expired,
             CACHE_DISPOSAL_TIME,
         );
@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(outcome.secret().username(), "stale-user");
 
         // The background task eventually fetches and updates the cache…
-        let cache_key = core.config().key.cache_key();
+        let cache_key = core.config().cache_key();
         let updated = wait_until(|| {
             services
                 .storage_service
@@ -596,7 +596,7 @@ mod tests {
         let gate = Arc::clone(&gated.gate);
         let core = swr_core(gated);
         let services = Arc::new(CoreServicesContainer::new());
-        let cache_key = core.config().key.cache_key();
+        let cache_key = core.config().cache_key();
 
         // Fire three concurrent refreshes for the same key. The gated fetcher
         // blocks the first one mid-flight, so the marker stays set and the other

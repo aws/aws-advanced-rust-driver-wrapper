@@ -12,7 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Host, port and region resolution shared by the plugins that generate RDS IAM tokens.
+//! Host, port and region resolution, and the cache key hashes, shared by the plugins that
+//! generate RDS IAM tokens.
+
+use std::sync::LazyLock;
+
+use aws_credential_types::Credentials;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 
 use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
@@ -76,6 +83,38 @@ pub(crate) fn region_not_found(host: &str) -> PluginError {
     ))
 }
 
+// Per process: cache keys are only compared in memory, so they need not be stable across runs.
+static CACHE_KEY_HMAC_SECRET: LazyLock<[u8; 32]> = LazyLock::new(rand::random);
+
+fn cache_key_hmac(parts: &[&str]) -> String {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&*CACHE_KEY_HMAC_SECRET)
+        .expect("HMAC accepts any key length");
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            mac.update(&[0]);
+        }
+        mac.update(part.as_bytes());
+    }
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A keyed hash of a secret, so it can be part of a cache key without being kept in it.
+pub(crate) fn hash_cache_key_secret(secret: &str) -> String {
+    cache_key_hmac(&[secret])
+}
+
+/// A keyed hash of the access key ID, secret and session token. The secret is included so
+/// a connection with the right access key ID and a wrong secret misses the cache.
+pub(crate) fn credentials_identity(credentials: &Credentials) -> String {
+    let mut parts = vec![credentials.access_key_id(), credentials.secret_access_key()];
+    parts.extend(credentials.session_token());
+    cache_key_hmac(&parts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +122,38 @@ mod tests {
     use rstest::*;
 
     const DIALECT_DEFAULT_PORT: u16 = 5432;
+
+    #[rstest]
+    #[case::separator(("ab", "c", None), ("a", "bc", None))]
+    #[case::session_token(("a", "b", None), ("a", "b", Some("t")))]
+    #[case::secret(("a", "b", None), ("a", "c", None))]
+    fn credentials_identity_separates(
+        #[case] left: (&str, &str, Option<&str>),
+        #[case] right: (&str, &str, Option<&str>),
+    ) {
+        let identity = |(akid, secret, token): (&str, &str, Option<&str>)| {
+            credentials_identity(&Credentials::new(
+                akid,
+                secret,
+                token.map(str::to_string),
+                None,
+                "t",
+            ))
+        };
+        assert_ne!(identity(left), identity(right));
+    }
+
+    #[rstest]
+    fn credentials_identity_does_not_contain_the_credentials() {
+        let identity = credentials_identity(&Credentials::new(
+            "AKIAEXAMPLE",
+            "secret-value",
+            None,
+            None,
+            "t",
+        ));
+        assert!(!identity.contains("AKIAEXAMPLE") && !identity.contains("secret-value"));
+    }
 
     fn host_spec(host: &str, port: u16) -> HostSpec {
         HostSpec::new(

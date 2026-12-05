@@ -102,6 +102,7 @@ pub(crate) struct SamlCacheKeyParts<'a> {
     pub db_user: &'a str,
     pub idp_endpoint: Option<&'a str>,
     pub idp_username: Option<&'a str>,
+    pub idp_password_hash: Option<String>,
     pub iam_role_arn: Option<&'a str>,
     pub iam_idp_arn: Option<&'a str>,
     pub plugin_segments: Vec<Option<&'a str>>,
@@ -109,7 +110,6 @@ pub(crate) struct SamlCacheKeyParts<'a> {
 
 impl SamlCacheKeyParts<'_> {
     /// Build the cache key.
-    /// `idpPassword` is deliberately not an input.
     pub(crate) fn to_cache_key(&self) -> String {
         let port = self.port.to_string();
         let mut key = String::from(self.plugin_code);
@@ -121,6 +121,7 @@ impl SamlCacheKeyParts<'_> {
             Some(self.db_user),
             self.idp_endpoint,
             self.idp_username,
+            self.idp_password_hash.as_deref(),
             self.iam_role_arn,
             self.iam_idp_arn,
         ];
@@ -209,6 +210,9 @@ where
         db_user: &db_user,
         idp_endpoint: IDP_ENDPOINT.get_string(&props),
         idp_username: IDP_USERNAME.get_string(&props),
+        idp_password_hash: IDP_PASSWORD
+            .get_string(&props)
+            .map(iam_auth_utils::hash_cache_key_secret),
         iam_role_arn: IAM_ROLE_ARN.get_string(&props),
         iam_idp_arn: IAM_IDP_ARN.get_string(&props),
         plugin_segments: factory.cache_key_segments(&props),
@@ -736,6 +740,7 @@ mod tests {
             db_user,
             idp_endpoint: Some("idp.example.com"),
             idp_username: Some("federated@example.com"),
+            idp_password_hash: Some(iam_auth_utils::hash_cache_key_secret("federated-password")),
             iam_role_arn: None,
             iam_idp_arn: None,
             plugin_segments: vec![Some(STUB_CACHE_KEY_SEGMENT)],
@@ -896,6 +901,36 @@ mod tests {
                 .get_token_info(&cache_key_for("cold_cache_user"), false)
                 .is_some()
         );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_wrong_idp_password_does_not_get_the_cached_token() {
+        let core_services = Arc::new(CoreServicesContainer::new());
+        core_services.storage_service.set_token_info(
+            cache_key_for("wrong_password_user"),
+            TokenInfo::new(
+                "cached-token",
+                Timestamp::now()
+                    .checked_add(Span::new().seconds(870))
+                    .unwrap(),
+            ),
+            Duration::from_secs(870),
+        );
+        let mut props = test_props("wrong_password_user");
+        props.set("idpPassword", "wrong-password");
+
+        let (open_func, open_calls) = make_open_func();
+        let result = run_connect(
+            &FailingCredentialsProviderFactory,
+            props,
+            Arc::clone(&core_services),
+            open_func,
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(open_calls.load(Ordering::Relaxed), 0);
     }
 
     #[rstest]
@@ -1181,6 +1216,7 @@ mod tests {
             db_user: "dbadmin",
             idp_endpoint: Some("idp.example.com"),
             idp_username: Some("user@example.com"),
+            idp_password_hash: Some(iam_auth_utils::hash_cache_key_secret("password")),
             iam_role_arn: Some("arn:aws:iam::111111111111:role/rds"),
             iam_idp_arn: Some("arn:aws:iam::111111111111:saml-provider/idp"),
             // What AdfsCredentialsProviderFactory contributes.
@@ -1197,6 +1233,7 @@ mod tests {
     #[case::db_user("db_user")]
     #[case::idp_endpoint("idp_endpoint")]
     #[case::idp_username("idp_username")]
+    #[case::idp_password("idp_password")]
     #[case::iam_role_arn("iam_role_arn")]
     #[case::iam_idp_arn("iam_idp_arn")]
     #[case::plugin_segment_0("plugin_segments[0]")]
@@ -1211,6 +1248,9 @@ mod tests {
             "db_user" => other.db_user = "other_user",
             "idp_endpoint" => other.idp_endpoint = Some("other-idp.example.com"),
             "idp_username" => other.idp_username = Some("other@example.com"),
+            "idp_password" => {
+                other.idp_password_hash = Some(iam_auth_utils::hash_cache_key_secret("wrong"))
+            }
             "iam_role_arn" => other.iam_role_arn = Some("arn:aws:iam::111111111111:role/other"),
             "iam_idp_arn" => {
                 other.iam_idp_arn = Some("arn:aws:iam::111111111111:saml-provider/other")
@@ -1266,6 +1306,7 @@ mod tests {
             5432,
             "dbadmin",
             "us-east-1",
+            "id",
         );
         assert_ne!(parts("federatedAuth").to_cache_key(), iam_key);
     }
@@ -1321,6 +1362,7 @@ mod tests {
             db_user,
             idp_endpoint: Some("idp.example.com"),
             idp_username: Some("federated@example.com"),
+            idp_password_hash: Some(iam_auth_utils::hash_cache_key_secret("federated-password")),
             iam_role_arn: None,
             iam_idp_arn: None,
             plugin_segments: vec![Some(STUB_CACHE_KEY_SEGMENT)],

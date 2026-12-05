@@ -81,10 +81,7 @@ static SECRETS_ARN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Secrets Manager ARN pattern is a valid regex")
 });
 
-/// The cache key for a secret: the secret id paired with the resolved region.
-///
-/// Two plugin instances that resolve to the same `(secret_id, region)` share
-/// the same cached credentials.
+/// The secret id paired with the resolved region.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretKey {
     secret_id: String,
@@ -106,21 +103,13 @@ impl SecretKey {
     pub fn region(&self) -> &str {
         &self.region
     }
-
-    /// The string used as the shared `StorageService` cache key.
-    ///
-    /// The `(secret_id, region)` pair is rendered to a single string because
-    /// the cache is keyed by `String`.
-    pub fn cache_key(&self) -> String {
-        format!("{}/{}", self.region, self.secret_id)
-    }
 }
 
 /// Resolved configuration for a Secrets Manager plugin, parsed from the
 /// connection `Properties`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretsManagerConfig {
-    /// The `(secret_id, region)` cache key.
+    /// The secret id and region.
     pub key: SecretKey,
     /// Optional custom Secrets Manager endpoint override.
     pub endpoint: Option<String>,
@@ -196,6 +185,24 @@ impl SecretsManagerConfig {
             secret_password_key,
             expiration: Duration::from_secs(effective_expiration as u64),
         })
+    }
+
+    /// The shared `StorageService` cache key. Each part is length-prefixed so adjacent parts
+    /// cannot run together, and an unset endpoint is written as `-1:`.
+    pub(crate) fn cache_key(&self) -> String {
+        [
+            Some(self.key.secret_id()),
+            Some(self.key.region()),
+            self.endpoint.as_deref(),
+            Some(self.secret_username_key.as_str()),
+            Some(self.secret_password_key.as_str()),
+        ]
+        .into_iter()
+        .map(|part| match part {
+            Some(value) => format!("{}:{value}", value.len()),
+            None => "-1:".to_string(),
+        })
+        .collect()
     }
 }
 
@@ -315,9 +322,31 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_combines_region_and_secret_id() {
-        let key = SecretKey::new("my-secret", "us-east-1");
-        assert_eq!(key.cache_key(), "us-east-1/my-secret");
+    fn cache_key_format() {
+        let props = props_with(&[(SECRET_ID.name, "my-secret"), (REGION.name, "us-east-1")]);
+        let config = SecretsManagerConfig::from_props(&props, |s| s).unwrap();
+        assert_eq!(
+            config.cache_key(),
+            "9:my-secret9:us-east-1-1:8:username8:password"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::endpoint(ENDPOINT.name, "https://vpce.example.com")]
+    #[case::username_key(SECRET_USERNAME.name, "app_user")]
+    #[case::password_key(SECRET_PASSWORD.name, "app_password")]
+    fn cache_key_separates(#[case] name: &str, #[case] value: &str) {
+        let base = props_with(&[(SECRET_ID.name, "my-secret"), (REGION.name, "us-east-1")]);
+        let mut other = base.clone();
+        other.set(name, value);
+        assert_ne!(
+            SecretsManagerConfig::from_props(&base, |s| s)
+                .unwrap()
+                .cache_key(),
+            SecretsManagerConfig::from_props(&other, |s| s)
+                .unwrap()
+                .cache_key()
+        );
     }
 
     #[test]
