@@ -290,7 +290,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
                         .and_then(|s| {
                             // Aurora topology timestamps are UTC, so interpret as UTC explicitly.
                             let dt: jiff::civil::DateTime = s.parse().ok()?;
-                            dt.to_zoned(jiff::tz::TimeZone::UTC)
+                            dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
                                 .ok()
                                 .map(|z| z.timestamp())
                         })

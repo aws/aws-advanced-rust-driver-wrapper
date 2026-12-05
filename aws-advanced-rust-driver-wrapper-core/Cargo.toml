@@ -90,7 +90,7 @@ zeroize = { version = "1", optional = true }
 aws-sdk-kms = { version = "1", features = ["behavior-version-latest"], optional = true }
 aws-smithy-types = { version = "1", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 dashmap = "6"
 encoding_rs = { version = "0.8", optional = true }
 log = "0.4"
