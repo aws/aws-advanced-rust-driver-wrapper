@@ -29,9 +29,6 @@ use crate::pipeline_context::PipelineContext;
 /// `Strategy` trait behind `HostSelector`). Each variant owns its own
 /// `resolve_writer_host` body; the enum method just delegates.
 pub(crate) trait WriterResolver {
-    /// A human-readable name for logs and tests.
-    fn name(&self) -> &'static str;
-
     /// Resolve the writer host to route writes to, or a `PluginError` when there is no
     /// writer. See [`WriterResolverSeam::resolve_writer_host`] for the semantics.
     //
@@ -57,13 +54,6 @@ pub enum WriterResolverSeam {
 }
 
 impl WriterResolverSeam {
-    /// A human-readable name for logs and tests.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Topology(s) => s.name(),
-        }
-    }
-
     /// Resolve the writer host to route writes to. A topology with no writer is a
     /// `PluginError`: a write cannot be routed anywhere.
     pub fn resolve_writer_host<D, P>(
@@ -85,10 +75,6 @@ impl WriterResolverSeam {
 pub struct TopologyWriterResolver;
 
 impl WriterResolver for TopologyWriterResolver {
-    fn name(&self) -> &'static str {
-        "TopologyWriterResolver"
-    }
-
     fn resolve_writer_host<D, P>(
         &self,
         ctx: &PipelineContext<'_, D, P>,

@@ -70,7 +70,10 @@ mod tests {
 
     #[test]
     fn bundle_holds_the_supplied_seams() {
-        assert_eq!(helpers().reader_resolver.name(), "TopologyReaderResolver");
+        assert_eq!(
+            helpers().reader_resolver,
+            ReaderResolverSeam::Topology(TopologyReaderResolver::new("random"))
+        );
     }
 
     #[test]

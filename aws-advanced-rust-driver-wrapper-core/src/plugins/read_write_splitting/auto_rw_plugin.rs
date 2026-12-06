@@ -216,6 +216,9 @@ mod tests {
     use crate::host_info::HostRole;
     use crate::plugins::connection_plugin::ConnectionPlugin;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::plugins::read_write_splitting::seams::{
+        InitialConnectionHandlerSeam, VerifyRoleOnConnect,
+    };
     use crate::tests::mock::{MockWrapper, ScriptedDialect};
     use crate::tests::plugin_env::{PluginEnv, host};
     use crate::{ClientWrapper, db_method};
@@ -576,8 +579,11 @@ mod tests {
 
         let helpers = env.auto_plugin().engine().helpers().expect("built on open");
         assert_eq!(
-            helpers.initial_connection_handler.reader_strategy(),
-            crate::host_selector::STRATEGY_ROUND_ROBIN
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                crate::host_selector::STRATEGY_ROUND_ROBIN,
+                false
+            ))
         );
     }
 

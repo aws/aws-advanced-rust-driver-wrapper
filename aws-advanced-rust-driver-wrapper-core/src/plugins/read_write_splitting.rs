@@ -61,16 +61,8 @@ use crate::properties::WrapperProperty;
 
 pub mod auto_rw_plugin;
 pub(crate) mod connection_cache;
-// The engine internals are scaffolding for the later stages (routing, switching,
-// caching), which use what is not used yet. Each `expect` turns into a warning once its
-// module has no dead code left, which is the cue to remove it.
 pub(crate) mod engine;
 pub(crate) mod helpers;
-#[expect(
-    dead_code,
-    unused_imports,
-    reason = "read/write splitting scaffolding used by later stages"
-)]
 pub(crate) mod seams;
 
 pub use auto_rw_plugin::AutoReadWriteSplittingPlugin;

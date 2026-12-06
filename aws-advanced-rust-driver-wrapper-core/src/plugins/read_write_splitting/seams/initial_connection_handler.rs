@@ -37,8 +37,8 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 /// Handles the initial connection: optionally verifies its role against the database.
 pub(crate) trait InitialConnectionHandler {
     /// Open-pipeline hook. Validates the host role / reader strategy, opens the
-    /// connection via `open_func`, and on the initial connection (when
-    /// [`verifies_role`](Self::verifies_role) is set) verifies and corrects the
+    /// connection via `open_func`, and on the initial connection (when role
+    /// verification is enabled) verifies and corrects the
     /// connection's role against the database. See
     /// [`InitialConnectionHandlerSeam::on_connect`] for the full contract.
     #[allow(async_fn_in_trait)]
@@ -53,13 +53,6 @@ pub(crate) trait InitialConnectionHandler {
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
-
-    /// Whether role verification is enabled.
-    fn verifies_role(&self) -> bool;
-
-    /// The reader-selection strategy carried for use during initial-connection
-    /// handling (so a verified reader can be chosen consistently with later routing).
-    fn reader_strategy(&self) -> &str;
 }
 
 /// Enum-dispatched initial-connection handler.
@@ -110,20 +103,6 @@ impl InitialConnectionHandlerSeam {
                 s.on_connect(plugins, host_spec, ctx, is_initial_connection, open_func)
                     .await
             }
-        }
-    }
-
-    /// Whether role verification is enabled.
-    pub fn verifies_role(&self) -> bool {
-        match self {
-            Self::VerifyRole(s) => s.verifies_role(),
-        }
-    }
-
-    /// The reader-selection strategy carried for initial-connection handling.
-    pub fn reader_strategy(&self) -> &str {
-        match self {
-            Self::VerifyRole(s) => s.reader_strategy(),
         }
     }
 }
@@ -264,13 +243,5 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         ctx.plugin_service.set_routed_host_spec(Some(corrected));
 
         Ok(wrapper)
-    }
-
-    fn verifies_role(&self) -> bool {
-        self.verify_role
-    }
-
-    fn reader_strategy(&self) -> &str {
-        &self.reader_strategy
     }
 }

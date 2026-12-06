@@ -470,9 +470,9 @@ impl RwSplitEngine {
         //    when switching to a reader. Surface the error rather than route against an
         //    unusable topology.
         match helpers.topology_refresher.refresh(plugins, ctx).await {
-            // A confirmed writer, or (endpoint variants) no topology: carry on. The
-            // resolvers below read the refreshed topology themselves.
-            Ok(RefreshOutcome::Writer(_) | RefreshOutcome::NoTopology) => {}
+            // A confirmed writer: carry on. The resolvers below read the refreshed
+            // topology themselves.
+            Ok(RefreshOutcome::Writer(_)) => {}
             Err(error) => {
                 log::debug!(
                     "[RwSplit] perform_switch() - topology refresh failed: {error}; surfacing error"
@@ -877,7 +877,7 @@ fn role_as_target(role: crate::host_info::HostRole) -> TargetRole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_selector::STRATEGY_ROUND_ROBIN;
+    use crate::host_selector::{STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN};
     use crate::parser::routing_hint::RoutingHint;
     use crate::parser::sql_context::SqlContext;
     use crate::parser::statement_type::StatementType;
@@ -1000,13 +1000,28 @@ mod tests {
     #[test]
     fn auto_builds_a_complete_seam_bundle() {
         let helpers = RwSplitVariant::Auto.build_helpers(&Properties::new());
-        // Topology assembly: the writer/reader resolvers are the topology ones.
-        assert_eq!(helpers.writer_resolver.name(), "TopologyWriterResolver");
-        assert_eq!(helpers.reader_resolver.name(), "TopologyReaderResolver");
-        // Topology refresher actually refreshes (unlike the endpoint no-op).
-        assert!(helpers.topology_refresher.refreshes_topology());
+        // Topology assembly: the refresher and the writer/reader resolvers are the
+        // topology ones, and the reader strategy defaults to random.
+        assert_eq!(
+            helpers.topology_refresher,
+            TopologyRefresherSeam::Topology(TopologyRefresherImpl)
+        );
+        assert_eq!(
+            helpers.writer_resolver,
+            WriterResolverSeam::Topology(TopologyWriterResolver)
+        );
+        assert_eq!(
+            helpers.reader_resolver,
+            ReaderResolverSeam::Topology(TopologyReaderResolver::new(STRATEGY_RANDOM))
+        );
         // Verification defaults to on (verifyInitialConnectionRole default "true").
-        assert!(helpers.initial_connection_handler.verifies_role());
+        assert_eq!(
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                STRATEGY_RANDOM,
+                true
+            ))
+        );
     }
 
     #[test]
@@ -1014,9 +1029,17 @@ mod tests {
         let mut props = Properties::new();
         props.set("readerHostSelectorStrategy", STRATEGY_ROUND_ROBIN);
         let helpers = RwSplitVariant::Auto.build_helpers(&props);
+        // Both the reader resolver and the initial-connection handler get the strategy.
         assert_eq!(
-            helpers.initial_connection_handler.reader_strategy(),
-            STRATEGY_ROUND_ROBIN
+            helpers.reader_resolver,
+            ReaderResolverSeam::Topology(TopologyReaderResolver::new(STRATEGY_ROUND_ROBIN))
+        );
+        assert_eq!(
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                STRATEGY_ROUND_ROBIN,
+                true
+            ))
         );
     }
 
@@ -1025,7 +1048,13 @@ mod tests {
         let mut props = Properties::new();
         props.set("verifyInitialConnectionRole", "false");
         let helpers = RwSplitVariant::Auto.build_helpers(&props);
-        assert!(!helpers.initial_connection_handler.verifies_role());
+        assert_eq!(
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                STRATEGY_RANDOM,
+                false
+            ))
+        );
     }
 
     #[test]

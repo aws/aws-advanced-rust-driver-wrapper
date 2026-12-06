@@ -52,7 +52,5 @@ pub use reader_resolver::{ReaderResolution, ReaderResolverSeam, TopologyReaderRe
 pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};
 pub use routing_signal::{RoutingSignalSeam, SqlRoutingSignal, TargetRole};
 pub use switch_gate::{SwitchContext, SwitchGateSeam, TransactionAwareGate};
-pub use topology_refresher::{
-    NoOpTopologyRefresher, RefreshOutcome, TopologyRefresherImpl, TopologyRefresherSeam,
-};
+pub use topology_refresher::{RefreshOutcome, TopologyRefresherImpl, TopologyRefresherSeam};
 pub use writer_resolver::{TopologyWriterResolver, WriterResolverSeam};

@@ -42,19 +42,11 @@ pub enum ReaderResolution {
 /// API: the enum [`ReaderResolverSeam`] is the dispatch surface (mirrors the private
 /// `Strategy` trait behind `HostSelector`).
 pub(crate) trait ReaderResolver {
-    /// A human-readable name for logs and tests.
-    fn name(&self) -> &'static str;
-
     // A parked reader whose host leaves the allowed host list is dropped at reuse time
     // by `RwSplitEngine::take_valid_cached`, so the resolver needs no cleanup hook.
-
-    /// Whether a fresh reader is picked on every read (query-level load balancing)
-    /// rather than reusing one sticky reader.
-    // TODO(deferred): query-level load balancing is not implemented; this stays
-    // `false` (sticky reader) until that feature lands.
-    fn is_per_query(&self) -> bool {
-        false
-    }
+    //
+    // TODO(deferred): query-level load balancing (a fresh reader on every read instead
+    // of one sticky reader) is not implemented.
 
     /// Resolve the reader host to route a read to, skipping the reader hosts in `tried`.
     /// See [`ReaderResolverSeam::resolve_reader_host`] for the semantics.
@@ -80,20 +72,6 @@ pub enum ReaderResolverSeam {
 }
 
 impl ReaderResolverSeam {
-    /// A human-readable name for logs and tests.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Topology(s) => s.name(),
-        }
-    }
-
-    /// Whether a fresh reader is picked on every read (query-level load balancing).
-    pub fn is_per_query(&self) -> bool {
-        match self {
-            Self::Topology(s) => s.is_per_query(),
-        }
-    }
-
     /// Resolve the reader host to route a read to.
     ///
     /// Returns the host only; the engine opens a connection to it. The generic lives on
@@ -142,18 +120,9 @@ impl TopologyReaderResolver {
             reader_strategy: reader_strategy.into(),
         }
     }
-
-    /// The host-selection strategy used to pick a reader.
-    pub fn reader_strategy(&self) -> &str {
-        &self.reader_strategy
-    }
 }
 
 impl ReaderResolver for TopologyReaderResolver {
-    fn name(&self) -> &'static str {
-        "TopologyReaderResolver"
-    }
-
     /// Resolve a reader from the allowed host list:
     ///
     /// - **Multi-host cluster** (`hosts.len() > 1`): select a reader over that host list
