@@ -33,6 +33,7 @@ use crate::errors::plugin_error::DriverError;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 // ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
@@ -43,6 +44,12 @@ pub struct MockWrapper {
     transaction_state: TransactionState,
     session_values: SessionValues,
     abandon: Option<crate::client_wrapper::AbandonSignal>,
+    /// Number of `set_read_only` calls, shared so a test can read it after the
+    /// wrapper is dropped.
+    read_only_calls: Arc<AtomicUsize>,
+    /// Whether `set_read_only` never completes, like a connection that stopped
+    /// responding.
+    read_only_hangs: bool,
 }
 
 impl MockWrapper {
@@ -52,28 +59,44 @@ impl MockWrapper {
             transaction_state: TransactionState::None,
             session_values: SessionValues::default(),
             abandon: None,
+            read_only_calls: Arc::default(),
+            read_only_hangs: false,
         }
     }
 
     /// A wrapper that reports an open transaction, so tests can drive the
     /// mid-transaction paths through the plugin service.
     pub fn in_transaction() -> Self {
-        Self {
-            inner: Vec::new(),
-            transaction_state: TransactionState::Active,
-            session_values: SessionValues::default(),
-            abandon: None,
-        }
+        Self::new().with_transaction_state(TransactionState::Active)
     }
 
     /// A wrapper that reports `signal` as its abandon signal.
     pub fn with_abandon_signal(signal: crate::client_wrapper::AbandonSignal) -> Self {
         Self {
-            inner: Vec::new(),
-            transaction_state: TransactionState::None,
-            session_values: SessionValues::default(),
             abandon: Some(signal),
+            ..Self::new()
         }
+    }
+
+    pub fn with_transaction_state(mut self, state: TransactionState) -> Self {
+        self.transaction_state = state;
+        self
+    }
+
+    /// Track `read_only` as the connection's local value.
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.session_values.read_only = Some(read_only);
+        self
+    }
+
+    /// Make `set_read_only` never complete from now on.
+    pub fn hang_read_only(&mut self) {
+        self.read_only_hangs = true;
+    }
+
+    /// The shared count of `set_read_only` calls.
+    pub fn read_only_calls(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.read_only_calls)
     }
 }
 
@@ -83,6 +106,16 @@ impl SessionStateMutable for MockWrapper {
     }
     fn session_values_mut(&mut self) -> &mut SessionValues {
         &mut self.session_values
+    }
+    fn set_read_only(&mut self, _read_only: bool) -> crate::client_wrapper::SessionStateFuture<'_> {
+        self.read_only_calls.fetch_add(1, Ordering::SeqCst);
+        let hangs = self.read_only_hangs;
+        Box::pin(async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        })
     }
 }
 
