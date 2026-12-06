@@ -24,14 +24,13 @@
 //! | [`RoutingSignal`]         | which role a call should run against                |
 //! | [`SwitchGate`]            | whether a switch is currently allowed               |
 //! | [`TopologyRefresher`]     | refreshing the cached topology before a switch      |
-//! | [`WriterResolver`]        | locating/opening the writer                         |
-//! | [`ReaderResolver`]        | selecting/opening a reader                           |
+//! | [`WriterResolver`]        | locating the writer                                 |
+//! | [`ReaderResolver`]        | selecting a reader                                  |
 //! | [`ConnectionCachePolicy`] | how long a cached reader connection is kept         |
 //! | [`InitialConnectionHandler`] | verifying the initial connection's role          |
 //!
-//! Stage 1 defines the trait surface and the topology implementations as stubs; the
-//! behavior is filled in by later stages. Each seam takes only the pipeline context and
-//! its own inputs, so it is unit-testable in isolation.
+//! Each seam takes only the pipeline context and its own inputs, so it is unit-testable
+//! in isolation.
 
 pub mod cache_policy;
 pub mod initial_connection_handler;

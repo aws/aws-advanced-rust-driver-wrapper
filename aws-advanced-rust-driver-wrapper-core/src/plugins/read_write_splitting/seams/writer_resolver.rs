@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Writer resolver seam — locates the writer host (and, from Stage 5, opens it).
+//! Writer resolver seam — locates the writer host. The engine opens the connection.
 //!
 //! The `auto` variant uses [`TopologyWriterResolver`], which takes the writer from the
 //! topology. The future `simple` variant resolves a configured write endpoint, and the

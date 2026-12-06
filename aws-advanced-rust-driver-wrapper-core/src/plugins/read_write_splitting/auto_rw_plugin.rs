@@ -18,12 +18,10 @@
 //! the `sqlParser` plugin (which must be ordered ahead of it). Built on the shared
 //! [`RwSplitEngine`] with the `auto` seam bundle.
 //!
-//! Stage 0/1 scope: this is a **pass-through** that constructs the engine and declares
-//! its subscription set. `open` builds the engine's seam bundle from the connection's
-//! properties and then delegates; `execute` makes no routing decisions yet.
-//! Routing (Stage 3+), switching (Stage 5), and caching (Stage 6) are added in later
-//! stages. Keeping the skeleton inert here makes each behavioral stage independently
-//! reviewable.
+//! The plugin forwards the `ConnectionPlugin` hooks to the engine, which holds the
+//! routing, switching, and caching logic. `open` builds the engine's seam bundle from
+//! the connection's properties and verifies the initial connection's role; `execute`
+//! switches the connection when the call warrants it and then runs the statement.
 
 use std::collections::HashSet;
 
@@ -81,11 +79,8 @@ impl AutoReadWriteSplittingPlugin {
         }
     }
 
-    /// The shared orchestration engine. Exposed for later stages and tests.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by tests now and by later stages")
-    )]
+    /// The shared orchestration engine. Exposed for tests.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
     pub(crate) fn engine(&self) -> &RwSplitEngine {
         &self.engine
     }
@@ -211,7 +206,7 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    // ─── Stage 2: connection-swap mechanism ──────────────────────────────────
+    // ─── Connection-swap mechanism ───────────────────────────────────────────
 
     use crate::host_info::HostRole;
     use crate::plugins::connection_plugin::ConnectionPlugin;
@@ -888,7 +883,7 @@ mod tests {
         );
     }
 
-    // ─── Stage 4: reader/writer host resolution ──────────────────────────────
+    // ─── Reader/writer host resolution ───────────────────────────────────────
 
     use crate::parser::routing_hint::RoutingHint;
     use crate::plugins::read_write_splitting::seams::TargetRole;
@@ -1002,7 +997,7 @@ mod tests {
         );
     }
 
-    // ─── Stage 6: connection reuse + notify_connection_changed ────────────────
+    // ─── Connection reuse + notify_connection_changed ─────────────────────────
 
     use crate::node_change_options::NodeChangeOptions;
     use crate::plugins::read_write_splitting::connection_cache::CacheSlot;
@@ -1422,7 +1417,7 @@ mod tests {
         );
     }
 
-    // ─── Stage 7: initial-connection role verification ────────────────────────
+    // ─── Initial-connection role verification ─────────────────────────────────
 
     /// An env on a plain PostgreSQL deployment with the dialect pinned (so opening runs no
     /// dialect-detection probe, leaving the role probe as the sole consumer of the

@@ -29,25 +29,21 @@
 //! [`ConnectionPlugin`](crate::plugins::connection_plugin::ConnectionPlugin) variant;
 //! the helper seams are an implementation detail of the engine, invisible to the chain.
 //!
+//! # Behavior
+//!
+//! - **SQL routing** — the routing decision for a call (`SqlRoutingSignal::resolve`).
+//! - **Reader/writer resolution** — `ReaderResolverSeam::resolve_reader_host` and
+//!   `WriterResolverSeam::resolve_writer_host`.
+//! - **Connection switch** — engine `perform_switch`, `SwitchGate`,
+//!   `TopologyRefresher::refresh`.
+//! - **Connection reuse** — role-keyed parking and reuse of reader/writer connections
+//!   (the [`connection_cache`] module). A parked connection is re-validated against the
+//!   live topology at reuse time (its host must still carry the slot's role), and
+//!   `notify_connection_changed` conservatively drops the cache on a role-changing
+//!   event.
+//! - **Initial-connection role verification** (`InitialConnectionHandler::on_connect`).
+//!
 //! # Deferred (documented here so the gaps are explicit)
-//!
-//! Behavior arrives in later stages; search for `TODO(Stage N)` in this module for the
-//! exact call sites. The staged plan is:
-//!
-//! - **Stage 3** — SQL routing decision (`SqlRoutingSignal::resolve`), log-only.
-//! - **Stage 4** — reader/writer resolution (`ReaderResolver::switch_to_reader`,
-//!   `WriterResolver::resolve_writer`).
-//! - **Stage 5** — live connection switch (engine `perform_switch`, `SwitchGate`,
-//!   `TopologyRefresher::refresh`).
-//! - **Stage 6** — connection-reuse cache + sticky-cache lifecycle: role-keyed parking
-//!   and reuse of reader/writer connections (the [`connection_cache`] module). A parked
-//!   connection is re-validated against the live topology at reuse time (its host must
-//!   still carry the slot's role), and `notify_connection_changed` conservatively drops
-//!   the cache on a role-changing event.
-//! - **Stage 7** — initial-connection role verification
-//!   (`InitialConnectionHandler::on_connect`).
-//!
-//! Longer-term deferrals (no stage assigned yet):
 //!
 //! - **Routing on a read-only API call.** The driver wrappers expose no public call to
 //!   mark a connection read-only, so routing is SQL-driven only. Applications declare

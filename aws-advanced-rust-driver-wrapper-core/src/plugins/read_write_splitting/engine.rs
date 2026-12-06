@@ -19,10 +19,6 @@
 //! and future variants) hold an engine built for their variant and forward the
 //! `ConnectionPlugin` hooks to it.
 //!
-//! Stage 1 establishes the engine's shape: it holds the bundle, exposes the
-//! subscription set, and builds the `auto` assembly. Routing, switching, and caching
-//! land in later stages.
-//!
 //! [`AutoReadWriteSplittingPlugin`]: super::auto_rw_plugin::AutoReadWriteSplittingPlugin
 
 use std::collections::HashSet;
@@ -360,7 +356,7 @@ impl RwSplitEngine {
     /// `tried` lists reader hosts that already failed to open during the current switch;
     /// they are excluded from reader selection (ignored for the writer).
     ///
-    /// Pure resolution — no connection is opened (Stage 5 does that).
+    /// Pure resolution — no connection is opened (`perform_switch` does that).
     pub fn resolve_target_host<D, P>(
         &self,
         plugins: &[ConnectionPlugin],

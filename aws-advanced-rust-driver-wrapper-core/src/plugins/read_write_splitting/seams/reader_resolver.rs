@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Reader resolver seam — selects a reader host (and, from Stage 5, opens it).
+//! Reader resolver seam — selects a reader host. The engine opens the connection.
 //!
 //! The `auto` variant uses [`TopologyReaderResolver`], which selects a reader from the
 //! topology using the configured `readerHostSelectorStrategy`. The future `simple`
