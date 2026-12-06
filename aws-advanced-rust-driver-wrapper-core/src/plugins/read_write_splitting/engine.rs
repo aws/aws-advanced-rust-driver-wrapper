@@ -14,12 +14,12 @@
 
 //! `RwSplitEngine` — shared orchestration for every read/write splitting variant.
 //!
-//! The engine owns the shared state ([`RwSplitContext`]) and the seam bundle
-//! ([`RwSplitHelpers`]) and drives the route/switch/cache orchestration. The leaf plugins ([`AutoReadWriteSplittingPlugin`]
+//! The engine owns the seam bundle ([`RwSplitHelpers`]) and the parked-connection cache,
+//! and drives the route/switch/cache orchestration. The leaf plugins ([`AutoReadWriteSplittingPlugin`]
 //! and future variants) hold an engine built for their variant and forward the
 //! `ConnectionPlugin` hooks to it.
 //!
-//! Stage 1 establishes the engine's shape: it holds the bundle and state, exposes the
+//! Stage 1 establishes the engine's shape: it holds the bundle, exposes the
 //! subscription set, and builds the `auto` assembly. Routing, switching, and caching
 //! land in later stages.
 //!
@@ -47,7 +47,6 @@ use crate::properties::Properties;
 use crate::{SessionStateMutable, db_method};
 
 use super::connection_cache::{CacheSlot, ConnectionCache};
-use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
     ConnectionCachePolicySeam, DefaultCachePolicy, InitialConnectionHandlerSeam, ReaderResolution,
@@ -144,9 +143,9 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
 /// Shared orchestration engine.
 ///
 /// Non-generic so it can be held by the non-generic, enum-dispatched plugin struct. The
-/// per-driver connection wrappers are not stored here (see [`RwSplitContext`]); the
-/// engine tracks routing state and delegates every varying decision to the seams. It is
-/// `Send + Sync` (the seams are, and the state is behind a `Mutex`).
+/// current connection and host live in the plugin service, and parked connections in the
+/// type-erased [`ConnectionCache`]; the engine delegates every varying decision to the
+/// seams. It is `Send + Sync` (the seams are, and the cache is behind a `Mutex`).
 pub struct RwSplitEngine {
     variant: RwSplitVariant,
     /// The seam bundle, built from the connection's properties on first use (see
@@ -154,12 +153,11 @@ pub struct RwSplitEngine {
     /// the bundle cannot be built at construction. Boxed because the nine-seam bundle is
     /// large, and the engine is held inline in the `ConnectionPlugin` enum variant.
     helpers: OnceLock<Box<RwSplitHelpers>>,
-    state: Mutex<RwSplitContext>,
     /// Role-keyed cache of parked reader/writer connections, for reuse across read↔write
     /// flips instead of reopening each time. Type-erased (`Box<dyn Any + Send>` inside)
     /// so the non-generic engine can hold the generic `D::Wrapper`; see
-    /// [`ConnectionCache`]. Behind its own `Mutex` (a parallel lock to `state`) so the
-    /// `&self` plugin hooks can park and reuse through interior mutability. Boxed, like
+    /// [`ConnectionCache`]. Behind a `Mutex` so the `&self` plugin hooks can park and
+    /// reuse through interior mutability. Boxed, like
     /// the seam bundle, because the engine is held inline in the `ConnectionPlugin` enum.
     conn_cache: Box<Mutex<ConnectionCache>>,
     /// Set while this engine's own [`install_connection`](Self::install_connection) is
@@ -169,8 +167,8 @@ pub struct RwSplitEngine {
 }
 
 // `Debug`/`PartialEq`/`Eq` compare the variant and the bundle (the engine's configured
-// identity) and ignore the runtime `state`, which is behind a non-comparable `Mutex`
-// and starts empty. This mirrors how the enclosing plugin compares equal when freshly
+// identity) and ignore the runtime connection cache, which is behind a non-comparable
+// `Mutex` and starts empty. This mirrors how the enclosing plugin compares equal when freshly
 // built, and lets the plugin derive these traits (required by the `ConnectionPlugin`
 // enum).
 impl std::fmt::Debug for RwSplitEngine {
@@ -196,7 +194,6 @@ impl RwSplitEngine {
         Self {
             variant,
             helpers: OnceLock::new(),
-            state: Mutex::new(RwSplitContext::new()),
             conn_cache: Box::new(Mutex::new(ConnectionCache::default())),
             own_switch_in_progress: AtomicBool::new(false),
         }
@@ -222,13 +219,6 @@ impl RwSplitEngine {
     #[cfg(test)]
     pub fn helpers(&self) -> Option<&RwSplitHelpers> {
         self.helpers.get().map(|helpers| &**helpers)
-    }
-
-    /// Run a closure against the shared state under the lock. Used by later stages (and
-    /// tests) to inspect or mutate the sticky-host/split state.
-    pub fn with_state<R>(&self, f: impl FnOnce(&mut RwSplitContext) -> R) -> R {
-        let mut state = self.state.lock().unwrap();
-        f(&mut state)
     }
 
     /// Run a closure against the parked-connection cache under its lock. The park and
@@ -480,12 +470,9 @@ impl RwSplitEngine {
         //    when switching to a reader. Surface the error rather than route against an
         //    unusable topology.
         match helpers.topology_refresher.refresh(plugins, ctx).await {
-            Ok(RefreshOutcome::Writer(writer)) => {
-                // Record the confirmed writer host.
-                self.with_state(|state| state.set_writer_host(Some(writer)));
-            }
-            // Endpoint variants have no topology; nothing to record.
-            Ok(RefreshOutcome::NoTopology) => {}
+            // A confirmed writer, or (endpoint variants) no topology: carry on. The
+            // resolvers below read the refreshed topology themselves.
+            Ok(RefreshOutcome::Writer(_) | RefreshOutcome::NoTopology) => {}
             Err(error) => {
                 log::debug!(
                     "[RwSplit] perform_switch() - topology refresh failed: {error}; surfacing error"
@@ -796,7 +783,6 @@ impl RwSplitEngine {
             .await;
         self.own_switch_in_progress.store(false, Ordering::Release);
 
-        self.with_state(|state| state.set_in_read_write_split(true));
         if let Some(outgoing) = switch.old_connection {
             self.park_outgoing(outgoing, outgoing_host, outgoing_slot);
         }

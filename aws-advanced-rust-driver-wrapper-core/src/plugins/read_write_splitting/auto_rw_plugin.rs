@@ -205,17 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn new_builds_auto_engine_with_default_state() {
-        let plugin = AutoReadWriteSplittingPlugin::new();
-        // Fresh engine: not splitting, no sticky hosts.
-        plugin.engine().with_state(|state| {
-            assert!(!state.is_in_read_write_split());
-            assert!(state.writer_host().is_none());
-            assert!(state.reader_host().is_none());
-        });
-    }
-
-    #[test]
     fn freshly_built_plugins_compare_equal() {
         let a = AutoReadWriteSplittingPlugin::new();
         let b = AutoReadWriteSplittingPlugin::new();
@@ -327,11 +316,6 @@ mod tests {
         let env = Env::new().with_topology(multi_host_topology());
         env.seed_old_connection().await;
         assert_eq!(env.current_tag(), TAG_OLD);
-        assert!(
-            !env.auto_plugin()
-                .engine()
-                .with_state(|s| s.is_in_read_write_split())
-        );
 
         let ctx = env.ctx();
         plant_read_decision(&ctx);
@@ -354,12 +338,6 @@ mod tests {
             env.holder.current_host().unwrap().role,
             HostRole::Reader,
             "current host must be a reader"
-        );
-        assert!(
-            env.auto_plugin()
-                .engine()
-                .with_state(|s| s.is_in_read_write_split()),
-            "the split flag must be set after a switch"
         );
     }
 
@@ -629,11 +607,6 @@ mod tests {
         assert_eq!(
             env.holder.current_host().unwrap().host,
             "writer.example.com"
-        );
-        assert!(
-            !env.auto_plugin()
-                .engine()
-                .with_state(|s| s.is_in_read_write_split())
         );
     }
 

@@ -30,8 +30,8 @@
 //! | [`InitialConnectionHandler`] | verifying the initial connection's role          |
 //!
 //! Stage 1 defines the trait surface and the topology implementations as stubs; the
-//! behavior is filled in by later stages. The signatures take `&RwSplitContext` (and
-//! `&mut` where they mutate engine state) so each seam is unit-testable in isolation.
+//! behavior is filled in by later stages. Each seam takes only the pipeline context and
+//! its own inputs, so it is unit-testable in isolation.
 
 pub mod cache_policy;
 pub mod initial_connection_handler;

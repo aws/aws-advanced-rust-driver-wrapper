@@ -64,11 +64,6 @@ pub(crate) mod connection_cache;
 // The engine internals are scaffolding for the later stages (routing, switching,
 // caching), which use what is not used yet. Each `expect` turns into a warning once its
 // module has no dead code left, which is the cue to remove it.
-#[expect(
-    dead_code,
-    reason = "read/write splitting scaffolding used by later stages"
-)]
-pub(crate) mod context;
 pub(crate) mod engine;
 pub(crate) mod helpers;
 #[expect(
