@@ -14,7 +14,7 @@
 
 //! Switch gate seam — decides whether a connection switch is allowed right now.
 //!
-//! The `auto` and `simple` variants both use [`TransactionAwareGate`], which refuses
+//! The `auto` variant uses [`TransactionAwareGate`], which refuses
 //! to switch while a transaction is active (switching mid-transaction would strand the
 //! transaction on the old connection).
 
@@ -65,18 +65,7 @@ impl SwitchGateSeam {
 /// flag), so an in-progress transaction is never stranded on the connection being
 /// switched away from.
 /// `pin_on_autocommit_off` additionally refuses a switch to a reader while autocommit is
-/// off (a switch to the writer is still allowed); it is opt-in
-/// because it depends on session-state tracking that is not wired yet.
-//
-// TODO(bound-statement rerouting): also consult an `honorKeepHint` flag to decide
-// whether an explicit `Keep` decision pins to the current connection. We don't carry that
-// flag yet because the engine's `perform_switch` short-circuits `TargetRole::Keep` (and
-// `NoDecision`) *before* the gate is consulted, so the gate never sees `Keep`. When
-// bound-statement rerouting lands (a re-executed bound statement overriding a prior
-// `Keep`), move the `Keep` handling out of that step-1 bail and into `can_switch` as
-// `honorKeepHint`: `Keep` + honor → veto; `Keep` + !honor → fall through to role routing.
-// Leave the `NoDecision` precondition bail in the engine — it is "no target", not a gate
-// policy.
+/// off (a switch to the writer is still allowed); it is opt-in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransactionAwareGate {
     pin_on_autocommit_off: bool,
@@ -100,9 +89,7 @@ impl SwitchGate for TransactionAwareGate {
         // Autocommit-off pinning is opt-in and never blocks a switch to the writer: a
         // write issued with autocommit off must still reach the writer, otherwise it runs
         // on a read-only reader and fails (e.g. MySQL error 1290 on a `--super-read-only`
-        // reader). It depends on session-state
-        // tracking that is not wired yet; `cx.autocommit_off` is always false today, so
-        // this is a no-op until that lands.
+        // reader).
         if self.pin_on_autocommit_off && cx.autocommit_off && desired != TargetRole::Writer {
             return false;
         }

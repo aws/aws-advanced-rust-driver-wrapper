@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `RwSplitEngine` — shared orchestration for every read/write splitting variant.
+//! `RwSplitEngine` — read/write splitting orchestration.
 //!
 //! The engine owns the seam bundle ([`RwSplitHelpers`]) and the parked-connection cache,
-//! and drives the route/switch/cache orchestration. The leaf plugins ([`AutoReadWriteSplittingPlugin`]
-//! and future variants) hold an engine built for their variant and forward the
-//! `ConnectionPlugin` hooks to it.
+//! and drives the route/switch/cache orchestration. [`AutoReadWriteSplittingPlugin`]
+//! holds an engine and forwards the `ConnectionPlugin` hooks to it.
 //!
 //! [`AutoReadWriteSplittingPlugin`]: super::auto_rw_plugin::AutoReadWriteSplittingPlugin
 
@@ -60,8 +59,8 @@ use super::{
 ///
 /// Lifecycle hooks (`open`, `notify_connection_changed`), statement preparation
 /// (`prepare`, `prepare_typed`), and the execute-family. No read-only or autocommit API
-/// call is routed through the pipeline, so there is no such method to subscribe to (see
-/// the module deferral notes).
+/// call is routed through the pipeline, so there is no such method to subscribe to
+/// (routing is SQL-driven only; see the module docs).
 //
 // The set is kept fixed here rather than composed from the routing signal. The signal
 // decides only on the methods it routes on (see `SqlRoutingSignal`) and abstains on the
@@ -413,10 +412,6 @@ impl RwSplitEngine {
     ///
     /// `current` is `None` when the connection the pipeline carried was already closed;
     /// it is then treated as not being in a transaction.
-    //
-    // A reader switch that fails with no usable fallback, and a switch on a closed
-    // current connection, should also be fatal; both need a `ClientWrapper` usability
-    // check the trait does not expose yet, so they remain non-fatal here.
     pub async fn perform_switch<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
@@ -684,10 +679,7 @@ impl RwSplitEngine {
     /// the login) and is logged.
     ///
     /// If the writer cannot be resolved or opened either, stay on the current connection
-    /// and run the read there. Failing the read at that point would only be right when
-    /// the current connection is unusable; that check needs a
-    /// `ClientWrapper::is_closed()`-style primitive the trait does not expose yet, so this
-    /// path stays non-fatal (deferred, see `perform_switch`).
+    /// and run the read there.
     async fn fall_back_to_writer<D, P>(
         &self,
         plugins: &[ConnectionPlugin],

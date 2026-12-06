@@ -15,8 +15,7 @@
 //! Writer resolver seam — locates the writer host. The engine opens the connection.
 //!
 //! The `auto` variant uses [`TopologyWriterResolver`], which takes the writer from the
-//! topology. The future `simple` variant resolves a configured write endpoint, and the
-//! GDB variant adds Global Write Forwarding (where the current connection stays).
+//! topology.
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
@@ -31,9 +30,6 @@ use crate::pipeline_context::PipelineContext;
 pub(crate) trait WriterResolver {
     /// Resolve the writer host to route writes to, or a `PluginError` when there is no
     /// writer. See [`WriterResolverSeam::resolve_writer_host`] for the semantics.
-    //
-    // TODO: return a `WriterResolution` (open the writer, or STAY for Global Write
-    // Forwarding) instead of just the host, once GDB is implemented.
     fn resolve_writer_host<D, P>(
         &self,
         ctx: &PipelineContext<'_, D, P>,

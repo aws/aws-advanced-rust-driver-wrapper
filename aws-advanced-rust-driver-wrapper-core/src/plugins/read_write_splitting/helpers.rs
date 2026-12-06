@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `RwSplitHelpers` — the bundle of seams that defines a read/write splitting variant.
+//! `RwSplitHelpers` — the bundle of seams the read/write splitting engine delegates to.
 //!
-//! A variant's factory builds one of these;
-//! the engine holds it and delegates every varying decision to it.
+//! The engine builds one from the connection's properties, holds it, and delegates its
+//! decisions to it.
 //!
 //! The seams are stored as enum-dispatched values (not `Box<dyn Trait>`), matching the
 //! house pattern used by `HostSelector` and `ConnectionPlugin`. This keeps the bundle
 //! `Debug`/`Clone`/`PartialEq`/`Eq`, avoids per-seam heap allocation and virtual calls,
-//! and lets the compiler inline through the dispatch. A variant is just a different
-//! assembly of enum variants, with no change to the engine.
+//! and lets the compiler inline through the dispatch.
 
 use super::seams::{
     ConnectionCachePolicySeam, InitialConnectionHandlerSeam, ReaderResolverSeam,
@@ -31,8 +30,8 @@ use super::seams::{
 
 /// Immutable bundle of the eight seams for a read/write splitting assembly.
 ///
-/// Every seam is required, so a variant's factory builds the bundle as a struct
-/// literal: a missing seam is a compile error rather than a runtime panic.
+/// Every seam is required, so the bundle is built as a struct literal: a missing seam
+/// is a compile error rather than a runtime panic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RwSplitHelpers {
     pub role_classifier: RoleClassifierSeam,

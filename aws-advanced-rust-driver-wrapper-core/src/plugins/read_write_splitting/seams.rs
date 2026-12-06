@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Seams — the decision points that vary between read/write splitting variants.
+//! Seams — the decision points the read/write splitting engine delegates.
 //!
-//! Each seam is a trait with one topology-based implementation today (used by the
-//! `auto` variant). The future `simple` and GDB variants supply different
-//! implementations of the same traits without touching the engine. The seams:
+//! Each seam is a trait with one topology-based implementation, used by the `auto`
+//! variant. The seams:
 //!
 //! | Seam                      | Decides                                             |
 //! |---------------------------|-----------------------------------------------------|

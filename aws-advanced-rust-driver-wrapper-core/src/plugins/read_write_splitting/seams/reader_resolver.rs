@@ -15,8 +15,7 @@
 //! Reader resolver seam — selects a reader host. The engine opens the connection.
 //!
 //! The `auto` variant uses [`TopologyReaderResolver`], which selects a reader from the
-//! topology using the configured `readerHostSelectorStrategy`. The future `simple`
-//! variant resolves a configured read endpoint instead.
+//! topology using the configured `readerHostSelectorStrategy`.
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
@@ -44,9 +43,6 @@ pub enum ReaderResolution {
 pub(crate) trait ReaderResolver {
     // A parked reader whose host leaves the allowed host list is dropped at reuse time
     // by `RwSplitEngine::take_valid_cached`, so the resolver needs no cleanup hook.
-    //
-    // TODO(deferred): query-level load balancing (a fresh reader on every read instead
-    // of one sticky reader) is not implemented.
 
     /// Resolve the reader host to route a read to, skipping the reader hosts in `tried`.
     /// See [`ReaderResolverSeam::resolve_reader_host`] for the semantics.

@@ -14,16 +14,10 @@
 
 //! Read/write splitting plugins — route reads to readers and writes to the writer.
 //!
-//! The module is built around one shared orchestration engine
-//! ([`RwSplitEngine`](engine::RwSplitEngine)) that delegates every decision that
-//! varies between plugin variants to a bundle of injected helpers
-//! ([`RwSplitHelpers`](helpers::RwSplitHelpers)). The variants differ only in which
-//! helper implementations they inject:
-//!
-//! - `autoReadWriteSplitting` ([`AutoReadWriteSplittingPlugin`]) — SQL-routed,
-//!   topology-aware splitting with a sticky reader. The first variant implemented.
-//! - `simpleReadWriteSplitting` (future) — endpoint-based splitting without topology.
-//! - GDB variants (future) — Global Database region rules and Global Write Forwarding.
+//! The plugin is `autoReadWriteSplitting` ([`AutoReadWriteSplittingPlugin`]): SQL-routed,
+//! topology-aware splitting with a sticky reader. It is built around an orchestration
+//! engine ([`RwSplitEngine`](engine::RwSplitEngine)) that delegates its decisions to a
+//! bundle of injected helpers ([`RwSplitHelpers`](helpers::RwSplitHelpers)).
 //!
 //! Because the Rust plugin chain is enum-dispatched, only the leaf plugin becomes a
 //! [`ConnectionPlugin`](crate::plugins::connection_plugin::ConnectionPlugin) variant;
@@ -32,6 +26,9 @@
 //! # Behavior
 //!
 //! - **SQL routing** — the routing decision for a call (`SqlRoutingSignal::resolve`).
+//!   Routing is SQL-driven only: the driver wrappers expose no call to mark a
+//!   connection read-only, so applications declare read-only in SQL, which the SQL
+//!   signal routes and `assumeWriteTransaction` honors.
 //! - **Reader/writer resolution** — `ReaderResolverSeam::resolve_reader_host` and
 //!   `WriterResolverSeam::resolve_writer_host`.
 //! - **Connection switch** — engine `perform_switch`, `SwitchGate`,
@@ -42,16 +39,6 @@
 //!   `notify_connection_changed` conservatively drops the cache on a role-changing
 //!   event.
 //! - **Initial-connection role verification** (`InitialConnectionHandler::on_connect`).
-//!
-//! # Deferred (documented here so the gaps are explicit)
-//!
-//! - **Routing on a read-only API call.** The driver wrappers expose no public call to
-//!   mark a connection read-only, so routing is SQL-driven only. Applications declare
-//!   read-only in SQL, which the SQL signal routes, and which `assumeWriteTransaction`
-//!   honors.
-//! - **Query-level load balancing** (per-query reader rotation).
-//! - **Simple and GDB variants** — each is a new helper bundle plus a thin assembling
-//!   plugin; the engine does not change.
 
 use crate::properties::WrapperProperty;
 

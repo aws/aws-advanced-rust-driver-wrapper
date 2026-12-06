@@ -15,8 +15,7 @@
 //! Role classifier seam — decides whether a host is the writer or a reader.
 //!
 //! The `auto` variant uses [`TopologyRoleClassifier`], which reads the role from the
-//! host's topology role. The future `simple` variant classifies by matching the host
-//! against configured write/read endpoints instead.
+//! host's topology role.
 
 use crate::host_info::{HostRole, HostSpec};
 
@@ -36,8 +35,7 @@ pub(crate) trait RoleClassifier {
 /// Enum dispatch (rather than `Box<dyn RoleClassifier>`) matches the house pattern
 /// used by `HostSelector` and `ConnectionPlugin`, keeps the type `Debug`/`PartialEq`/`Eq`,
 /// and avoids heap allocation and virtual calls. Dispatch is via inherent methods; the
-/// trait is only an internal contract the variants satisfy. New variants (e.g. an
-/// endpoint-based classifier for the Simple variant) are added here.
+/// trait is only an internal contract the variants satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleClassifierSeam {
     Topology(TopologyRoleClassifier),
