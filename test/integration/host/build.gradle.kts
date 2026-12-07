@@ -29,7 +29,7 @@ repositories {
 }
 
 dependencies {
-    testImplementation("org.checkerframework:checker-qual:4.4.0")
+    testImplementation("org.checkerframework:checker-qual:4.5.0")
     // The BOM keeps every JUnit artifact on one version; mixing platform and
     // Jupiter versions fails at test discovery.
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
