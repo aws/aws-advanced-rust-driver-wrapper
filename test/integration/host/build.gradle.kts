@@ -45,7 +45,7 @@ dependencies {
     testImplementation("org.apache.commons:commons-lang3:3.22.0")
     testImplementation("org.postgresql:postgresql:42.7.14")
     testImplementation("com.mysql:mysql-connector-j:26.10.0")
-    testImplementation("org.mockito:mockito-inline:4.8.0")
+    testImplementation("org.mockito:mockito-inline:5.2.0")
     // The BOM keeps every AWS SDK artifact on one version, so the service clients
     // and the shared SDK core they depend on always match. Add new SDK artifacts
     // without a version.
