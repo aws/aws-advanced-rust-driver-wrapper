@@ -168,9 +168,13 @@ pub enum RdsUrlType {
     RdsAuroraLimitlessDbShardGroup,
     /// The host is an Aurora Global Database writer cluster endpoint.
     RdsGlobalWriterCluster,
+    /// The host is an RDS cluster group writer endpoint (`rw-` under `db-cluster-group`).
     RdsClusterGroupWriter,
+    /// The host is an RDS cluster group reader endpoint (`ro-` under `db-cluster-group`).
     RdsClusterGroupReader,
+    /// The host is an RDS data group writer endpoint (no prefix under `data-group`).
     RdsDataGroupWriter,
+    /// The host is an RDS data group reader endpoint (`ro-` under `data-group`).
     RdsDataGroupReader,
     /// The host does not match any known RDS endpoint pattern.
     Other,
@@ -380,6 +384,9 @@ pub fn default_role_for_endpoint(host: &str) -> HostRole {
 
 /// Derives the instance host DNS pattern from any RDS endpoint.
 /// Returns "?." + domain_group if the host matches an RDS pattern, or "?" otherwise.
+///
+/// Cluster group and data group endpoints also return "?": they do not front a
+/// cluster topology, so there are no instance hosts to build from their domain.
 pub fn get_rds_instance_host_pattern(host: &str) -> String {
     if host.is_empty() {
         return "?".to_string();
@@ -389,9 +396,11 @@ pub fn get_rds_instance_host_pattern(host: &str) -> String {
         return "?".to_string();
     }
 
+    if AURORA_CLUSTER_GROUP_DNS_PATTERN.is_match(&prepared) || is_data_group_dns(&prepared) {
+        return "?".to_string();
+    }
+
     let patterns: &[&LazyLock<Regex>] = &[
-        &AURORA_CLUSTER_GROUP_DNS_PATTERN,
-        &AURORA_DATA_GROUP_DNS_PATTERN,
         &AURORA_DNS_PATTERN,
         &AURORA_CHINA_DNS_PATTERN,
         &AURORA_OLD_CHINA_DNS_PATTERN,
@@ -436,7 +445,13 @@ pub fn get_rds_cluster_id(host: &str) -> Option<String> {
         if let Some(captures) = pattern.captures(&prepared) {
             // Only return cluster ID if there IS a dns-group prefix
             if captures.name("dns").is_some() || is_data_group_dns(&prepared) {
-                return captures.name("instance").map(|m| m.as_str().to_string());
+                // A host pattern such as `?.XYZ.data-group...` names no cluster. Its
+                // placeholder would otherwise become an id every such cluster shares.
+                return captures
+                    .name("instance")
+                    .map(|m| m.as_str())
+                    .filter(|id| *id != "?")
+                    .map(str::to_string);
             }
         }
     }
@@ -1206,10 +1221,8 @@ mod tests {
             Some("group-test-name")
         );
         assert_eq!(get_rds_instance_id(writer), None);
-        assert_eq!(
-            get_rds_instance_host_pattern(writer),
-            "?.XYZ.db-cluster-group.us-east-2.rds.amazonaws.com"
-        );
+        assert_eq!(get_rds_instance_host_pattern(writer), "?");
+        assert_eq!(get_rds_instance_host_pattern(reader), "?");
     }
 
     #[test]
@@ -1272,10 +1285,8 @@ mod tests {
         );
         assert_eq!(get_rds_instance_id(writer), None);
         assert_eq!(get_rds_instance_id(reader), None);
-        assert_eq!(
-            get_rds_instance_host_pattern(writer),
-            "?.XYZ.data-group.us-east-2.rds.amazonaws.com"
-        );
+        assert_eq!(get_rds_instance_host_pattern(writer), "?");
+        assert_eq!(get_rds_instance_host_pattern(reader), "?");
     }
 
     #[test]
@@ -1317,6 +1328,11 @@ mod tests {
         "my-global-db.global-abc123.global.rds.amazonaws.com",
         Some("my-global-db")
     )]
+    // A host pattern names no cluster, so its `?` placeholder is not an id.
+    #[case::data_group_pattern("?.XYZ.data-group.us-east-2.rds.amazonaws.com", None)]
+    #[case::data_group_reader_pattern("?.ro-XYZ.data-group.us-east-2.rds.amazonaws.com", None)]
+    #[case::cluster_pattern("?.cluster-XYZ.us-east-2.rds.amazonaws.com", None)]
+    #[case::cluster_group_pattern("?.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com", None)]
     fn test_get_rds_cluster_id(#[case] host: &str, #[case] expected: Option<&str>) {
         assert_eq!(get_rds_cluster_id(host), expected.map(|s| s.to_string()));
     }
@@ -1633,9 +1649,18 @@ mod tests {
             suffix in arb_dns_suffix(),
             region in arb_region(),
         ) {
-            set_prepare_host_func(|host: &str| Some(host.to_lowercase()));
+            // The hook is process-wide and other tests run in parallel, so it rewrites
+            // only hosts carrying this test's prefix. A hook that lowercased every host
+            // would change the results of those tests while it is installed.
+            const PREFIX: &str = "prepare-hook-test-";
+            set_prepare_host_func(|host: &str| {
+                host.get(..PREFIX.len())
+                    .filter(|head| head.eq_ignore_ascii_case(PREFIX))
+                    .map(|_| host.to_lowercase())
+            });
 
-            let host_mixed = format!("{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
+            let host_mixed =
+                format!("{PREFIX}{}.cluster-{}.{}.rds.amazonaws.com", id, suffix, region);
             let host_lower = host_mixed.to_lowercase();
 
             prop_assert_eq!(
