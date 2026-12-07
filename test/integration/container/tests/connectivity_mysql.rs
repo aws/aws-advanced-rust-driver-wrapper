@@ -159,7 +159,7 @@ async fn sqlx_mysql_guard_commit_persists() {
     conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
         .await
         .expect("drop table");
-    conn.execute(format!("CREATE TABLE {table} (id INT)").as_str())
+    conn.execute(format!("CREATE TABLE {table} (id INT PRIMARY KEY)").as_str())
         .await
         .expect("create table");
 
@@ -206,7 +206,7 @@ async fn sqlx_mysql_guard_ended_by_raw_sql() {
     let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
         .await
         .expect("sqlx-mysql connect");
-    conn.execute("CREATE TEMPORARY TABLE raw_end_tx (id INT)")
+    conn.execute("CREATE TEMPORARY TABLE raw_end_tx (id INT PRIMARY KEY)")
         .await
         .expect("create temp table");
 
