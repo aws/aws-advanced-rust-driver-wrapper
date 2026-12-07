@@ -145,6 +145,17 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
             {
                 wrapper.set_transaction_state(TransactionState::None);
             }
+        } else if let Some(wrapper) = wrapper.as_mut()
+            && sql_method_analyzer::does_open_transaction_before_later_statements(
+                method_name.name(),
+                ctx.sql,
+                &execute_methods,
+            )
+        {
+            // A batch such as `BEGIN; INSERT ...; <failing statement>` reports an
+            // error, but its BEGIN ran, leaving the session in an aborted
+            // transaction. Track it so rollbacks reach the server.
+            wrapper.set_transaction_state(TransactionState::Active);
         }
 
         log::trace!(

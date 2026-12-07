@@ -153,7 +153,7 @@ mod tests {
     use super::*;
     use crate::AnyResult;
     use crate::HostRole;
-    use crate::client_wrapper::ClientWrapper;
+    use crate::client_wrapper::{ClientWrapper, TransactionState};
     use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::failover_error::FailoverError;
     use crate::plugins::failover::failover_mode::FailoverMode;
@@ -402,10 +402,9 @@ mod tests {
     #[test]
     fn success_outside_a_transaction_asks_for_a_session_reset() {
         let env = PluginEnv::new(WRITER_CLUSTER, []);
-        let plugin = initialized(&env);
 
         assert!(matches!(
-            plugin.core.return_failover_success(&env.holder),
+            FailoverCore::return_failover_success(&env.holder, false),
             FailoverError::Success { .. }
         ));
     }
@@ -413,33 +412,67 @@ mod tests {
     #[test]
     fn success_mid_transaction_reports_an_unknown_outcome() {
         let env = PluginEnv::new(WRITER_CLUSTER, []);
-        let plugin = initialized(&env);
-        plugin.core.mark_in_transaction();
 
         assert!(matches!(
-            plugin.core.return_failover_success(&env.holder),
+            FailoverCore::return_failover_success(&env.holder, true),
             FailoverError::TransactionStateUnknown { .. }
         ));
-        // The flag is consumed, so a later failover on the same connection is
-        // not also reported as transaction-unknown.
-        assert!(!plugin.core.is_in_transaction());
     }
 
-    #[tokio::test]
-    async fn a_transaction_open_on_the_service_also_reports_an_unknown_outcome() {
-        // The plugin's own flag is clear here; the open transaction is visible
-        // only through the attached connection.
-        let env = PluginEnv::new(WRITER_CLUSTER, [])
-            .connected(INSTANCE_1, HostRole::Writer, true)
-            .await;
-        let plugin = initialized(&env);
-        assert!(env.holder.is_in_transaction());
+    /// The failover outcome depends only on the connection that failed. Running a
+    /// failover inside a transaction first must not turn a later failover outside
+    /// one into `TransactionStateUnknown`.
+    #[rstest]
+    #[case::outside_transaction(&[false], false)]
+    #[case::inside_transaction(&[true], true)]
+    #[case::outside_after_inside(&[true, false], false)]
+    fn failover_outcome_reflects_only_the_failed_connection(
+        #[case] failovers: &[bool],
+        #[case] last_is_unknown: bool,
+    ) {
+        let env = PluginEnv::new(WRITER_CLUSTER, []);
 
-        assert!(matches!(
-            plugin.core.return_failover_success(&env.holder),
-            FailoverError::TransactionStateUnknown { .. }
-        ));
-        assert!(!env.holder.is_in_transaction());
+        let last = failovers
+            .iter()
+            .map(|&was_in_transaction| {
+                FailoverCore::return_failover_success(&env.holder, was_in_transaction)
+            })
+            .last()
+            .expect("at least one failover case");
+
+        assert_eq!(
+            matches!(last, FailoverError::TransactionStateUnknown { .. }),
+            last_is_unknown,
+            "unexpected outcome: {last:?}"
+        );
+    }
+
+    /// The failed connection was not in a transaction, so the outcome depends on
+    /// the attached connection's state. `Unknown` counts as in a transaction, and
+    /// the state is cleared either way.
+    #[rstest]
+    #[case::none(TransactionState::None, false)]
+    #[case::active(TransactionState::Active, true)]
+    #[case::unknown(TransactionState::Unknown, true)]
+    #[tokio::test]
+    async fn the_attached_transaction_state_decides_the_outcome(
+        #[case] attached: TransactionState,
+        #[case] expect_unknown: bool,
+    ) {
+        let env = PluginEnv::new(WRITER_CLUSTER, [])
+            .connected(INSTANCE_1, HostRole::Writer, false)
+            .await;
+        env.holder.set_transaction_state(attached);
+        assert_eq!(env.holder.transaction_state(), attached);
+
+        let outcome = FailoverCore::return_failover_success(&env.holder, false);
+
+        assert_eq!(
+            matches!(outcome, FailoverError::TransactionStateUnknown { .. }),
+            expect_unknown,
+            "unexpected outcome: {outcome:?}"
+        );
+        assert_eq!(env.holder.transaction_state(), TransactionState::None);
     }
 
     // ─── Open pipeline ──────────────────────────────────────────────────────

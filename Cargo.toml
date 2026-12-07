@@ -21,3 +21,9 @@ members = ["aws-advanced-rust-driver-wrapper-core", "aws-deadpool", "aws-sqlx-my
 rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/aws/aws-advanced-rust-driver-wrapper"
+
+# Versions shared by several member crates, declared once so they move together.
+# Members inherit with `{ workspace = true }` and add their own features.
+[workspace.dependencies]
+# The sqlx wrappers need `Connection::is_in_transaction`, added in 0.8.5.
+sqlx = "0.8.6"

@@ -213,9 +213,16 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
             if self.transaction_state() != TransactionState::Active {
                 return Ok(());
             }
-            MySqlTransactionManager::rollback(self.inner_mut())
-                .await
-                .map_err(sqlx_plugin_error)?;
+            // sqlx only sends ROLLBACK for a transaction it opened itself; one
+            // opened with raw `BEGIN` / `START TRANSACTION` leaves its depth at 0,
+            // so roll that back with raw SQL instead of silently doing nothing.
+            let conn = self.inner_mut();
+            let result = if conn.is_in_transaction() {
+                MySqlTransactionManager::rollback(conn).await
+            } else {
+                conn.execute("ROLLBACK").await.map(|_| ())
+            };
+            result.map_err(sqlx_plugin_error)?;
             self.set_transaction_state(TransactionState::None);
             Ok(())
         })

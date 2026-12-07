@@ -21,8 +21,10 @@
 //! Supported: host list management, availability tracking, error classification,
 //! dialect access, properties, original URL.
 //!
-//! Panics: is_in_transaction, accepts_strategy, get_host_spec_by_strategy.
+//! Panics: transaction_state, set_transaction_state, accepts_strategy,
+//! get_host_spec_by_strategy.
 
+use crate::client_wrapper::TransactionState;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
@@ -526,12 +528,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         &self.original_url
     }
 
-    fn is_in_transaction(&self) -> bool {
-        panic!("PartialPluginService: is_in_transaction() is not supported for monitors");
+    fn transaction_state(&self) -> TransactionState {
+        panic!("PartialPluginService: transaction_state() is not supported for monitors");
     }
 
-    fn set_in_transaction(&self, _in_transaction: bool) {
-        panic!("PartialPluginService: set_in_transaction() is not supported for monitors");
+    fn set_transaction_state(&self, _state: TransactionState) {
+        panic!("PartialPluginService: set_transaction_state() is not supported for monitors");
     }
 
     fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {

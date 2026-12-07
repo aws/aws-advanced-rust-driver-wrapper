@@ -29,6 +29,7 @@ pub use full::{ConnectionSwitchResult, PluginService};
 pub use partial::PartialPluginService;
 pub use traits::PluginServiceTrait;
 
+use crate::client_wrapper::TransactionState;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
@@ -428,14 +429,14 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
 
     // ─── Transaction state (PluginServiceTrait) ───
 
-    /// Whether a transaction is currently in progress.
-    pub fn is_in_transaction(&self) -> bool {
-        delegate_trait!(self, is_in_transaction)
+    /// Transaction state of the current connection.
+    pub fn transaction_state(&self) -> TransactionState {
+        delegate_trait!(self, transaction_state)
     }
 
-    /// Explicitly set the in-transaction flag.
-    pub fn set_in_transaction(&self, in_transaction: bool) {
-        delegate_trait!(self, set_in_transaction, in_transaction)
+    /// Set the current connection's transaction state.
+    pub fn set_transaction_state(&self, state: TransactionState) {
+        delegate_trait!(self, set_transaction_state, state)
     }
 
     // ─── Error classification (PluginServiceTrait) ───

@@ -19,6 +19,7 @@
 
 use crate::ConnectionPlugin;
 use crate::HostAvailability;
+use crate::client_wrapper::TransactionState;
 use crate::connection_plugin_service::ConnectionSwitchResult;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
@@ -200,11 +201,13 @@ pub trait PluginServiceTrait<D>: Send + Sync {
 
     // -- Transaction state --
 
-    fn is_in_transaction(&self) -> bool;
+    /// Transaction state of the current connection, read from its wrapper.
+    /// `None` when no connection is attached.
+    fn transaction_state(&self) -> TransactionState;
 
-    /// Explicitly set the in-transaction flag. Driven by SQL analysis of
-    /// statements that begin or end a transaction.
-    fn set_in_transaction(&self, in_transaction: bool);
+    /// Set the current connection's transaction state. A no-op when no
+    /// connection is attached.
+    fn set_transaction_state(&self, state: TransactionState);
 
     // -- Error classification --
 

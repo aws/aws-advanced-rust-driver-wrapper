@@ -21,6 +21,7 @@
 //! in, whether that mode insists on a writer, and how to find the next host.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::{
     ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec,
@@ -39,7 +40,7 @@ use crate::{
         },
         stale_dns::aurora_stale_dns_helper::AuroraStaleDnsHelper,
     },
-    property_definition, rds_utils,
+    rds_utils,
 };
 
 /// Reported when a connect through a writer cluster endpoint lands on a reader
@@ -50,6 +51,42 @@ const STALE_DNS_NO_WRITER_MSG: &str = concat!(
     "failover. Retry the connection."
 );
 
+/// Upper bound on rolling back the failed connection before failing over, so a
+/// connection that stopped responding cannot hold up the failover.
+const INVALIDATE_ROLLBACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Rolls back an open transaction on the connection a failover is replacing,
+/// and returns whether that connection may have been in a transaction.
+///
+/// A read-only error leaves the old connection alive, so its transaction would
+/// otherwise stay open (holding locks) until the connection is dropped after
+/// the failover. A network error skips the rollback: the connection is already
+/// gone, and the server ends the transaction with the session.
+///
+/// When the rollback is skipped, fails or times out, the connection is marked
+/// `Unknown`. If the failover then fails and this connection is kept, its state
+/// no longer claims a transaction the wrapper cannot vouch for.
+async fn invalidate_current_connection<W>(failed: &mut W, category: ErrorCategory) -> bool
+where
+    W: ClientWrapper,
+{
+    match failed.transaction_state() {
+        TransactionState::None => false,
+        TransactionState::Unknown => true,
+        TransactionState::Active => {
+            let rolled_back = category != ErrorCategory::Network
+                && matches!(
+                    tokio::time::timeout(INVALIDATE_ROLLBACK_TIMEOUT, failed.rollback()).await,
+                    Ok(Ok(()))
+                );
+            if !rolled_back {
+                failed.set_transaction_state(TransactionState::Unknown);
+            }
+            true
+        }
+    }
+}
+
 /// State and behaviour shared by every failover plugin.
 pub(crate) struct FailoverCore {
     /// The classified initial endpoint. Doubles as the "configuration has been
@@ -57,7 +94,6 @@ pub(crate) struct FailoverCore {
     rds_url_type: Mutex<Option<RdsUrlType>>,
     stale_dns_helper: AuroraStaleDnsHelper,
     closed_explicitly: Mutex<bool>,
-    is_in_transaction: Mutex<bool>,
 }
 
 impl std::fmt::Debug for FailoverCore {
@@ -68,7 +104,6 @@ impl std::fmt::Debug for FailoverCore {
         f.debug_struct("FailoverCore")
             .field("rds_url_type", &self.rds_url_type)
             .field("closed_explicitly", &self.closed_explicitly)
-            .field("is_in_transaction", &self.is_in_transaction)
             .finish()
     }
 }
@@ -85,7 +120,6 @@ impl FailoverCore {
             rds_url_type: None.into(),
             stale_dns_helper: AuroraStaleDnsHelper::default(),
             closed_explicitly: false.into(),
-            is_in_transaction: false.into(),
         }
     }
 
@@ -95,20 +129,6 @@ impl FailoverCore {
 
     pub(crate) fn is_closed_explicitly(&self) -> bool {
         *self.closed_explicitly.lock().unwrap()
-    }
-
-    pub(crate) fn is_in_transaction(&self) -> bool {
-        *self.is_in_transaction.lock().unwrap()
-    }
-
-    /// Record that a transaction was open when the connection failed, so the
-    /// outcome is reported as unknown rather than as a clean switch.
-    ///
-    /// Production code sets this from the state of the connection the execute
-    /// pipeline carries; this is the way a test can reach the same state.
-    #[cfg(test)]
-    pub(crate) fn mark_in_transaction(&self) {
-        *self.is_in_transaction.lock().unwrap() = true;
     }
 
     /// Whether `method_name` can be executed directly, bypassing failover.
@@ -200,17 +220,20 @@ impl FailoverCore {
         trigger
     }
 
-    /// Report the outcome of a completed failover.
+    /// Report the outcome of a completed failover. `was_in_transaction` is the
+    /// state of the failed connection, captured by the caller before the switch;
+    /// it is passed in rather than stored so an earlier error cannot leak into a
+    /// later failover.
     pub(crate) fn return_failover_success<D>(
-        &self,
         plugin_service: &PluginServiceHolder<D>,
+        was_in_transaction: bool,
     ) -> FailoverError
     where
         D: DriverDialect + 'static,
     {
-        if self.is_in_transaction() || plugin_service.is_in_transaction() {
-            plugin_service.set_in_transaction(false);
-            *self.is_in_transaction.lock().unwrap() = false;
+        // `Unknown` counts as in a transaction: the outcome cannot be vouched for.
+        if was_in_transaction || plugin_service.transaction_state() != TransactionState::None {
+            plugin_service.set_transaction_state(TransactionState::None);
             log::info!(
                 "[FailoverPlugin] Transaction resolution unknown. Please re-configure session state if \
                  required and try restarting the transaction."
@@ -225,28 +248,6 @@ impl FailoverCore {
             );
             FailoverError::Success {
                 cause: "connection changed".into(),
-            }
-        }
-    }
-
-    /// Abandon the failed connection: record and roll back an open transaction.
-    /// The connection itself is closed when it is swapped out and dropped. A
-    /// call that already closed its connection leaves nothing to roll back.
-    async fn invalidate_current_connection<D>(
-        &self,
-        plugin_service: &PluginServiceHolder<D>,
-        conn: &mut Option<D::Wrapper>,
-    ) where
-        D: DriverDialect + 'static,
-    {
-        if let Some(conn) = conn.as_mut()
-            && conn.transaction_state() == TransactionState::Active
-        {
-            *self.is_in_transaction.lock().unwrap() = true;
-            // `rollbackOnSwitch=false` leaves the abandoned transaction to the server,
-            // which rolls it back when the old connection closes.
-            if property_definition::ROLLBACK_ON_SWITCH.get_bool(&plugin_service.props()) {
-                let _ = conn.rollback().await;
             }
         }
     }
@@ -278,6 +279,8 @@ impl FailoverCore {
             .map(Some)
     }
 
+    /// Fails over when `err` warrants a connection switch, otherwise returns
+    /// `err` unchanged. `wrapper` is the connection the call failed on.
     // Each parameter is a distinct piece of the failing call's context; bundling
     // them into a struct would only move the argument list elsewhere.
     #[allow(clippy::too_many_arguments)]
@@ -296,8 +299,17 @@ impl FailoverCore {
         P: ConnectionStringParser + 'static,
     {
         if self.should_err_trigger_connection_switch(scope, &err, plugin_service, props) {
-            self.invalidate_current_connection(plugin_service, wrapper)
-                .await;
+            // A call that already closed its connection leaves nothing to roll back.
+            let was_in_transaction = match wrapper.as_mut() {
+                Some(failed) => {
+                    invalidate_current_connection(
+                        failed,
+                        plugin_service.classify_plugin_error(&err),
+                    )
+                    .await
+                }
+                None => false,
+            };
             plugin_service.set_availability(
                 plugins,
                 &plugin_service.current_host().unwrap(),
@@ -313,7 +325,10 @@ impl FailoverCore {
                     let _ = plugin_service
                         .set_current_connection(plugins, wrapper, conn, host_spec, None)
                         .await;
-                    return PluginError::Failover(self.return_failover_success(plugin_service));
+                    return PluginError::Failover(Self::return_failover_success(
+                        plugin_service,
+                        was_in_transaction,
+                    ));
                 }
                 Ok(None) => {}
                 Err(e) => return e,
@@ -339,9 +354,9 @@ impl FailoverCore {
     {
         let (conn, host_spec) = scope.failover(plugins, plugin_service, props, ctx).await?;
         plugin_service.set_routed_host_spec(Some(host_spec));
-        // Consumes the in-transaction flag and logs the switch; the open call
-        // itself succeeds with the new connection.
-        let _ = self.return_failover_success(plugin_service);
+        // Clears the service's in-transaction flag and logs the switch; the open
+        // call itself succeeds with the new connection.
+        let _ = Self::return_failover_success(plugin_service, false);
         Ok(conn)
     }
 
@@ -485,17 +500,9 @@ impl FailoverCore {
             return execute_func(wrapper).await;
         }
 
-        // Capture whether the connection is mid-transaction before the call can
-        // change it, so a mid-transaction failover is reported as
-        // TransactionStateUnknown.
-        let in_transaction = wrapper.transaction_state() == TransactionState::Active;
-
         match execute_func(wrapper).await {
             (w, Ok(out)) => (w, Ok(out)),
             (mut w, Err(err)) => {
-                if in_transaction {
-                    *self.is_in_transaction.lock().unwrap() = true;
-                }
                 // On a successful failover `w` is replaced by the new connection,
                 // which the pipeline then stores as the current one. `w` is `None`
                 // when the call already closed its connection (e.g. a socket
@@ -514,5 +521,131 @@ impl FailoverCore {
                 (w, Err(err))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_wrapper::{RollbackFuture, SessionStateMutable, SessionValues};
+    use rstest::rstest;
+
+    /// A connection being invalidated: records rollbacks, and can be made to
+    /// never answer one.
+    #[derive(Debug)]
+    struct FailedConnection {
+        inner: Vec<u8>,
+        state: TransactionState,
+        session_values: SessionValues,
+        rollbacks: usize,
+        rollback_hangs: bool,
+    }
+
+    impl FailedConnection {
+        fn new(state: TransactionState) -> Self {
+            Self {
+                inner: Vec::new(),
+                state,
+                session_values: SessionValues::default(),
+                rollbacks: 0,
+                rollback_hangs: false,
+            }
+        }
+    }
+
+    impl SessionStateMutable for FailedConnection {
+        fn session_values(&self) -> &SessionValues {
+            &self.session_values
+        }
+        fn session_values_mut(&mut self) -> &mut SessionValues {
+            &mut self.session_values
+        }
+    }
+
+    impl ClientWrapper for FailedConnection {
+        type Inner = Vec<u8>;
+        fn inner_mut(&mut self) -> &mut Self::Inner {
+            &mut self.inner
+        }
+        fn transaction_state(&self) -> TransactionState {
+            self.state
+        }
+        fn set_transaction_state(&mut self, state: TransactionState) {
+            self.state = state;
+        }
+        fn rollback(&mut self) -> RollbackFuture<'_> {
+            Box::pin(async move {
+                if self.rollback_hangs {
+                    std::future::pending::<()>().await;
+                }
+                self.rollbacks += 1;
+                self.state = TransactionState::None;
+                Ok(())
+            })
+        }
+    }
+
+    /// The failed connection's transaction is rolled back only when the
+    /// connection is still alive (a read-only error). A transaction that was not
+    /// rolled back is left `Unknown`, and an `Unknown` one stays `Unknown`.
+    #[rstest]
+    #[case::read_only_in_transaction(
+        TransactionState::Active,
+        ErrorCategory::ReadOnly,
+        1,
+        true,
+        TransactionState::None
+    )]
+    #[case::network_in_transaction(
+        TransactionState::Active,
+        ErrorCategory::Network,
+        0,
+        true,
+        TransactionState::Unknown
+    )]
+    #[case::already_unknown(
+        TransactionState::Unknown,
+        ErrorCategory::ReadOnly,
+        0,
+        true,
+        TransactionState::Unknown
+    )]
+    #[case::no_transaction(
+        TransactionState::None,
+        ErrorCategory::ReadOnly,
+        0,
+        false,
+        TransactionState::None
+    )]
+    #[tokio::test]
+    async fn invalidate_rolls_back_only_a_live_connection(
+        #[case] state: TransactionState,
+        #[case] category: ErrorCategory,
+        #[case] expected_rollbacks: usize,
+        #[case] expected_in_transaction: bool,
+        #[case] expected_state: TransactionState,
+    ) {
+        let mut conn = FailedConnection::new(state);
+
+        let in_transaction = invalidate_current_connection(&mut conn, category).await;
+
+        assert_eq!(in_transaction, expected_in_transaction);
+        assert_eq!(conn.rollbacks, expected_rollbacks);
+        assert_eq!(conn.state, expected_state);
+    }
+
+    /// A rollback that never answers gives up after the timeout instead of
+    /// holding up the failover, and leaves the transaction `Unknown`.
+    #[tokio::test(start_paused = true)]
+    async fn invalidate_gives_up_on_a_rollback_that_hangs() {
+        let mut conn = FailedConnection::new(TransactionState::Active);
+        conn.rollback_hangs = true;
+
+        let in_transaction =
+            invalidate_current_connection(&mut conn, ErrorCategory::ReadOnly).await;
+
+        assert!(in_transaction);
+        assert_eq!(conn.rollbacks, 0);
+        assert_eq!(conn.state, TransactionState::Unknown);
     }
 }

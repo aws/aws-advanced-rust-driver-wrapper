@@ -135,6 +135,47 @@ fn normalize_first_statement(sql: &str) -> String {
     result
 }
 
+/// Returns true if `sql`, with comments stripped, has a non-empty statement
+/// after the first `;` that is outside quotes.
+fn has_statement_after_first(sql: &str) -> bool {
+    let stripped = strip_comments(sql);
+    let bytes = stripped.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => i = skip_quoted(&stripped, i),
+            b';' => {
+                return stripped[i + 1..]
+                    .split(';')
+                    .any(|statement| !statement.trim().is_empty());
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Returns true if a call that runs `sql` starts a transaction block with
+/// `BEGIN` / `START TRANSACTION` and runs further statements after it.
+///
+/// When such a call fails, the server has usually executed the `BEGIN` and then
+/// failed a later statement, so the session is left in an (aborted) transaction
+/// even though the call reports an error. A failed call that is only `BEGIN`
+/// opened nothing, so it does not count.
+pub fn does_open_transaction_before_later_statements(
+    method_name: &str,
+    sql: Option<&str>,
+    execute_methods: &[DBMethod],
+) -> bool {
+    if !method_matches(method_name, execute_methods) {
+        return false;
+    }
+    let Some(sql) = sql else { return false };
+    let first = normalize_first_statement(sql);
+    (first.starts_with("BEGIN") || first.starts_with("START TRANSACTION"))
+        && has_statement_after_first(sql)
+}
+
 fn method_matches(method_name: &str, methods: &[DBMethod]) -> bool {
     methods.iter().any(|m| m.name() == method_name)
 }
@@ -352,6 +393,32 @@ mod tests {
             DBMethod::new("close", false, false, false, false),
             DBMethod::new("abort", false, false, false, false),
         ]
+    }
+
+    #[rstest]
+    #[case::begin_then_insert("execute", Some("BEGIN; INSERT INTO t VALUES (1)"), true)]
+    #[case::start_transaction_then_insert(
+        "execute",
+        Some("START TRANSACTION; INSERT INTO t VALUES (1);"),
+        true
+    )]
+    #[case::comment_before_begin("execute", Some("/* c */ begin; select 1"), true)]
+    #[case::begin_alone("execute", Some("BEGIN"), false)]
+    #[case::begin_trailing_semicolons("execute", Some("BEGIN; ;  "), false)]
+    #[case::begin_then_comment("execute", Some("BEGIN; -- done"), false)]
+    #[case::semicolon_inside_quotes("execute", Some("BEGIN 'a;b'"), false)]
+    #[case::not_a_begin("execute", Some("SELECT 1; SELECT 2"), false)]
+    #[case::not_an_execute_method("begin", Some("BEGIN; SELECT 1"), false)]
+    #[case::no_sql("execute", None, false)]
+    fn test_does_open_transaction_before_later_statements(
+        #[case] method: &str,
+        #[case] sql: Option<&str>,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            does_open_transaction_before_later_statements(method, sql, &execute_methods()),
+            expected
+        );
     }
 
     #[rstest]

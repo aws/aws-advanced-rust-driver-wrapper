@@ -276,8 +276,10 @@ async fn backend_state(admin: &mut PgConnection, pid: i32) -> String {
         .expect("pg_stat_activity state query")
 }
 
-/// Dropping an `AwsTransaction` sends nothing, so an aborted transaction stays
-/// aborted until recycle rolls it back; the connection is reused, not discarded.
+/// A borrower that leaves an aborted transaction opened with raw SQL (a
+/// statement failed inside it) returns a connection that only accepts
+/// `ROLLBACK`. Recycle's rollback resets it, so the next checkout reuses the
+/// same connection instead of the pool discarding it and opening a new one.
 #[tokio::test]
 async fn external_pool_tokio_postgres_recycle_reuses_aborted_transaction() {
     let info = common::env_info();
@@ -291,17 +293,16 @@ async fn external_pool_tokio_postgres_recycle_reuses_aborted_transaction() {
     let first_pid = {
         let mut obj = pool.get().await.expect("first checkout");
         let pid = backend_pid(&mut obj).await;
-        let mut tx = obj.transaction().await.expect("begin");
-        tx.batch_execute("SELECT 1/0")
+        obj.batch_execute("BEGIN").await.expect("BEGIN");
+        obj.batch_execute("SELECT 1 / 0")
             .await
-            .expect_err("division by zero should fail");
-        drop(tx);
+            .expect_err("division by zero should fail and abort the transaction");
         pid
     };
     assert_eq!(
         backend_state(&mut admin, first_pid).await,
         "idle in transaction (aborted)",
-        "the dropped transaction should leave the session aborted"
+        "the borrower should leave the session aborted"
     );
 
     let mut obj = pool.get().await.expect("second checkout");
@@ -314,6 +315,10 @@ async fn external_pool_tokio_postgres_recycle_reuses_aborted_transaction() {
         backend_state(&mut admin, first_pid).await,
         "idle",
         "recycle should roll back the aborted transaction"
+    );
+    assert!(
+        !in_open_transaction(&mut obj).await,
+        "no transaction should be open after recycle"
     );
 }
 

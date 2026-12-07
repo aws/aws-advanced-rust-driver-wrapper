@@ -312,6 +312,110 @@ where
                 .map_err(TestError::Plugin),
         }
     }
+
+    /// Runs a transaction through the driver's guard API: begin, insert, then
+    /// `interrupt` (for example a writer crash), then a second insert bounded by
+    /// `timeout` and a commit on the same guard. Returns the second insert's
+    /// outcome and the commit's result.
+    pub async fn guard_transaction_across(
+        &mut self,
+        table: &str,
+        timeout: Duration,
+        interrupt: impl std::future::Future<Output = ()>,
+    ) -> (
+        Result<Result<(), TestError>, tokio::time::error::Elapsed>,
+        Result<(), TestError>,
+    ) {
+        let first = format!("INSERT INTO {table} VALUES (1)");
+        let second = format!("INSERT INTO {table} VALUES (2)");
+        match self {
+            TestConn::SqlxPg(c) => {
+                let mut tx = c.begin().await.expect("begin");
+                sqlx::query(&first)
+                    .execute(&mut tx)
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                let statement =
+                    tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
+                        .await
+                        .map(|r| r.map(|_| ()).map_err(TestError::Sqlx));
+                (statement, tx.commit().await.map_err(TestError::Sqlx))
+            }
+            TestConn::SqlxMysql(c) => {
+                let mut tx = c.begin().await.expect("begin");
+                sqlx::query(&first)
+                    .execute(&mut tx)
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                let statement =
+                    tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
+                        .await
+                        .map(|r| r.map(|_| ()).map_err(TestError::Sqlx));
+                (statement, tx.commit().await.map_err(TestError::Sqlx))
+            }
+            TestConn::TokioPg(c) => {
+                let mut tx = c.transaction().await.expect("begin");
+                tx.execute(first.as_str(), &[])
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                let statement = tokio::time::timeout(timeout, tx.execute(second.as_str(), &[]))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Plugin));
+                (statement, tx.commit().await.map_err(TestError::Plugin))
+            }
+        }
+    }
+
+    /// Runs a transaction through the driver's guard API: begin, insert, then
+    /// `interrupt` (for example a writer crash), then a second insert bounded by
+    /// `timeout`, and then drops the guard without commit or rollback. Returns
+    /// the second insert's outcome.
+    pub async fn guard_dropped_across(
+        &mut self,
+        table: &str,
+        timeout: Duration,
+        interrupt: impl std::future::Future<Output = ()>,
+    ) -> Result<Result<(), TestError>, tokio::time::error::Elapsed> {
+        let first = format!("INSERT INTO {table} VALUES (1)");
+        let second = format!("INSERT INTO {table} VALUES (2)");
+        match self {
+            TestConn::SqlxPg(c) => {
+                let mut tx = c.begin().await.expect("begin");
+                sqlx::query(&first)
+                    .execute(&mut tx)
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
+            }
+            TestConn::SqlxMysql(c) => {
+                let mut tx = c.begin().await.expect("begin");
+                sqlx::query(&first)
+                    .execute(&mut tx)
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
+            }
+            TestConn::TokioPg(c) => {
+                let mut tx = c.transaction().await.expect("begin");
+                tx.execute(first.as_str(), &[])
+                    .await
+                    .expect("insert in transaction");
+                interrupt.await;
+                tokio::time::timeout(timeout, tx.execute(second.as_str(), &[]))
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(TestError::Plugin))
+            }
+        }
+    }
 }
 
 impl<T> TestConn<T>
@@ -321,12 +425,13 @@ where
     T::TlsConnect: Send,
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    /// Whether the wrapper considers this connection inside a transaction.
-    pub fn is_in_transaction(&self) -> bool {
+    /// Whether a transaction may be open on this connection, including one whose
+    /// outcome is unknown after a failover.
+    pub fn in_transaction(&self) -> bool {
         match self {
-            TestConn::SqlxPg(c) => c.container().plugin_service().is_in_transaction(),
-            TestConn::SqlxMysql(c) => c.container().plugin_service().is_in_transaction(),
-            TestConn::TokioPg(c) => c.container().plugin_service().is_in_transaction(),
+            TestConn::SqlxPg(c) => c.in_transaction(),
+            TestConn::SqlxMysql(c) => c.in_transaction(),
+            TestConn::TokioPg(c) => c.in_transaction(),
         }
     }
 

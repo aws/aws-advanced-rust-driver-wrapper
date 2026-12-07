@@ -96,8 +96,8 @@ where
         client: &mut AwsClient<Tls>,
         _metrics: &Metrics,
     ) -> RecycleResult<PluginError> {
-        // Unconditional: dropping an `AwsTransaction` clears the tracked state
-        // without sending ROLLBACK, so tracked state cannot gate this. It also
+        // Unconditional: tracked state can miss a transaction opened with raw
+        // SQL, for example after a `BEGIN` batch that failed partway. It also
         // replaces the health check, because an aborted transaction rejects
         // every other statement until rolled back.
         client.batch_execute(ROLLBACK_SQL).await.map_err(|err| {

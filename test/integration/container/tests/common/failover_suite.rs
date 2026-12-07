@@ -514,7 +514,7 @@ pub async fn in_transaction_failover(
     // The post-failover connection must not still be inside a transaction: the
     // wrapper switched connections, so the old transaction cannot carry over.
     assert!(
-        !conn.is_in_transaction(),
+        !conn.in_transaction(),
         "connection is still marked in-transaction after failover"
     );
 
@@ -526,6 +526,105 @@ pub async fn in_transaction_failover(
         .await
         .expect("count rows after failover");
     assert_eq!(count, expected, "transaction should have rolled back");
+
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table cleanup");
+}
+
+/// A transaction run through the driver's guard API loses its connection to a
+/// writer failover. The statement that hits the failover reports
+/// `TransactionStateUnknown`, and a later `commit()` on the same guard fails
+/// instead of reporting a commit that never reached the server.
+pub async fn guard_commit_after_failover_fails(variant: Variant, table: &str) {
+    let info = super::env_info();
+    let Some(ctx) = setup(variant, &info).await else {
+        return;
+    };
+
+    let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table");
+    conn.execute(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+        .await
+        .expect("create table");
+
+    let crash = async {
+        ctx.util
+            .crash_instance(&ctx.registry, &writer)
+            .await
+            .expect("crash writer");
+    };
+    let (statement, commit) = conn
+        .guard_transaction_across(table, FAILOVER_QUERY_TIMEOUT, crash)
+        .await;
+    ctx.registry.enable_all_connectivity().await;
+
+    assert_outcome(statement, FailoverKind::TransactionStateUnknown);
+    assert!(
+        commit.is_err(),
+        "commit after failover must not report success"
+    );
+
+    let count = conn
+        .fetch_i64(&format!("SELECT COUNT(*) FROM {table}"))
+        .await
+        .expect("count rows after failover");
+    assert_eq!(count, 0, "the transaction should have rolled back");
+
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table cleanup");
+}
+
+/// A guard is dropped without commit or rollback after its connection failed
+/// over mid-transaction. The drop must leave the replacement connection alone:
+/// no transaction is tracked on it, the client keeps working, and none of the
+/// abandoned transaction's rows were committed.
+pub async fn guard_dropped_after_failover_leaves_client_usable(variant: Variant, table: &str) {
+    let info = super::env_info();
+    let Some(ctx) = setup(variant, &info).await else {
+        return;
+    };
+    let sql = liveness_sql(&info);
+
+    let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &[]).await;
+    conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .await
+        .expect("drop table");
+    conn.execute(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+        .await
+        .expect("create table");
+
+    let crash = async {
+        ctx.util
+            .crash_instance(&ctx.registry, &writer)
+            .await
+            .expect("crash writer");
+    };
+    let statement = conn
+        .guard_dropped_across(table, FAILOVER_QUERY_TIMEOUT, crash)
+        .await;
+    ctx.registry.enable_all_connectivity().await;
+
+    assert_outcome(statement, FailoverKind::TransactionStateUnknown);
+    assert!(
+        !conn.in_transaction(),
+        "the dropped guard left a transaction tracked on the new connection"
+    );
+    conn.execute(sql)
+        .await
+        .expect("query on the new connection after the guard was dropped");
+
+    let count = conn
+        .fetch_i64(&format!("SELECT COUNT(*) FROM {table}"))
+        .await
+        .expect("count rows after failover");
+    assert_eq!(
+        count, 0,
+        "the abandoned transaction should have rolled back"
+    );
 
     conn.execute(&format!("DROP TABLE IF EXISTS {table}"))
         .await

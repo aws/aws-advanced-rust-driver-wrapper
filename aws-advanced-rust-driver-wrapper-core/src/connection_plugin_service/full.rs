@@ -50,9 +50,14 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Default timeout for topology queries during a force refresh (5 seconds).
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
+
+/// Upper bound on restoring the pristine session state of a connection that a switch
+/// is closing, so a connection that stopped responding cannot hold up the switch.
+const PRISTINE_RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Outcome of [`PluginService::set_current_connection`].
 ///
@@ -74,6 +79,14 @@ fn should_dispose_old_connection(
     changes.contains(NodeChangeOptions::ConnectionObjectChanged)
         && !old_is_closed
         && !opinions.contains(OldConnectionSuggestedAction::Preserve)
+}
+
+/// Mark a pooled connection to be discarded when dropped instead of returned to its
+/// pool. A direct connection has no signal; dropping it closes it.
+fn abandon(wrapper: &impl ClientWrapper) {
+    if let Some(signal) = wrapper.abandon_signal() {
+        signal.abandon();
+    }
 }
 
 /// Inner mutable state, behind Mutex in the pipeline.
@@ -449,15 +462,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         let old_connection = if should_dispose_old_connection(changes, old_is_closed, opinions) {
             // Reset the old connection to its pristine session state before it goes.
             if session_transfer_started {
-                let service = self.session_state_service.lock().await;
-                if let Err(error) = service
-                    .apply_pristine_session_state(&mut old_wrapper, None)
-                    .await
-                {
-                    log::warn!(
-                        "[PluginService] applying pristine session state to the old connection failed: {error}"
-                    );
-                }
+                self.restore_pristine_before_close(&mut old_wrapper).await;
             }
             // Dropping the wrapper closes the underlying connection.
             drop(old_wrapper);
@@ -475,6 +480,44 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         ConnectionSwitchResult {
             changes,
             old_connection,
+        }
+    }
+
+    /// Reset a connection that is about to be closed to its pristine session state.
+    ///
+    /// A connection in an `Unknown` transaction state could not be rolled back, so no
+    /// settings are sent to it. Otherwise the restore is bounded by
+    /// [`PRISTINE_RESTORE_TIMEOUT`], so a connection that stopped responding cannot
+    /// hold up the switch. A pooled connection that is skipped or times out is
+    /// abandoned, so it is not returned to the pool with its settings half restored.
+    async fn restore_pristine_before_close(&self, old_wrapper: &mut D::Wrapper) {
+        if old_wrapper.transaction_state() == TransactionState::Unknown {
+            log::debug!(
+                "[PluginService] not restoring pristine session state: the old connection's transaction state is unknown"
+            );
+            abandon(old_wrapper);
+            return;
+        }
+
+        let outcome = {
+            let service = self.session_state_service.lock().await;
+            tokio::time::timeout(
+                PRISTINE_RESTORE_TIMEOUT,
+                service.apply_pristine_session_state(old_wrapper, None),
+            )
+            .await
+        };
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => log::warn!(
+                "[PluginService] applying pristine session state to the old connection failed: {error}"
+            ),
+            Err(_) => {
+                log::warn!(
+                    "[PluginService] restoring pristine session state on the old connection timed out after {PRISTINE_RESTORE_TIMEOUT:?}"
+                );
+                abandon(old_wrapper);
+            }
         }
     }
 
@@ -662,17 +705,6 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         log::debug!("[PluginService] force_refresh_host_list() done");
         Ok(true)
-    }
-
-    /// Get the current transaction state from the wrapper.
-    pub fn transaction_state(&self) -> TransactionState {
-        self.state
-            .lock()
-            .unwrap()
-            .client_wrapper
-            .as_ref()
-            .map(|w| w.transaction_state())
-            .unwrap_or(TransactionState::None)
     }
 }
 
@@ -936,16 +968,17 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         &self.original_url
     }
 
-    fn is_in_transaction(&self) -> bool {
-        self.transaction_state() == TransactionState::Active
+    fn transaction_state(&self) -> TransactionState {
+        self.state
+            .lock()
+            .unwrap()
+            .client_wrapper
+            .as_ref()
+            .map(|w| w.transaction_state())
+            .unwrap_or(TransactionState::None)
     }
 
-    fn set_in_transaction(&self, in_transaction: bool) {
-        let state = if in_transaction {
-            TransactionState::Active
-        } else {
-            TransactionState::None
-        };
+    fn set_transaction_state(&self, state: TransactionState) {
         self.with_client_wrapper_mut(|w| w.set_transaction_state(state));
     }
 
@@ -1049,6 +1082,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client_wrapper::{AbandonSignal, SessionValues};
     use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
     use crate::tests::mock::MockWrapper;
     use crate::tests::plugin_env::{PluginEnv, host};
@@ -1171,6 +1205,93 @@ mod tests {
             carried.map(|w| w.transaction_state()),
             Some(TransactionState::None)
         );
+    }
+
+    /// How the connection being closed by a switch behaves during the pristine
+    /// restore.
+    #[derive(Debug, Clone, Copy)]
+    enum OldConnection {
+        Responsive,
+        Unresponsive,
+        TransactionUnknown,
+    }
+
+    // The connection a switch closes is reset to its pristine session state, unless
+    // its transaction state is unknown. The restore is bounded, so an unresponsive
+    // connection cannot hold up the switch. A pooled connection that is skipped or
+    // times out is abandoned instead of returned to its pool.
+    #[rstest]
+    #[case::responsive(OldConnection::Responsive, 1, false)]
+    #[case::unresponsive(OldConnection::Unresponsive, 1, true)]
+    #[case::transaction_unknown(OldConnection::TransactionUnknown, 0, true)]
+    #[tokio::test(start_paused = true)]
+    async fn closing_switch_restores_pristine_state_within_bounds(
+        #[case] old: OldConnection,
+        #[case] expected_restores: usize,
+        #[case] expect_abandoned: bool,
+    ) {
+        let env = PluginEnv::new(OLD_HOST, [])
+            .connected(OLD_HOST, HostRole::Writer, false)
+            .await;
+        env.holder
+            .with_session_state_service(|service| {
+                service.set_session_values(SessionValues {
+                    read_only: Some(true),
+                    ..SessionValues::default()
+                })
+            })
+            .await;
+
+        // The first switch records the new connection's local value as pristine, so
+        // closing that connection in the second switch has a value to restore.
+        let signal = AbandonSignal::new();
+        let first = MockWrapper::with_abandon_signal(signal.clone()).with_read_only(false);
+        let read_only_calls = first.read_only_calls();
+        let mut carried = Some(MockWrapper::new());
+        let _ = env
+            .holder
+            .set_current_connection(
+                &env.plugins,
+                &mut carried,
+                first,
+                host(NEW_HOST, HostRole::Writer),
+                None,
+            )
+            .await;
+        // The transfer onto the first connection also calls `set_read_only`; only
+        // the calls made while closing it count as restores.
+        let calls_before_close = read_only_calls.load(Ordering::SeqCst);
+        let first = carried.as_mut().expect("the first connection is current");
+        match old {
+            OldConnection::Responsive => {}
+            OldConnection::Unresponsive => first.hang_read_only(),
+            OldConnection::TransactionUnknown => {
+                first.set_transaction_state(TransactionState::Unknown)
+            }
+        }
+
+        let switch = tokio::time::timeout(
+            PRISTINE_RESTORE_TIMEOUT * 2,
+            env.holder.set_current_connection(
+                &env.plugins,
+                &mut carried,
+                MockWrapper::new(),
+                host(OLD_HOST, HostRole::Writer),
+                None,
+            ),
+        )
+        .await
+        .expect("restoring the old connection must not hold up the switch");
+
+        assert!(
+            switch.old_connection.is_none(),
+            "the old connection is closed"
+        );
+        assert_eq!(
+            read_only_calls.load(Ordering::SeqCst) - calls_before_close,
+            expected_restores
+        );
+        assert_eq!(signal.is_abandoned(), expect_abandoned);
     }
 
     // A call that already closed its connection carries no wrapper; the switch

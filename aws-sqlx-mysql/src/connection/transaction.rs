@@ -27,9 +27,10 @@ use aws_advanced_rust_driver_wrapper_core::{
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::mysql::{
-    MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager, MySqlTypeInfo,
+    MySqlConnection, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager,
+    MySqlTypeInfo,
 };
-use sqlx::{Describe, Either, Error, Executor, MySql, TransactionManager};
+use sqlx::{Connection, Describe, Either, Error, Executor, MySql, TransactionManager};
 
 fn tx_unknown_error() -> PluginError {
     PluginError::Failover(
@@ -43,6 +44,27 @@ fn tx_not_active_error() -> PluginError {
     PluginError::configuration("transaction is not active")
 }
 
+/// Commits the open transaction. sqlx only sends COMMIT for a transaction it
+/// opened itself; one opened with raw `BEGIN` / `START TRANSACTION` leaves its
+/// depth at 0, so that case sends a raw COMMIT instead of silently doing
+/// nothing.
+async fn commit_transaction(conn: &mut MySqlConnection) -> Result<(), Error> {
+    if conn.is_in_transaction() {
+        MySqlTransactionManager::commit(conn).await
+    } else {
+        conn.execute("COMMIT").await.map(|_| ())
+    }
+}
+
+/// Why a statement cannot run in the transaction, or `None` if it can.
+fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
+    match state {
+        TransactionState::Active => None,
+        TransactionState::Unknown => Some(tx_unknown_error()),
+        TransactionState::None => Some(tx_not_active_error()),
+    }
+}
+
 #[derive(Debug)]
 pub struct AwsMySqlTransaction<'a> {
     pub(crate) container:
@@ -50,21 +72,26 @@ pub struct AwsMySqlTransaction<'a> {
 }
 
 impl<'a> AwsMySqlTransaction<'a> {
+    /// Commits the transaction. Fails with "transaction is not active" instead
+    /// of reporting success when there is no open transaction to commit, for
+    /// example after a raw `ROLLBACK` run through the guard or after failover
+    /// replaced the connection.
     pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let ctx = self.container.pipeline_context();
+            // Move the guard into the future. Capturing only `self.container`
+            // would drop the guard when this function returns, and its `Drop`
+            // would roll the transaction back before COMMIT runs.
+            let this = self;
+            let ctx = this.container.pipeline_context();
             run_execute(
-                self.container.plugins(),
+                this.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::COMMIT, false, false, false, false),
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown {
-                        return (w, Err(tx_unknown_error()));
+                    if let Some(e) = transaction_state_error(w.transaction_state()) {
+                        return (w, Err(e));
                     }
-                    if w.transaction_state() != TransactionState::Active {
-                        return (w, Ok(()));
-                    }
-                    let r = MySqlTransactionManager::commit(w.inner_mut())
+                    let r = commit_transaction(w.inner_mut())
                         .await
                         .map_err(sqlx_plugin_error);
                     (w, r)
@@ -77,9 +104,11 @@ impl<'a> AwsMySqlTransaction<'a> {
 
     pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let ctx = self.container.pipeline_context();
+            // Move the guard into the future (see `commit`).
+            let this = self;
+            let ctx = this.container.pipeline_context();
             run_execute(
-                self.container.plugins(),
+                this.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::ROLLBACK, false, false, false, false),
                 |mut w| async move {
@@ -89,9 +118,7 @@ impl<'a> AwsMySqlTransaction<'a> {
                     if w.transaction_state() != TransactionState::Active {
                         return (w, Ok(()));
                     }
-                    let r = MySqlTransactionManager::rollback(w.inner_mut())
-                        .await
-                        .map_err(sqlx_plugin_error);
+                    let r = w.rollback().await;
                     (w, r)
                 },
             )
@@ -102,11 +129,18 @@ impl<'a> AwsMySqlTransaction<'a> {
 }
 
 impl<'a> Drop for AwsMySqlTransaction<'a> {
+    /// Queues a rollback that sqlx sends before the next use of the connection.
+    /// This also runs when the transaction was ended by a statement run through
+    /// the guard (a raw `COMMIT`), so sqlx's own transaction depth goes back to
+    /// 0; otherwise the next `begin` would issue a SAVEPOINT outside any
+    /// transaction.
     fn drop(&mut self) {
         self.container
             .plugin_service()
             .with_client_wrapper_mut(|w| {
-                if w.transaction_state() == TransactionState::Active {
+                if w.transaction_state() == TransactionState::Active
+                    || w.inner_mut().is_in_transaction()
+                {
                     MySqlTransactionManager::start_rollback(w.inner_mut());
                     w.set_transaction_state(TransactionState::None);
                 }
@@ -141,8 +175,7 @@ where
                     &ctx,
                     &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
-                        if w.transaction_state() == TransactionState::Unknown { return (w, Err(tx_unknown_error())); }
-                        if w.transaction_state() != TransactionState::Active { return (w, Err(tx_not_active_error())); }
+                        if let Some(e) = transaction_state_error(w.transaction_state()) { return (w, Err(e)); }
                         let r = {
                             use futures_util::TryStreamExt;
                             w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
@@ -177,11 +210,8 @@ where
                 &ctx,
                 &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown {
-                        return (w, Err(tx_unknown_error()));
-                    }
-                    if w.transaction_state() != TransactionState::Active {
-                        return (w, Err(tx_not_active_error()));
+                    if let Some(e) = transaction_state_error(w.transaction_state()) {
+                        return (w, Err(e));
                     }
                     let r = w
                         .inner_mut()
@@ -213,11 +243,8 @@ where
                 &ctx,
                 &DBMethod::new(db_method::PREPARE, false, false, false, false),
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown {
-                        return (w, Err(tx_unknown_error()));
-                    }
-                    if w.transaction_state() != TransactionState::Active {
-                        return (w, Err(tx_not_active_error()));
+                    if let Some(e) = transaction_state_error(w.transaction_state()) {
+                        return (w, Err(e));
                     }
                     // Owned so the statement outlives the borrow of `sql`. Named
                     // through the trait because `MySqlStatement` has an inherent
@@ -249,11 +276,8 @@ where
                 &ctx,
                 &DBMethod::new(db_method::DESCRIBE, false, false, false, false),
                 |mut w| async move {
-                    if w.transaction_state() == TransactionState::Unknown {
-                        return (w, Err(tx_unknown_error()));
-                    }
-                    if w.transaction_state() != TransactionState::Active {
-                        return (w, Err(tx_not_active_error()));
+                    if let Some(e) = transaction_state_error(w.transaction_state()) {
+                        return (w, Err(e));
                     }
                     let r = w.inner_mut().describe(sql).await.map_err(sqlx_plugin_error);
                     (w, r)
