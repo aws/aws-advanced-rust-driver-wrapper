@@ -486,6 +486,7 @@ mod tests {
     use super::*;
     use crate::host_info::HostRole;
     use crate::host_list_provider::cluster_topology_monitor::MockClusterTopologyMonitor;
+    use rstest::rstest;
     use std::sync::atomic::AtomicU64;
 
     // The initial host is now sourced from `props` (as populated by the driver's
@@ -694,10 +695,39 @@ mod tests {
             test_core_services(),
         )
         .unwrap();
-        // Derived from instance_template via get_rds_cluster_id.
-        // For pattern "?.cluster-xyz.us-east-1.rds.amazonaws.com", the instance
-        // capture group is "?" (the placeholder).
+        // The instance template names no cluster, so the template itself is the id.
         assert!(!provider.cluster_id.is_empty());
+    }
+
+    /// Group endpoints front no cluster topology, so they yield no instance pattern.
+    /// Like a global endpoint, the endpoint itself names the cluster; the bare `?`
+    /// would otherwise be an id every such cluster shares.
+    #[rstest]
+    #[case::data_group(
+        "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com",
+        "database-test-name"
+    )]
+    #[case::cluster_group(
+        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        "group-test-name"
+    )]
+    fn test_group_endpoint_derives_its_cluster_id_from_the_endpoint(
+        #[case] host: &str,
+        #[case] expected: &str,
+    ) {
+        let mut props = Properties::new();
+        props.set("host", host);
+        props.set("port", "5432");
+        let provider = RdsHostListProvider::new(
+            props,
+            Arc::new(AtomicBool::new(false)),
+            test_dialect(),
+            test_core_services(),
+        )
+        .unwrap();
+
+        assert_eq!(provider.instance_template().host, "?");
+        assert_eq!(provider.cluster_id, expected);
     }
 
     /// A global endpoint yields no instance pattern, so without a fallback every global

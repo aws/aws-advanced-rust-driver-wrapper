@@ -39,6 +39,7 @@ use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::Error;
+use crate::errors::error_handler::ErrorCategory;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 use crate::rds_utils::{self, RdsUrlType};
@@ -363,7 +364,12 @@ impl DatabaseDialect {
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
                 | RdsUrlType::RdsCustomCluster => (Self::AuroraPg(AuroraPgDialect), true),
-                RdsUrlType::RdsInstance => (Self::RdsPg(RdsPgDialect), true),
+                // Group endpoints are RDS but front no cluster topology, so they start from RDS.
+                RdsUrlType::RdsInstance
+                | RdsUrlType::RdsClusterGroupWriter
+                | RdsUrlType::RdsClusterGroupReader
+                | RdsUrlType::RdsDataGroupWriter
+                | RdsUrlType::RdsDataGroupReader => (Self::RdsPg(RdsPgDialect), true),
                 _ => (Self::Pg(PgDialect), true),
             }
         } else {
@@ -376,23 +382,45 @@ impl DatabaseDialect {
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
                 | RdsUrlType::RdsCustomCluster => (Self::AuroraMysql(AuroraMysqlDialect), true),
-                RdsUrlType::RdsInstance => (Self::RdsMysql(RdsMysqlDialect), true),
+                RdsUrlType::RdsInstance
+                | RdsUrlType::RdsClusterGroupWriter
+                | RdsUrlType::RdsClusterGroupReader
+                | RdsUrlType::RdsDataGroupWriter
+                | RdsUrlType::RdsDataGroupReader => (Self::RdsMysql(RdsMysqlDialect), true),
                 _ => (Self::Mysql(MysqlDialect), true),
             }
         }
     }
 
     /// Try to upgrade to a more specific dialect by probing the connection.
+    ///
+    /// A candidate whose probe the server rejects is skipped, the same as a probe that
+    /// answers `false`. A cluster group endpoint routes only some
+    /// statement types and rejects the rest, so the rejection says the deployment is not
+    /// that dialect. A network error is still returned, so a dead connection is never
+    /// confirmed and cached as a dialect.
     pub async fn try_upgrade(&self, executor: &mut impl QueryExecutor) -> Result<Self, Error> {
         let mut current = *self;
         loop {
             let candidates = current.dialect_update_candidates();
             let mut upgraded = false;
             for &candidate in candidates {
-                if candidate.is_dialect(executor).await? {
-                    current = candidate;
-                    upgraded = true;
-                    break;
+                match candidate.is_dialect(executor).await {
+                    Ok(true) => {
+                        current = candidate;
+                        upgraded = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(e) if is_probe_rejection(candidate, &e) => {
+                        log::debug!(
+                            "[DatabaseDialect] try_upgrade() - {} probe rejected (SQLSTATE {}), \
+                             trying the next candidate: {e}",
+                            candidate.code(),
+                            e.error_info().sql_state.as_deref().unwrap_or("none")
+                        );
+                    }
+                    Err(e) => return Err(e),
                 }
             }
             if !upgraded {
@@ -401,6 +429,17 @@ impl DatabaseDialect {
         }
         Ok(current)
     }
+}
+
+/// Whether a failed dialect probe is the server declining the statement rather than a
+/// broken connection. An error without a SQLSTATE never reached the server's answer, so
+/// it counts as a connection failure.
+fn is_probe_rejection(candidate: DatabaseDialect, error: &Error) -> bool {
+    let info = error.error_info();
+    info.sql_state.as_deref().is_some_and(|sql_state| {
+        crate::error_manager::classify(candidate, sql_state, info.error_code)
+            != ErrorCategory::Network
+    })
 }
 
 #[cfg(test)]
@@ -457,6 +496,45 @@ mod tests {
             cluster_probe, instance_probe,
             "the guessed dialect changes which object blue/green monitoring probes for"
         );
+    }
+
+    /// A group endpoint is RDS but fronts no cluster topology, so it starts from the RDS
+    /// dialect and probing may still upgrade it.
+    #[rstest]
+    #[case::pg_cluster_group_writer(
+        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        true,
+        DatabaseDialect::RdsPg(RdsPgDialect)
+    )]
+    #[case::pg_cluster_group_reader(
+        "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        true,
+        DatabaseDialect::RdsPg(RdsPgDialect)
+    )]
+    #[case::pg_data_group(
+        "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com",
+        true,
+        DatabaseDialect::RdsPg(RdsPgDialect)
+    )]
+    #[case::mysql_cluster_group_writer(
+        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        false,
+        DatabaseDialect::RdsMysql(RdsMysqlDialect)
+    )]
+    #[case::mysql_data_group_reader(
+        "database-test-name.ro-XYZ.data-group.us-east-2.rds.amazonaws.com",
+        false,
+        DatabaseDialect::RdsMysql(RdsMysqlDialect)
+    )]
+    fn guess_from_host_treats_group_endpoints_as_rds(
+        #[case] host: &str,
+        #[case] is_postgres: bool,
+        #[case] expected: DatabaseDialect,
+    ) {
+        let (dialect, can_update) = DatabaseDialect::guess_from_host(host, is_postgres);
+        assert_eq!(dialect, expected);
+        assert!(can_update);
+        assert!(!dialect.supports_topology());
     }
 
     #[rstest]
@@ -1129,6 +1207,77 @@ mod tests {
             result,
             Ok(DatabaseDialect::RdsMysql(RdsMysqlDialect))
         ));
+    }
+
+    /// A mock whose every probe fails with `sql_state`.
+    fn mock_rejecting_every_probe(sql_state: &'static str) -> MockQueryExecutor {
+        fn error(sql_state: &str) -> crate::errors::DriverError {
+            crate::errors::DriverError::new(
+                std::io::Error::other("statement type is not yet supported"),
+                crate::errors::ErrorInfo {
+                    sql_state: Some(sql_state.to_string()),
+                    error_code: None,
+                },
+            )
+        }
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_check_exists()
+            .returning(move |_| Err(error(sql_state)));
+        mock.expect_query_bool()
+            .returning(move |_| Err(error(sql_state)));
+        mock.expect_query_int()
+            .returning(move |_| Err(error(sql_state)));
+        mock.expect_query_rows()
+            .returning(move |_| Err(error(sql_state)));
+        mock.expect_query_string()
+            .returning(move |_| Err(error(sql_state)));
+        mock
+    }
+
+    /// A cluster group endpoint rejects the probe statements it cannot route. That is an
+    /// answer about the deployment, so the connection keeps the guessed dialect instead
+    /// of failing.
+    #[rstest]
+    #[case::pg_feature_not_supported(DatabaseDialect::Pg(PgDialect), "0A000")]
+    #[case::pg_internal_error(DatabaseDialect::Pg(PgDialect), "XX000")]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), "0A000")]
+    #[case::mysql_not_supported(DatabaseDialect::Mysql(MysqlDialect), "42000")]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), "HY000")]
+    #[tokio::test]
+    async fn test_try_upgrade_keeps_the_dialect_when_every_probe_is_rejected(
+        #[case] dialect: DatabaseDialect,
+        #[case] sql_state: &'static str,
+    ) {
+        let mut mock = mock_rejecting_every_probe(sql_state);
+        assert_eq!(dialect.try_upgrade(&mut mock).await.unwrap(), dialect);
+    }
+
+    /// A broken connection must still fail dialect resolution, so it is never cached as
+    /// the endpoint's dialect.
+    #[rstest]
+    #[case::pg_connection_failure(DatabaseDialect::Pg(PgDialect), "08006")]
+    #[case::pg_admin_shutdown(DatabaseDialect::RdsPg(RdsPgDialect), "57P01")]
+    #[case::mysql_connection_failure(DatabaseDialect::Mysql(MysqlDialect), "08S01")]
+    #[tokio::test]
+    async fn test_try_upgrade_propagates_a_network_error(
+        #[case] dialect: DatabaseDialect,
+        #[case] sql_state: &'static str,
+    ) {
+        let mut mock = mock_rejecting_every_probe(sql_state);
+        assert!(dialect.try_upgrade(&mut mock).await.is_err());
+    }
+
+    /// An error without a SQLSTATE never carried the server's answer.
+    #[tokio::test]
+    async fn test_try_upgrade_propagates_an_error_without_sqlstate() {
+        let dialect = DatabaseDialect::Pg(PgDialect);
+        let mut mock = MockQueryExecutor::new();
+        mock.expect_query_bool().returning(|_| {
+            Err(crate::errors::DriverError::without_info(
+                std::io::Error::other("connection reset"),
+            ))
+        });
+        assert!(dialect.try_upgrade(&mut mock).await.is_err());
     }
 
     #[rstest]
