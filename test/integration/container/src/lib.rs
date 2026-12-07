@@ -1616,8 +1616,31 @@ pub fn failover_conn_str(
     plugins: &str,
     extra: &[(&str, &str)],
 ) -> String {
-    // The libpq key=value parser REJECTS an unrecognized key, so a wrapper
-    // property missing from `ALL_WRAPPER_PROPERTIES` fails the connection here.
+    plugin_conn_str(driver, target, plugins, Some(host_pattern), extra)
+}
+
+/// Connection string for `driver` with the `plugins` chain, an optional
+/// `clusterInstanceHostPattern`, and any `extra` wrapper properties.
+///
+/// Pass the proxied host pattern when the test cuts connectivity, so the hosts
+/// read from the topology resolve to the Toxiproxy endpoints.
+pub fn plugin_conn_str(
+    driver: TestDriver,
+    target: &Target,
+    plugins: &str,
+    host_pattern: Option<&str>,
+    extra: &[(&str, &str)],
+) -> String {
+    let mut props: Vec<(&str, &str)> = vec![("wrapperPlugins", plugins)];
+    if let Some(pattern) = host_pattern {
+        props.push(("clusterInstanceHostPattern", pattern));
+    }
+    props.extend_from_slice(extra);
+
+    // tokio-postgres takes the libpq key=value form. Using it here is deliberate:
+    // that parser REJECTS an unrecognized key, so a wrapper property missing from
+    // `ALL_WRAPPER_PROPERTIES` fails the connection instead of being silently
+    // dropped the way the sqlx URL path drops it.
     if driver == TestDriver::TokioPostgres {
         let mut parts = vec![
             format!("host={}", encode_libpq_value(&target.host)),
@@ -1626,28 +1649,18 @@ pub fn failover_conn_str(
             format!("password={}", encode_libpq_value(&target.password)),
             format!("dbname={}", encode_libpq_value(&target.dbname)),
             "sslmode=require".to_string(),
-            format!("wrapperPlugins={plugins}"),
-            format!(
-                "clusterInstanceHostPattern={}",
-                encode_libpq_value(host_pattern)
-            ),
         ];
-        for (k, v) in extra {
+        for (k, v) in props {
             parts.push(format!("{k}={}", encode_libpq_value(v)));
         }
         return parts.join(" ");
     }
 
-    let mut query = format!(
-        "wrapperPlugins={plugins}&clusterInstanceHostPattern={}",
-        encode_query_value(host_pattern)
-    );
-    for (k, v) in extra {
-        query.push('&');
-        query.push_str(k);
-        query.push('=');
-        query.push_str(&encode_query_value(v));
-    }
+    let query = props
+        .iter()
+        .map(|(k, v)| format!("{k}={}", encode_query_value(v)))
+        .collect::<Vec<_>>()
+        .join("&");
     match driver {
         TestDriver::SqlxPostgres => format!(
             "postgres://{}:{}@{}:{}/{}?sslmode=require&{}",

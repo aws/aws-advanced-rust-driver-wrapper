@@ -24,3 +24,8 @@ pub const DEFAULT_EXPIRE: Duration = Duration::from_secs(5 * 60);
 
 /// Global expiring cache for host availability.
 pub static CACHE: LazyLock<CacheMap<String, HostAvailability>> = LazyLock::new(CacheMap::new);
+
+/// Clear the host availability cache. Exposed for testing.
+pub fn reset_host_availability_cache() {
+    CACHE.clear();
+}
