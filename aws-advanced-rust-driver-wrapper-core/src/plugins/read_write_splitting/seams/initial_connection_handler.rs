@@ -37,8 +37,8 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 /// Handles the initial connection: optionally verifies its role against the database.
 pub(crate) trait InitialConnectionHandler {
     /// Open-pipeline hook. Validates the host role / reader strategy, opens the
-    /// connection via `open_func`, and on the initial connection (when
-    /// [`verifies_role`](Self::verifies_role) is set) verifies and corrects the
+    /// connection via `open_func`, and on the initial connection (when role
+    /// verification is enabled) verifies and corrects the
     /// connection's role against the database. See
     /// [`InitialConnectionHandlerSeam::on_connect`] for the full contract.
     #[allow(async_fn_in_trait)]
@@ -53,13 +53,6 @@ pub(crate) trait InitialConnectionHandler {
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
-
-    /// Whether role verification is enabled.
-    fn verifies_role(&self) -> bool;
-
-    /// The reader-selection strategy carried for use during initial-connection
-    /// handling (so a verified reader can be chosen consistently with later routing).
-    fn reader_strategy(&self) -> &str;
 }
 
 /// Enum-dispatched initial-connection handler.
@@ -76,7 +69,7 @@ impl InitialConnectionHandlerSeam {
     /// Validate the host role / reader strategy, open the connection, and on the initial
     /// connection with verification enabled, verify its role against the database.
     ///
-    /// Steps, mirroring the JDBC `VerifyRoleOnConnect.onConnect`:
+    /// Steps:
     /// 1. **Strategy guard (always):** before opening and regardless of `verify_role`, a
     ///    host with an unknown role or a reader strategy the chain does not
     ///    [`accept`](crate::connection_plugin_service::PluginService::accepts_strategy) is
@@ -112,20 +105,6 @@ impl InitialConnectionHandlerSeam {
             }
         }
     }
-
-    /// Whether role verification is enabled.
-    pub fn verifies_role(&self) -> bool {
-        match self {
-            Self::VerifyRole(s) => s.verifies_role(),
-        }
-    }
-
-    /// The reader-selection strategy carried for initial-connection handling.
-    pub fn reader_strategy(&self) -> &str {
-        match self {
-            Self::VerifyRole(s) => s.reader_strategy(),
-        }
-    }
 }
 
 /// Verifies the initial connection's role by querying the database. Owns its own
@@ -158,12 +137,11 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        // Strategy-acceptance guard (JDBC `onConnect` first step), run unconditionally —
+        // Strategy-acceptance guard, run unconditionally —
         // before opening and regardless of `verify_role`. A host whose role is unknown
         // cannot be matched to a reader-selection strategy, and a strategy the chain does
         // not accept cannot be used to pick a reader later; either way fail fast rather
-        // than discover it during a read switch. `HostRole::Unknown` is the analog of
-        // JDBC's null role.
+        // than discover it during a read switch.
         if host_spec.role == HostRole::Unknown
             || !ctx.plugin_service.accepts_strategy(
                 plugins,
@@ -192,7 +170,7 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         // topology-backed. A topology provider re-reads roles from the database, so a
         // role it cannot measure means the connection is unusable for routing and the
         // attempt fails; a static list carries a declared role, so a probe that cannot
-        // confirm it is tolerated and the declared role is kept (JDBC's distinction).
+        // confirm it is tolerated and the declared role is kept.
         //
         // NOTE: `is_static_host_list_provider()` is currently a stub that always returns
         // `false`, so only the strict (topology) branch is live today. The static-list
@@ -265,13 +243,5 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         ctx.plugin_service.set_routed_host_spec(Some(corrected));
 
         Ok(wrapper)
-    }
-
-    fn verifies_role(&self) -> bool {
-        self.verify_role
-    }
-
-    fn reader_strategy(&self) -> &str {
-        &self.reader_strategy
     }
 }

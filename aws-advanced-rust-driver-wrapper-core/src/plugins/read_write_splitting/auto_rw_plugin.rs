@@ -18,12 +18,10 @@
 //! the `sqlParser` plugin (which must be ordered ahead of it). Built on the shared
 //! [`RwSplitEngine`] with the `auto` seam bundle.
 //!
-//! Stage 0/1 scope: this is a **pass-through** that constructs the engine and declares
-//! its subscription set. `open` builds the engine's seam bundle from the connection's
-//! properties and then delegates; `execute` makes no routing decisions yet.
-//! Routing (Stage 3+), switching (Stage 5), and caching (Stage 6) are added in later
-//! stages. Keeping the skeleton inert here makes each behavioral stage independently
-//! reviewable.
+//! The plugin forwards the `ConnectionPlugin` hooks to the engine, which holds the
+//! routing, switching, and caching logic. `open` builds the engine's seam bundle from
+//! the connection's properties and verifies the initial connection's role; `execute`
+//! switches the connection when the call warrants it and then runs the statement.
 
 use std::collections::HashSet;
 
@@ -81,11 +79,8 @@ impl AutoReadWriteSplittingPlugin {
         }
     }
 
-    /// The shared orchestration engine. Exposed for later stages and tests.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by tests now and by later stages")
-    )]
+    /// The shared orchestration engine. Exposed for tests.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by tests"))]
     pub(crate) fn engine(&self) -> &RwSplitEngine {
         &self.engine
     }
@@ -132,6 +127,11 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// connection the pipeline is carrying to the target. All orchestration lives in
     /// [`RwSplitEngine::perform_switch`]; `execute` hands it the plugin chain and the
     /// in-flight wrapper, then runs the operation on whichever connection results.
+    ///
+    /// When a warranted switch fails fatally (a failed writer switch, or a fatal topology
+    /// refresh), the operation is **not** run on the current connection: the error is
+    /// returned instead. The current connection is still returned (never lost) so the pipeline
+    /// keeps a live wrapper.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -152,12 +152,21 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         // engine builds its bundle here if this connection did not pass through this
         // plugin's `open`.
         let mut current = Some(wrapper);
-        self.engine
+        match self
+            .engine
             .perform_switch(plugins, &mut current, method, ctx)
-            .await;
-
-        let wrapper = current.expect("a connection switch always leaves a connection in place");
-        execute_func(wrapper).await
+            .await
+        {
+            Ok(_switched) => {
+                let wrapper =
+                    current.expect("a connection switch always leaves a connection in place");
+                execute_func(wrapper).await
+            }
+            // A warranted switch failed fatally. Do not run the statement on the current
+            // connection; surface the error. The connection is returned unchanged so the
+            // pipeline still has a live wrapper to store back.
+            Err(error) => (current, Err(error)),
+        }
     }
 
     /// Reacts to a connection change notified by the pipeline (e.g. a failover that
@@ -191,28 +200,20 @@ mod tests {
     }
 
     #[test]
-    fn new_builds_auto_engine_with_default_state() {
-        let plugin = AutoReadWriteSplittingPlugin::new();
-        // Fresh engine: not splitting, no sticky hosts.
-        plugin.engine().with_state(|state| {
-            assert!(!state.is_in_read_write_split());
-            assert!(state.writer_host().is_none());
-            assert!(state.reader_host().is_none());
-        });
-    }
-
-    #[test]
     fn freshly_built_plugins_compare_equal() {
         let a = AutoReadWriteSplittingPlugin::new();
         let b = AutoReadWriteSplittingPlugin::new();
         assert_eq!(a, b);
     }
 
-    // ─── Stage 2: connection-swap mechanism ──────────────────────────────────
+    // ─── Connection-swap mechanism ───────────────────────────────────────────
 
     use crate::host_info::HostRole;
     use crate::plugins::connection_plugin::ConnectionPlugin;
     use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
+    use crate::plugins::read_write_splitting::seams::{
+        InitialConnectionHandlerSeam, VerifyRoleOnConnect,
+    };
     use crate::tests::mock::{MockWrapper, ScriptedDialect};
     use crate::tests::plugin_env::{PluginEnv, host};
     use crate::{ClientWrapper, db_method};
@@ -313,11 +314,6 @@ mod tests {
         let env = Env::new().with_topology(multi_host_topology());
         env.seed_old_connection().await;
         assert_eq!(env.current_tag(), TAG_OLD);
-        assert!(
-            !env.auto_plugin()
-                .engine()
-                .with_state(|s| s.is_in_read_write_split())
-        );
 
         let ctx = env.ctx();
         plant_read_decision(&ctx);
@@ -340,12 +336,6 @@ mod tests {
             env.holder.current_host().unwrap().role,
             HostRole::Reader,
             "current host must be a reader"
-        );
-        assert!(
-            env.auto_plugin()
-                .engine()
-                .with_state(|s| s.is_in_read_write_split()),
-            "the split flag must be set after a switch"
         );
     }
 
@@ -479,11 +469,11 @@ mod tests {
         );
     }
 
-    /// Strict JDBC parity: a topology with no writer aborts the switch even for a read.
-    /// The topology refresh requires a writer; without one, `perform_switch` stays on the
-    /// current connection rather than routing against an unusable topology.
+    /// A topology with no writer is a fatal refresh failure. The topology refresh
+    /// requires a writer; without one, `perform_switch` surfaces an error
+    /// and the statement does NOT run on the current connection
     #[tokio::test]
-    async fn read_with_no_writer_in_topology_does_not_switch() {
+    async fn read_with_no_writer_in_topology_surfaces_an_error() {
         // Reader-only topology (no writer) — the refresh's writer check fails.
         let env = Env::new().with_topology(vec![
             host("reader-1.example.com", HostRole::Reader),
@@ -496,16 +486,59 @@ mod tests {
         let method = exec_method();
         let result: Result<u8, PluginError> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                // Must never run: a fatal topology refresh short-circuits before execute.
                 (w, Ok(3u8))
             })
             .await;
 
-        // The operation still runs (on the current connection); only the switch aborts.
-        assert_eq!(result.unwrap(), 3);
+        assert!(
+            result.is_err(),
+            "a no-writer topology must surface an error, not run the statement"
+        );
+        // The current connection is kept (never lost), still the seeded writer.
         assert_eq!(
             env.current_tag(),
             TAG_OLD,
-            "no writer in topology must abort the switch"
+            "the current connection must be kept after a fatal switch"
+        );
+    }
+
+    /// A failed switch to the **writer** surfaces an error instead of running the write on
+    /// the current (reader) connection. The current connection is kept so the pipeline
+    /// still has a live wrapper.
+    #[tokio::test]
+    async fn failed_writer_switch_surfaces_an_error() {
+        // An env whose dialect fails to connect to the writer host, with the current
+        // connection seeded on a reader so a write warrants a writer switch.
+        let mut env = Env::new();
+        env.dialect = std::mem::take(&mut env.dialect).failing_connect_to("writer.example.com");
+        let env = env.with_topology(multi_host_topology());
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("reader-1.example.com", HostRole::Reader),
+        )
+        .await;
+
+        let ctx = env.ctx();
+        // No routing hint → SQL signal falls back to Writer → wants to switch to the
+        // writer, whose connect is scripted to fail.
+        let method = exec_method();
+        let result: Result<u8, PluginError> =
+            crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
+                // Must never run: the fatal writer-switch failure short-circuits execute.
+                (w, Ok(5u8))
+            })
+            .await;
+
+        assert!(
+            result.is_err(),
+            "a failed writer switch must surface an error, not run the write on the reader"
+        );
+        // The current (reader) connection is kept, never lost.
+        assert_eq!(
+            env.current_tag(),
+            TAG_OLD,
+            "the current connection must be kept after a fatal writer switch"
         );
     }
 
@@ -541,8 +574,11 @@ mod tests {
 
         let helpers = env.auto_plugin().engine().helpers().expect("built on open");
         assert_eq!(
-            helpers.initial_connection_handler.reader_strategy(),
-            crate::host_selector::STRATEGY_ROUND_ROBIN
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                crate::host_selector::STRATEGY_ROUND_ROBIN,
+                false
+            ))
         );
     }
 
@@ -572,11 +608,6 @@ mod tests {
         assert_eq!(
             env.holder.current_host().unwrap().host,
             "writer.example.com"
-        );
-        assert!(
-            !env.auto_plugin()
-                .engine()
-                .with_state(|s| s.is_in_read_write_split())
         );
     }
 
@@ -682,7 +713,177 @@ mod tests {
         );
     }
 
-    // ─── Stage 4: reader/writer host resolution ──────────────────────────────
+    // ─── Reader retry with writer fallback ───────────────────────────────────
+
+    fn weighted(name: &str, role: HostRole, weight: i64) -> HostSpec {
+        HostSpec::new(name.to_string(), name.to_string(), 5432, role, weight)
+    }
+
+    /// Env using `highestWeight` selection (deterministic: reader-1, then reader-2, then
+    /// reader-3), a dialect adjusted by `configure` (to script connect failures), and a
+    /// current connection seeded on a host that is not in the topology (so a writer
+    /// fallback is a real switch). Its role is `Unknown` so the "already on a reader"
+    /// role check does not skip the switch.
+    async fn retry_env(configure: impl FnOnce(ScriptedDialect) -> ScriptedDialect) -> Env {
+        let mut env = Env::new();
+        env.props.set("readerHostSelectorStrategy", "highestWeight");
+        env.dialect = configure(std::mem::take(&mut env.dialect));
+        let env = env.with_topology(vec![
+            weighted("writer.example.com", HostRole::Writer, 0),
+            weighted("reader-1.example.com", HostRole::Reader, 10),
+            weighted("reader-2.example.com", HostRole::Reader, 5),
+            weighted("reader-3.example.com", HostRole::Reader, 1),
+        ]);
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("stale.example.com", HostRole::Unknown),
+        )
+        .await;
+        env
+    }
+
+    async fn run_read(env: &Env) -> Result<u8, PluginError> {
+        let ctx = env.ctx();
+        plant_read_decision(&ctx);
+        let method = exec_method();
+        crate::plugin_manager::run_execute(
+            &env.plugins,
+            &ctx,
+            &method,
+            |w| async move { (w, Ok(7u8)) },
+        )
+        .await
+    }
+
+    /// A failed reader open retries with the next reader, never retrying the same host.
+    #[tokio::test]
+    async fn failed_reader_is_retried_with_another_reader() {
+        let env = retry_env(|d| d.failing_connect_to("reader-1.example.com")).await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(
+            env.dialect.attempted_hosts(),
+            vec!["reader-1.example.com", "reader-2.example.com"]
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "reader-2.example.com"
+        );
+    }
+
+    /// When every reader fails, the switch falls back to the writer.
+    #[tokio::test]
+    async fn all_readers_failing_falls_back_to_the_writer() {
+        let env = retry_env(|d| {
+            d.failing_connect_to("reader-1.example.com")
+                .failing_connect_to("reader-2.example.com")
+                .failing_connect_to("reader-3.example.com")
+        })
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(
+            env.dialect.attempted_hosts(),
+            vec![
+                "reader-1.example.com",
+                "reader-2.example.com",
+                "reader-3.example.com",
+                "writer.example.com"
+            ]
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    /// If the writer fallback also fails, the current connection is kept and the
+    /// statement still runs.
+    #[tokio::test]
+    async fn failed_writer_fallback_keeps_the_current_connection() {
+        let env = retry_env(|d| {
+            d.failing_connect_to("reader-1.example.com")
+                .failing_connect_to("reader-2.example.com")
+                .failing_connect_to("reader-3.example.com")
+                .failing_connect_to("writer.example.com")
+        })
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(env.current_tag(), TAG_OLD);
+        assert_eq!(env.holder.current_host().unwrap().host, "stale.example.com");
+    }
+
+    /// A login failure on a reader stops the retries on other readers, but the read still
+    /// falls back to the writer instead of failing.
+    #[tokio::test]
+    async fn login_failure_stops_reader_retries_and_falls_back_to_the_writer() {
+        let env = retry_env(|d| {
+            d.failing_connect_to("reader-1.example.com")
+                .failing_connect_with_sql_state("28P01")
+        })
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(
+            env.dialect.attempted_hosts(),
+            vec!["reader-1.example.com", "writer.example.com"],
+            "no other reader is tried after a login failure"
+        );
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    /// If the writer also rejects the login, the read runs on the current connection.
+    #[tokio::test]
+    async fn login_failure_on_the_writer_too_keeps_the_current_connection() {
+        let env = retry_env(|d| {
+            d.failing_connect_to("reader-1.example.com")
+                .failing_connect_to("writer.example.com")
+                .failing_connect_with_sql_state("28P01")
+        })
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(
+            env.dialect.attempted_hosts(),
+            vec!["reader-1.example.com", "writer.example.com"]
+        );
+        assert_eq!(env.current_tag(), TAG_OLD);
+        assert_eq!(env.holder.current_host().unwrap().host, "stale.example.com");
+    }
+
+    /// When no reader can be selected at all (a multi-host cluster with no eligible
+    /// reader), the read falls back to the writer instead of failing.
+    #[tokio::test]
+    async fn read_with_no_selectable_reader_falls_back_to_the_writer() {
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("unknown.example.com", HostRole::Unknown),
+        ]);
+        env.seed_old_on(
+            MockWrapper::new(),
+            host("stale.example.com", HostRole::Unknown),
+        )
+        .await;
+
+        assert_eq!(run_read(&env).await.unwrap(), 7);
+
+        assert_eq!(env.dialect.attempted_hosts(), vec!["writer.example.com"]);
+        assert_eq!(
+            env.holder.current_host().unwrap().host,
+            "writer.example.com"
+        );
+    }
+
+    // ─── Reader/writer host resolution ───────────────────────────────────────
 
     use crate::parser::routing_hint::RoutingHint;
     use crate::plugins::read_write_splitting::seams::TargetRole;
@@ -703,7 +904,8 @@ mod tests {
         let host = env
             .auto_plugin()
             .engine()
-            .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
+            .resolve_target_host(&env.plugins, TargetRole::Writer, &[], &ctx)
+            .expect("writer resolution does not error")
             .expect("a writer exists in the topology");
         assert_eq!(host.host, "writer.example.com");
         assert_eq!(host.role, HostRole::Writer);
@@ -716,7 +918,8 @@ mod tests {
         let host = env
             .auto_plugin()
             .engine()
-            .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx)
+            .resolve_target_host(&env.plugins, TargetRole::Reader, &[], &ctx)
+            .expect("reader resolution does not error")
             .expect("a reader exists in the topology");
         assert_eq!(host.role, HostRole::Reader);
         assert!(host.host.starts_with("reader-"));
@@ -724,16 +927,39 @@ mod tests {
 
     #[test]
     fn resolve_reader_role_falls_back_to_writer_when_no_readers() {
-        // Single-host (writer-only) cluster: a read must fall back to the writer.
+        // Single-host (writer-only) cluster: a read falls back to the writer.
         let env = Env::new().with_topology(vec![host("writer.example.com", HostRole::Writer)]);
         let ctx = env.ctx();
         let host = env
             .auto_plugin()
             .engine()
-            .resolve_target_host(&env.plugins, TargetRole::Reader, &ctx)
+            .resolve_target_host(&env.plugins, TargetRole::Reader, &[], &ctx)
+            .expect("single-host reader resolution falls back, not errors")
             .expect("falls back to the writer");
         assert_eq!(host.host, "writer.example.com");
         assert_eq!(host.role, HostRole::Writer);
+    }
+
+    #[test]
+    fn resolve_reader_role_errors_on_multi_host_with_no_reader() {
+        // Multi-host cluster but every host is a writer (no reader): a read cannot be
+        // routed, so resolution errors rather than falling
+        // back — fallback is only for a single-host cluster.
+        let env = Env::new().with_topology(vec![
+            host("writer.example.com", HostRole::Writer),
+            host("writer-2.example.com", HostRole::Writer),
+        ]);
+        let ctx = env.ctx();
+        let result = env.auto_plugin().engine().resolve_target_host(
+            &env.plugins,
+            TargetRole::Reader,
+            &[],
+            &ctx,
+        );
+        assert!(
+            result.is_err(),
+            "a multi-host cluster with no reader must error, got {result:?}"
+        );
     }
 
     #[test]
@@ -743,29 +969,35 @@ mod tests {
         let engine = env.auto_plugin().engine();
         assert!(
             engine
-                .resolve_target_host(&env.plugins, TargetRole::Keep, &ctx)
+                .resolve_target_host(&env.plugins, TargetRole::Keep, &[], &ctx)
+                .expect("keep does not error")
                 .is_none()
         );
         assert!(
             engine
-                .resolve_target_host(&env.plugins, TargetRole::NoDecision, &ctx)
+                .resolve_target_host(&env.plugins, TargetRole::NoDecision, &[], &ctx)
+                .expect("no-decision does not error")
                 .is_none()
         );
     }
 
     #[test]
-    fn resolve_writer_role_with_empty_topology_returns_none() {
-        let env = Env::new(); // no topology set
+    fn resolve_writer_role_with_empty_topology_errors() {
+        let env = Env::new(); // no topology set, so no writer to route a write to
         let ctx = env.ctx();
+        let result = env.auto_plugin().engine().resolve_target_host(
+            &env.plugins,
+            TargetRole::Writer,
+            &[],
+            &ctx,
+        );
         assert!(
-            env.auto_plugin()
-                .engine()
-                .resolve_target_host(&env.plugins, TargetRole::Writer, &ctx)
-                .is_none()
+            result.is_err(),
+            "a topology with no writer must error, got {result:?}"
         );
     }
 
-    // ─── Stage 6: connection reuse + notify_connection_changed ────────────────
+    // ─── Connection reuse + notify_connection_changed ─────────────────────────
 
     use crate::node_change_options::NodeChangeOptions;
     use crate::plugins::read_write_splitting::connection_cache::CacheSlot;
@@ -893,8 +1125,8 @@ mod tests {
     }
 
     /// The writer slot never expires: even with a 1ms keep-alive configured, a parked
-    /// writer is reused on the flip back (matching JDBC, where only the reader carries a
-    /// keep-alive deadline).
+    /// writer is reused on the flip back (only the reader carries a keep-alive
+    /// deadline).
     #[tokio::test]
     async fn the_writer_slot_is_reused_regardless_of_keep_alive() {
         let mut env = Env::new();
@@ -1185,7 +1417,7 @@ mod tests {
         );
     }
 
-    // ─── Stage 7: initial-connection role verification ────────────────────────
+    // ─── Initial-connection role verification ─────────────────────────────────
 
     /// An env on a plain PostgreSQL deployment with the dialect pinned (so opening runs no
     /// dialect-detection probe, leaving the role probe as the sole consumer of the

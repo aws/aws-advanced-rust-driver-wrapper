@@ -12,17 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `RwSplitEngine` — shared orchestration for every read/write splitting variant.
+//! `RwSplitEngine` — read/write splitting orchestration.
 //!
-//! Rust analog of the JDBC `UnifiedReadWriteSplittingPlugin`. It owns the shared state
-//! ([`RwSplitContext`]) and the seam bundle ([`RwSplitHelpers`]) and will drive the
-//! route/switch/cache orchestration. The leaf plugins ([`AutoReadWriteSplittingPlugin`]
-//! and future variants) hold an engine built for their variant and forward the
-//! `ConnectionPlugin` hooks to it.
-//!
-//! Stage 1 establishes the engine's shape: it holds the bundle and state, exposes the
-//! subscription set, and builds the `auto` assembly. Routing, switching, and caching
-//! land in later stages.
+//! The engine owns the seam bundle ([`RwSplitHelpers`]) and the parked-connection cache,
+//! and drives the route/switch/cache orchestration. [`AutoReadWriteSplittingPlugin`]
+//! holds an engine and forwards the `ConnectionPlugin` hooks to it.
 //!
 //! [`AutoReadWriteSplittingPlugin`]: super::auto_rw_plugin::AutoReadWriteSplittingPlugin
 
@@ -36,8 +30,9 @@ use crate::client_wrapper::{ClientWrapper, SessionValues, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::error_handler::ErrorCategory;
 use crate::errors::plugin_error::PluginError;
-use crate::host_info::HostSpec;
+use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
@@ -47,7 +42,6 @@ use crate::properties::Properties;
 use crate::{SessionStateMutable, db_method};
 
 use super::connection_cache::{CacheSlot, ConnectionCache};
-use super::context::RwSplitContext;
 use super::helpers::RwSplitHelpers;
 use super::seams::{
     ConnectionCachePolicySeam, DefaultCachePolicy, InitialConnectionHandlerSeam, ReaderResolution,
@@ -65,8 +59,8 @@ use super::{
 ///
 /// Lifecycle hooks (`open`, `notify_connection_changed`), statement preparation
 /// (`prepare`, `prepare_typed`), and the execute-family. No read-only or autocommit API
-/// call is routed through the pipeline, so there is no such method to subscribe to (see
-/// the module deferral notes).
+/// call is routed through the pipeline, so there is no such method to subscribe to
+/// (routing is SQL-driven only; see the module docs).
 //
 // The set is kept fixed here rather than composed from the routing signal. The signal
 // decides only on the methods it routes on (see `SqlRoutingSignal`) and abstains on the
@@ -144,9 +138,9 @@ fn auto_helpers(props: &Properties) -> RwSplitHelpers {
 /// Shared orchestration engine.
 ///
 /// Non-generic so it can be held by the non-generic, enum-dispatched plugin struct. The
-/// per-driver connection wrappers are not stored here (see [`RwSplitContext`]); the
-/// engine tracks routing state and delegates every varying decision to the seams. It is
-/// `Send + Sync` (the seams are, and the state is behind a `Mutex`).
+/// current connection and host live in the plugin service, and parked connections in the
+/// type-erased [`ConnectionCache`]; the engine delegates every varying decision to the
+/// seams. It is `Send + Sync` (the seams are, and the cache is behind a `Mutex`).
 pub struct RwSplitEngine {
     variant: RwSplitVariant,
     /// The seam bundle, built from the connection's properties on first use (see
@@ -154,23 +148,22 @@ pub struct RwSplitEngine {
     /// the bundle cannot be built at construction. Boxed because the nine-seam bundle is
     /// large, and the engine is held inline in the `ConnectionPlugin` enum variant.
     helpers: OnceLock<Box<RwSplitHelpers>>,
-    state: Mutex<RwSplitContext>,
     /// Role-keyed cache of parked reader/writer connections, for reuse across read↔write
     /// flips instead of reopening each time. Type-erased (`Box<dyn Any + Send>` inside)
     /// so the non-generic engine can hold the generic `D::Wrapper`; see
-    /// [`ConnectionCache`]. Behind its own `Mutex` (a parallel lock to `state`) so the
-    /// `&self` plugin hooks can park and reuse through interior mutability. Boxed, like
+    /// [`ConnectionCache`]. Behind a `Mutex` so the `&self` plugin hooks can park and
+    /// reuse through interior mutability. Boxed, like
     /// the seam bundle, because the engine is held inline in the `ConnectionPlugin` enum.
     conn_cache: Box<Mutex<ConnectionCache>>,
-    /// Set while this engine's own [`switch_connection`](Self::switch_connection) is
+    /// Set while this engine's own [`install_connection`](Self::install_connection) is
     /// installing a connection, so its connection-change handler votes to preserve the
     /// outgoing connection (which is then parked) instead of letting it be closed.
     own_switch_in_progress: AtomicBool,
 }
 
 // `Debug`/`PartialEq`/`Eq` compare the variant and the bundle (the engine's configured
-// identity) and ignore the runtime `state`, which is behind a non-comparable `Mutex`
-// and starts empty. This mirrors how the enclosing plugin compares equal when freshly
+// identity) and ignore the runtime connection cache, which is behind a non-comparable
+// `Mutex` and starts empty. This mirrors how the enclosing plugin compares equal when freshly
 // built, and lets the plugin derive these traits (required by the `ConnectionPlugin`
 // enum).
 impl std::fmt::Debug for RwSplitEngine {
@@ -196,7 +189,6 @@ impl RwSplitEngine {
         Self {
             variant,
             helpers: OnceLock::new(),
-            state: Mutex::new(RwSplitContext::new()),
             conn_cache: Box::new(Mutex::new(ConnectionCache::default())),
             own_switch_in_progress: AtomicBool::new(false),
         }
@@ -222,13 +214,6 @@ impl RwSplitEngine {
     #[cfg(test)]
     pub fn helpers(&self) -> Option<&RwSplitHelpers> {
         self.helpers.get().map(|helpers| &**helpers)
-    }
-
-    /// Run a closure against the shared state under the lock. Used by later stages (and
-    /// tests) to inspect or mutate the sticky-host/split state.
-    pub fn with_state<R>(&self, f: impl FnOnce(&mut RwSplitContext) -> R) -> R {
-        let mut state = self.state.lock().unwrap();
-        f(&mut state)
     }
 
     /// Run a closure against the parked-connection cache under its lock. The park and
@@ -280,7 +265,7 @@ impl RwSplitEngine {
     /// Returns an [`OldConnectionSuggestedAction`] about the pipeline's old connection:
     /// `Preserve` while this engine's own switch is installing a connection, so the
     /// outgoing connection is handed back for parking (see
-    /// [`switch_connection`](Self::switch_connection)), and `NoOpinion` for any other
+    /// [`install_connection`](Self::install_connection)), and `NoOpinion` for any other
     /// change (a failover, another plugin's switch), matching the trait default.
     pub fn handle_connection_changed(
         &self,
@@ -360,44 +345,70 @@ impl RwSplitEngine {
     /// Resolve the concrete target host for a routing decision, by delegating to the
     /// writer/reader resolver seams.
     ///
-    /// - `Writer` → the topology writer (or `None` if there is none yet).
-    /// - `Reader` → a reader selected by the configured strategy, falling back to the
-    ///   writer when no reader is available (single-host cluster / no readers).
-    /// - `Keep` / `NoDecision` → `None`: stay on the current connection.
+    /// - `Writer` → `Ok(Some(writer))`; no writer in the topology is an `Err` (a write
+    ///   cannot be routed).
+    /// - `Reader` → a reader selected by the configured strategy over the allowed host
+    ///   list; a single-host cluster falls back to the writer. No reader (multi-host) or
+    ///   no writer (single-host) is an `Err` — the read cannot be routed.
+    /// - `Keep` / `NoDecision` → `Ok(None)`: stay on the current connection.
     ///
-    /// Pure resolution — no connection is opened (Stage 5 does that).
+    /// `tried` lists reader hosts that already failed to open during the current switch;
+    /// they are excluded from reader selection (ignored for the writer).
+    ///
+    /// Pure resolution — no connection is opened (`perform_switch` does that).
     pub fn resolve_target_host<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         role: TargetRole,
+        tried: &[HostSpec],
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Option<HostSpec>
+    ) -> Result<Option<HostSpec>, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         let helpers = self.helpers_for(ctx);
         match role {
-            TargetRole::Writer => helpers.writer_resolver.resolve_writer_host(ctx),
-            TargetRole::Reader => match helpers.reader_resolver.resolve_reader_host(plugins, ctx) {
-                ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => {
-                    Some(host)
-                }
-                ReaderResolution::None => None,
-            },
-            TargetRole::Keep | TargetRole::NoDecision => None,
+            TargetRole::Writer => Ok(Some(helpers.writer_resolver.resolve_writer_host(ctx)?)),
+            TargetRole::Reader => {
+                let host = match helpers
+                    .reader_resolver
+                    .resolve_reader_host(plugins, ctx, tried)?
+                {
+                    ReaderResolution::Reader(host) | ReaderResolution::WriterFallback(host) => host,
+                };
+                Ok(Some(host))
+            }
+            TargetRole::Keep | TargetRole::NoDecision => Ok(None),
         }
     }
 
     /// Route the current call: decide the target role from the parsed SQL, resolve a
     /// target host, and, if a switch is warranted and allowed, switch the connection the
-    /// pipeline is carrying to it (see [`switch_connection`](Self::switch_connection)).
+    /// pipeline is carrying to it (see [`install_connection`](Self::install_connection)).
     ///
-    /// Returns whether the connection was switched. No switch happens when the call has
-    /// no routing decision, the switch gate vetoes it (an open transaction), the topology
-    /// refresh fails, `current` is already on a host with the target role, there is no
-    /// target host, `current` is already on the target host, or the target cannot be
-    /// opened. In all those cases `current` is left unchanged.
+    /// Returns `Ok(true)` when the connection was switched and `Ok(false)` when it was
+    /// not: the call has no routing decision, the switch gate vetoes it (an open
+    /// transaction), `current` is already on a host with the target role or on the target
+    /// host, there is no target host, or a read could be served by neither a reader nor
+    /// the writer.
+    ///
+    /// A read whose reader fails to open is **retried against another reader**, chosen by
+    /// the configured strategy from the candidates minus every reader already tried. A
+    /// read that cannot be served by a reader falls back to the **writer**: no reader can
+    /// be selected, every reader has failed to open, or a reader rejected the login (which
+    /// also stops the retries, since the other readers would most likely reject it too).
+    /// If the writer cannot be opened either, the read runs on the current connection.
+    ///
+    /// Returns `Err` when a warranted switch **fails fatally**, rather than running the
+    /// statement on the wrong connection:
+    /// - the topology refresh fails (empty host list / no writer),
+    /// - a write's target host cannot be resolved (no writer), and
+    /// - opening the target **writer** connection fails.
+    ///
+    /// The caller surfaces the error *instead of* executing the statement. In every case
+    /// `current` is left as it was unless the switch succeeded, so the pipeline always
+    /// keeps a live connection.
     ///
     /// `current` is `None` when the connection the pipeline carried was already closed;
     /// it is then treated as not being in a transaction.
@@ -407,7 +418,7 @@ impl RwSplitEngine {
         current: &mut Option<D::Wrapper>,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> bool
+    ) -> Result<bool, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -431,7 +442,7 @@ impl RwSplitEngine {
         // 1. Decide the target role from the method, the parsed SQL, and the session.
         let role = self.resolve_target_role(method, in_transaction, session, ctx);
         if matches!(role, TargetRole::Keep | TargetRole::NoDecision) {
-            return false;
+            return Ok(false);
         }
 
         // 2. Gate: never switch mid-transaction (it would strand the transaction).
@@ -442,25 +453,22 @@ impl RwSplitEngine {
         };
         if !helpers.switch_gate.can_switch(role, gate_cx) {
             log::debug!("[RwSplit] perform_switch() - switch to {role:?} vetoed by gate");
-            return false;
+            return Ok(false);
         }
 
-        // 3. Refresh topology before selecting. Matching JDBC, an empty host list or a
+        // 3. Refresh topology before selecting. An empty host list or a
         //    topology with no writer is fatal to the switch — a writer is required even
-        //    when switching to a reader. Abort the switch (stay on the current
-        //    connection) rather than route against an unusable topology.
+        //    when switching to a reader. Surface the error rather than route against an
+        //    unusable topology.
         match helpers.topology_refresher.refresh(plugins, ctx).await {
-            Ok(RefreshOutcome::Writer(writer)) => {
-                // Record the confirmed writer host (JDBC `setWriterHostSpec`).
-                self.with_state(|state| state.set_writer_host(Some(writer)));
-            }
-            // Endpoint variants have no topology; nothing to record.
-            Ok(RefreshOutcome::NoTopology) => {}
+            // A confirmed writer: carry on. The resolvers below read the refreshed
+            // topology themselves.
+            Ok(RefreshOutcome::Writer(_)) => {}
             Err(error) => {
                 log::debug!(
-                    "[RwSplit] perform_switch() - topology refresh failed, not switching: {error}"
+                    "[RwSplit] perform_switch() - topology refresh failed: {error}; surfacing error"
                 );
-                return false;
+                return Err(error);
             }
         }
 
@@ -475,25 +483,25 @@ impl RwSplitEngine {
                 TargetRole::Keep | TargetRole::NoDecision => false,
             };
             if already_on_role {
-                return false;
+                return Ok(false);
             }
         }
 
         // 5. Reuse: if a live connection to the target role is parked and still valid,
         //    swap it back in without resolving or opening anything — the point of the
-        //    cache, and what JDBC's `switchToReader`/`switchToWriter` do (reuse the cached
-        //    connection whenever it is usable, before any host selection). The parked
-        //    connection's own host becomes current. "Valid" means its host still carries
-        //    the slot's role in the freshly refreshed topology (so a failover promotion
-        //    that moved the role invalidates it) and, for the reader slot, it is within
-        //    keep-alive. A connection that fails this check is dropped and we open fresh.
+        //    cache (reuse the cached connection whenever it is usable, before any host
+        //    selection). The parked connection's own host becomes current. "Valid"
+        //    means its host still carries the slot's role in the freshly refreshed
+        //    topology (so a failover promotion that moved the role invalidates it) and,
+        //    for the reader slot, it is within keep-alive. A connection that fails this
+        //    check is dropped and we open fresh.
         if let Some(slot) = Self::slot_for_role(role)
             && let Some((parked, parked_host)) = self.take_valid_cached(slot, ctx)
         {
             // Already on that exact connection's host? Then no switch is needed.
             if current_host.as_ref() == Some(&parked_host) {
                 self.with_conn_cache(|cache| cache.park(slot, parked, parked_host));
-                return false;
+                return Ok(false);
             }
             log::debug!(
                 "[RwSplit] perform_switch() - reusing cached {}:{} role={:?}",
@@ -503,65 +511,151 @@ impl RwSplitEngine {
             );
             self.install_connection(plugins, current, parked, &parked_host, ctx)
                 .await;
-            return true;
+            return Ok(true);
         }
 
-        // 6. No usable parked connection: resolve the concrete target host.
-        let Some(target_host) = self.resolve_target_host(plugins, role, ctx) else {
-            log::debug!("[RwSplit] perform_switch() - no target host for {role:?}, staying put");
-            return false;
-        };
+        // No usable parked connection. Open one, retrying other readers on failure.
+        //
+        // Readers that failed to open during this switch. Each is excluded from the next
+        // selection, so the loop below visits every reader at most once and ends when the
+        // candidates run out.
+        let mut tried: Vec<HostSpec> = Vec::new();
 
-        // 7. Already on the resolved host? Nothing to do. This backstops the role check
-        //    for the cases it cannot see: a read that falls back to the writer while we
-        //    are already on that writer, and a current host whose role is unknown.
-        if current_host.as_ref() == Some(&target_host) {
-            return false;
-        }
+        loop {
+            // 6. Resolve the concrete target host, excluding readers already tried. For a
+            //    read, a resolution error falls back to the writer below, on the first
+            //    attempt as on later ones: no reader could be selected (e.g. a multi-host
+            //    cluster with no eligible reader), or every reader has been tried. For a
+            //    write, a resolution error (no writer) is fatal: surface it rather than
+            //    run the write on the current, non-writer connection.
+            let resolved = match self.resolve_target_host(plugins, role, &tried, ctx) {
+                // A strategy that returns a host we already excluded would never end;
+                // treat it as exhausted rather than loop.
+                Ok(Some(host)) if tried.contains(&host) => {
+                    Err(format!("no reader could be opened ({} tried)", tried.len()))
+                }
+                Ok(Some(host)) => Ok(host),
+                Ok(None) => {
+                    log::debug!(
+                        "[RwSplit] perform_switch() - no target host for {role:?}, staying put"
+                    );
+                    return Ok(false);
+                }
+                Err(error) if role == TargetRole::Reader => Err(if tried.is_empty() {
+                    format!("no reader could be selected: {error}")
+                } else {
+                    format!("no reader could be opened ({} tried)", tried.len())
+                }),
+                Err(error) => {
+                    log::debug!(
+                        "[RwSplit] perform_switch() - could not resolve a {role:?} host: \
+                         {error}; surfacing error"
+                    );
+                    return Err(error);
+                }
+            };
+            let target_host = match resolved {
+                Ok(host) => host,
+                Err(reason) => {
+                    return Ok(self
+                        .fall_back_to_writer(plugins, current, ctx, &reason)
+                        .await);
+                }
+            };
 
-        // 8. Open the target and switch to it. On failure, keep the current connection.
-        match self
-            .switch_connection(plugins, current, &target_host, ctx)
-            .await
-        {
-            Ok(()) => true,
-            Err(error) => {
-                log::debug!(
-                    "[RwSplit] perform_switch() - failed to open {}: {error}; staying on current",
-                    target_host.host
-                );
-                false
+            // 7. Already on the resolved host? Nothing to do. This backstops the role
+            //    check for the cases it cannot see: a read that falls back to the writer
+            //    while we are already on that writer, and a current host whose role is
+            //    unknown.
+            if current_host.as_ref() == Some(&target_host) {
+                return Ok(false);
+            }
+
+            // 8. Reuse a parked connection to this exact host, else open one, and switch
+            //    to it.
+            match self.acquire_target(plugins, ctx, &target_host).await {
+                Ok(new_wrapper) => {
+                    self.install_connection(plugins, current, new_wrapper, &target_host, ctx)
+                        .await;
+                    return Ok(true);
+                }
+                Err(error) => {
+                    // A failed switch to the **writer** is fatal
+                    // (`errorSwitchingToWriter`): a write must not run on the current
+                    // (non-writer) connection.
+                    if target_host.role == HostRole::Writer {
+                        log::debug!(
+                            "[RwSplit] perform_switch() - failed to open writer {}: {error}; \
+                             surfacing error",
+                            target_host.host
+                        );
+                        return Err(error);
+                    }
+                    // A login failure would most likely fail the same way on every other
+                    // reader (e.g. bad credentials), so stop trying readers. It does not
+                    // prove the writer would reject the login (an IAM token, say, is
+                    // generated per host), and the session may already be on the writer,
+                    // so fall back to it rather than fail the read.
+                    if ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login {
+                        let reason =
+                            format!("login failed on reader {}: {error}", target_host.host);
+                        return Ok(self
+                            .fall_back_to_writer(plugins, current, ctx, &reason)
+                            .await);
+                    }
+                    // Any other failure: drop this reader from the candidates and retry
+                    // with another.
+                    log::debug!(
+                        "[RwSplit] perform_switch() - failed to open reader {}: {error}; \
+                         trying another reader",
+                        target_host.host
+                    );
+                    tried.push(target_host);
+                }
             }
         }
     }
 
-    /// Switch the connection the pipeline is carrying to a freshly opened connection to
-    /// `target_host`.
+    /// Reuse a parked connection to `target_host` if one is still valid, otherwise open a
+    /// fresh one through the plugin chain (skipping this plugin so its own `open` hook is
+    /// not re-entered).
     ///
-    /// Opens the target through the plugin chain (skipping this plugin, so the open is not
-    /// routed again), then installs it (see [`install_connection`](Self::install_connection)).
-    ///
-    /// If the target cannot be opened, the error is returned and `current` is left
-    /// unchanged, so the caller can keep running on it.
-    pub async fn switch_connection<D, P>(
+    /// The cache slot comes from the target host's role (not the requested role), so a
+    /// read that falls back to the writer reuses a parked *writer*. A parked connection to
+    /// a different host (topology moved the reader, say) or one past its keep-alive is
+    /// dropped, and a fresh one is opened.
+    async fn acquire_target<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
-        current: &mut Option<D::Wrapper>,
-        target_host: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+        target_host: &HostSpec,
+    ) -> Result<D::Wrapper, PluginError>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        log::debug!(
-            "[RwSplit] switch_connection() -> {}:{} role={:?}",
-            target_host.host,
-            target_host.port,
-            target_host.role
-        );
+        // `perform_switch` already tried to reuse a parked connection for the *requested*
+        // role before the retry loop. This second check covers a target whose role differs
+        // from the requested one: a read that falls back to the writer can reuse a parked
+        // writer. `take_valid_cached` re-validates the parked host against the live
+        // topology and honors the reader-only keep-alive, as the first check does.
+        if let Some(slot) = Self::slot_for_role(role_as_target(target_host.role))
+            && let Some((reused_wrapper, parked_host)) = self.take_valid_cached(slot, ctx)
+        {
+            if parked_host == *target_host {
+                log::debug!(
+                    "[RwSplit] perform_switch() - reused cached {}:{} role={:?}",
+                    target_host.host,
+                    target_host.port,
+                    target_host.role
+                );
+                return Ok(reused_wrapper);
+            }
+            // Parked on a different host than the one selected: drop it and open fresh.
+            drop(reused_wrapper);
+        }
 
-        let new_wrapper = ctx
+        let wrapper = ctx
             .plugin_service
             .connect(
                 plugins,
@@ -570,9 +664,70 @@ impl RwSplitEngine {
                 Some(PluginType::AutoReadWriteSplittingPlugin),
             )
             .await?;
-        self.install_connection(plugins, current, new_wrapper, target_host, ctx)
-            .await;
-        Ok(())
+        log::debug!(
+            "[RwSplit] perform_switch() - opened {}:{} role={:?}",
+            target_host.host,
+            target_host.port,
+            target_host.role
+        );
+        Ok(wrapper)
+    }
+
+    /// A read could not be served by a reader: fall back to the writer and serve the read
+    /// from it. Returns whether `current` was switched. `reason` says why no reader was
+    /// used (none could be selected, every reader failed to open, or a reader rejected
+    /// the login) and is logged.
+    ///
+    /// If the writer cannot be resolved or opened either, stay on the current connection
+    /// and run the read there.
+    async fn fall_back_to_writer<D, P>(
+        &self,
+        plugins: &[ConnectionPlugin],
+        current: &mut Option<D::Wrapper>,
+        ctx: &PipelineContext<'_, D, P>,
+        reason: &str,
+    ) -> bool
+    where
+        D: DriverDialect + 'static,
+        P: ConnectionStringParser + 'static,
+    {
+        log::warn!("[RwSplit] perform_switch() - {reason}; falling back to the writer");
+
+        let writer = match self
+            .helpers_for(ctx)
+            .writer_resolver
+            .resolve_writer_host(ctx)
+        {
+            Ok(writer) => writer,
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - writer fallback unavailable: {error}; \
+                     staying on current"
+                );
+                return false;
+            }
+        };
+
+        // Already on the writer: the read runs there with no switch.
+        if ctx.plugin_service.current_host().as_ref() == Some(&writer) {
+            return false;
+        }
+
+        match self.acquire_target(plugins, ctx, &writer).await {
+            Ok(new_wrapper) => {
+                self.install_connection(plugins, current, new_wrapper, &writer, ctx)
+                    .await;
+                true
+            }
+            Err(error) => {
+                log::debug!(
+                    "[RwSplit] perform_switch() - writer fallback {} failed to open: {error}; \
+                     staying on current",
+                    writer.host
+                );
+                false
+            }
+        }
     }
 
     /// Make `new_wrapper` (attached to `new_host`) the connection the pipeline carries,
@@ -616,7 +771,6 @@ impl RwSplitEngine {
             .await;
         self.own_switch_in_progress.store(false, Ordering::Release);
 
-        self.with_state(|state| state.set_in_read_write_split(true));
         if let Some(outgoing) = switch.old_connection {
             self.park_outgoing(outgoing, outgoing_host, outgoing_slot);
         }
@@ -711,7 +865,7 @@ fn role_as_target(role: crate::host_info::HostRole) -> TargetRole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_selector::STRATEGY_ROUND_ROBIN;
+    use crate::host_selector::{STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN};
     use crate::parser::routing_hint::RoutingHint;
     use crate::parser::sql_context::SqlContext;
     use crate::parser::statement_type::StatementType;
@@ -834,13 +988,28 @@ mod tests {
     #[test]
     fn auto_builds_a_complete_seam_bundle() {
         let helpers = RwSplitVariant::Auto.build_helpers(&Properties::new());
-        // Topology assembly: the writer/reader resolvers are the topology ones.
-        assert_eq!(helpers.writer_resolver.name(), "TopologyWriterResolver");
-        assert_eq!(helpers.reader_resolver.name(), "TopologyReaderResolver");
-        // Topology refresher actually refreshes (unlike the endpoint no-op).
-        assert!(helpers.topology_refresher.refreshes_topology());
+        // Topology assembly: the refresher and the writer/reader resolvers are the
+        // topology ones, and the reader strategy defaults to random.
+        assert_eq!(
+            helpers.topology_refresher,
+            TopologyRefresherSeam::Topology(TopologyRefresherImpl)
+        );
+        assert_eq!(
+            helpers.writer_resolver,
+            WriterResolverSeam::Topology(TopologyWriterResolver)
+        );
+        assert_eq!(
+            helpers.reader_resolver,
+            ReaderResolverSeam::Topology(TopologyReaderResolver::new(STRATEGY_RANDOM))
+        );
         // Verification defaults to on (verifyInitialConnectionRole default "true").
-        assert!(helpers.initial_connection_handler.verifies_role());
+        assert_eq!(
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                STRATEGY_RANDOM,
+                true
+            ))
+        );
     }
 
     #[test]
@@ -848,9 +1017,17 @@ mod tests {
         let mut props = Properties::new();
         props.set("readerHostSelectorStrategy", STRATEGY_ROUND_ROBIN);
         let helpers = RwSplitVariant::Auto.build_helpers(&props);
+        // Both the reader resolver and the initial-connection handler get the strategy.
         assert_eq!(
-            helpers.initial_connection_handler.reader_strategy(),
-            STRATEGY_ROUND_ROBIN
+            helpers.reader_resolver,
+            ReaderResolverSeam::Topology(TopologyReaderResolver::new(STRATEGY_ROUND_ROBIN))
+        );
+        assert_eq!(
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                STRATEGY_ROUND_ROBIN,
+                true
+            ))
         );
     }
 
@@ -859,7 +1036,13 @@ mod tests {
         let mut props = Properties::new();
         props.set("verifyInitialConnectionRole", "false");
         let helpers = RwSplitVariant::Auto.build_helpers(&props);
-        assert!(!helpers.initial_connection_handler.verifies_role());
+        assert_eq!(
+            helpers.initial_connection_handler,
+            InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
+                STRATEGY_RANDOM,
+                false
+            ))
+        );
     }
 
     #[test]

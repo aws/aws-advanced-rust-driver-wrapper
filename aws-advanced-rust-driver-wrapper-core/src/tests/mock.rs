@@ -29,7 +29,7 @@ use crate::database_dialect::TopologyInfo;
 use crate::database_dialect::dialect::DatabaseDialectType;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
-use crate::errors::plugin_error::DriverError;
+use crate::errors::plugin_error::{DriverError, ErrorInfo};
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use std::collections::VecDeque;
@@ -244,6 +244,15 @@ pub type BoolScript = Arc<Mutex<VecDeque<bool>>>;
 #[derive(Debug, Clone, Default)]
 pub struct ScriptedDialect {
     pub query_bool_script: BoolScript,
+    /// `create_client_wrapper` fails for a connection whose `host` property equals any of
+    /// these, letting tests force connect failures to specific hosts.
+    pub fail_connect_hosts: Vec<String>,
+    /// SQL state carried by the scripted connect failures (e.g. `28P01` to simulate a
+    /// login error). `None` produces a failure with no error info.
+    pub fail_connect_sql_state: Option<String>,
+    /// Every host a connection was attempted to, in order (failed attempts included).
+    /// Shared across clones so a test can read it after handing the dialect off.
+    pub connect_attempts: Arc<Mutex<Vec<String>>>,
 }
 
 impl ScriptedDialect {
@@ -251,7 +260,30 @@ impl ScriptedDialect {
     pub fn with_roles(is_reader: impl IntoIterator<Item = bool>) -> Self {
         Self {
             query_bool_script: Arc::new(Mutex::new(is_reader.into_iter().collect())),
+            fail_connect_hosts: Vec::new(),
+            fail_connect_sql_state: None,
+            connect_attempts: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// The hosts connections were attempted to so far, in order.
+    pub fn attempted_hosts(&self) -> Vec<String> {
+        self.connect_attempts.lock().unwrap().clone()
+    }
+
+    /// Make `create_client_wrapper` fail when connecting to `host`. Chain calls to fail
+    /// several hosts. Used to simulate a connection open that cannot be established to
+    /// particular instances.
+    pub fn failing_connect_to(mut self, host: impl Into<String>) -> Self {
+        self.fail_connect_hosts.push(host.into());
+        self
+    }
+
+    /// Give the scripted connect failures a SQL state, so they classify as that error
+    /// category (e.g. `28P01` for a Postgres login failure).
+    pub fn failing_connect_with_sql_state(mut self, sql_state: impl Into<String>) -> Self {
+        self.fail_connect_sql_state = Some(sql_state.into());
+        self
     }
 }
 
@@ -308,8 +340,32 @@ impl DriverDialect for ScriptedDialect {
         DatabaseFamily::Postgres
     }
 
-    fn create_client_wrapper(&self, _props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
-        Box::pin(async { Ok(MockWrapper::new()) })
+    fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
+        // Record the attempt, then fail the open when the target host is one of the
+        // configured failing hosts.
+        if let Some(host) = props.get("host") {
+            self.connect_attempts.lock().unwrap().push(host.to_string());
+        }
+        let fail = props
+            .get("host")
+            .is_some_and(|host| self.fail_connect_hosts.iter().any(|h| h == host));
+        let sql_state = self.fail_connect_sql_state.clone();
+        Box::pin(async move {
+            if fail {
+                let err = std::io::Error::other("scripted connect failure");
+                return Err(match sql_state {
+                    Some(state) => DriverError::new(
+                        err,
+                        ErrorInfo {
+                            sql_state: Some(state),
+                            error_code: None,
+                        },
+                    ),
+                    None => DriverError::without_info(err),
+                });
+            }
+            Ok(MockWrapper::new())
+        })
     }
 
     fn query_executor<'a>(&self, _wrapper: &'a mut Self::Wrapper) -> Self::Executor<'a> {
@@ -351,8 +407,21 @@ impl DriverDialect for ScriptedDialect {
 pub struct MockParser;
 
 impl ConnectionStringParser for MockParser {
-    fn parse(&self, _url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(Properties::new())
+    fn parse(&self, url: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
+        // Extract host and port from a `mock://host:port` URL (the shape `build_url`
+        // produces) into properties, so a parsed connection carries its target host —
+        // matching what a real parser does and what host-aware test hooks rely on.
+        let mut props = Properties::new();
+        if let Some(rest) = url.strip_prefix("mock://") {
+            let (host, port) = rest.rsplit_once(':').unwrap_or((rest, ""));
+            if !host.is_empty() {
+                props.set("host", host);
+            }
+            if !port.is_empty() {
+                props.set("port", port);
+            }
+        }
+        Ok(props)
     }
 
     fn build_url(&self, _props: &Properties, host: &str, port: u16) -> String {

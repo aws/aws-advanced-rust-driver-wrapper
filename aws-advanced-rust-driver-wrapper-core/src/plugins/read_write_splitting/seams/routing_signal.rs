@@ -160,8 +160,7 @@ impl SqlRoutingSignal {
 }
 
 impl RoutingSignal for SqlRoutingSignal {
-    /// Resolve the role from the parsed SQL analysis, mirroring the JDBC
-    /// `SqlRoutingSignal.roleFromSqlContext` precedence:
+    /// Resolve the role from the parsed SQL analysis, in this order of precedence:
     ///
     /// 1. An explicit routing hint wins (`/*@reader*/` → Reader, `/*@writer*/` → Writer,
     ///    `/*@keep*/` → Keep).

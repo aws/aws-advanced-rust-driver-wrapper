@@ -14,9 +14,9 @@
 
 //! Role-keyed connection cache for read/write splitting.
 //!
-//! The JDBC read/write splitting plugin keeps its writer and reader connections alive
-//! and swaps between them on each read↔write flip, so a flip costs a connection *swap*
-//! rather than a fresh TCP + TLS + auth handshake. This module provides the Rust analog.
+//! The read/write splitting plugin keeps its writer and reader connections alive and
+//! swaps between them on each read↔write flip, so a flip costs a connection *swap*
+//! rather than a fresh TCP + TLS + auth handshake. This module holds those connections.
 //!
 //! ## Why the wrapper is type-erased
 //!
@@ -40,8 +40,8 @@
 //! For a pooled wrapper, dropping it returns the connection to its pool rather than
 //! closing a socket. Parking such a wrapper therefore holds a checked-out pool slot for
 //! the keep-alive duration — under a small pool, caching both a reader and a writer can
-//! reduce the capacity available to other checkouts. This matches the JDBC behavior and
-//! is accepted here; see the engine's park/reuse sites.
+//! reduce the capacity available to other checkouts. This is accepted here; see the
+//! engine's park/reuse sites.
 
 use std::any::Any;
 use std::time::{Duration, Instant};
@@ -90,8 +90,8 @@ impl CachedConn {
 
 /// Role-keyed cache of parked connections: at most one writer and one reader.
 ///
-/// Mirrors the JDBC plugin's two cached connections. Not `Debug` (a boxed `Any` wrapper
-/// is not `Debug`); the engine's own `Debug` ignores runtime state.
+/// Not `Debug` (a boxed `Any` wrapper is not `Debug`); the engine's own `Debug` ignores
+/// runtime state.
 #[derive(Default)]
 pub(super) struct ConnectionCache {
     writer: Option<CachedConn>,
@@ -134,9 +134,7 @@ impl ConnectionCache {
     /// and `None` is returned so the caller opens a fresh connection.
     ///
     /// The keep-alive deadline applies to the **reader** slot only. The writer slot never
-    /// expires, matching JDBC: there the reader is held in a `CacheItem` with a keep-alive
-    /// deadline while the writer is a plain `Connection` with none. A `keep_alive` passed
-    /// for the writer slot is therefore ignored.
+    /// expires, so a `keep_alive` passed for the writer slot is ignored.
     ///
     /// On success the erased wrapper is downcast back to `W` (the concrete `D::Wrapper`)
     /// and returned with its host.
@@ -244,8 +242,7 @@ mod tests {
         assert!(cache.host_in(CacheSlot::Reader).is_none());
     }
 
-    /// The writer slot never expires: a keep-alive passed for it is ignored, matching
-    /// JDBC where only the reader is held with a keep-alive deadline.
+    /// The writer slot never expires: a keep-alive passed for it is ignored.
     #[test]
     fn the_writer_entry_never_expires() {
         let mut cache = ConnectionCache::default();

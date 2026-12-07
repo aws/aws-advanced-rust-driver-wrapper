@@ -12,12 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Seams — the decision points that vary between read/write splitting variants.
+//! Seams — the decision points the read/write splitting engine delegates.
 //!
-//! Each seam is a trait with one topology-based implementation today (used by the
-//! `auto` variant). The future `simple` and GDB variants supply different
-//! implementations of the same traits without touching the engine. The seam set
-//! mirrors the JDBC `RwSplitHelpers`:
+//! Each seam is a trait with one topology-based implementation, used by the `auto`
+//! variant. The seams:
 //!
 //! | Seam                      | Decides                                             |
 //! |---------------------------|-----------------------------------------------------|
@@ -25,14 +23,13 @@
 //! | [`RoutingSignal`]         | which role a call should run against                |
 //! | [`SwitchGate`]            | whether a switch is currently allowed               |
 //! | [`TopologyRefresher`]     | refreshing the cached topology before a switch      |
-//! | [`WriterResolver`]        | locating/opening the writer                         |
-//! | [`ReaderResolver`]        | selecting/opening a reader                           |
+//! | [`WriterResolver`]        | locating the writer                                 |
+//! | [`ReaderResolver`]        | selecting a reader                                  |
 //! | [`ConnectionCachePolicy`] | how long a cached reader connection is kept         |
 //! | [`InitialConnectionHandler`] | verifying the initial connection's role          |
 //!
-//! Stage 1 defines the trait surface and the topology implementations as stubs; the
-//! behavior is filled in by later stages. The signatures take `&RwSplitContext` (and
-//! `&mut` where they mutate engine state) so each seam is unit-testable in isolation.
+//! Each seam takes only the pipeline context and its own inputs, so it is unit-testable
+//! in isolation.
 
 pub mod cache_policy;
 pub mod initial_connection_handler;
@@ -53,7 +50,5 @@ pub use reader_resolver::{ReaderResolution, ReaderResolverSeam, TopologyReaderRe
 pub use role_classifier::{RoleClassifierSeam, TopologyRoleClassifier};
 pub use routing_signal::{RoutingSignalSeam, SqlRoutingSignal, TargetRole};
 pub use switch_gate::{SwitchContext, SwitchGateSeam, TransactionAwareGate};
-pub use topology_refresher::{
-    NoOpTopologyRefresher, RefreshOutcome, TopologyRefresherImpl, TopologyRefresherSeam,
-};
+pub use topology_refresher::{RefreshOutcome, TopologyRefresherImpl, TopologyRefresherSeam};
 pub use writer_resolver::{TopologyWriterResolver, WriterResolverSeam};
