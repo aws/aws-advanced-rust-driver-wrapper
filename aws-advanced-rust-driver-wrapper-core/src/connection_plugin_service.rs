@@ -35,8 +35,8 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DriverDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec, HostSpecBuilder};
 use crate::host_list_provider::traits::HostListProvider;
 use crate::node_change_options::NodeChangeOptions;
@@ -151,7 +151,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         delegate_trait_async!(self, refresh_host_list, plugins, props)
     }
 
@@ -174,7 +174,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -188,7 +188,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -270,7 +270,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         match self {
             Self::Full(p) => p.force_refresh_host_list(plugins, props).await,
             Self::Partial(p) => p.force_refresh_host_list(plugins, props).await,
@@ -288,7 +288,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         match self {
             Self::Full(p) => {
                 p.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
@@ -356,7 +356,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -378,7 +378,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         P: ConnectionStringParser + 'static,
     {
@@ -446,18 +446,15 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, classify_error, sql_state, error_code)
     }
 
-    /// Classify a [`PluginError`] into an [`ErrorCategory`].
-    pub fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
-        delegate_trait!(self, classify_plugin_error, error)
+    /// Classify an [`Error`] into an [`ErrorCategory`].
+    pub fn classify_wrapper_error(&self, error: &Error) -> ErrorCategory {
+        delegate_trait!(self, classify_wrapper_error, error)
     }
 
     // ─── Connection identification (PluginServiceTrait) ───
 
     /// Determine the role (Writer or Reader) of the host backing the connection.
-    pub async fn get_host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    pub async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         delegate_trait_async!(self, get_host_role, executor)
     }
 
@@ -465,7 +462,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     pub async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError> {
+    ) -> Result<Option<HostSpec>, Error> {
         delegate_trait_async!(self, identify_connection, executor)
     }
 
@@ -515,7 +512,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
         core_services: Arc<CoreServicesContainer>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         full_only_async!(self, update_dialect, plugins, executor, core_services)
     }
 

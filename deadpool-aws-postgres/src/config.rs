@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_tokio_postgres::{App, PluginError, TokioDriverDialect};
+use aws_tokio_postgres::{App, Error, TokioDriverDialect};
 use deadpool::Runtime;
 use deadpool::managed::Timeouts;
 use tokio_postgres::Socket;
@@ -84,9 +84,9 @@ where
         self
     }
 
-    /// Build the pool. Returns a [`PluginError::Configuration`] if deadpool
+    /// Build the pool. Returns an [`Error::Configuration`] if deadpool
     /// rejects the resulting configuration.
-    pub fn build(self) -> Result<AwsPostgresPool<Tls>, PluginError> {
+    pub fn build(self) -> Result<AwsPostgresPool<Tls>, Error> {
         let manager = AwsPostgresManager::new(self.conn_str, self.tls, self.app, self.profile_name);
 
         AwsPostgresPool::builder(manager)
@@ -94,7 +94,7 @@ where
             .timeouts(self.timeouts)
             .runtime(self.runtime)
             .build()
-            .map_err(|e| PluginError::configuration(e.to_string()))
+            .map_err(|e| Error::configuration(e.to_string()))
     }
 }
 

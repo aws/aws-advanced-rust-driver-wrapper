@@ -19,7 +19,7 @@
 //! Use [`connect`] to get an [`AwsClient`], a wrapper for
 //! `tokio_postgres::Client` that routes every operation through the plugin
 //! chain (topology, failover, auth, etc.). The connection is driven inside the
-//! wrapper by a background task. Methods return `Result<T, PluginError>`.
+//! wrapper by a background task. Methods return `Result<T, Error>`.
 //! Drop the client to close the connection.
 //!
 //! Driver calls without a wrapper method, such as `query_raw` or `copy_in`, go
@@ -32,8 +32,8 @@
 //! [`AwsTransaction`] guard:
 //!
 //! ```no_run
-//! # use aws_tokio_postgres::{AwsClient, AwsGenericClient, IsolationLevel, NoTls, PluginError};
-//! # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), PluginError> {
+//! # use aws_tokio_postgres::{AwsClient, AwsGenericClient, IsolationLevel, NoTls, Error};
+//! # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), Error> {
 //! let mut tx = client
 //!     .build_transaction()
 //!     .isolation_level(IsolationLevel::RepeatableRead)
@@ -75,7 +75,7 @@ mod transaction;
 mod transaction_builder;
 
 pub use aws_advanced_rust_driver_wrapper_core::App;
-pub use aws_advanced_rust_driver_wrapper_core::PluginError;
+pub use aws_advanced_rust_driver_wrapper_core::Error;
 pub use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 #[cfg(feature = "iam")]
 pub use aws_advanced_rust_driver_wrapper_core::{
@@ -118,7 +118,7 @@ pub async fn connect<Tls>(
     app: &App<TokioDriverDialect<Tls>>,
     conn_str: &str,
     tls: Tls,
-) -> Result<AwsClient<Tls>, PluginError>
+) -> Result<AwsClient<Tls>, Error>
 where
     Tls:
         tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
@@ -138,7 +138,7 @@ pub async fn connect_with_profile<Tls>(
     conn_str: &str,
     tls: Tls,
     profile_name: &str,
-) -> Result<AwsClient<Tls>, PluginError>
+) -> Result<AwsClient<Tls>, Error>
 where
     Tls:
         tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,

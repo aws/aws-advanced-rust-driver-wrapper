@@ -20,14 +20,14 @@
 //! reaching the underlying Client. Dropping a `Pooled` wrapper returns the
 //! connection to its pool by RAII through the guard.
 
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
     RollbackFuture, SessionStateFuture, SessionValues,
 };
 use aws_advanced_rust_driver_wrapper_core::states::session_state::IsolationLevel;
 use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::postgres;
 use aws_advanced_rust_driver_wrapper_core::{
-    AbandonSignal, ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
+    AbandonSignal, ClientWrapper, Error, PooledConn, SessionStateMutable, TransactionState,
 };
 use tokio::task::JoinHandle;
 use tokio_postgres::Socket;
@@ -111,11 +111,11 @@ impl TokioPgClientWrapper {
     }
 
     /// Run a session-setting statement on the connection.
-    async fn run_session_sql(&mut self, sql: &str) -> Result<(), PluginError> {
+    async fn run_session_sql(&mut self, sql: &str) -> Result<(), Error> {
         self.inner_mut()
             .batch_execute(sql)
             .await
-            .map_err(pg_plugin_error)
+            .map_err(pg_wrapper_error)
     }
 }
 
@@ -197,7 +197,7 @@ impl ClientWrapper for TokioPgClientWrapper {
             self.inner_mut()
                 .batch_execute("ROLLBACK")
                 .await
-                .map_err(pg_plugin_error)?;
+                .map_err(pg_wrapper_error)?;
             self.set_transaction_state(TransactionState::None);
             Ok(())
         })

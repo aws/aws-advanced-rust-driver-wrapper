@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::PluginError;
+use crate::Error;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 
@@ -21,5 +21,5 @@ use crate::properties::Properties;
 pub(crate) trait Strategy {
     /// Select a host from the pre-filtered eligible host list.
     /// Callers guarantee `eligible` is non-empty.
-    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, PluginError>;
+    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, Error>;
 }

@@ -36,7 +36,7 @@
 //! [`OutOfHomeReaderOrWriter`]: GdbFailoverMode::OutOfHomeReaderOrWriter
 //! [`AnyReaderOrWriter`]: GdbFailoverMode::AnyReaderOrWriter
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::gdb::RegionPosition;
 use crate::host_info::HostRole;
 
@@ -91,7 +91,7 @@ impl GdbFailoverMode {
     /// the endpoint. Separators and case are not significant, so `strict-any-reader`,
     /// `strict_any_reader`, and `StrictAnyReader` are all the same mode; an
     /// unrecognized value is an error rather than a silent fallback.
-    pub fn parse(value: Option<&str>) -> Result<Option<Self>, PluginError> {
+    pub fn parse(value: Option<&str>) -> Result<Option<Self>, Error> {
         let Some(value) = value else {
             return Ok(None);
         };
@@ -107,7 +107,7 @@ impl GdbFailoverMode {
             .map(Some)
             .ok_or_else(|| {
                 let names: Vec<&str> = Self::ALL.iter().map(|mode| mode.as_str()).collect();
-                PluginError::configuration(format!(
+                Error::configuration(format!(
                     "global database failover: '{}' is not a failover mode. Valid modes are: {}.",
                     value.trim(),
                     names.join(", "),

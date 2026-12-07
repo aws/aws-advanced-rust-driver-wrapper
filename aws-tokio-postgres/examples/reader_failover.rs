@@ -17,7 +17,7 @@
 //! Connects to an Aurora PostgreSQL cluster through the failover plugin in
 //! `strict-reader` mode, then waits for you to make the current reader
 //! unavailable and reacts to the outcome, which surfaces as
-//! `PluginError::Failover(..)`. In `strict-reader` mode the plugin always
+//! `Error::Failover(..)`. In `strict-reader` mode the plugin always
 //! reconnects to a reader, so after recovery the connection lands on a
 //! (possibly different) reader instance, never the writer.
 //!
@@ -53,7 +53,7 @@
 use std::io::BufReader;
 use std::time::Duration;
 
-use aws_advanced_rust_driver_wrapper_core::{App, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{App, Error};
 use aws_tokio_postgres::FailoverError;
 use aws_tokio_postgres::{AwsGenericClient, connect};
 use rustls::ClientConfig;
@@ -90,7 +90,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 /// Reads the current instance id so we can observe the reader change across failover.
-async fn current_instance(client: &mut impl AwsGenericClient) -> Result<String, PluginError> {
+async fn current_instance(client: &mut impl AwsGenericClient) -> Result<String, Error> {
     let row = client.query_one(WHOAMI_QUERY, &[]).await?;
     Ok(row.get(0))
 }
@@ -133,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Keep querying the connection. When the current reader goes away the server
     // severs the connection, which surfaces as a network error. The failover
     // plugin reacts by failing over to another reader and returns
-    // PluginError::Failover.
+    // Error::Failover.
     println!("Querying the connection until failover takes effect...");
     loop {
         match current_instance(&mut client).await {
@@ -146,13 +146,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 println!("Connection moved without an error: {before} -> {after}");
                 break;
             }
-            Err(PluginError::Failover(FailoverError::Success { .. })) => {
+            Err(Error::Failover(FailoverError::Success { .. })) => {
                 println!("Failover succeeded. Retrying the operation on the recovered connection.");
                 let after = current_instance(&mut client).await?;
                 println!("Before failover: {before}; after failover: {after}");
                 break;
             }
-            Err(PluginError::Failover(FailoverError::TransactionStateUnknown { .. })) => {
+            Err(Error::Failover(FailoverError::TransactionStateUnknown { .. })) => {
                 println!(
                     "Failover succeeded mid-transaction; the transaction outcome is unknown. \
                      Restart the transaction."
@@ -161,7 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 println!("Before failover: {before}; after failover: {after}");
                 break;
             }
-            Err(PluginError::Failover(FailoverError::Failed { cause })) => {
+            Err(Error::Failover(FailoverError::Failed { cause })) => {
                 println!("Failover failed ({cause}); the connection is dead. Opening a new one.");
                 let tls = MakeRustlsConnect::new(rustls_config()?);
                 client = connect(&app, &conn_str, tls).await?;

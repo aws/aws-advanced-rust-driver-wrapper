@@ -22,8 +22,8 @@ use std::{collections::HashSet, sync::Mutex};
 use tokio::time::{Duration, Instant};
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostAvailability, HostRole, HostSpec, HostSpecBuilder,
-    PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType,
+    ConnectionStringParser, DriverDialect, Error, HostAvailability, HostRole, HostSpec,
+    HostSpecBuilder, PipelineContext, PluginServiceHolder, Properties, RdsUrlType,
     failover_error::FailoverError,
     plugins::{
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
@@ -54,7 +54,7 @@ impl RegionalFailover {
 
     /// Resolve the mode: the explicit property if set, otherwise inferred from the
     /// endpoint the user dialled.
-    pub(crate) fn init(&self, url_type: RdsUrlType, props: &Properties) -> Result<(), PluginError> {
+    pub(crate) fn init(&self, url_type: RdsUrlType, props: &Properties) -> Result<(), Error> {
         let mut failover_mode = self.failover_mode.lock().unwrap();
         *failover_mode = FAILOVER_MODE
             .get_string(props)
@@ -87,7 +87,7 @@ impl RegionalFailover {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -110,7 +110,7 @@ impl RegionalFailover {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -118,7 +118,7 @@ impl RegionalFailover {
         log::info!("[FailoverPlugin] Starting writer failover procedure.");
         let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
             .get_u64(props)
-            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
+            .ok_or_else(|| Error::from("Failed to parse failover timeout ms setting."))?;
         // One budget for the whole operation: whatever the election wait spends is
         // gone from what the connection attempts get.
         let deadline = Instant::now() + Duration::from_millis(failover_timeout_ms_setting);
@@ -132,7 +132,7 @@ impl RegionalFailover {
             log::error!(
                 "[FailoverPlugin] The request to discover the new topology timed out or was unsuccessful."
             );
-            return Err(PluginError::Failover(FailoverError::Failed {
+            return Err(Error::Failover(FailoverError::Failed {
                 cause: "unable to refresh host list".into(),
             }));
         }
@@ -158,7 +158,7 @@ impl RegionalFailover {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -169,9 +169,9 @@ impl RegionalFailover {
         {
             Ok(found) => Ok(found),
             Err(e) => match e {
-                PluginError::Timeout(msg) => Err(PluginError::Failover(FailoverError::Failed {
-                    cause: msg.into(),
-                })),
+                Error::Timeout(msg) => {
+                    Err(Error::Failover(FailoverError::Failed { cause: msg.into() }))
+                }
                 err => Err(err),
             },
         }
@@ -183,7 +183,7 @@ impl RegionalFailover {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -192,7 +192,7 @@ impl RegionalFailover {
         let start = Instant::now();
         let failover_timeout_ms_setting = FAILOVER_TIMEOUT_MS
             .get_u64(props)
-            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
+            .ok_or_else(|| Error::from("Failed to parse failover timeout ms setting."))?;
         let timeout_duration = Duration::from_millis(failover_timeout_ms_setting);
 
         // When we pass a timeout of 0, we inform the plugin service that it should update its topology without waiting
@@ -204,10 +204,8 @@ impl RegionalFailover {
             log::error!(
                 "[FailoverPlugin] The request to discover the new topology was unsuccessful."
             );
-            return Err(PluginError::Failover(FailoverError::Failed {
-                cause: Box::new(PluginError::from(
-                    "Failover reader unable to refresh host list",
-                )),
+            return Err(Error::Failover(FailoverError::Failed {
+                cause: Box::new(Error::from("Failover reader unable to refresh host list")),
             }));
         }
         let result = self
@@ -222,7 +220,7 @@ impl RegionalFailover {
             .await;
         match result {
             Ok(found) => Ok(found),
-            Err(PluginError::Timeout(_err)) => Err(PluginError::Failover(FailoverError::Failed {
+            Err(Error::Timeout(_err)) => Err(Error::Failover(FailoverError::Failed {
                 cause: "Failover unable to connect to reader".into(),
             })),
             Err(err) => Err(err),
@@ -237,7 +235,7 @@ impl RegionalFailover {
         ctx: &PipelineContext<'_, D, P>,
         start: Instant,
         timeout_duration: Duration,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -269,7 +267,7 @@ impl RegionalFailover {
                 break;
             }
         }
-        Err(PluginError::Timeout("Failover reader timeout.".into()))
+        Err(Error::Timeout("Failover reader timeout.".into()))
     }
 
     // Each parameter is a distinct piece of the reader-failover loop's state;
@@ -289,7 +287,7 @@ impl RegionalFailover {
         need_delay: &mut bool,
         start: &Instant,
         timeout_duration: &Duration,
-    ) -> Result<LoopResult<D>, PluginError>
+    ) -> Result<LoopResult<D>, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -322,7 +320,7 @@ impl RegionalFailover {
         let failover_reader_host_selector_strategy = FAILOVER_READER_HOST_SELECTOR_STRATEGY
             .get_string(props)
             .ok_or_else(|| {
-                PluginError::from("Failed to parse failover_reader_host_selector_strategy.")
+                Error::from("Failed to parse failover_reader_host_selector_strategy.")
             })?;
 
         // First, try all original readers
@@ -440,7 +438,7 @@ impl RegionalFailover {
         ctx: &PipelineContext<'_, D, P>,
         original_writer: &mut Option<HostSpec>,
         is_original_writer_still_writer: &mut bool,
-    ) -> Result<Option<LoopResult<D>>, PluginError>
+    ) -> Result<Option<LoopResult<D>>, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -496,7 +494,7 @@ impl RegionalFailover {
         reader_candidates: &mut HashSet<HostSpec>,
         reader_candidate: &HostSpec,
         remaining_readers: &mut HashSet<HostSpec>,
-    ) -> Result<Option<LoopResult<D>>, PluginError>
+    ) -> Result<Option<LoopResult<D>>, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

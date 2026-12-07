@@ -28,7 +28,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProvider;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::profile::{ConfigurationProfile, DriverConfigurationProfiles};
 use crate::property_definition;
 
@@ -133,12 +133,12 @@ where
     pub fn resolve_profile(
         &self,
         name: Option<&str>,
-    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, PluginError> {
+    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, Error> {
         match name {
             None => Ok(None),
             Some(name) => match self.profile(name) {
                 Some(profile) => Ok(Some(profile)),
-                None => Err(PluginError::Configuration(format!(
+                None => Err(Error::Configuration(format!(
                     "configuration profile '{name}' is not registered on the App"
                 ))),
             },
@@ -152,11 +152,11 @@ where
         name: Option<&str>,
         parser: &P,
         conn_str: &str,
-    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, PluginError> {
+    ) -> Result<Option<Arc<ConfigurationProfile<D>>>, Error> {
         if name.is_some() {
             return self.resolve_profile(name);
         }
-        let props = parser.parse(conn_str).map_err(PluginError::ParseError)?;
+        let props = parser.parse(conn_str).map_err(Error::ParseError)?;
         let from_props = property_definition::PROFILE_NAME
             .get_string(&props)
             .filter(|n| !n.is_empty());

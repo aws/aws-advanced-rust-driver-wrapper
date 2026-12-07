@@ -19,12 +19,12 @@
 //! as whole milliseconds and held as [`jiff::Span`]. Construction is fail-fast:
 //! a value out of range (a zero cache size, a non-positive expiration, a
 //! non-positive backoff base) or a region that cannot be resolved returns a
-//! [`PluginError::Configuration`] whose message names the property but carries no
+//! [`Error::Configuration`] whose message names the property but carries no
 //! secret.
 
 use jiff::Span;
 
-use crate::PluginError;
+use crate::Error;
 use crate::encryption::schema_name::SchemaName;
 use crate::encryption::span_to_duration;
 use crate::parser::write_mapping::WriteMappingMode;
@@ -104,13 +104,13 @@ impl EncryptionConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginError::Configuration`] when the region cannot be resolved,
+    /// Returns [`Error::Configuration`] when the region cannot be resolved,
     /// the schema name is invalid, a duration or size is out of range, or the
     /// write-mapping mode is unknown.
     pub fn from_properties(
         props: &Properties,
         env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let kms_region = resolve_region(props, &env)?;
 
         let kms_endpoint = KMS_ENDPOINT
@@ -202,7 +202,7 @@ fn expiration_undercuts_refresh(expiration: Span, refresh_interval: Span) -> boo
 fn resolve_region(
     props: &Properties,
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<String, PluginError> {
+) -> Result<String, Error> {
     if let Some(region) = KMS_REGION.get_string(props).filter(|s| !s.is_empty()) {
         return Ok(region.to_string());
     }
@@ -212,14 +212,14 @@ fn resolve_region(
     if let Some(region) = env(AWS_DEFAULT_REGION_ENV).filter(|s| !s.is_empty()) {
         return Ok(region);
     }
-    Err(PluginError::configuration(format!(
+    Err(Error::configuration(format!(
         "{} is required: set the property or the {AWS_REGION_ENV}/{AWS_DEFAULT_REGION_ENV} environment variable",
         KMS_REGION.name
     )))
 }
 
 /// Parse the three write-mapping mode names exactly (case-sensitive).
-fn parse_write_mapping(props: &Properties) -> Result<WriteMappingMode, PluginError> {
+fn parse_write_mapping(props: &Properties) -> Result<WriteMappingMode, Error> {
     let value = WRITE_MAPPING
         .get_string(props)
         .unwrap_or("AstWithAnnotationOverride");
@@ -235,7 +235,7 @@ fn parse_write_mapping(props: &Properties) -> Result<WriteMappingMode, PluginErr
 }
 
 /// Read a millisecond property that must be strictly positive, returning a span.
-fn positive_duration_ms(props: &Properties, prop: &WrapperProperty) -> Result<Span, PluginError> {
+fn positive_duration_ms(props: &Properties, prop: &WrapperProperty) -> Result<Span, Error> {
     let ms = parse_i64(props, prop)?;
     if ms <= 0 {
         return Err(invalid(prop, "must be a positive number of milliseconds"));
@@ -244,10 +244,7 @@ fn positive_duration_ms(props: &Properties, prop: &WrapperProperty) -> Result<Sp
 }
 
 /// Read a millisecond property that must be non-negative, returning a span.
-fn non_negative_duration_ms(
-    props: &Properties,
-    prop: &WrapperProperty,
-) -> Result<Span, PluginError> {
+fn non_negative_duration_ms(props: &Properties, prop: &WrapperProperty) -> Result<Span, Error> {
     let ms = parse_i64(props, prop)?;
     if ms < 0 {
         return Err(invalid(prop, "must not be negative"));
@@ -256,21 +253,21 @@ fn non_negative_duration_ms(
 }
 
 /// Parse a property value as `i64`, erroring on absence or a non-numeric value.
-fn parse_i64(props: &Properties, prop: &WrapperProperty) -> Result<i64, PluginError> {
+fn parse_i64(props: &Properties, prop: &WrapperProperty) -> Result<i64, Error> {
     prop.get_string(props)
         .and_then(|v| v.parse::<i64>().ok())
         .ok_or_else(|| invalid(prop, "must be an integer"))
 }
 
 /// Parse a property value as `usize`, erroring on absence or a non-numeric value.
-fn parse_usize(props: &Properties, prop: &WrapperProperty) -> Result<usize, PluginError> {
+fn parse_usize(props: &Properties, prop: &WrapperProperty) -> Result<usize, Error> {
     prop.get_string(props)
         .and_then(|v| v.parse::<usize>().ok())
         .ok_or_else(|| invalid(prop, "must be a non-negative integer"))
 }
 
 /// Parse a property value as `u32`, erroring on absence or a non-numeric value.
-fn parse_u32(props: &Properties, prop: &WrapperProperty) -> Result<u32, PluginError> {
+fn parse_u32(props: &Properties, prop: &WrapperProperty) -> Result<u32, Error> {
     prop.get_string(props)
         .and_then(|v| v.parse::<u32>().ok())
         .ok_or_else(|| invalid(prop, "must be a non-negative integer"))
@@ -278,8 +275,8 @@ fn parse_u32(props: &Properties, prop: &WrapperProperty) -> Result<u32, PluginEr
 
 /// Build a configuration error naming the property. The message carries only the
 /// property name and a fixed reason, never a value.
-fn invalid(prop: &WrapperProperty, reason: &str) -> PluginError {
-    PluginError::configuration(format!("{} {reason}", prop.name))
+fn invalid(prop: &WrapperProperty, reason: &str) -> Error {
+    Error::configuration(format!("{} {reason}", prop.name))
 }
 
 #[cfg(all(test, feature = "kms"))]
@@ -388,14 +385,14 @@ mod tests {
     fn missing_region_errors() {
         let props = Properties::new();
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
     fn empty_region_property_is_treated_as_unset() {
         let props = props_with(&[(KMS_REGION.name, "")]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -418,7 +415,7 @@ mod tests {
             (DATA_KEY_CACHE_MAX_SIZE.name, "0"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -428,7 +425,7 @@ mod tests {
             (DATA_KEY_CACHE_EXPIRATION.name, "0"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -438,7 +435,7 @@ mod tests {
             (METADATA_CACHE_EXPIRATION.name, "-1"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -448,7 +445,7 @@ mod tests {
             (KEY_MANAGEMENT_RETRY_BACKOFF_BASE.name, "0"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -458,7 +455,7 @@ mod tests {
             (METADATA_CACHE_REFRESH_INTERVAL.name, "-5"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -514,7 +511,7 @@ mod tests {
             (METADATA_SCHEMA.name, "bad schema"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[rstest::rstest]
@@ -537,7 +534,7 @@ mod tests {
             (WRITE_MAPPING.name, "SomethingElse"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
@@ -547,6 +544,6 @@ mod tests {
             (KEY_MANAGEMENT_MAX_RETRIES.name, "lots"),
         ]);
         let err = EncryptionConfig::from_properties(&props, no_env).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 }

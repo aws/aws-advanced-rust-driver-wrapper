@@ -19,7 +19,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin;
@@ -27,7 +27,7 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 /// The outcome of successfully resolving a reader host.
 ///
 /// Failure (no reader in a multi-host cluster, an unusable host-selection strategy, or no
-/// writer to fall back to on a single-host cluster) is reported as a `PluginError` from
+/// writer to fall back to on a single-host cluster) is reported as an `Error` from
 /// [`resolve_reader_host`](ReaderResolverSeam::resolve_reader_host), not a variant here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReaderResolution {
@@ -51,7 +51,7 @@ pub(crate) trait ReaderResolver {
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
         tried: &[HostSpec],
-    ) -> Result<ReaderResolution, PluginError>
+    ) -> Result<ReaderResolution, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -76,9 +76,9 @@ impl ReaderResolverSeam {
     /// Resolution depends on the cluster size:
     /// - a **multi-host** cluster selects a reader via the configured strategy over the
     ///   allowed host list; an unusable strategy or no eligible reader is a
-    ///   `PluginError`;
+    ///   `Error`;
     /// - a **single-host** cluster has no reader, so it falls back to the writer; no
-    ///   writer is a `PluginError`.
+    ///   writer is an `Error`.
     ///
     /// `tried` lists reader hosts the caller already failed to open. They are removed from
     /// the candidate set before the strategy runs, so a retry never re-selects a host
@@ -91,7 +91,7 @@ impl ReaderResolverSeam {
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
         tried: &[HostSpec],
-    ) -> Result<ReaderResolution, PluginError>
+    ) -> Result<ReaderResolution, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -126,13 +126,13 @@ impl ReaderResolver for TopologyReaderResolver {
     ///   `role = Reader`). Any error — an unusable strategy, or no eligible reader — is
     ///   propagated.
     /// - **Single-host cluster** (`hosts.len() <= 1`): there is no reader, so fall back to
-    ///   the writer. No writer is a `PluginError`.
+    ///   the writer. No writer is an `Error`.
     fn resolve_reader_host<D, P>(
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
         tried: &[HostSpec],
-    ) -> Result<ReaderResolution, PluginError>
+    ) -> Result<ReaderResolution, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -162,7 +162,7 @@ impl ReaderResolver for TopologyReaderResolver {
         // Single-host cluster: no reader exists, so fall back to the writer.
         match ctx.plugin_service.writer() {
             Some(writer) => Ok(ReaderResolution::WriterFallback(writer)),
-            None => Err(PluginError::configuration(
+            None => Err(Error::configuration(
                 "No reader or writer host is available to route a read to.",
             )),
         }

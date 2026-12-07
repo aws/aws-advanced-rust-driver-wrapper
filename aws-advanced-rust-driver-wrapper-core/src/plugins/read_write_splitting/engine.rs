@@ -30,8 +30,8 @@ use crate::client_wrapper::{ClientWrapper, SessionValues, TransactionState};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
@@ -304,7 +304,7 @@ impl RwSplitEngine {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -362,7 +362,7 @@ impl RwSplitEngine {
         role: TargetRole,
         tried: &[HostSpec],
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<Option<HostSpec>, PluginError>
+    ) -> Result<Option<HostSpec>, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -418,7 +418,7 @@ impl RwSplitEngine {
         current: &mut Option<D::Wrapper>,
         method: &DBMethod,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<bool, PluginError>
+    ) -> Result<bool, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -596,7 +596,7 @@ impl RwSplitEngine {
                     // prove the writer would reject the login (an IAM token, say, is
                     // generated per host), and the session may already be on the writer,
                     // so fall back to it rather than fail the read.
-                    if ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login {
+                    if ctx.plugin_service.classify_wrapper_error(&error) == ErrorCategory::Login {
                         let reason =
                             format!("login failed on reader {}: {error}", target_host.host);
                         return Ok(self
@@ -629,7 +629,7 @@ impl RwSplitEngine {
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
         target_host: &HostSpec,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

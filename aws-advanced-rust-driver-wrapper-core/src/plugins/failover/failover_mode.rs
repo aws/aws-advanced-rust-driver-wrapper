@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::PluginError;
+use crate::Error;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FailoverMode {
@@ -31,10 +31,10 @@ pub fn name_to_value(name: &str) -> Option<FailoverMode> {
 }
 
 impl TryFrom<&str> for FailoverMode {
-    type Error = PluginError;
+    type Error = crate::Error;
 
-    fn try_from(name: &str) -> Result<FailoverMode, PluginError> {
+    fn try_from(name: &str) -> Result<FailoverMode, Error> {
         name_to_value(&name.to_ascii_lowercase())
-            .ok_or_else(|| PluginError::from(format!("Invalid FailoverMode value: {}", name)))
+            .ok_or_else(|| Error::from(format!("Invalid FailoverMode value: {}", name)))
     }
 }

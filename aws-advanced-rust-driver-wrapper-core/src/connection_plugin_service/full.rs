@@ -25,8 +25,8 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::{DatabaseDialect, dialect_manager};
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::driver_dialect::{DatabaseFamily, DriverDialect};
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_availability_cache::{
     CACHE as HOST_AVAILABILITY_CACHE, DEFAULT_EXPIRE as HOST_AVAILABILITY_CACHE_EXPIRE,
 };
@@ -164,7 +164,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         original_url: String,
         family: DatabaseFamily,
         profile_dialect: Option<DatabaseDialect>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let host = props.get("host").unwrap_or("localhost");
         let host_url = host.to_string();
 
@@ -529,7 +529,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         core_services: Arc<CoreServicesContainer>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         let (db_dialect, props) = {
             let state = self.state.lock().unwrap();
             (state.dialect, state.props.clone())
@@ -559,7 +559,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         plugins: &[ConnectionPlugin],
         executor: &mut impl QueryExecutor,
         core_services: Arc<CoreServicesContainer>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {
             let state = self.state.lock().unwrap();
@@ -603,7 +603,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         // This and the unchanged-topology line below are per-call: a failover polls
         // here ten times a second, so at debug they bury everything else.
         log::trace!("[PluginService] refresh_host_list() called");
@@ -655,7 +655,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         self.force_refresh_host_list_with_timeout(
             plugins,
             props,
@@ -675,7 +675,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         log::debug!("[PluginService] force_refresh_host_list() called");
         let provider = self.state.lock().unwrap().host_list_provider.clone();
         let Some(provider) = provider else {
@@ -774,7 +774,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -794,7 +794,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         skip: Option<PluginType>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -813,7 +813,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         self.refresh_host_list(plugins, props).await
     }
 
@@ -821,7 +821,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         &self,
         plugins: &[ConnectionPlugin],
         props: &Properties,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         self.force_refresh_host_list(plugins, props).await
     }
 
@@ -831,7 +831,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<bool, PluginError> {
+    ) -> Result<bool, Error> {
         self.force_refresh_host_list_with_timeout(plugins, props, verify_writer, timeout_ms)
             .await
     }
@@ -928,7 +928,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -944,7 +944,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -1027,7 +1027,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         crate::error_manager::classify(PluginServiceTrait::dialect(self), sql_state, error_code)
     }
 
-    fn classify_plugin_error(&self, error: &PluginError) -> ErrorCategory {
+    fn classify_wrapper_error(&self, error: &Error) -> ErrorCategory {
         let info = error.error_info();
         match info.sql_state.as_deref() {
             Some(sql_state) => self.classify_error(sql_state, info.error_code),
@@ -1035,10 +1035,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         }
     }
 
-    async fn get_host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         let dialect = self.state.lock().unwrap().dialect;
         dialect.host_role(executor).await
     }
@@ -1046,7 +1043,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     async fn identify_connection(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<HostSpec>, PluginError> {
+    ) -> Result<Option<HostSpec>, Error> {
         let dialect = self.state.lock().unwrap().dialect;
         let host_id_pair = dialect.host_id(executor).await?;
         let Some((instance_id, instance_name)) = host_id_pair else {

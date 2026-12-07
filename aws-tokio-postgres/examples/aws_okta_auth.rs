@@ -28,7 +28,7 @@
 //! Without the feature the plugin code still resolves: the connection fails with
 //! an error naming the feature to enable, rather than reporting an unknown code.
 
-use aws_tokio_postgres::{App, AwsGenericClient, PluginError, connect};
+use aws_tokio_postgres::{App, AwsGenericClient, Error, connect};
 use rustls::{ClientConfig, RootCertStore};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -69,7 +69,7 @@ fn tls() -> Result<MakeRustlsConnect, Box<dyn std::error::Error + Send + Sync>> 
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("failed to install the default CryptoProvider");
@@ -78,7 +78,7 @@ async fn main() -> Result<(), PluginError> {
         .init();
 
     let app = App::new();
-    let mut client = connect(&app, CONNECTION_STRING, tls().map_err(PluginError::from)?).await?;
+    let mut client = connect(&app, CONNECTION_STRING, tls().map_err(Error::from)?).await?;
 
     let row = client.query_one(INSTANCE_QUERY, &[]).await?;
     let instance: String = row.get(0);

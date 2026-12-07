@@ -16,37 +16,39 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
-use crate::connection::plugin_error_to_sqlx;
+use crate::connection::wrapper_error_to_sqlx;
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
-use crate::query_executor::sqlx_plugin_error;
+use crate::query_executor::sqlx_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
+    ClientWrapper, Error, FullServiceContainer, TransactionState, run_execute,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::postgres::{
     PgConnection, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
 };
-use sqlx::{Connection, Describe, Either, Error, Executor, Postgres, TransactionManager};
+use sqlx::{
+    Connection, Describe, Either, Error as SqlxError, Executor, Postgres, TransactionManager,
+};
 
-fn tx_unknown_error() -> PluginError {
-    PluginError::Failover(
+fn tx_unknown_error() -> Error {
+    Error::Failover(
         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
             cause: "transaction state is unknown due to failover/disconnect".into(),
         },
     )
 }
 
-fn tx_not_active_error() -> PluginError {
-    PluginError::configuration("transaction is not active")
+fn tx_not_active_error() -> Error {
+    Error::configuration("transaction is not active")
 }
 
 /// Commits the open transaction. sqlx only sends COMMIT for a transaction it
 /// opened itself; one opened with raw `BEGIN` leaves its depth at 0, so that
 /// case sends a raw COMMIT instead of silently doing nothing.
-async fn commit_transaction(conn: &mut PgConnection) -> Result<(), Error> {
+async fn commit_transaction(conn: &mut PgConnection) -> Result<(), SqlxError> {
     if conn.is_in_transaction() {
         PgTransactionManager::commit(conn).await
     } else {
@@ -55,7 +57,7 @@ async fn commit_transaction(conn: &mut PgConnection) -> Result<(), Error> {
 }
 
 /// Why a statement cannot run in the transaction, or `None` if it can.
-fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
+fn transaction_state_error(state: TransactionState) -> Option<Error> {
     match state {
         TransactionState::Active => None,
         TransactionState::Unknown => Some(tx_unknown_error()),
@@ -74,7 +76,7 @@ impl<'a> AwsPgTransaction<'a> {
     /// of reporting success when there is no open transaction to commit, for
     /// example after a raw `ROLLBACK` run through the guard or after failover
     /// replaced the connection.
-    pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
+    pub fn commit(self) -> BoxFuture<'a, Result<(), SqlxError>> {
         Box::pin(async move {
             // Move the guard into the future. Capturing only `self.container`
             // would drop the guard when this function returns, and its `Drop`
@@ -91,16 +93,16 @@ impl<'a> AwsPgTransaction<'a> {
                     }
                     let r = commit_transaction(w.inner_mut())
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
-    pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
+    pub fn rollback(self) -> BoxFuture<'a, Result<(), SqlxError>> {
         Box::pin(async move {
             // Move the guard into the future (see `commit`).
             let this = self;
@@ -121,7 +123,7 @@ impl<'a> AwsPgTransaction<'a> {
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 }
@@ -155,7 +157,7 @@ where
     fn fetch_many<'e, 'q, E>(
         self,
         query: E,
-    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
+    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -177,7 +179,7 @@ where
                         let r = {
                             use futures_util::TryStreamExt;
                             w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
-                                .map_err(sqlx_plugin_error)
+                                .map_err(sqlx_wrapper_error)
                         };
                         (w, r)
                     },
@@ -185,12 +187,12 @@ where
                 .await;
             match collected {
                 Ok(vec) => { for item in vec { yield Ok(item); } }
-                Err(e) => yield Err(plugin_error_to_sqlx(e)),
+                Err(e) => yield Err(wrapper_error_to_sqlx(e)),
             }
         })
     }
 
-    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
+    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -215,12 +217,12 @@ where
                         .inner_mut()
                         .fetch_optional(query)
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
@@ -228,7 +230,7 @@ where
         self,
         sql: &'q str,
         parameters: &'e [PgTypeInfo],
-    ) -> BoxFuture<'e, Result<PgStatement<'q>, Error>>
+    ) -> BoxFuture<'e, Result<PgStatement<'q>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -252,16 +254,16 @@ where
                         .prepare_with(sql, parameters)
                         .await
                         .map(|s| sqlx::Statement::to_owned(&s))
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, Error>>
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -277,12 +279,16 @@ where
                     if let Some(e) = transaction_state_error(w.transaction_state()) {
                         return (w, Err(e));
                     }
-                    let r = w.inner_mut().describe(sql).await.map_err(sqlx_plugin_error);
+                    let r = w
+                        .inner_mut()
+                        .describe(sql)
+                        .await
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 }
@@ -300,14 +306,14 @@ mod tests {
     #[rstest]
     fn tx_unknown_error_is_failover_variant() {
         let err = tx_unknown_error();
-        assert!(matches!(err, PluginError::Failover(_)));
+        assert!(matches!(err, Error::Failover(_)));
     }
 
     #[rstest]
     fn tx_unknown_error_is_transaction_state_unknown() {
         let err = tx_unknown_error();
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause }) => {
+            Error::Failover(FailoverError::TransactionStateUnknown { cause }) => {
                 assert!(!cause.to_string().is_empty());
             }
             other => panic!("expected TransactionStateUnknown, got: {:?}", other),
@@ -321,14 +327,14 @@ mod tests {
     #[rstest]
     fn tx_not_active_error_is_configuration_variant() {
         let err = tx_not_active_error();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[rstest]
     fn tx_not_active_error_message_mentions_not_active() {
         let err = tx_not_active_error();
         match err {
-            PluginError::Configuration(msg) => {
+            Error::Configuration(msg) => {
                 assert!(msg.contains("not active"), "message was: {msg}");
             }
             other => panic!("expected Configuration, got: {:?}", other),

@@ -43,7 +43,7 @@ use crate::encryption::encryption_service;
 use crate::encryption::errors::EncryptionError;
 use crate::encryption::param_encoder::ParamEncoder;
 use crate::encryption_services::EncryptionServices;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::sql_context::{AnalysisLimitation, SqlContext};
 use crate::pipeline_context::PipelineContext;
@@ -84,10 +84,7 @@ impl KmsEncryptionPlugin {
     /// background refresh); later statements only check the index's age, see
     /// [`EncryptionServices::ensure_metadata_current`]. With no services (plugin
     /// enabled but nothing attached) this is a no-op.
-    async fn ensure_initialized<D, P>(
-        &self,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(), PluginError>
+    async fn ensure_initialized<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Result<(), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -110,8 +107,8 @@ fn needs_analysis_backstop(sql: Option<&str>, analysis_present: bool) -> bool {
 /// The error returned when a statement reaches this plugin without the SQL
 /// parser's analysis ahead of it. Names both plugin codes so the misconfiguration
 /// is actionable.
-fn missing_analysis_error() -> PluginError {
-    PluginError::configuration(format!(
+fn missing_analysis_error() -> Error {
+    Error::configuration(format!(
         "{KMS_ENCRYPTION_PLUGIN_CODE} requires {SQL_PARSER_PLUGIN_CODE} ahead of it in the plugin \
          chain, but the statement carried no SQL analysis"
     ))
@@ -239,7 +236,7 @@ async fn plan_substitution(
     analysis: &SqlContext,
     encoder: Option<&(dyn ParamEncoder + Sync)>,
     services: &EncryptionServices,
-) -> Result<ParameterSubstitution, PluginError> {
+) -> Result<ParameterSubstitution, Error> {
     let empty_mapping = std::collections::HashMap::new();
     let mapping = analysis.param_mapping.as_ref().unwrap_or(&empty_mapping);
     let no_limitations = Vec::new();
@@ -309,7 +306,7 @@ async fn encrypt_ordinal(
     column: &str,
     encoder: &(dyn ParamEncoder + Sync),
     services: &EncryptionServices,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     let Some(config) = services.metadata().get_column_config(table, column) else {
         return Ok(());
     };
@@ -368,7 +365,7 @@ fn refuse_unsafe_shapes(
     limitations: &[AnalysisLimitation],
     tables: Option<&Vec<String>>,
     services: &EncryptionServices,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     let metadata = services.metadata();
 
     for limitation in limitations {
@@ -467,8 +464,8 @@ fn refuse_unsafe_shapes(
 
 /// An `UnsupportedStatement` error for a refused shape. The `description` is fixed
 /// text describing the shape, never a value or literal from the statement.
-fn unsupported(description: &str) -> PluginError {
-    PluginError::Encryption(EncryptionError::UnsupportedStatement(
+fn unsupported(description: &str) -> Error {
+    Error::Encryption(EncryptionError::UnsupportedStatement(
         description.to_string(),
     ))
 }
@@ -896,7 +893,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
+            Error::Encryption(EncryptionError::UnsupportedStatement(_))
         ));
     }
 
@@ -1030,7 +1027,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            PluginError::Encryption(EncryptionError::UnsupportedParameterType)
+            Error::Encryption(EncryptionError::UnsupportedParameterType)
         ));
     }
 
@@ -1044,7 +1041,7 @@ mod tests {
         let err = plan_substitution(&ctx, None, &services).await.unwrap_err();
         assert!(matches!(
             err,
-            PluginError::Encryption(EncryptionError::UnsupportedStatement(_))
+            Error::Encryption(EncryptionError::UnsupportedStatement(_))
         ));
     }
 
@@ -1203,7 +1200,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            PluginError::Encryption(EncryptionError::UnsupportedParameterType)
+            Error::Encryption(EncryptionError::UnsupportedParameterType)
         ));
     }
 

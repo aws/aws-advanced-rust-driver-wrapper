@@ -15,8 +15,8 @@
 //! Failover error types.
 //!
 //! The failover plugin catches downstream network errors, performs failover, and
-//! returns one of these variants inside `PluginError::Failover`. No SQLSTATE is
-//! attached to them. `aws-tokio-postgres` returns the `PluginError` as is; the sqlx
+//! returns one of these variants inside `Error::Failover`. No SQLSTATE is
+//! attached to them. `aws-tokio-postgres` returns the `Error` as is; the sqlx
 //! crates box it into `sqlx::Error`, and their `as_failover_error` recovers it.
 
 use thiserror::Error;

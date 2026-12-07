@@ -21,8 +21,8 @@ use jiff::{Span, Timestamp};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin as ConnectionPluginEnum;
@@ -160,7 +160,7 @@ pub(crate) async fn connect_internal<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     connect_func: &OpenFunc<'_, D>,
     lookup: &impl GlobalClusterLookup,
-) -> Result<D::Wrapper, PluginError>
+) -> Result<D::Wrapper, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser,
@@ -195,7 +195,7 @@ where
         .get_string(&props)
         .filter(|db_user| !db_user.is_empty())
         .ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "The '{}' property is required by the {plugin_code} plugin.",
                 DB_USER.name
             ))
@@ -252,7 +252,7 @@ where
         Ok(wrapper) => Ok(wrapper),
         Err(error) => {
             let is_login_error =
-                ctx.plugin_service.classify_plugin_error(&error) == ErrorCategory::Login;
+                ctx.plugin_service.classify_wrapper_error(&error) == ErrorCategory::Login;
             if !is_login_error || !is_cached_token {
                 return Err(error);
             }
@@ -275,7 +275,7 @@ async fn update_authentication_token<D: DriverDialect, P: ConnectionStringParser
     ctx: &PipelineContext<'_, D, P>,
     props: &Properties,
     token_ctx: &SamlTokenContext,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     // Clamped: the cache adds this to the current instant unchecked.
     let configured_expiration = IAM_TOKEN_EXPIRATION
         .get_i64(props)
@@ -310,7 +310,7 @@ async fn update_authentication_token<D: DriverDialect, P: ConnectionStringParser
     )
     .await
     .map_err(|e| {
-        PluginError::configuration(format!("Failed to generate an authentication token: {e}"))
+        Error::configuration(format!("Failed to generate an authentication token: {e}"))
     })?;
 
     log::debug!(
@@ -421,7 +421,7 @@ impl SamlAuthPlugin {
         host_spec: &HostSpec,
         ctx: &PipelineContext<'_, D, P>,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError> {
+    ) -> Result<D::Wrapper, Error> {
         connect_internal(
             self.idp.factory(),
             self.idp.plugin_code(),
@@ -447,7 +447,7 @@ impl ConnectionPluginTrait for SamlAuthPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -462,7 +462,7 @@ impl ConnectionPluginTrait for SamlAuthPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -478,7 +478,7 @@ mod tests {
     use crate::connection_provider::ConnectionProviderManager;
     use crate::core_services_container::CoreServicesContainer;
     use crate::driver_dialect::DatabaseFamily;
-    use crate::errors::plugin_error::ErrorInfo;
+    use crate::errors::ErrorInfo;
     use crate::host_info::HostRole;
     use crate::plugins::iam::gdb_region::tests::FakeLookup;
     use crate::tests::mock::{MockDialect, MockParser, MockWrapper};
@@ -528,7 +528,7 @@ mod tests {
             &self,
             region: Option<&str>,
             _props: &Properties,
-        ) -> Result<SharedCredentialsProvider, PluginError> {
+        ) -> Result<SharedCredentialsProvider, Error> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             self.regions.lock().push(region.map(str::to_string));
             Ok(SharedCredentialsProvider::new(Credentials::new(
@@ -554,10 +554,8 @@ mod tests {
             &self,
             _region: Option<&str>,
             _props: &Properties,
-        ) -> Result<SharedCredentialsProvider, PluginError> {
-            Err(PluginError::configuration(
-                "the factory should not be called",
-            ))
+        ) -> Result<SharedCredentialsProvider, Error> {
+            Err(Error::configuration("the factory should not be called"))
         }
 
         fn cache_key_segments<'a>(&self, _props: &'a Properties) -> Vec<Option<&'a str>> {
@@ -578,7 +576,7 @@ mod tests {
     }
 
     type BoxedOpenFunc = Box<OpenFunc<'static, MockDialect>>;
-    type OpenFuture = Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>;
+    type OpenFuture = Pin<Box<dyn Future<Output = Result<MockWrapper, Error>> + Send>>;
 
     fn make_open_func() -> (BoxedOpenFunc, Arc<AtomicU32>) {
         make_failing_open_func(0, non_login_error)
@@ -587,7 +585,7 @@ mod tests {
     /// An `open_func` that fails `fail_times` times before succeeding.
     fn make_failing_open_func(
         fail_times: u32,
-        error: fn() -> PluginError,
+        error: fn() -> Error,
     ) -> (BoxedOpenFunc, Arc<AtomicU32>) {
         let calls = Arc::new(AtomicU32::new(0));
         let calls_clone = Arc::clone(&calls);
@@ -606,8 +604,8 @@ mod tests {
     }
 
     /// SQL state 28000 classifies as a login failure for the Postgres dialect.
-    fn login_error() -> PluginError {
-        PluginError::driver_with_info(
+    fn login_error() -> Error {
+        Error::driver_with_info(
             std::io::Error::other("access denied"),
             ErrorInfo {
                 sql_state: Some("28000".to_string()),
@@ -616,8 +614,8 @@ mod tests {
         )
     }
 
-    fn non_login_error() -> PluginError {
-        PluginError::configuration("some non-login failure")
+    fn non_login_error() -> Error {
+        Error::configuration("some non-login failure")
     }
 
     fn test_props(db_user: &str) -> Properties {
@@ -640,7 +638,7 @@ mod tests {
         props: Properties,
         core_services: Arc<CoreServicesContainer>,
         open_func: BoxedOpenFunc,
-    ) -> Result<MockWrapper, PluginError> {
+    ) -> Result<MockWrapper, Error> {
         run_connect_to(
             "db.cluster-abc.us-east-1.rds.amazonaws.com",
             factory,
@@ -660,7 +658,7 @@ mod tests {
         props: Properties,
         core_services: Arc<CoreServicesContainer>,
         open_func: BoxedOpenFunc,
-    ) -> Result<MockWrapper, PluginError> {
+    ) -> Result<MockWrapper, Error> {
         let host_spec = make_host_spec(host, 5432);
         let dialect = MockDialect;
         let parser = MockParser;

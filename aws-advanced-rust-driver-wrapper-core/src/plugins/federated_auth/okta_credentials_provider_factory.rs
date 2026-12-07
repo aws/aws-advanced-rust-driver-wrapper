@@ -22,7 +22,7 @@ use regex::Regex;
 use reqwest::Client;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::federated_auth::base_saml_auth_plugin::{
     IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_REQUIRE_HTTPS, IDP_USERNAME,
     SSL_INSECURE, http_timeouts,
@@ -56,7 +56,7 @@ impl CredentialsProviderFactory for OktaCredentialsProviderFactory {
         &self,
         region: Option<&str>,
         props: &Properties,
-    ) -> Result<SharedCredentialsProvider, PluginError> {
+    ) -> Result<SharedCredentialsProvider, Error> {
         let assertion = self.get_saml_assertion(props).await?;
         get_aws_credentials_provider_from_saml_assertion(&assertion, region, props).await
     }
@@ -67,10 +67,10 @@ impl CredentialsProviderFactory for OktaCredentialsProviderFactory {
 }
 
 impl OktaCredentialsProviderFactory {
-    async fn get_saml_assertion(&self, props: &Properties) -> Result<String, PluginError> {
+    async fn get_saml_assertion(&self, props: &Properties) -> Result<String, Error> {
         // Checked before the credentials are sent to Okta.
         if APP_ID.get_string(props).is_none_or(str::is_empty) {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "The '{}' property is required by the {} plugin.",
                 APP_ID.name,
                 okta_auth_plugin::PLUGIN_CODE
@@ -107,7 +107,7 @@ impl OktaCredentialsProviderFactory {
         if !status.is_success() {
             // This request URL carried the one-time token, and error pages echo
             // the request URI, so the body is described rather than quoted.
-            let error = PluginError::configuration(saml_request_failed(&summary));
+            let error = Error::configuration(saml_request_failed(&summary));
             log::error!("[OktaCredentialsProviderFactory] Failed to get SAML Assertion: {error}");
             return Err(error);
         }
@@ -123,7 +123,7 @@ impl OktaCredentialsProviderFactory {
         props: &Properties,
         idp_host: &str,
         require_https: bool,
-    ) -> Result<String, PluginError> {
+    ) -> Result<String, Error> {
         let endpoint = format!(
             "{}/api/v1/authn",
             saml_utils::idp_base_url(
@@ -150,9 +150,7 @@ impl OktaCredentialsProviderFactory {
         .await?;
 
         if !status.is_success() {
-            return Err(PluginError::configuration(session_token_request_failed(
-                &summary,
-            )));
+            return Err(Error::configuration(session_token_request_failed(&summary)));
         }
 
         extract_session_token(&body)
@@ -163,7 +161,7 @@ impl OktaCredentialsProviderFactory {
         props: &Properties,
         idp_host: &str,
         require_https: bool,
-    ) -> Result<Client, PluginError> {
+    ) -> Result<Client, Error> {
         let (socket_timeout_ms, connect_timeout_ms) =
             http_timeouts(okta_auth_plugin::PLUGIN_CODE, props);
         get_http_client(
@@ -214,9 +212,9 @@ fn saml_request_failed(summary: &ResponseSummary) -> String {
     )
 }
 
-fn extract_session_token(body: &str) -> Result<String, PluginError> {
+fn extract_session_token(body: &str) -> Result<String, Error> {
     let response: serde_json::Value = serde_json::from_str(body).map_err(|e| {
-        PluginError::configuration(format!(
+        Error::configuration(format!(
             "Invalid response from the session token request to Okta: {e}"
         ))
     })?;
@@ -228,14 +226,14 @@ fn extract_session_token(body: &str) -> Result<String, PluginError> {
     // Okta answers 200 with a transaction status when the user must act before a
     // token is issued, so the status is the only explanation.
     if let Some(status) = response.get("status").and_then(|s| s.as_str()) {
-        return Err(PluginError::configuration(format!(
+        return Err(Error::configuration(format!(
             "The session token request to Okta returned status '{status}' instead of a session \
              token. {}",
             status_remedy(status)
         )));
     }
 
-    Err(PluginError::configuration(
+    Err(Error::configuration(
         match response.get("errorCode").and_then(|c| c.as_str()) {
             Some(code) => {
                 format!("The session token request to Okta failed with error code '{code}'.")
@@ -260,7 +258,7 @@ fn status_remedy(status: &str) -> &'static str {
 }
 
 /// Read the `SAMLResponse` value out of the SSO response by its `name` attribute.
-fn extract_saml_response(body: &str) -> Result<String, PluginError> {
+fn extract_saml_response(body: &str) -> Result<String, Error> {
     for capture in INPUT_TAG_PATTERN.captures_iter(body) {
         let Some(tag) = capture.get(0) else { continue };
         let tag = tag.as_str();
@@ -282,7 +280,7 @@ fn extract_saml_response(body: &str) -> Result<String, PluginError> {
         }
     }
 
-    Err(PluginError::configuration(
+    Err(Error::configuration(
         "The SAML Assertion request did not return a valid response containing a SAMLResponse.",
     ))
 }

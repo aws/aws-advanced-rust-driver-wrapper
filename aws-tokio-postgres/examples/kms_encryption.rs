@@ -45,7 +45,7 @@ use aws_advanced_rust_driver_wrapper_core::encryption::{
     MetadataError, Row as MetadataQueryRow, SchemaQueryExecutor,
 };
 use aws_advanced_rust_driver_wrapper_core::{
-    PluginError, SchemaName, install_column_trigger, install_enforcement_function,
+    Error, SchemaName, install_column_trigger, install_enforcement_function,
 };
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{App, AwsGenericClient, connect};
@@ -92,7 +92,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install default CryptoProvider");
@@ -115,7 +115,7 @@ async fn main() -> Result<(), PluginError> {
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
     let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
 
     let base_conn = format!(
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
@@ -153,7 +153,7 @@ async fn main() -> Result<(), PluginError> {
         .await?;
     let decrypted: String = row
         .try_get::<_, String>(COLUMN)
-        .map_err(|e| PluginError::configuration(format!("read failed: {e}")))?;
+        .map_err(|e| Error::configuration(format!("read failed: {e}")))?;
     tx.commit().await?;
 
     println!("Read back through the wrapper: {decrypted:?}");
@@ -201,7 +201,7 @@ async fn main() -> Result<(), PluginError> {
 async fn plain_connect(
     conn_str: &str,
     tls: &MakeRustlsConnect,
-) -> Result<(tokio_postgres::Client, tokio::task::JoinHandle<()>), PluginError> {
+) -> Result<(tokio_postgres::Client, tokio::task::JoinHandle<()>), Error> {
     let (client, connection) = tokio_postgres::connect(conn_str, tls.clone())
         .await
         .map_err(to_plugin_error)?;
@@ -221,7 +221,7 @@ async fn provision(
     tls: &MakeRustlsConnect,
     key_arn: &str,
     region: &str,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     let (plain, join) = plain_connect(conn_str, tls).await?;
 
     create_metadata_tables(&plain).await?;
@@ -238,7 +238,7 @@ async fn provision(
 
 /// Creates the `key_storage` and `encryption_metadata` tables if absent. The
 /// column sets match what the plugin reads at runtime.
-async fn create_metadata_tables(plain: &tokio_postgres::Client) -> Result<(), PluginError> {
+async fn create_metadata_tables(plain: &tokio_postgres::Client) -> Result<(), Error> {
     plain
         .batch_execute(&format!(
             "CREATE TABLE IF NOT EXISTS {SCHEMA}.key_storage (\
@@ -265,7 +265,7 @@ async fn create_metadata_tables(plain: &tokio_postgres::Client) -> Result<(), Pl
 }
 
 /// Creates the demo application table. An encrypted column is stored as BYTEA.
-async fn create_demo_table(plain: &tokio_postgres::Client) -> Result<(), PluginError> {
+async fn create_demo_table(plain: &tokio_postgres::Client) -> Result<(), Error> {
     plain
         .batch_execute(&format!(
             "CREATE TABLE IF NOT EXISTS {SCHEMA}.{TABLE} \
@@ -282,7 +282,7 @@ async fn store_data_key(
     plain: &tokio_postgres::Client,
     key_arn: &str,
     region: &str,
-) -> Result<i32, PluginError> {
+) -> Result<i32, Error> {
     let sdk_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
         .region(aws_config::Region::new(region.to_string()))
         .load()
@@ -295,11 +295,11 @@ async fn store_data_key(
         .key_spec(DataKeySpec::Aes256)
         .send()
         .await
-        .map_err(|e| PluginError::configuration(format!("generate_data_key failed: {e}")))?;
+        .map_err(|e| Error::configuration(format!("generate_data_key failed: {e}")))?;
 
     let ciphertext = data_key
         .ciphertext_blob()
-        .ok_or_else(|| PluginError::configuration("KMS returned no ciphertext blob".to_string()))?;
+        .ok_or_else(|| Error::configuration("KMS returned no ciphertext blob".to_string()))?;
     let encrypted_data_key = BASE64.encode(ciphertext.as_ref());
 
     let mut hmac_key = vec![0u8; 32];
@@ -328,7 +328,7 @@ async fn store_data_key(
 
 /// Links the demo column to the stored key by inserting the `encryption_metadata`
 /// row, idempotent on re-runs.
-async fn link_column(plain: &tokio_postgres::Client, key_id: i32) -> Result<(), PluginError> {
+async fn link_column(plain: &tokio_postgres::Client, key_id: i32) -> Result<(), Error> {
     plain
         .execute(
             &format!(
@@ -346,7 +346,7 @@ async fn link_column(plain: &tokio_postgres::Client, key_id: i32) -> Result<(), 
 /// Installs the server-side enforcement function and the column trigger through
 /// the admin utility, which issues the statements over the plain connection via
 /// the executor adapter below.
-async fn install_trigger(plain: &tokio_postgres::Client) -> Result<(), PluginError> {
+async fn install_trigger(plain: &tokio_postgres::Client) -> Result<(), Error> {
     let schema = SchemaName::new(SCHEMA)?;
     let mut exec = PlainExecutor { client: plain };
     install_enforcement_function(&mut exec, &schema).await?;
@@ -416,7 +416,7 @@ fn uuid_like() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Maps a `tokio_postgres` error from the plain connection onto a `PluginError`.
-fn to_plugin_error(e: tokio_postgres::Error) -> PluginError {
-    PluginError::configuration(format!("plain connection error: {e}"))
+/// Maps a `tokio_postgres` error from the plain connection onto an `Error`.
+fn to_plugin_error(e: tokio_postgres::Error) -> Error {
+    Error::configuration(format!("plain connection error: {e}"))
 }

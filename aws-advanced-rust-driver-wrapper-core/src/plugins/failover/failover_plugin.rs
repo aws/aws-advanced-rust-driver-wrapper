@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, WrapperProperty,
+    ConnectionStringParser, DriverDialect, Error, HostSpec, PipelineContext, WrapperProperty,
     db_method::{self, DBMethod},
     plugins::{
         ExecuteFunc, ExecuteOutput, OpenFunc,
@@ -112,7 +112,7 @@ impl ConnectionPlugin for FailoverPlugin {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -566,13 +566,13 @@ mod tests {
     /// The returned function borrows nothing, so it adopts whatever lifetime the
     /// `execute` call needs — which is tied to the plugin reference.
     fn execute_terminal<'a>(
-        outcome: Result<(), PluginError>,
+        outcome: Result<(), Error>,
         ran: Arc<Mutex<bool>>,
     ) -> ExecuteFunc<'a, ScriptedDialect> {
         Box::new(move |wrapper: MockWrapper| {
             Box::pin(async move {
                 *ran.lock().unwrap() = true;
-                let result: Result<AnyResult, PluginError> = match outcome {
+                let result: Result<AnyResult, Error> = match outcome {
                     Ok(()) => Ok(Box::new(()) as AnyResult),
                     Err(error) => Err(error),
                 };
@@ -583,7 +583,7 @@ mod tests {
 
     /// A terminal execute step that fails with `error` after closing its
     /// connection, as a call cut off by `socketTimeout` does.
-    fn closing_terminal<'a>(error: PluginError) -> ExecuteFunc<'a, ScriptedDialect> {
+    fn closing_terminal<'a>(error: Error) -> ExecuteFunc<'a, ScriptedDialect> {
         Box::new(move |wrapper: MockWrapper| {
             Box::pin(async move {
                 drop(wrapper);
@@ -618,7 +618,7 @@ mod tests {
         .await;
 
         match result {
-            Err(PluginError::Failover(FailoverError::Failed { cause })) => {
+            Err(Error::Failover(FailoverError::Failed { cause })) => {
                 assert!(
                     cause.to_string().contains("unable to refresh host list"),
                     "unexpected cause: {cause}"
@@ -661,10 +661,7 @@ mod tests {
         .await;
 
         assert!(
-            matches!(
-                result,
-                Err(PluginError::Failover(FailoverError::Success { .. }))
-            ),
+            matches!(result, Err(Error::Failover(FailoverError::Success { .. }))),
             "{result:?}"
         );
         assert!(
@@ -707,10 +704,7 @@ mod tests {
         .await;
 
         assert!(
-            matches!(
-                result,
-                Err(PluginError::Failover(FailoverError::Success { .. }))
-            ),
+            matches!(result, Err(Error::Failover(FailoverError::Success { .. }))),
             "{result:?}"
         );
         assert!(wrapper.is_some(), "failover installs the new connection");
@@ -784,7 +778,7 @@ mod tests {
         let err = result.expect_err("a syntax error is still an error");
         // Not wrapped as a failover outcome: no host switch was attempted.
         assert!(
-            !matches!(err, PluginError::Failover(_)),
+            !matches!(err, Error::Failover(_)),
             "unexpected failover wrapping: {err:?}"
         );
     }
@@ -924,7 +918,7 @@ mod tests {
         .await;
 
         let error = result.expect_err("expected stale DNS to be reported");
-        assert!(matches!(error, PluginError::HostSelection(_)), "{error:?}");
+        assert!(matches!(error, Error::HostSelection(_)), "{error:?}");
         assert!(error.to_string().contains("stale DNS"), "{error}");
     }
 
@@ -948,7 +942,7 @@ mod tests {
         .await;
 
         let error = result.expect_err("expected the timeout to be rejected");
-        assert!(matches!(error, PluginError::Configuration(_)), "{error:?}");
+        assert!(matches!(error, Error::Configuration(_)), "{error:?}");
         assert!(error.to_string().contains("failoverTimeoutMs"), "{error}");
     }
 }

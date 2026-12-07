@@ -24,7 +24,7 @@ use std::sync::Arc;
 use crate::dialect::SqlxPgDriverDialect;
 use aws_advanced_rust_driver_wrapper_core::connection_provider::ConnectionProvider;
 use aws_advanced_rust_driver_wrapper_core::profile::Builder;
-use aws_advanced_rust_driver_wrapper_core::{ConfigurationProfile, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{ConfigurationProfile, Error};
 use aws_deadpool::{DeadpoolConnectionProvider, PoolSizing};
 
 /// Build a configuration profile whose effective slot holds one shared deadpool
@@ -38,7 +38,7 @@ pub fn pooled_profile(
     name: impl Into<String>,
     config: PoolSizing,
     cluster_id: impl Into<String>,
-) -> Result<ConfigurationProfile<SqlxPgDriverDialect>, PluginError> {
+) -> Result<ConfigurationProfile<SqlxPgDriverDialect>, Error> {
     let provider: Arc<dyn ConnectionProvider<SqlxPgDriverDialect>> = Arc::new(
         DeadpoolConnectionProvider::new(SqlxPgDriverDialect, config, cluster_id),
     );

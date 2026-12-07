@@ -24,7 +24,7 @@ use std::sync::LazyLock;
 use aws_credential_types::provider::SharedCredentialsProvider;
 use regex::Regex;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::iam::iam_auth_utils;
 use crate::plugins::iam::properties::IAM_REGION;
 use crate::rds_utils;
@@ -43,7 +43,7 @@ pub(crate) trait GlobalClusterLookup: Send + Sync {
         &self,
         global_cluster_id: &str,
         credentials: SharedCredentialsProvider,
-    ) -> impl Future<Output = Result<Option<String>, PluginError>> + Send;
+    ) -> impl Future<Output = Result<Option<String>, Error>> + Send;
 }
 
 /// Looks up the writer with `DescribeGlobalClusters`. Without the `gdb-auth`
@@ -57,7 +57,7 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
         &self,
         global_cluster_id: &str,
         credentials: SharedCredentialsProvider,
-    ) -> Result<Option<String>, PluginError> {
+    ) -> Result<Option<String>, Error> {
         use aws_config::BehaviorVersion;
         use aws_sdk_rds::error::DisplayErrorContext;
 
@@ -68,7 +68,7 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
             .load()
             .await;
         if sdk_config.region().is_none() {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Cannot look up the region of Aurora Global Database '{global_cluster_id}': no \
                  AWS region is configured for the RDS client. Set the '{}' property, or set \
                  AWS_REGION.",
@@ -90,9 +90,9 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
                     IAM_REGION.name
                 );
                 if is_timeout(&e) {
-                    PluginError::timeout(message)
+                    Error::timeout(message)
                 } else {
-                    PluginError::configuration(message)
+                    Error::configuration(message)
                 }
             })?;
 
@@ -106,14 +106,14 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
         &self,
         global_cluster_id: &str,
         _credentials: SharedCredentialsProvider,
-    ) -> Result<Option<String>, PluginError> {
+    ) -> Result<Option<String>, Error> {
         Err(gdb_auth_required(global_cluster_id))
     }
 }
 
 /// The error for a global writer endpoint when the `gdb-auth` feature is off.
-fn gdb_auth_required(target: &str) -> PluginError {
-    PluginError::configuration(format!(
+fn gdb_auth_required(target: &str) -> Error {
+    Error::configuration(format!(
         "'{target}' is an Aurora Global Database writer endpoint, which carries no region. Set \
          the '{}' property, or enable the `gdb-auth` feature to look the region up with \
          rds:DescribeGlobalClusters.",
@@ -167,10 +167,10 @@ pub(crate) async fn get_global_writer_region<F, Fut>(
     host: &str,
     lookup: &impl GlobalClusterLookup,
     credentials: F,
-) -> Result<(String, SharedCredentialsProvider), PluginError>
+) -> Result<(String, SharedCredentialsProvider), Error>
 where
     F: FnOnce() -> Fut + Send,
-    Fut: Future<Output = Result<SharedCredentialsProvider, PluginError>> + Send,
+    Fut: Future<Output = Result<SharedCredentialsProvider, Error>> + Send,
 {
     // Fail before `credentials` runs: without `gdb-auth` the region cannot be
     // looked up, and an IdP login or role assumption made only to be discarded
@@ -243,10 +243,10 @@ pub(crate) mod tests {
             &self,
             global_cluster_id: &str,
             _credentials: SharedCredentialsProvider,
-        ) -> Result<Option<String>, PluginError> {
+        ) -> Result<Option<String>, Error> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_id.lock() = Some(global_cluster_id.to_string());
-            self.result.clone().map_err(PluginError::configuration)
+            self.result.clone().map_err(Error::configuration)
         }
     }
 
@@ -259,16 +259,13 @@ pub(crate) mod tests {
         host: &str,
         lookup: &FakeLookup,
         credentials: Result<(), &str>,
-    ) -> (
-        Result<(String, SharedCredentialsProvider), PluginError>,
-        u32,
-    ) {
+    ) -> (Result<(String, SharedCredentialsProvider), Error>, u32) {
         let credential_calls = AtomicU32::new(0);
         let result = get_global_writer_region(host, lookup, || async {
             credential_calls.fetch_add(1, Ordering::SeqCst);
             credentials
                 .map(|()| provider())
-                .map_err(PluginError::configuration)
+                .map_err(Error::configuration)
         })
         .await;
         (result, credential_calls.load(Ordering::SeqCst))

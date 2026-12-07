@@ -18,12 +18,12 @@
 //! Each driver crate implements this as a zero-cost struct wrapping `&mut Client`.
 //! The Dialect trait uses `&mut dyn QueryExecutor` for methods that need to run SQL.
 //! All methods return `Result<T, DriverError>` — the core auto-converts at the
-//! plugin chain boundary via `From<DriverError> for PluginError`.
+//! plugin chain boundary via `From<DriverError> for Error`.
 
 use async_trait::async_trait;
 
 use crate::database_dialect::dialect::DatabaseDialectType;
-use crate::errors::plugin_error::DriverError;
+use crate::errors::DriverError;
 use crate::host_info::HostSpec;
 
 #[cfg(test)]

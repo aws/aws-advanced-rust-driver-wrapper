@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::client_wrapper::SessionValues;
-use crate::{PluginError, SessionStateMutable, states::session_state::SessionState};
+use crate::{Error, SessionStateMutable, states::session_state::SessionState};
 use async_trait::async_trait;
 use std::future::Future;
 use std::pin::Pin;
@@ -62,7 +62,7 @@ pub trait SessionStateService {
     fn switch_counter(&self) -> u64;
 
     // Begin session transfer process
-    fn begin(&mut self) -> Result<(), PluginError>;
+    fn begin(&mut self) -> Result<(), Error>;
     // Complete session transfer process. This method should be called despite whether
     // session transfer is successful or not.
     fn complete(&mut self);
@@ -73,11 +73,11 @@ pub trait SessionStateService {
         &mut self,
         connection: SessionStateConnection<'_>,
         transfer_session_state_on_switch: Option<SessionStateFn>,
-    ) -> Result<(), PluginError>;
+    ) -> Result<(), Error>;
     // Apply pristine values to the provided connection (practically resetting the connection to its original state).
     async fn apply_pristine_session_state(
         &self,
         connection: SessionStateConnection<'_>,
         reset_session_state_on_close: Option<SessionStateFn>,
-    ) -> Result<(), PluginError>;
+    ) -> Result<(), Error>;
 }

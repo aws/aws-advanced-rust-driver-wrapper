@@ -116,7 +116,7 @@ pub use encryption_services::{
     DataKeyFuture, DataKeyPair, DataKeySource, EncryptionServices, InMemoryDataKeySource,
     KeyManagerDataKeySource,
 };
-pub use errors::plugin_error::{DriverError, ErrorInfo, PluginError};
+pub use errors::{DriverError, Error, ErrorInfo};
 pub use events::{Event, EventPublisher, EventSubscriber};
 pub use failover_error::FailoverError;
 pub use host_availability_cache::reset_host_availability_cache;

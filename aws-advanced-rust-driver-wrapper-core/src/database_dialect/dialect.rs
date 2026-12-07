@@ -38,7 +38,7 @@ use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 use crate::rds_utils::{self, RdsUrlType};
@@ -127,7 +127,7 @@ impl DatabaseDialect {
     // ─── Async methods (use QueryExecutor) ───
 
     /// Probe whether this dialect matches the connection.
-    pub async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    pub async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         if matches!(self, Self::Unknown) {
             return Ok(false);
         }
@@ -135,12 +135,9 @@ impl DatabaseDialect {
     }
 
     /// Determine the role of the connected host (Writer or Reader).
-    pub async fn host_role(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<HostRole, PluginError> {
+    pub async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         if matches!(self, Self::Unknown) {
-            return Err(PluginError::Configuration(
+            return Err(Error::Configuration(
                 "Cannot determine host role: dialect has not been confirmed".to_string(),
             ));
         }
@@ -152,9 +149,9 @@ impl DatabaseDialect {
     pub async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         if matches!(self, Self::Unknown) {
-            return Err(PluginError::Configuration(
+            return Err(Error::Configuration(
                 "Cannot determine host ID: dialect has not been confirmed".to_string(),
             ));
         }
@@ -386,10 +383,7 @@ impl DatabaseDialect {
     }
 
     /// Try to upgrade to a more specific dialect by probing the connection.
-    pub async fn try_upgrade(
-        &self,
-        executor: &mut impl QueryExecutor,
-    ) -> Result<Self, PluginError> {
+    pub async fn try_upgrade(&self, executor: &mut impl QueryExecutor) -> Result<Self, Error> {
         let mut current = *self;
         loop {
             let candidates = current.dialect_update_candidates();
@@ -745,7 +739,7 @@ mod tests {
         let mut mock = MockQueryExecutor::new();
         mock.expect_check_exists().returning(|_| Ok(true));
         mock.expect_query_int().returning(|_| {
-            Err(crate::errors::plugin_error::DriverError::without_info(
+            Err(crate::errors::DriverError::without_info(
                 std::io::Error::other("connection reset"),
             ))
         });
@@ -768,9 +762,9 @@ mod tests {
         let mut mock = MockQueryExecutor::new();
         mock.expect_check_exists().returning(|_| Ok(true));
         mock.expect_query_int().returning(move |_| {
-            Err(crate::errors::plugin_error::DriverError::new(
+            Err(crate::errors::DriverError::new(
                 std::io::Error::other("cannot read status view"),
-                crate::errors::plugin_error::ErrorInfo {
+                crate::errors::ErrorInfo {
                     sql_state: Some(sql_state.clone()),
                     error_code: None,
                 },
@@ -789,9 +783,9 @@ mod tests {
         let dialect = DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_query_bool().returning(|_| {
-            Err(crate::errors::plugin_error::DriverError::new(
+            Err(crate::errors::DriverError::new(
                 std::io::Error::other("syntax error"),
-                crate::errors::plugin_error::ErrorInfo {
+                crate::errors::ErrorInfo {
                     sql_state: Some("42601".to_string()),
                     error_code: None,
                 },
@@ -809,9 +803,9 @@ mod tests {
         let dialect = DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_query_bool().returning(|_| {
-            Err(crate::errors::plugin_error::DriverError::new(
+            Err(crate::errors::DriverError::new(
                 std::io::Error::other("connection does not exist"),
-                crate::errors::plugin_error::ErrorInfo {
+                crate::errors::ErrorInfo {
                     sql_state: Some("08006".to_string()),
                     error_code: None,
                 },
@@ -828,9 +822,9 @@ mod tests {
         let mut mock = MockQueryExecutor::new();
         mock.expect_check_exists().returning(|_| Ok(true));
         mock.expect_query_int().returning(|_| {
-            Err(crate::errors::plugin_error::DriverError::new(
+            Err(crate::errors::DriverError::new(
                 std::io::Error::other("connection does not exist"),
-                crate::errors::plugin_error::ErrorInfo {
+                crate::errors::ErrorInfo {
                     sql_state: Some("08006".to_string()),
                     error_code: None,
                 },
@@ -1109,7 +1103,7 @@ mod tests {
         let dialect = DatabaseDialect::RdsMysql(RdsMysqlDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_query_rows().times(1).returning(|_| {
-            Err(crate::errors::plugin_error::DriverError::without_info(
+            Err(crate::errors::DriverError::without_info(
                 std::io::Error::other("connection reset"),
             ))
         });
@@ -1184,7 +1178,7 @@ mod tests {
         let dialect = DatabaseDialect::Mysql(MysqlDialect);
         let mut mock = MockQueryExecutor::new();
         mock.expect_query_rows().times(1).returning(|_| {
-            Err(crate::errors::plugin_error::DriverError::without_info(
+            Err(crate::errors::DriverError::without_info(
                 std::io::Error::other("connection reset"),
             ))
         });
@@ -1351,16 +1345,12 @@ mod tests {
     )]
     #[case::no_rows(Ok(vec![]), false)]
     #[case::query_fails(
-        Err(
-            crate::errors::plugin_error::DriverError::without_info(std::io::Error::other(
-                "connection reset"
-            ),)
-        ),
+        Err(crate::errors::DriverError::without_info(std::io::Error::other("connection reset"),)),
         false
     )]
     #[tokio::test]
     async fn test_multi_az_cluster_mysql_is_dialect_reads_report_host_value(
-        #[case] report_host: Result<Vec<Vec<SqlValue>>, crate::errors::plugin_error::DriverError>,
+        #[case] report_host: Result<Vec<Vec<SqlValue>>, crate::errors::DriverError>,
         #[case] expected: bool,
     ) {
         let dialect = DatabaseDialect::MultiAzClusterMysql(MultiAzClusterMysqlDialect);

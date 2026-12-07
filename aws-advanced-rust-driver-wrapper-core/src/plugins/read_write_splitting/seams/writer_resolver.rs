@@ -19,7 +19,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 
@@ -28,12 +28,9 @@ use crate::pipeline_context::PipelineContext;
 /// `Strategy` trait behind `HostSelector`). Each variant owns its own
 /// `resolve_writer_host` body; the enum method just delegates.
 pub(crate) trait WriterResolver {
-    /// Resolve the writer host to route writes to, or a `PluginError` when there is no
+    /// Resolve the writer host to route writes to, or an `Error` when there is no
     /// writer. See [`WriterResolverSeam::resolve_writer_host`] for the semantics.
-    fn resolve_writer_host<D, P>(
-        &self,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -51,11 +48,11 @@ pub enum WriterResolverSeam {
 
 impl WriterResolverSeam {
     /// Resolve the writer host to route writes to. A topology with no writer is a
-    /// `PluginError`: a write cannot be routed anywhere.
+    /// `Error`: a write cannot be routed anywhere.
     pub fn resolve_writer_host<D, P>(
         &self,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -71,16 +68,13 @@ impl WriterResolverSeam {
 pub struct TopologyWriterResolver;
 
 impl WriterResolver for TopologyWriterResolver {
-    fn resolve_writer_host<D, P>(
-        &self,
-        ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    fn resolve_writer_host<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        ctx.plugin_service.writer().ok_or_else(|| {
-            PluginError::configuration("No writer host is available in the topology.")
-        })
+        ctx.plugin_service
+            .writer()
+            .ok_or_else(|| Error::configuration("No writer host is available in the topology."))
     }
 }

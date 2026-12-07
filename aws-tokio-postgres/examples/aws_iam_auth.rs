@@ -32,7 +32,7 @@
 //!   IAM_ACCESS_TOKEN_PROPERTY_NAME – defaults to "password"
 //!   RDS_CA_BUNDLE                  – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_advanced_rust_driver_wrapper_core::{App, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{App, Error};
 use aws_tokio_postgres::{AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
@@ -66,7 +66,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install default CryptoProvider");
@@ -98,7 +98,7 @@ async fn main() -> Result<(), PluginError> {
     //     "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region} iamExpiration={iam_expiration}  iamAccessTokenPropertyName={iam_access_token_property_name}"
     // );
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
     let app = App::new();
     let mut client = connect(&app, &conn_str, tls).await?;
 

@@ -22,7 +22,7 @@ use aws_sdk_sts::config::Region;
 use aws_sdk_sts::error::SdkError;
 use std::time::SystemTime;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::federated_auth::base_saml_auth_plugin::{IAM_IDP_ARN, IAM_ROLE_ARN};
 use crate::plugins::iam::properties::IAM_REGION;
 use crate::properties::Properties;
@@ -36,7 +36,7 @@ pub(crate) trait CredentialsProviderFactory: Send + Sync {
         &self,
         region: Option<&str>,
         props: &Properties,
-    ) -> Result<SharedCredentialsProvider, PluginError>;
+    ) -> Result<SharedCredentialsProvider, Error>;
 
     fn cache_key_segments<'a>(&self, props: &'a Properties) -> Vec<Option<&'a str>>;
 }
@@ -46,11 +46,11 @@ pub(crate) async fn get_aws_credentials_provider_from_saml_assertion(
     saml_assertion: &str,
     region: Option<&str>,
     props: &Properties,
-) -> Result<SharedCredentialsProvider, PluginError> {
+) -> Result<SharedCredentialsProvider, Error> {
     let region = match region {
         Some(region) => Region::new(region.to_string()),
         None => default_region().await.ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "No AWS region is configured for the STS client. Set the '{}' property, or set \
                  AWS_REGION.",
                 IAM_REGION.name
@@ -76,14 +76,14 @@ pub(crate) async fn get_aws_credentials_provider_from_saml_assertion(
                 aws_sdk_sts::error::DisplayErrorContext(&e)
             );
             if matches!(e, SdkError::TimeoutError(_)) {
-                PluginError::timeout(message)
+                Error::timeout(message)
             } else {
-                PluginError::configuration(message)
+                Error::configuration(message)
             }
         })?;
 
     let credentials = output.credentials().ok_or_else(|| {
-        PluginError::configuration(
+        Error::configuration(
             "AssumeRoleWithSAML returned no credentials. Verify the 'iamRoleArn' and \
              'iamIdpArn' properties.",
         )

@@ -19,7 +19,7 @@
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::default_connection_plugin::DefaultConnectionPlugin;
 use crate::plugins::plugin_registry::PluginRegistry;
@@ -60,7 +60,7 @@ impl ConnectionPluginChainBuilder {
         &self,
         props: &Properties,
         network_bound_methods: &[&'static str],
-    ) -> Result<Vec<ConnectionPlugin>, PluginError> {
+    ) -> Result<Vec<ConnectionPlugin>, Error> {
         let mut codes = Self::get_plugin_codes(props);
         Self::reject_conflicting_codes(&codes)?;
 
@@ -96,11 +96,11 @@ impl ConnectionPluginChainBuilder {
     /// The two failover plugins are mutually exclusive: both subscribe to every
     /// method and both react to a connection failure, so a chain holding both
     /// would have two plugins racing to replace the same connection.
-    fn reject_conflicting_codes(codes: &[String]) -> Result<(), PluginError> {
+    fn reject_conflicting_codes(codes: &[String]) -> Result<(), Error> {
         let has = |code: &str| codes.iter().any(|c| c == code);
 
         if has(ConnectionPlugin::FAILOVER_CODE) && has(ConnectionPlugin::GDB_FAILOVER_CODE) {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "The '{}' and '{}' plugins cannot be used together: both react to a connection \
                  failure, so they would compete to replace the connection. Use '{}' for an \
                  Aurora Global Database and '{}' for a single-region cluster.",
@@ -202,7 +202,7 @@ impl ConnectionPluginChainBuilder {
 /// off, the chain comes from a configuration profile, or the parser was never
 /// configured. The parser is not added automatically — a misconfiguration fails with
 /// a configuration error naming both plugin codes.
-pub(crate) fn enforce_plugin_ordering(plugins: &[ConnectionPlugin]) -> Result<(), PluginError> {
+pub(crate) fn enforce_plugin_ordering(plugins: &[ConnectionPlugin]) -> Result<(), Error> {
     use crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE;
     use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
@@ -225,7 +225,7 @@ fn require_ahead(
     plugins: &[ConnectionPlugin],
     dependent: &str,
     dependency: &str,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     let position = |code: &str| plugins.iter().position(|p| p.plugin_code() == Some(code));
 
     let Some(dependent_pos) = position(dependent) else {
@@ -234,7 +234,7 @@ fn require_ahead(
 
     match position(dependency) {
         Some(dependency_pos) if dependency_pos < dependent_pos => Ok(()),
-        _ => Err(PluginError::configuration(format!(
+        _ => Err(Error::configuration(format!(
             "{dependent} requires {dependency} to be present and ordered ahead of it in the \
              plugin chain"
         ))),
@@ -465,10 +465,10 @@ mod tests {
         use crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE;
         use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
-        fn error_message(result: Result<Vec<ConnectionPlugin>, PluginError>) -> String {
+        fn error_message(result: Result<Vec<ConnectionPlugin>, Error>) -> String {
             let err = result.expect_err("chain build should fail");
             assert!(
-                matches!(err, PluginError::Configuration(_)),
+                matches!(err, Error::Configuration(_)),
                 "expected a configuration error, got: {err:?}"
             );
             err.to_string()
@@ -542,10 +542,10 @@ mod tests {
         use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
         use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
-        fn error_message(result: Result<Vec<ConnectionPlugin>, PluginError>) -> String {
+        fn error_message(result: Result<Vec<ConnectionPlugin>, Error>) -> String {
             let err = result.expect_err("chain build should fail");
             assert!(
-                matches!(err, PluginError::Configuration(_)),
+                matches!(err, Error::Configuration(_)),
                 "expected a configuration error, got: {err:?}"
             );
             err.to_string()

@@ -24,12 +24,12 @@ use tokio_postgres::types::{ToSql, Type};
 
 use crate::row::Row;
 use crate::statement::{AwsStatement, ToAwsStatement};
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 
 /// Trait abstracting over `AwsClient` and `AwsTransaction`.
 ///
 /// Mirrors `tokio_postgres::GenericClient` but routes all operations through
-/// the plugin pipeline and returns `PluginError`.
+/// the plugin pipeline and returns `Error`.
 ///
 /// ## SQL visibility
 /// The execute-family methods are generic over [`ToAwsStatement`] rather than
@@ -44,11 +44,7 @@ use aws_advanced_rust_driver_wrapper_core::PluginError;
 #[async_trait]
 pub trait AwsGenericClient: Send {
     /// Like [`tokio_postgres::Client::execute`].
-    async fn execute<T>(
-        &mut self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, PluginError>
+    async fn execute<T>(&mut self, query: &T, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error>
     where
         T: ?Sized + ToAwsStatement;
 
@@ -57,7 +53,7 @@ pub trait AwsGenericClient: Send {
         &mut self,
         query: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PluginError>
+    ) -> Result<Vec<Row>, Error>
     where
         T: ?Sized + ToAwsStatement;
 
@@ -66,7 +62,7 @@ pub trait AwsGenericClient: Send {
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, PluginError>
+    ) -> Result<Row, Error>
     where
         T: ?Sized + ToAwsStatement;
 
@@ -75,14 +71,14 @@ pub trait AwsGenericClient: Send {
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, PluginError>
+    ) -> Result<Option<Row>, Error>
     where
         T: ?Sized + ToAwsStatement;
 
     /// Like [`tokio_postgres::Client::prepare`]. Returns an [`AwsStatement`] that
     /// retains the SQL sent to the server, so later execution can expose it to the
     /// pipeline. A plugin may rewrite the SQL before it is prepared.
-    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError>;
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, Error>;
 
     /// Like [`tokio_postgres::Client::prepare_typed`]. Returns an [`AwsStatement`]
     /// that retains the SQL sent to the server.
@@ -90,13 +86,13 @@ pub trait AwsGenericClient: Send {
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<AwsStatement, PluginError>;
+    ) -> Result<AwsStatement, Error>;
 
     /// Like [`tokio_postgres::Client::batch_execute`].
-    async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError>;
+    async fn batch_execute(&mut self, query: &str) -> Result<(), Error>;
 
     /// Like [`tokio_postgres::Client::simple_query`].
-    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError>;
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, Error>;
 }
 
 #[cfg(test)]
@@ -136,15 +132,14 @@ mod consistency_check {
     /// If AwsGenericClient is missing a method it should have, this fails to compile.
     #[allow(unused, unreachable_code, clippy::diverging_sub_expression)]
     async fn _assert_aws_generic_client_surface(c: &mut impl AwsGenericClient) {
-        let _: Result<u64, PluginError> = c.execute("", &[]).await;
-        let _: Result<Vec<crate::Row>, PluginError> = c.query("", &[]).await;
-        let _: Result<crate::Row, PluginError> = c.query_one("", &[]).await;
-        let _: Result<Option<crate::Row>, PluginError> = c.query_opt("", &[]).await;
-        let _: Result<crate::AwsStatement, PluginError> = c.prepare("").await;
-        let _: Result<crate::AwsStatement, PluginError> = c.prepare_typed("", &[]).await;
-        let _: Result<(), PluginError> = c.batch_execute("").await;
-        let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, PluginError> =
-            c.simple_query("").await;
+        let _: Result<u64, Error> = c.execute("", &[]).await;
+        let _: Result<Vec<crate::Row>, Error> = c.query("", &[]).await;
+        let _: Result<crate::Row, Error> = c.query_one("", &[]).await;
+        let _: Result<Option<crate::Row>, Error> = c.query_opt("", &[]).await;
+        let _: Result<crate::AwsStatement, Error> = c.prepare("").await;
+        let _: Result<crate::AwsStatement, Error> = c.prepare_typed("", &[]).await;
+        let _: Result<(), Error> = c.batch_execute("").await;
+        let _: Result<Vec<tokio_postgres::SimpleQueryMessage>, Error> = c.simple_query("").await;
     }
 
     // Methods on GenericClient intentionally NOT mirrored in AwsGenericClient:

@@ -32,7 +32,7 @@ use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DatabaseFamily;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::{ErrorInfo, PluginError};
+use crate::errors::{Error, ErrorInfo};
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::HostListProviderService;
 use crate::host_list_provider::topology_utils::TopologyUtils;
@@ -56,8 +56,8 @@ pub fn host(name: &str, role: HostRole) -> HostSpec {
 
 /// A driver-level error carrying `sql_state`, so error classification routes it
 /// the way a real driver error would.
-pub fn driver_error(sql_state: &str) -> PluginError {
-    PluginError::driver_with_info(
+pub fn driver_error(sql_state: &str) -> Error {
+    Error::driver_with_info(
         std::io::Error::other(format!("simulated {sql_state}")),
         ErrorInfo {
             sql_state: Some(sql_state.to_string()),
@@ -187,7 +187,7 @@ impl PluginEnv {
 }
 
 /// What the terminal of the chain should do for one open attempt.
-pub type OpenOutcome = Result<(), PluginError>;
+pub type OpenOutcome = Result<(), Error>;
 
 /// Records the hosts the terminal was asked to connect to and replays a scripted
 /// sequence of outcomes. Attempts past the end of the script succeed.
@@ -229,7 +229,7 @@ pub fn terminal(log: Arc<OpenLog>) -> Box<OpenFunc<'static, ScriptedDialect>> {
                 Some(Err(error)) => Err(error),
                 Some(Ok(())) | None => Ok(MockWrapper::new()),
             }
-        }) as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+        }) as Pin<Box<dyn Future<Output = Result<MockWrapper, Error>> + Send>>
     })
 }
 
@@ -262,21 +262,21 @@ impl StagedProvider {
         self.wait_calls.lock().unwrap().clone()
     }
 
-    fn outcome(&self) -> Result<Vec<HostSpec>, PluginError> {
+    fn outcome(&self) -> Result<Vec<HostSpec>, Error> {
         match &self.after_wait {
             Ok(hosts) => Ok(hosts.clone()),
-            Err(message) => Err(PluginError::timeout(*message)),
+            Err(message) => Err(Error::timeout(*message)),
         }
     }
 }
 
 #[async_trait::async_trait]
 impl HostListProvider for StagedProvider {
-    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
         self.outcome()
     }
 
-    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
         self.outcome()
     }
 
@@ -285,7 +285,7 @@ impl HostListProvider for StagedProvider {
         _props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         self.wait_calls
             .lock()
             .unwrap()
@@ -293,7 +293,7 @@ impl HostListProvider for StagedProvider {
         // An expired wait is reported as no topology, as the real providers do.
         match self.outcome() {
             Ok(hosts) => Ok(Some(hosts)),
-            Err(PluginError::Timeout(_)) => Ok(None),
+            Err(Error::Timeout(_)) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -306,7 +306,7 @@ impl HostListProvider for StagedProvider {
         &self,
         _executor: &mut dyn QueryExecutor,
         _topology_utils: &dyn TopologyUtils,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Vec<HostSpec>, Error> {
         Ok(Vec::new())
     }
 }

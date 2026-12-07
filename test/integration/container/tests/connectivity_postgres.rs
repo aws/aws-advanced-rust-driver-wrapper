@@ -449,7 +449,7 @@ async fn tokio_postgres_execute_with_runs_driver_calls() {
                 let row = c
                     .query_one("SELECT $1::int", &[&7i32])
                     .await
-                    .map_err(|e| aws_tokio_postgres::PluginError::configuration(e.to_string()))?;
+                    .map_err(|e| aws_tokio_postgres::Error::configuration(e.to_string()))?;
                 Ok(row.get(0))
             })
         })

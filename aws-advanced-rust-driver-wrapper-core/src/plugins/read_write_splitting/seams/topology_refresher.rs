@@ -19,7 +19,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::ConnectionPlugin;
@@ -44,7 +44,7 @@ pub(crate) trait TopologyRefresher {
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<RefreshOutcome, PluginError>
+    ) -> Result<RefreshOutcome, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -72,7 +72,7 @@ impl TopologyRefresherSeam {
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<RefreshOutcome, PluginError>
+    ) -> Result<RefreshOutcome, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -92,7 +92,7 @@ impl TopologyRefresher for TopologyRefresherImpl {
         &self,
         plugins: &[ConnectionPlugin],
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<RefreshOutcome, PluginError>
+    ) -> Result<RefreshOutcome, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -106,14 +106,14 @@ impl TopologyRefresher for TopologyRefresherImpl {
 
         let hosts = ctx.plugin_service.hosts(&ctx.core_services);
         if hosts.is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "read/write splitting: host list is empty after refresh",
             ));
         }
 
         match hosts.into_iter().find(|h| h.role == HostRole::Writer) {
             Some(writer) => Ok(RefreshOutcome::Writer(writer)),
-            None => Err(PluginError::configuration(
+            None => Err(Error::configuration(
                 "read/write splitting: no writer found in the host list",
             )),
         }

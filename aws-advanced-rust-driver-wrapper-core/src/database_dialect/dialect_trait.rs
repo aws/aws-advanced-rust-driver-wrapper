@@ -16,7 +16,7 @@
 //! Not exposed publicly; only used via `DatabaseDialect` enum dispatch.
 
 use crate::driver_dialect::query_executor::{ProbeOutcome, QueryExecutor, classify_probe_failure};
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::properties::Properties;
 
@@ -32,7 +32,7 @@ use super::DatabaseDialect;
 pub(crate) async fn probe_bool(
     executor: &mut dyn QueryExecutor,
     query: &'static str,
-) -> Result<Option<bool>, PluginError> {
+) -> Result<Option<bool>, Error> {
     match executor.query_bool(query).await {
         Ok(value) => Ok(value),
         Err(e) => match classify_probe_failure(e.info.sql_state.as_deref()) {
@@ -62,7 +62,7 @@ pub(crate) async fn probe_bool(
 pub(crate) async fn probe_int(
     executor: &mut dyn QueryExecutor,
     query: &'static str,
-) -> Result<Option<i64>, PluginError> {
+) -> Result<Option<i64>, Error> {
     match executor.query_int(query).await {
         Ok(value) => Ok(value),
         Err(e) => match classify_probe_failure(e.info.sql_state.as_deref()) {
@@ -142,16 +142,16 @@ pub enum HostListProviderType {
 /// Each dialect struct implements this; the `DatabaseDialect` enum delegates to them.
 pub(crate) trait Dialect {
     /// Probe whether this dialect matches the connection.
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError>;
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error>;
 
     /// Determine the role of the connected host (Writer or Reader).
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError>;
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error>;
 
     /// Retrieve the instance identifier of the connected host.
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError>;
+    ) -> Result<Option<(String, String)>, Error>;
 
     /// Default port for this database engine.
     fn default_port(&self) -> u16;

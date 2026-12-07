@@ -1937,14 +1937,12 @@ fn failover_error_kind(
     }
 }
 
-/// Classify a `PluginError`, which is what the tokio-postgres path returns
+/// Classify an `Error`, which is what the tokio-postgres path returns
 /// directly from its public API.
-pub fn classify_plugin_error(
-    err: &aws_advanced_rust_driver_wrapper_core::PluginError,
-) -> FailoverKind {
-    use aws_advanced_rust_driver_wrapper_core::PluginError;
+pub fn classify_wrapper_error(err: &aws_advanced_rust_driver_wrapper_core::Error) -> FailoverKind {
+    use aws_advanced_rust_driver_wrapper_core::Error;
     match err {
-        PluginError::Failover(fo) => failover_error_kind(fo),
+        Error::Failover(fo) => failover_error_kind(fo),
         _ => FailoverKind::NotFailover,
     }
 }
@@ -2583,7 +2581,7 @@ mod tests {
     // `classify_sqlx_error` matches substrings of `FailoverError`'s `#[error]`
     // renderings, a coupling the compiler cannot enforce.
 
-    use aws_advanced_rust_driver_wrapper_core::PluginError;
+    use aws_advanced_rust_driver_wrapper_core::Error;
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 
     fn success_error() -> FailoverError {
@@ -2613,29 +2611,29 @@ mod tests {
     /// A failover outcome as the MySQL sqlx boundary still delivers it: the
     /// typed error destroyed, only its rendering left in a `Protocol` string.
     fn as_flattened_sqlx_error(failover: FailoverError) -> sqlx::Error {
-        sqlx::Error::Protocol(PluginError::Failover(failover).to_string())
+        sqlx::Error::Protocol(Error::Failover(failover).to_string())
     }
 
     #[test]
-    fn classify_plugin_error_maps_every_variant() {
+    fn classify_wrapper_error_maps_every_variant() {
         assert_eq!(
-            classify_plugin_error(&PluginError::Failover(success_error())),
+            classify_wrapper_error(&Error::Failover(success_error())),
             FailoverKind::Success
         );
         assert_eq!(
-            classify_plugin_error(&PluginError::Failover(transaction_unknown_error())),
+            classify_wrapper_error(&Error::Failover(transaction_unknown_error())),
             FailoverKind::TransactionStateUnknown
         );
         assert_eq!(
-            classify_plugin_error(&PluginError::Failover(failed_error())),
+            classify_wrapper_error(&Error::Failover(failed_error())),
             FailoverKind::Failed
         );
     }
 
     #[test]
-    fn classify_plugin_error_treats_other_errors_as_not_failover() {
-        let other = PluginError::Configuration("bad config".to_string());
-        assert_eq!(classify_plugin_error(&other), FailoverKind::NotFailover);
+    fn classify_wrapper_error_treats_other_errors_as_not_failover() {
+        let other = Error::Configuration("bad config".to_string());
+        assert_eq!(classify_wrapper_error(&other), FailoverKind::NotFailover);
     }
 
     /// The preferred path: no message parsing involved.
@@ -2673,7 +2671,7 @@ mod tests {
     /// "failover succeeded", so the order of the checks decides the answer.
     #[test]
     fn classify_sqlx_error_fallback_prefers_transaction_unknown_over_success() {
-        let rendered = PluginError::Failover(transaction_unknown_error()).to_string();
+        let rendered = Error::Failover(transaction_unknown_error()).to_string();
         assert!(
             rendered.contains("failover succeeded"),
             "precondition: both renderings share this phrase, which is why order matters"

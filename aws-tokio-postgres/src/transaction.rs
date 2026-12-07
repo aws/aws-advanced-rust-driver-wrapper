@@ -20,14 +20,14 @@ use crate::bound_params::bind_params;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_wrapper_error;
 use crate::row::{EncryptionHandle, Row};
 use crate::statement::{
     AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
     prepared_statement, seed_prepared_analysis,
 };
 use async_trait::async_trait;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, run_execute,
@@ -36,8 +36,8 @@ use std::marker::PhantomData;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{SimpleQueryMessage, Socket};
 
-fn tx_unknown_error() -> PluginError {
-    PluginError::Failover(
+fn tx_unknown_error() -> Error {
+    Error::Failover(
         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
             cause: "transaction state unknown due to failover/disconnect".into(),
         },
@@ -45,11 +45,11 @@ fn tx_unknown_error() -> PluginError {
 }
 
 /// Why a statement cannot run in the transaction, or `None` if it can.
-fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
+fn transaction_state_error(state: TransactionState) -> Option<Error> {
     match state {
         TransactionState::Active => None,
         TransactionState::Unknown => Some(tx_unknown_error()),
-        TransactionState::None => Some(PluginError::configuration("transaction is not active")),
+        TransactionState::None => Some(Error::configuration("transaction is not active")),
     }
 }
 
@@ -88,7 +88,7 @@ where
     /// of reporting success when there is no open transaction to commit, for
     /// example after a raw `ROLLBACK` run through the guard or after failover
     /// replaced the connection.
-    pub async fn commit(self) -> Result<(), PluginError> {
+    pub async fn commit(self) -> Result<(), Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -102,14 +102,14 @@ where
                     .inner_mut()
                     .batch_execute("COMMIT")
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
         .await
     }
 
-    pub async fn rollback(self) -> Result<(), PluginError> {
+    pub async fn rollback(self) -> Result<(), Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -144,7 +144,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, PluginError>
+    ) -> Result<u64, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -185,7 +185,7 @@ where
                         w.inner_mut().execute(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -196,7 +196,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PluginError>
+    ) -> Result<Vec<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -234,7 +234,7 @@ where
                         w.inner_mut().query(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -247,7 +247,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, PluginError>
+    ) -> Result<Row, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -285,7 +285,7 @@ where
                         w.inner_mut().query_one(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -302,7 +302,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, PluginError>
+    ) -> Result<Option<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -340,7 +340,7 @@ where
                         w.inner_mut().query_opt(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -349,7 +349,7 @@ where
         handle.wrap_opt(row).await
     }
 
-    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
         // The terminal returns the exact SQL it prepared so the handle is paired
@@ -370,7 +370,7 @@ where
                     .prepare(&effective)
                     .await
                     .map(|statement| (statement, effective))
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -382,7 +382,7 @@ where
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<AwsStatement, PluginError> {
+    ) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
         let (statement, effective) = run_execute(
@@ -399,7 +399,7 @@ where
                     .prepare_typed(&effective, parameter_types)
                     .await
                     .map(|statement| (statement, effective))
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -407,7 +407,7 @@ where
         Ok(prepared_statement(&ctx, statement, effective))
     }
 
-    async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
+    async fn batch_execute(&mut self, query: &str) -> Result<(), Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -421,14 +421,14 @@ where
                     .inner_mut()
                     .batch_execute(query)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
         .await
     }
 
-    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
         // The simple protocol cannot describe its result columns, so an encrypted
         // column would read back as ciphertext. Refuse when the SQL names a table
         // with encrypted columns.
@@ -448,7 +448,7 @@ where
                     .inner_mut()
                     .simple_query(query)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -490,15 +490,13 @@ mod tests {
         NotActive,
     }
 
-    fn outcome(err: Option<PluginError>) -> Outcome {
+    fn outcome(err: Option<Error>) -> Outcome {
         match err {
             None => Outcome::Allowed,
-            Some(PluginError::Failover(FailoverError::TransactionStateUnknown { .. })) => {
+            Some(Error::Failover(FailoverError::TransactionStateUnknown { .. })) => {
                 Outcome::TransactionStateUnknown
             }
-            Some(PluginError::Configuration(msg)) if msg.contains("not active") => {
-                Outcome::NotActive
-            }
+            Some(Error::Configuration(msg)) if msg.contains("not active") => Outcome::NotActive,
             Some(other) => panic!("unexpected error: {other:?}"),
         }
     }

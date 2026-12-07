@@ -35,8 +35,8 @@ use tokio::time::Instant;
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::connection_plugin::{ConnectionPlugin, OpenFunc};
@@ -247,34 +247,30 @@ fn default_role_verification(url_type: RdsUrlType) -> RoleVerificationSetting {
     }
 }
 
-fn invalid_property_value(prop: &WrapperProperty, value: &str) -> PluginError {
+fn invalid_property_value(prop: &WrapperProperty, value: &str) -> Error {
     match prop.choices {
-        Some(choices) => PluginError::configuration(format!(
+        Some(choices) => Error::configuration(format!(
             "Invalid value '{}' for property '{}'. Valid values: {}.",
             value,
             prop.name,
             choices.join(", ")
         )),
-        None => PluginError::configuration(format!(
+        None => Error::configuration(format!(
             "Invalid value '{}' for property '{}'.",
             value, prop.name
         )),
     }
 }
 
-fn invalid_setting_for_endpoint(
-    prop: &WrapperProperty,
-    value: &str,
-    endpoints: &str,
-) -> PluginError {
-    PluginError::configuration(format!(
+fn invalid_setting_for_endpoint(prop: &WrapperProperty, value: &str, endpoints: &str) -> Error {
+    Error::configuration(format!(
         "Parameter '{}' cannot be set to '{}' when using a {} endpoint.",
         prop.name, value, endpoints
     ))
 }
 
-fn invalid_setting_for_instance_endpoint(prop: &WrapperProperty) -> PluginError {
-    PluginError::configuration(format!(
+fn invalid_setting_for_instance_endpoint(prop: &WrapperProperty) -> Error {
+    Error::configuration(format!(
         "Parameter '{}' cannot be set when using an instance endpoint.",
         prop.name
     ))
@@ -287,7 +283,7 @@ fn invalid_setting_for_instance_endpoint(prop: &WrapperProperty) -> PluginError 
 fn validate_substitution_strategy(
     strategy: InstanceSubstitutionStrategy,
     url_type: RdsUrlType,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     use InstanceSubstitutionStrategy::{
         DoNotSubstitute, SubstituteWithAny, SubstituteWithReader, SubstituteWithWriter,
     };
@@ -342,7 +338,7 @@ fn validate_substitution_strategy(
 fn validate_verification_setting(
     setting: RoleVerificationSetting,
     url_type: RdsUrlType,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     match (setting, url_type) {
         (
             RoleVerificationSetting::Reader,
@@ -375,7 +371,7 @@ fn resolve_substitution_strategy(
     is_initial_connection: bool,
     connect_host: &str,
     writer_host: Option<&str>,
-) -> Result<InstanceSubstitutionStrategy, PluginError> {
+) -> Result<InstanceSubstitutionStrategy, Error> {
     if !is_initial_connection {
         return Ok(InstanceSubstitutionStrategy::DoNotSubstitute);
     }
@@ -416,7 +412,7 @@ fn resolve_role_to_verify(
     is_initial_connection: bool,
     connect_host: &str,
     writer_host: Option<&str>,
-) -> Result<Option<HostRole>, PluginError> {
+) -> Result<Option<HostRole>, Error> {
     if !is_initial_connection {
         return Ok(None);
     }
@@ -465,7 +461,7 @@ fn resolve_selection_strategy(props: &Properties) -> &str {
 /// this function as a literal.
 fn inactive_cluster_writer_substitution(
     props: &Properties,
-) -> Result<InstanceSubstitutionStrategy, PluginError> {
+) -> Result<InstanceSubstitutionStrategy, Error> {
     let Some(value) = INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.get_string(props) else {
         return Ok(InstanceSubstitutionStrategy::SubstituteWithWriter);
     };
@@ -486,9 +482,7 @@ fn inactive_cluster_writer_substitution(
 ///
 /// Only 'writer' and 'none' are accepted, so a 'reader' value is rejected even though the
 /// setting can represent it.
-fn inactive_cluster_writer_verification(
-    props: &Properties,
-) -> Result<Option<HostRole>, PluginError> {
+fn inactive_cluster_writer_verification(props: &Properties) -> Result<Option<HostRole>, Error> {
     let Some(value) = VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.get_string(props)
     else {
         return Ok(Some(HostRole::Writer));
@@ -534,10 +528,10 @@ fn filter_candidate_hosts(
 /// Every millisecond property here declares a default, so an absent value resolves to it
 /// and a `None` from `get_i64` means the configured value could not be parsed. Rejecting it
 /// rather than falling back keeps a typo from silently disabling a feature.
-fn millis_from_prop(prop: &WrapperProperty, props: &Properties) -> Result<u64, PluginError> {
+fn millis_from_prop(prop: &WrapperProperty, props: &Properties) -> Result<u64, Error> {
     match prop.get_i64(props) {
         Some(value) if value >= 0 => Ok(value as u64),
-        _ => Err(PluginError::configuration(format!(
+        _ => Err(Error::configuration(format!(
             "Parameter '{}' must be a non-negative number of milliseconds.",
             prop.name
         ))),
@@ -547,7 +541,7 @@ fn millis_from_prop(prop: &WrapperProperty, props: &Properties) -> Result<u64, P
 fn duration_from_millis_prop(
     prop: &WrapperProperty,
     props: &Properties,
-) -> Result<Duration, PluginError> {
+) -> Result<Duration, Error> {
     Ok(Duration::from_millis(millis_from_prop(prop, props)?))
 }
 
@@ -594,7 +588,7 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -804,7 +798,7 @@ impl ConnectionPluginTrait for InitialConnectionPlugin {
             }
         }
 
-        Err(PluginError::timeout(format!(
+        Err(Error::timeout(format!(
             "Unable to open a connection with the requested role within {} ms. \
              Adjust '{}' to allow more time.",
             retry_timeout.as_millis(),
@@ -838,7 +832,7 @@ impl InitialConnectionPlugin {
         connect_host: &str,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<Option<HostSpec>, PluginError>
+    ) -> Result<Option<HostSpec>, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -869,7 +863,7 @@ impl InitialConnectionPlugin {
             .plugin_service
             .accepts_strategy(plugins, target_role.as_ref(), strategy, ctx)
         {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Unsupported host selection strategy '{}' for property '{}'.",
                 strategy, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name
             )));
@@ -960,7 +954,7 @@ impl InitialConnectionPlugin {
     /// selection avoids it on the next pass.
     fn on_attempt_error<D, P>(
         &self,
-        error: &PluginError,
+        error: &Error,
         plugins: &[ConnectionPlugin],
         target: &HostSpec,
         role_to_verify: Option<HostRole>,
@@ -971,7 +965,7 @@ impl InitialConnectionPlugin {
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        let category = ctx.plugin_service.classify_plugin_error(error);
+        let category = ctx.plugin_service.classify_wrapper_error(error);
 
         // Credentials will not change between attempts.
         if category == ErrorCategory::Login {
@@ -1004,7 +998,7 @@ mod tests {
     use crate::core_services_container::CoreServicesContainer;
     use crate::driver_dialect::DatabaseFamily;
     use crate::driver_dialect::query_executor::QueryExecutor;
-    use crate::errors::plugin_error::ErrorInfo;
+    use crate::errors::ErrorInfo;
     use crate::host_list_provider::HostListProviderService;
     use crate::host_list_provider::topology_utils::TopologyUtils;
     use crate::host_list_provider::traits::HostListProvider;
@@ -1046,8 +1040,8 @@ mod tests {
         HostSpec::new(host_id, name.to_string(), 5432, role, 0)
     }
 
-    fn driver_error(sql_state: &str) -> PluginError {
-        PluginError::driver_with_info(
+    fn driver_error(sql_state: &str) -> Error {
+        Error::driver_with_info(
             std::io::Error::other(format!("simulated {sql_state}")),
             ErrorInfo {
                 sql_state: Some(sql_state.to_string()),
@@ -1133,7 +1127,7 @@ mod tests {
         let error =
             resolve_substitution_strategy(&props, url_type, true, WRITER_CLUSTER, Some(INSTANCE_1))
                 .unwrap_err();
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(error.to_string().contains(ENDPOINT_SUBSTITUTION_ROLE.name));
     }
 
@@ -1211,7 +1205,7 @@ mod tests {
         let error =
             resolve_substitution_strategy(&props, url_type, true, WRITER_CLUSTER, Some(INSTANCE_1))
                 .unwrap_err();
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(error.to_string().contains(ENDPOINT_SUBSTITUTION_ROLE.name));
     }
 
@@ -1324,7 +1318,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(
             error
                 .to_string()
@@ -1403,7 +1397,7 @@ mod tests {
         let error =
             resolve_role_to_verify(&props, url_type, true, READER_CLUSTER, Some(INSTANCE_1))
                 .unwrap_err();
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(
             error
                 .to_string()
@@ -1448,7 +1442,7 @@ mod tests {
         let error =
             resolve_role_to_verify(&props, url_type, true, WRITER_CLUSTER, Some(INSTANCE_1))
                 .unwrap_err();
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(
             error
                 .to_string()
@@ -1518,7 +1512,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(
             error
                 .to_string()
@@ -1733,7 +1727,7 @@ mod tests {
         let mut props = Properties::new();
         props.set(prop.name, value);
         let error = duration_from_millis_prop(&prop, &props).unwrap_err();
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(error.to_string().contains(prop.name));
     }
 
@@ -1761,7 +1755,7 @@ mod tests {
             .await;
 
         let error = result.expect_err("expected a configuration error");
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(error.to_string().contains(prop_name));
         assert!(log.hosts().is_empty());
     }
@@ -1850,7 +1844,7 @@ mod tests {
         }
     }
 
-    type OpenOutcome = Result<(), PluginError>;
+    type OpenOutcome = Result<(), Error>;
 
     /// Records the hosts the terminal was asked to connect to and replays a scripted
     /// sequence of outcomes. Attempts past the end of the script succeed.
@@ -1886,7 +1880,7 @@ mod tests {
                     Some(Err(error)) => Err(error),
                     Some(Ok(())) | None => Ok(MockWrapper::new()),
                 }
-            }) as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+            }) as Pin<Box<dyn Future<Output = Result<MockWrapper, Error>> + Send>>
         })
     }
 
@@ -1916,21 +1910,21 @@ mod tests {
             self.wait_calls.lock().unwrap().clone()
         }
 
-        fn outcome(&self) -> Result<Vec<HostSpec>, PluginError> {
+        fn outcome(&self) -> Result<Vec<HostSpec>, Error> {
             match &self.after_wait {
                 Ok(hosts) => Ok(hosts.clone()),
-                Err(message) => Err(PluginError::timeout(*message)),
+                Err(message) => Err(Error::timeout(*message)),
             }
         }
     }
 
     #[async_trait]
     impl HostListProvider for StagedProvider {
-        async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+        async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
             Ok(Vec::new())
         }
 
-        async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+        async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
             self.outcome()
         }
 
@@ -1939,7 +1933,7 @@ mod tests {
             _props: &Properties,
             verify_writer: bool,
             timeout_ms: u64,
-        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+        ) -> Result<Option<Vec<HostSpec>>, Error> {
             self.wait_calls
                 .lock()
                 .unwrap()
@@ -1947,7 +1941,7 @@ mod tests {
             // An expired wait is reported as no topology, as the real providers do.
             match self.outcome() {
                 Ok(hosts) => Ok(Some(hosts)),
-                Err(PluginError::Timeout(_)) => Ok(None),
+                Err(Error::Timeout(_)) => Ok(None),
                 Err(e) => Err(e),
             }
         }
@@ -1960,7 +1954,7 @@ mod tests {
             &self,
             _executor: &mut dyn QueryExecutor,
             _topology_utils: &dyn TopologyUtils,
-        ) -> Result<Vec<HostSpec>, PluginError> {
+        ) -> Result<Vec<HostSpec>, Error> {
             Ok(Vec::new())
         }
     }
@@ -2128,7 +2122,7 @@ mod tests {
             )
             .await;
 
-        assert!(matches!(result, Err(PluginError::Timeout(_))));
+        assert!(matches!(result, Err(Error::Timeout(_))));
         // A zero retry timeout still gets one attempt.
         assert_eq!(log.hosts(), vec![INSTANCE_2.to_string()]);
         assert_eq!(env.routed_host(), None);
@@ -2248,7 +2242,7 @@ mod tests {
             )
             .await;
 
-        assert!(matches!(result, Err(PluginError::Driver(_))));
+        assert!(matches!(result, Err(Error::Driver(_))));
         assert_eq!(log.hosts(), vec![INSTANCE_1.to_string()]);
         // The host is left available: the credentials failed, not the host.
         assert_eq!(
@@ -2296,7 +2290,7 @@ mod tests {
             )
             .await;
 
-        assert!(matches!(result, Err(PluginError::Driver(_))));
+        assert!(matches!(result, Err(Error::Driver(_))));
         assert_eq!(log.hosts(), vec![INSTANCE_2.to_string()]);
     }
 
@@ -2317,7 +2311,7 @@ mod tests {
             )
             .await;
 
-        assert!(matches!(result, Err(PluginError::Driver(_))));
+        assert!(matches!(result, Err(Error::Driver(_))));
         assert_eq!(log.hosts().len(), 1);
     }
 
@@ -2344,7 +2338,7 @@ mod tests {
             .await;
 
         let error = result.expect_err("expected a configuration error");
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(
             error
                 .to_string()
@@ -2517,7 +2511,7 @@ mod tests {
             .await;
 
         let error = result.expect_err("expected a configuration error");
-        assert!(matches!(error, PluginError::Configuration(_)));
+        assert!(matches!(error, Error::Configuration(_)));
         assert!(error.to_string().contains(ENDPOINT_SUBSTITUTION_ROLE.name));
         // The misconfiguration is caught before any connection is attempted.
         assert!(log.hosts().is_empty());

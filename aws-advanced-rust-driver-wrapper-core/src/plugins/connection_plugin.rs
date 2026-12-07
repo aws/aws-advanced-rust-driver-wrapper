@@ -53,7 +53,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
 use crate::plugins::federated_auth::SamlAuthPlugin;
 #[cfg(feature = "iam")]
@@ -67,9 +67,9 @@ pub type AnyResult = Box<dyn Any + Send>;
 /// The `PipelineContext` is captured in the closure's environment.
 pub type OpenFunc<'a, D> = dyn Fn(
         &HostSpec,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, PluginError>> + Send + 'a>,
-    > + Send
+    )
+        -> Pin<Box<dyn Future<Output = Result<<D as DriverDialect>::Wrapper, Error>> + Send + 'a>>
+    + Send
     + Sync
     + 'a;
 
@@ -80,7 +80,7 @@ pub type OpenFunc<'a, D> = dyn Fn(
 /// returned, even on error.
 pub type ExecuteOutput<D> = (
     Option<<D as DriverDialect>::Wrapper>,
-    Result<AnyResult, PluginError>,
+    Result<AnyResult, Error>,
 );
 
 /// Owned next-callable for the execute pipeline. Takes owned Wrapper and returns
@@ -297,7 +297,7 @@ impl ConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -340,7 +340,7 @@ impl ConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -375,7 +375,7 @@ impl ConnectionPlugin {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

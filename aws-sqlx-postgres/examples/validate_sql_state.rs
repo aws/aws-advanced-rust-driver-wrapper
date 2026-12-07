@@ -147,8 +147,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // --- Test 4: Verify internal PluginError also captures sql_state ---
-    println!("Test 4: Verify PluginError captures sql_state internally");
+    // --- Test 4: Verify internal Error also captures sql_state ---
+    println!("Test 4: Verify Error captures sql_state internally");
     {
         use aws_sqlx_postgres::query_executor::sqlx_driver_error;
 

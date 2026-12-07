@@ -21,14 +21,14 @@ use crate::database_dialect::dialect_trait::{
     self, BlueGreenInfo, Dialect, GlobalTopologyInfo, HostListProviderType,
 };
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlobalAuroraMysqlDialect;
 
 impl Dialect for GlobalAuroraMysqlDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         // The global status tables only exist on Aurora MySQL, so finding them is itself
         // proof the engine is Aurora — no separate aurora_version probe is needed.
         if !executor
@@ -50,7 +50,7 @@ impl Dialect for GlobalAuroraMysqlDialect {
         Ok(region_count.is_some_and(|count| count > 1))
     }
 
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         match executor.query_bool(AURORA_MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -61,7 +61,7 @@ impl Dialect for GlobalAuroraMysqlDialect {
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         Ok(executor
             .query_string_pair(AURORA_MYSQL_HOST_ID_QUERY)
             .await?)

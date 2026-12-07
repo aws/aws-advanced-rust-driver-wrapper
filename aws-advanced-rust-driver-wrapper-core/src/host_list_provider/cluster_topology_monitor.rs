@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::monitoring::monitor::Monitor;
 use async_trait::async_trait;
@@ -39,7 +39,7 @@ pub trait ClusterTopologyMonitor: Monitor {
         &self,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError>;
+    ) -> Result<Option<Vec<HostSpec>>, Error>;
 }
 
 #[cfg(test)]
@@ -63,7 +63,7 @@ mockall::mock! {
             &self,
             verify_writer: bool,
             timeout_ms: u64,
-        ) -> Result<Option<Vec<HostSpec>>, PluginError>;
+        ) -> Result<Option<Vec<HostSpec>>, Error>;
     }
 }
 

@@ -16,13 +16,13 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
-use crate::connection::plugin_error_to_sqlx;
+use crate::connection::wrapper_error_to_sqlx;
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
-use crate::query_executor::sqlx_plugin_error;
+use crate::query_executor::sqlx_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, TransactionState, run_execute,
+    ClientWrapper, Error, FullServiceContainer, TransactionState, run_execute,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
@@ -30,25 +30,25 @@ use sqlx::mysql::{
     MySqlConnection, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager,
     MySqlTypeInfo,
 };
-use sqlx::{Connection, Describe, Either, Error, Executor, MySql, TransactionManager};
+use sqlx::{Connection, Describe, Either, Error as SqlxError, Executor, MySql, TransactionManager};
 
-fn tx_unknown_error() -> PluginError {
-    PluginError::Failover(
+fn tx_unknown_error() -> Error {
+    Error::Failover(
         aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError::TransactionStateUnknown {
             cause: "transaction state is unknown due to failover/disconnect".into(),
         },
     )
 }
 
-fn tx_not_active_error() -> PluginError {
-    PluginError::configuration("transaction is not active")
+fn tx_not_active_error() -> Error {
+    Error::configuration("transaction is not active")
 }
 
 /// Commits the open transaction. sqlx only sends COMMIT for a transaction it
 /// opened itself; one opened with raw `BEGIN` / `START TRANSACTION` leaves its
 /// depth at 0, so that case sends a raw COMMIT instead of silently doing
 /// nothing.
-async fn commit_transaction(conn: &mut MySqlConnection) -> Result<(), Error> {
+async fn commit_transaction(conn: &mut MySqlConnection) -> Result<(), SqlxError> {
     if conn.is_in_transaction() {
         MySqlTransactionManager::commit(conn).await
     } else {
@@ -57,7 +57,7 @@ async fn commit_transaction(conn: &mut MySqlConnection) -> Result<(), Error> {
 }
 
 /// Why a statement cannot run in the transaction, or `None` if it can.
-fn transaction_state_error(state: TransactionState) -> Option<PluginError> {
+fn transaction_state_error(state: TransactionState) -> Option<Error> {
     match state {
         TransactionState::Active => None,
         TransactionState::Unknown => Some(tx_unknown_error()),
@@ -76,7 +76,7 @@ impl<'a> AwsMySqlTransaction<'a> {
     /// of reporting success when there is no open transaction to commit, for
     /// example after a raw `ROLLBACK` run through the guard or after failover
     /// replaced the connection.
-    pub fn commit(self) -> BoxFuture<'a, Result<(), Error>> {
+    pub fn commit(self) -> BoxFuture<'a, Result<(), SqlxError>> {
         Box::pin(async move {
             // Move the guard into the future. Capturing only `self.container`
             // would drop the guard when this function returns, and its `Drop`
@@ -93,16 +93,16 @@ impl<'a> AwsMySqlTransaction<'a> {
                     }
                     let r = commit_transaction(w.inner_mut())
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
-    pub fn rollback(self) -> BoxFuture<'a, Result<(), Error>> {
+    pub fn rollback(self) -> BoxFuture<'a, Result<(), SqlxError>> {
         Box::pin(async move {
             // Move the guard into the future (see `commit`).
             let this = self;
@@ -123,7 +123,7 @@ impl<'a> AwsMySqlTransaction<'a> {
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 }
@@ -157,7 +157,7 @@ where
     fn fetch_many<'e, 'q, E>(
         self,
         query: E,
-    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, Error>>
+    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -179,7 +179,7 @@ where
                         let r = {
                             use futures_util::TryStreamExt;
                             w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
-                                .map_err(sqlx_plugin_error)
+                                .map_err(sqlx_wrapper_error)
                         };
                         (w, r)
                     },
@@ -187,12 +187,15 @@ where
                 .await;
             match collected {
                 Ok(vec) => { for item in vec { yield Ok(item); } }
-                Err(e) => yield Err(plugin_error_to_sqlx(e)),
+                Err(e) => yield Err(wrapper_error_to_sqlx(e)),
             }
         })
     }
 
-    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<MySqlRow>, Error>>
+    fn fetch_optional<'e, 'q, E>(
+        self,
+        query: E,
+    ) -> BoxFuture<'e, Result<Option<MySqlRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -217,12 +220,12 @@ where
                         .inner_mut()
                         .fetch_optional(query)
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
@@ -230,7 +233,7 @@ where
         self,
         sql: &'q str,
         parameters: &'e [MySqlTypeInfo],
-    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, Error>>
+    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -254,16 +257,16 @@ where
                         .prepare_with(sql, parameters)
                         .await
                         .map(|s| sqlx::Statement::to_owned(&s))
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, Error>>
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -279,12 +282,16 @@ where
                     if let Some(e) = transaction_state_error(w.transaction_state()) {
                         return (w, Err(e));
                     }
-                    let r = w.inner_mut().describe(sql).await.map_err(sqlx_plugin_error);
+                    let r = w
+                        .inner_mut()
+                        .describe(sql)
+                        .await
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 }
@@ -302,14 +309,14 @@ mod tests {
     #[rstest]
     fn tx_unknown_error_is_failover_variant() {
         let err = tx_unknown_error();
-        assert!(matches!(err, PluginError::Failover(_)));
+        assert!(matches!(err, Error::Failover(_)));
     }
 
     #[rstest]
     fn tx_unknown_error_is_transaction_state_unknown() {
         let err = tx_unknown_error();
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause }) => {
+            Error::Failover(FailoverError::TransactionStateUnknown { cause }) => {
                 assert!(!cause.to_string().is_empty());
             }
             other => panic!("expected TransactionStateUnknown, got: {:?}", other),
@@ -320,7 +327,7 @@ mod tests {
     fn tx_unknown_error_cause_mentions_failover_or_disconnect() {
         let err = tx_unknown_error();
         match err {
-            PluginError::Failover(FailoverError::TransactionStateUnknown { cause, .. }) => {
+            Error::Failover(FailoverError::TransactionStateUnknown { cause, .. }) => {
                 let msg = cause.to_string();
                 assert!(
                     msg.contains("failover") || msg.contains("disconnect"),
@@ -338,14 +345,14 @@ mod tests {
     #[rstest]
     fn tx_not_active_error_is_configuration_variant() {
         let err = tx_not_active_error();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[rstest]
     fn tx_not_active_error_message_mentions_not_active() {
         let err = tx_not_active_error();
         match err {
-            PluginError::Configuration(msg) => {
+            Error::Configuration(msg) => {
                 assert!(msg.contains("not active"), "message was: {msg}");
             }
             other => panic!("expected Configuration, got: {:?}", other),
@@ -361,7 +368,7 @@ mod tests {
         let unknown_err = tx_unknown_error();
         let not_active_err = tx_not_active_error();
 
-        assert!(matches!(unknown_err, PluginError::Failover(_)));
-        assert!(matches!(not_active_err, PluginError::Configuration(_)));
+        assert!(matches!(unknown_err, Error::Failover(_)));
+        assert!(matches!(not_active_err, Error::Configuration(_)));
     }
 }

@@ -20,14 +20,14 @@
 //! MySqlConnection. Dropping a `Pooled` wrapper returns the connection to its
 //! pool by RAII through the guard.
 
-use crate::query_executor::sqlx_plugin_error;
+use crate::query_executor::sqlx_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::client_wrapper::{
     RollbackFuture, SessionStateFuture, SessionValues,
 };
 use aws_advanced_rust_driver_wrapper_core::states::session_state::IsolationLevel;
 use aws_advanced_rust_driver_wrapper_core::states::session_state_sql::mysql;
 use aws_advanced_rust_driver_wrapper_core::{
-    AbandonSignal, ClientWrapper, PluginError, PooledConn, SessionStateMutable, TransactionState,
+    AbandonSignal, ClientWrapper, Error, PooledConn, SessionStateMutable, TransactionState,
 };
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
@@ -87,9 +87,9 @@ impl SqlxMySqlConnectionWrapper {
     ///
     /// A direct connection is consumed, so no wrapper comes back. A pooled
     /// checkout is left for the pool to reclaim on drop and is returned as is.
-    pub(crate) async fn close_connection(self) -> (Option<Self>, Result<(), PluginError>) {
+    pub(crate) async fn close_connection(self) -> (Option<Self>, Result<(), Error>) {
         match self {
-            Self::Direct { conn, .. } => (None, conn.close().await.map_err(sqlx_plugin_error)),
+            Self::Direct { conn, .. } => (None, conn.close().await.map_err(sqlx_wrapper_error)),
             pooled @ Self::Pooled { .. } => (Some(pooled), Ok(())),
         }
     }
@@ -105,12 +105,12 @@ impl SqlxMySqlConnectionWrapper {
 
     /// Run a session-setting statement on the connection. Without arguments, sqlx sends
     /// it as a text query, which `USE` requires (it cannot be prepared).
-    async fn run_session_sql(&mut self, sql: &str) -> Result<(), PluginError> {
+    async fn run_session_sql(&mut self, sql: &str) -> Result<(), Error> {
         self.inner_mut()
             .execute(sql)
             .await
             .map(|_| ())
-            .map_err(sqlx_plugin_error)
+            .map_err(sqlx_wrapper_error)
     }
 }
 
@@ -222,7 +222,7 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
             } else {
                 conn.execute("ROLLBACK").await.map(|_| ())
             };
-            result.map_err(sqlx_plugin_error)?;
+            result.map_err(sqlx_wrapper_error)?;
             self.set_transaction_state(TransactionState::None);
             Ok(())
         })
