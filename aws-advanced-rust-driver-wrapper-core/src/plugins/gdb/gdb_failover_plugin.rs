@@ -15,9 +15,9 @@
 //! Failover for Aurora Global Database clusters.
 //!
 //! Same interception and reporting as single-region failover — both share
-//! [`FailoverCore`] — but the choice of replacement host is region-aware. See
-//! [`GlobalFailover`](super::global_failover::GlobalFailover) for how a target is
-//! chosen, and [`GdbFailoverMode`](super::gdb_failover_mode::GdbFailoverMode) for
+//! `FailoverCore` — but the choice of replacement host is region-aware. See
+//! `GlobalFailover` for how a target is
+//! chosen, and `GdbFailoverMode` for
 //! what the modes mean.
 //!
 //! Use this instead of the single-region failover plugin, never alongside it: two

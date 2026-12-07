@@ -14,8 +14,8 @@
 
 //! Failover for a single-region cluster.
 //!
-//! The pipeline work lives in [`FailoverCore`] and the choice of replacement host
-//! in [`RegionalFailover`](super::regional_failover::RegionalFailover); this plugin is
+//! The pipeline work lives in `FailoverCore` and the choice of replacement host
+//! in `RegionalFailover`; this plugin is
 //! the pairing of the two. The global-database plugin pairs the same core with a
 //! region-aware scope instead.
 

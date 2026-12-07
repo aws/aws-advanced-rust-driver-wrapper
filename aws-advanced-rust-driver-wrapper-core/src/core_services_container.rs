@@ -40,7 +40,7 @@ use crate::storage::StorageService;
 /// Owns `StorageService`, `MonitorService`, and `EventPublisher`.
 /// These are cluster-scoped services that multiple connections coordinate through.
 ///
-/// Constructed via [`CoreServicesContainer::new()`] (or `default()`) and shared
+/// Constructed via `CoreServicesContainer::new()` (or `default()`) and shared
 /// via `Arc` — typically owned by `App` and injected into each container.
 pub struct CoreServicesContainer {
     pub storage_service: StorageService,

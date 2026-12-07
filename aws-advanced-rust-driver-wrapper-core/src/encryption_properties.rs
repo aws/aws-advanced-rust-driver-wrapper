@@ -17,7 +17,7 @@
 //! Compiled with or without the `kms` feature: a build without it can still be
 //! handed these names and must strip them from the driver's connection string
 //! rather than forward them. The configuration that reads them lives in
-//! [`crate::encryption::config`] and is only built with `kms`.
+//! `crate::encryption::config` and is only built with `kms`.
 
 use crate::properties::WrapperProperty;
 

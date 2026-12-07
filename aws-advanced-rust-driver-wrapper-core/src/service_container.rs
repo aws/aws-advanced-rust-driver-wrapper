@@ -94,7 +94,7 @@ where
 {
     /// Create a service container with all services provided.
     ///
-    /// The plugin service may be the full [`PluginService`] (standard
+    /// The plugin service may be the full [`PluginService`](crate::connection_plugin_service::PluginService) (standard
     /// connections) or a `PartialPluginService` (monitors), wrapped in a
     /// [`PluginServiceHolder`].
     #[allow(clippy::too_many_arguments)]

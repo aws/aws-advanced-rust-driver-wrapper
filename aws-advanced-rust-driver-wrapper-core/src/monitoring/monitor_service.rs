@@ -18,8 +18,8 @@
 //! error recovery (optional recreation), and periodic cleanup of expired monitors.
 //!
 //! Subscribes to the [`EventPublisher`] to:
-//! - Extend monitor expiration when their produced data is accessed ([`DataAccessEvent`]).
-//! - Stop monitors on demand ([`MonitorStopEvent`]).
+//! - Extend monitor expiration when their produced data is accessed ([`DataAccessEvent`](crate::events::DataAccessEvent)).
+//! - Stop monitors on demand ([`MonitorStopEvent`](crate::events::MonitorStopEvent)).
 //! - Propagate other events to monitors that opt in.
 
 use std::collections::{HashMap, HashSet};
@@ -45,7 +45,7 @@ static SUBSCRIBER_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Identifies the class of monitor being targeted by a stop event.
 ///
-/// Used as a type-safe discriminator in [`MonitorStopEvent`] so subscribers
+/// Used as a type-safe discriminator in [`MonitorStopEvent`](crate::events::MonitorStopEvent) so subscribers
 /// can filter events to only the monitor types they manage.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -194,8 +194,8 @@ impl MonitorServiceSubscriber {
 ///
 /// When constructed with an [`EventPublisher`] (via [`MonitorService::with_publisher`]),
 /// subscribes to:
-/// - [`DataAccessEvent`]: extends monitor expiration when produced data is used.
-/// - [`MonitorStopEvent`]: stops and removes a specific monitor on demand.
+/// - [`DataAccessEvent`](crate::events::DataAccessEvent): extends monitor expiration when produced data is used.
+/// - [`MonitorStopEvent`](crate::events::MonitorStopEvent): stops and removes a specific monitor on demand.
 /// - Other events: propagated to monitors that opt into event processing.
 pub struct MonitorService {
     monitor_caches: Arc<DashMap<MonitorClass, CacheContainer>>,

@@ -17,7 +17,7 @@
 //! Consumes the SQL analysis produced by the SQL parser plugin and encrypts the
 //! bound parameters of a write before the statement reaches the database. It
 //! must run after the SQL parser so the analysis it reads is already in the
-//! shared [`SqlContext`](crate::parser::SqlContext); the chain builder enforces
+//! shared [`SqlContext`]; the chain builder enforces
 //! that ordering and this plugin keeps a backstop that refuses to run a SQL
 //! statement whose analysis is absent.
 //!

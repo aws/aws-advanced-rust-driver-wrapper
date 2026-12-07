@@ -16,8 +16,8 @@
 //!
 //! The plugin is `autoReadWriteSplitting` ([`AutoReadWriteSplittingPlugin`]): SQL-routed,
 //! topology-aware splitting with a sticky reader. It is built around an orchestration
-//! engine ([`RwSplitEngine`](engine::RwSplitEngine)) that delegates its decisions to a
-//! bundle of injected helpers ([`RwSplitHelpers`](helpers::RwSplitHelpers)).
+//! engine (`RwSplitEngine`) that delegates its decisions to a
+//! bundle of injected helpers (`RwSplitHelpers`).
 //!
 //! Because the Rust plugin chain is enum-dispatched, only the leaf plugin becomes a
 //! [`ConnectionPlugin`](crate::plugins::connection_plugin::ConnectionPlugin) variant;
@@ -34,7 +34,7 @@
 //! - **Connection switch** — engine `perform_switch`, `SwitchGate`,
 //!   `TopologyRefresher::refresh`.
 //! - **Connection reuse** — role-keyed parking and reuse of reader/writer connections
-//!   (the [`connection_cache`] module). A parked connection is re-validated against the
+//!   (the `connection_cache` module). A parked connection is re-validated against the
 //!   live topology at reuse time (its host must still carry the slot's role), and
 //!   `notify_connection_changed` conservatively drops the cache on a role-changing
 //!   event.

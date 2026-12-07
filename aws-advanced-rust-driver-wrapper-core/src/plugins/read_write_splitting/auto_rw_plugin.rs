@@ -16,7 +16,7 @@
 //!
 //! Routes reads to a reader and writes to the writer based on SQL analysis produced by
 //! the `sqlParser` plugin (which must be ordered ahead of it). Built on the shared
-//! [`RwSplitEngine`] with the `auto` seam bundle.
+//! `RwSplitEngine` with the `auto` seam bundle.
 //!
 //! The plugin forwards the `ConnectionPlugin` hooks to the engine, which holds the
 //! routing, switching, and caching logic. `open` builds the engine's seam bundle from
@@ -51,7 +51,7 @@ pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "autoReadWriteSplitting";
 /// `Debug`/`PartialEq`/`Eq` are derived (the `ConnectionPlugin` enum requires them on
 /// every variant). Enum-dispatched seams make the engine comparable, so no hand-written
 /// impls are needed; equality compares the configured seam bundle (the engine's runtime
-/// routing state is ignored — see [`RwSplitEngine`]).
+/// routing state is ignored — see `RwSplitEngine`).
 ///
 /// The engine is held inline; it boxes its large seam bundle itself.
 #[derive(Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// Opens a connection and, on the initial connection with `verifyInitialConnectionRole`
     /// enabled, verifies the opened connection's actual role against the database,
     /// correcting the recorded role on a mismatch. All logic lives in
-    /// [`RwSplitEngine::verify_initial_connection`], which also builds the engine's seam
+    /// `RwSplitEngine::verify_initial_connection`, which also builds the engine's seam
     /// bundle from this connection's properties; this hook just forwards. A later
     /// read/write switch needs no verification (its target host's role is known from
     /// topology), so only the initial connection is probed.
@@ -125,7 +125,7 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// (`ctx.sql_context()`, produced by the `sqlParser` plugin), resolves a target host,
     /// and, when a switch is warranted and the transaction gate allows it, switches the
     /// connection the pipeline is carrying to the target. All orchestration lives in
-    /// [`RwSplitEngine::perform_switch`]; `execute` hands it the plugin chain and the
+    /// `RwSplitEngine::perform_switch`; `execute` hands it the plugin chain and the
     /// in-flight wrapper, then runs the operation on whichever connection results.
     ///
     /// When a warranted switch fails fatally (a failed writer switch, or a fatal topology

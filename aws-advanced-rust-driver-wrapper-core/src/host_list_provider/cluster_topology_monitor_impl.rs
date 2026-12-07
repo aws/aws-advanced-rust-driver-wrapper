@@ -15,7 +15,7 @@
 //! Concrete implementation of [`ClusterTopologyMonitor`] and [`Monitor`].
 //!
 //! Owns a background connection, periodically queries cluster topology,
-//! and writes results to the [`StorageService`]. Managed by [`MonitorService`]
+//! and writes results to the [`StorageService`](crate::storage::StorageService). Managed by [`MonitorService`](crate::monitoring::MonitorService)
 //! for lifecycle (expiration, stuck detection, cleanup).
 //!
 //! Operates in two modes:

@@ -637,7 +637,7 @@ fn storage_error_from(err: MetadataError) -> KeyStorageError {
 /// starts the background refresh.
 ///
 /// Stored on `EncryptionServices` behind the object-safe
-/// [`MetadataBootstrap`](crate::encryption_services::MetadataBootstrap) trait so
+/// `MetadataBootstrap` trait so
 /// its generic parameters do not leak into the non-generic services handle.
 pub struct WrapperMetadataBootstrap<D: DriverDialect, P> {
     source: Arc<WrapperMetadataSource<D, P>>,
