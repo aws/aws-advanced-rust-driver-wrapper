@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@v7.0.1
       - name: Check crate versions match release tag
         if: ${{ github.ref_name != matrix.crate-version }}
-        uses: actions/github-script@v3
+        uses: actions/github-script@v9
         with:
           script: |
             core.setFailed('crate version did not match release tag version') 
