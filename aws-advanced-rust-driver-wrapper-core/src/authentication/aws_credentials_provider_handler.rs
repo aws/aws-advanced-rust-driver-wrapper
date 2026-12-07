@@ -29,6 +29,9 @@ use aws_credential_types::provider::SharedCredentialsProvider;
 /// Trait for selecting an AWS credentials provider based on connection parameters.
 ///
 /// Implement this to customize how credentials are resolved per-connection.
+/// The IAM plugin requests credentials from the returned provider on every
+/// connection and does not reuse them. The SDK's providers, such as
+/// `AssumeRoleProvider`, do not cache, so wrap them in a provider that does.
 /// Return `None` to fall back to the default credential chain.
 ///
 /// # Example

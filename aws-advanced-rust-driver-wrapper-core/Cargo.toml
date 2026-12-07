@@ -24,8 +24,9 @@ description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers
 [features]
 default = []
 # Enables the IAM authentication plugin and the AWS credential handling it
-# requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates.
-iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4"]
+# requires. Pulls in the aws-config / aws-credential-types / aws-sigv4 crates, and
+# hmac / sha2 for the token cache key.
+iam = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:hmac", "dep:sha2"]
 # Enables the AWS Secrets Manager plugin (`awsSecretsManager`). Pulls in the
 # aws-config / aws-sdk-secretsmanager crates.
 aws-secrets-manager = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
@@ -80,8 +81,8 @@ aws-sdk-rds = { version = "1", default-features = false, optional = true, featur
     "rt-tokio",
 ] }
 aws-sdk-secretsmanager = { version = "1.114.0", features = ["behavior-version-latest"], optional = true }
-# Client-side KMS column encryption (`kms` feature). hmac and sha2 must move
-# together: both are on `digest` 0.11, so `Hmac<Sha256>` resolves to one trait set.
+# Client-side KMS column encryption (`kms`); hmac and sha2 also hash the
+# `iam` token cache keys. They must move together: both are on `digest` 0.11, so `Hmac<Sha256>` resolves to one trait set.
 # aes-gcm's `zeroize` feature also wipes the AES round-key schedule on drop.
 aes-gcm = { version = "0.11", optional = true, features = ["zeroize"] }
 hmac = { version = "0.13", optional = true }

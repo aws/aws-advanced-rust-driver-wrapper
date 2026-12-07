@@ -365,8 +365,8 @@ mod tests {
     const SAML_KEY: &str = "federatedAuth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com\
          |S4:5432|S7:dbadmin|S20:idp.example.com|S24:federated@example.com|N|N|S4:adfs";
 
-    /// The IAM plugin's format, `host:port/username/region`.
-    const IAM_KEY: &str = "db.us-east-1.rds.amazonaws.com:5432/dbadmin/us-east-1";
+    /// The IAM plugin's format, `host:port/username/region/identity`.
+    const IAM_KEY: &str = "db.us-east-1.rds.amazonaws.com:5432/dbadmin/us-east-1/0123abcd";
 
     // ─── mask_token_cache_key ───────────────────────────────────────────────
 
