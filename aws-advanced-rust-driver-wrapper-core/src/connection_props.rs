@@ -33,7 +33,7 @@ use std::borrow::Cow;
 
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
-use crate::properties::{MASKED_PROPERTIES, Properties};
+use crate::properties::{Properties, is_masked};
 
 /// Characters escaped inside a URL's userinfo component.
 ///
@@ -108,6 +108,10 @@ pub fn redact_connection_url(url: &str) -> String {
     }
     out.push_str(parsed.path());
 
+    let token_key = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "iamAccessTokenPropertyName")
+        .map(|(_, v)| v);
     let mut pairs = parsed.query_pairs().peekable();
     if pairs.peek().is_some() {
         out.push('?');
@@ -119,7 +123,7 @@ pub fn redact_connection_url(url: &str) -> String {
             first = false;
             out.push_str(&key);
             out.push('=');
-            if MASKED_PROPERTIES.contains(&key.as_ref()) {
+            if is_masked(&key, token_key.as_deref()) {
                 out.push_str("***");
             } else {
                 out.push_str(&value);
@@ -153,6 +157,7 @@ pub trait ConnectionStringParser: Send + Sync + std::fmt::Debug {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::properties::MASKED_PROPERTIES;
     use rstest::*;
 
     /// The shape of an RDS IAM authentication token: a presigned URL, which is
@@ -263,6 +268,44 @@ mod tests {
             redacted.contains("secretsManagerRegion=us-east-1"),
             "{redacted}"
         );
+    }
+
+    #[rstest]
+    #[case::topology_monitoring_password("topology-monitoring-password")]
+    #[case::blue_green_monitoring_password("blue-green-monitoring-password")]
+    #[case::ssl_password("sslpassword")]
+    #[case::pg_inline_key("sslkey")]
+    #[case::mysql_inline_key("ssl-key")]
+    #[case::topology_monitoring_secret_id("topology-monitoring-secretsManagerSecretId")]
+    #[case::blue_green_monitoring_secret_id("blue-green-monitoring-secretsManagerSecretId")]
+    fn redact_masks_prefixed_passwords_and_tls_keys(#[case] key: &str) {
+        let url = format!("postgres://u@h:5432/db?{key}=SECRETVALUE&sslmode=require");
+        let redacted = redact_connection_url(&url);
+        assert!(!redacted.contains("SECRETVALUE"), "{key}: {redacted}");
+        assert!(redacted.contains("sslmode=require"), "{redacted}");
+
+        let mut props = Properties::new();
+        props.set(key, "SECRETVALUE");
+        assert!(!format!("{props:?}").contains("SECRETVALUE"), "{key}");
+    }
+
+    /// The IAM plugin writes its token to the key named by
+    /// `iamAccessTokenPropertyName`, so that key is a secret too.
+    #[rstest]
+    fn redact_masks_the_configured_iam_token_key() {
+        let url =
+            "postgres://u@h:5432/db?iamAccessTokenPropertyName=authToken&authToken=SECRETVALUE";
+        let redacted = redact_connection_url(url);
+        assert!(!redacted.contains("SECRETVALUE"), "{redacted}");
+        assert!(
+            redacted.contains("iamAccessTokenPropertyName=authToken"),
+            "{redacted}"
+        );
+
+        let mut props = Properties::new();
+        props.set("iamAccessTokenPropertyName", "authToken");
+        props.set("authToken", "SECRETVALUE");
+        assert!(!format!("{props:?}").contains("SECRETVALUE"));
     }
 
     /// Every name in the mask list must be masked here too, so adding one to

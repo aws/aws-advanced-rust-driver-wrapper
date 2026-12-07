@@ -39,11 +39,29 @@ pub struct Properties {
 /// masking the latter would hide where the auth token was routed.
 pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword", "secretsManagerSecretId"];
 
+/// Whether a property's value must be masked when rendered: a name in
+/// [`MASKED_PROPERTIES`] (also under a monitoring prefix such as
+/// `topology-monitoring-`), any key containing "password", a TLS client key,
+/// which the sqlx drivers can carry as inline PEM, or `token_key`, the key the
+/// IAM plugin writes its token to when `iamAccessTokenPropertyName` is set.
+pub(crate) fn is_masked(key: &str, token_key: Option<&str>) -> bool {
+    MASKED_PROPERTIES.iter().any(|m| {
+        key.strip_suffix(m)
+            .is_some_and(|p| p.is_empty() || p.ends_with('-') || p.ends_with('_'))
+    }) || key.to_ascii_lowercase().contains("password")
+        || matches!(key, "sslkey" | "ssl-key")
+        || token_key == Some(key)
+}
+
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token_key = self
+            .inner
+            .get("iamAccessTokenPropertyName")
+            .map(String::as_str);
         let mut map = f.debug_map();
         for (k, v) in &self.inner {
-            if MASKED_PROPERTIES.contains(&k.as_str()) {
+            if is_masked(k, token_key) {
                 map.entry(k, &"***");
             } else {
                 map.entry(k, v);

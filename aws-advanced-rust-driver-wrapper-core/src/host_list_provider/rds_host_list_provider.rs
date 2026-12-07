@@ -29,7 +29,7 @@ use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::plugin_error::PluginError;
 use crate::events::DataClass;
 use crate::events::MonitorStopEvent;
-use crate::host_info::{HostRole, HostSpec, NO_PORT};
+use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::host_list_provider::traits::{DynamicHostListProvider, HostListProvider};
 use crate::monitoring::{
@@ -97,7 +97,7 @@ impl RdsHostListProvider {
         let port = property_definition::PORT
             .get_string(&props)
             .and_then(|p| p.parse::<u16>().ok())
-            .unwrap_or(NO_PORT);
+            .unwrap_or_else(|| dialect.default_port());
 
         let role = if rds_utils::identify_rds_type(&host) == RdsUrlType::RdsReaderCluster {
             HostRole::Reader
@@ -735,6 +735,26 @@ mod tests {
         let provider = make_provider();
         assert_eq!(provider.initial_host_spec().host, CLUSTER_HOST);
         assert_eq!(provider.initial_host_spec().port, CLUSTER_PORT);
+    }
+
+    #[test]
+    fn portless_connection_uses_dialect_default_port() {
+        let pg =
+            DatabaseDialect::AuroraPg(crate::database_dialect::aurora_pg_dialect::AuroraPgDialect);
+        for (dialect, expected) in [(test_dialect(), 3306), (pg, 5432)] {
+            let mut props = Properties::new();
+            props.set("host", CLUSTER_HOST);
+            props.set("clusterId", unique_cluster_id());
+            let provider = RdsHostListProvider::new(
+                props,
+                Arc::new(AtomicBool::new(false)),
+                dialect,
+                test_core_services(),
+            )
+            .unwrap();
+            assert_eq!(provider.initial_host_spec().port, expected);
+            assert_eq!(provider.instance_template().port, expected);
+        }
     }
 
     // ─── Topology caching tests ─────────────────────────────────────────────────
