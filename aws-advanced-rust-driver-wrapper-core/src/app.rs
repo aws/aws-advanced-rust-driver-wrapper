@@ -146,7 +146,7 @@ where
     }
 
     /// Resolve the profile for a connection. An explicit `name` wins; otherwise the
-    /// `wrapperProfileName` property in `conn_str` names it. Neither yields `None`.
+    /// `wrapper_profile_name` property in `conn_str` names it. Neither yields `None`.
     pub fn resolve_profile_for<P: ConnectionStringParser>(
         &self,
         name: Option<&str>,
@@ -231,7 +231,7 @@ mod resolve_profile_tests {
     fn property_selects_profile() {
         let app = app_with_profile("mine");
         let profile = app
-            .resolve_profile_for(None, &KvParser, "host=h wrapperProfileName=mine")
+            .resolve_profile_for(None, &KvParser, "host=h wrapper_profile_name=mine")
             .unwrap();
         assert!(profile.is_some());
     }
@@ -239,7 +239,7 @@ mod resolve_profile_tests {
     #[test]
     fn explicit_name_wins_over_property() {
         let app = app_with_profile("mine");
-        let result = app.resolve_profile_for(Some("other"), &KvParser, "wrapperProfileName=mine");
+        let result = app.resolve_profile_for(Some("other"), &KvParser, "wrapper_profile_name=mine");
         let Err(err) = result else {
             panic!("expected the explicit, unregistered name to be used");
         };
@@ -260,7 +260,7 @@ mod resolve_profile_tests {
     fn unregistered_property_name_is_an_error() {
         let app = app_with_profile("mine");
         assert!(
-            app.resolve_profile_for(None, &KvParser, "wrapperProfileName=typo")
+            app.resolve_profile_for(None, &KvParser, "wrapper_profile_name=typo")
                 .is_err()
         );
     }

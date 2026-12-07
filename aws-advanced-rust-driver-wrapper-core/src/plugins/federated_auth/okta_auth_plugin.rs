@@ -15,7 +15,7 @@
 //! Configuration for the `okta` plugin code.
 //!
 //! The plugin itself is [`crate::plugins::federated_auth::SamlAuthPlugin`], shared
-//! with the `federatedAuth` code; this module holds the plugin code, the property
+//! with the `federated_auth` code; this module holds the plugin code, the property
 //! only Okta reads, and re-exports of the properties both share.
 
 pub use crate::plugins::federated_auth::properties::APP_ID;

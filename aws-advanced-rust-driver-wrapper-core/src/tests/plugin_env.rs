@@ -122,12 +122,12 @@ impl PluginEnv {
 
     /// An environment on a single-region Aurora PostgreSQL cluster.
     pub fn new(url_host: &str, roles: impl IntoIterator<Item = bool>) -> Self {
-        Self::with_dialect(url_host, "aurora-pg", roles)
+        Self::with_dialect(url_host, "aurora_pg", roles)
     }
 
     /// An environment on an Aurora Global Database (PostgreSQL).
     pub fn global(url_host: &str, roles: impl IntoIterator<Item = bool>) -> Self {
-        Self::with_dialect(url_host, "global-aurora-pg", roles)
+        Self::with_dialect(url_host, "global_aurora_pg", roles)
     }
 
     pub fn topology(self, hosts: Vec<HostSpec>) -> Self {

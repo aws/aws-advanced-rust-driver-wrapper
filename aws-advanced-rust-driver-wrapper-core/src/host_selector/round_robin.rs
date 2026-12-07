@@ -26,15 +26,15 @@ use super::parse_weight_pairs;
 use super::traits::Strategy;
 
 pub const ROUND_ROBIN_HOST_WEIGHT_PAIRS: WrapperProperty = WrapperProperty::new(
-    "roundRobinHostWeightPairs",
+    "round_robin_host_weight_pairs",
     None,
     "Comma separated list of host-weight pairs: <host_id>:<weight>,<host_id>:<weight>",
 );
 
 pub const ROUND_ROBIN_DEFAULT_WEIGHT: WrapperProperty = WrapperProperty::new(
-    "roundRobinDefaultWeight",
+    "round_robin_default_weight",
     Some("1"),
-    "Default weight for hosts not listed in roundRobinHostWeightPairs (must be >= 1)",
+    "Default weight for hosts not listed in round_robin_host_weight_pairs (must be >= 1)",
 );
 
 struct RoundRobinClusterInfo {
@@ -145,13 +145,13 @@ impl Strategy for RoundRobinSelector {
 
         let default_weight: i64 = default_weight_value.parse().map_err(|_| {
             Error::HostSelection(format!(
-                "Invalid roundRobinDefaultWeight: '{}'",
+                "Invalid round_robin_default_weight: '{}'",
                 default_weight_value
             ))
         })?;
         if default_weight < 1 {
             return Err(Error::HostSelection(format!(
-                "Invalid roundRobinDefaultWeight: '{}'",
+                "Invalid round_robin_default_weight: '{}'",
                 default_weight_value
             )));
         }
@@ -304,7 +304,7 @@ mod tests {
     fn weighted_props() -> Properties {
         let mut p = Properties::new();
         p.set(
-            "roundRobinHostWeightPairs",
+            "round_robin_host_weight_pairs",
             "instance-0:1,instance-1:3,instance-2:2,instance-3:1",
         );
         p
@@ -329,14 +329,17 @@ mod tests {
     fn wrapper_property_round_robin_host_weight_pairs() {
         assert_eq!(
             ROUND_ROBIN_HOST_WEIGHT_PAIRS.name,
-            "roundRobinHostWeightPairs"
+            "round_robin_host_weight_pairs"
         );
         assert_eq!(ROUND_ROBIN_HOST_WEIGHT_PAIRS.default_value, None);
     }
 
     #[rstest]
     fn wrapper_property_round_robin_default_weight() {
-        assert_eq!(ROUND_ROBIN_DEFAULT_WEIGHT.name, "roundRobinDefaultWeight");
+        assert_eq!(
+            ROUND_ROBIN_DEFAULT_WEIGHT.name,
+            "round_robin_default_weight"
+        );
         assert_eq!(ROUND_ROBIN_DEFAULT_WEIGHT.default_value, Some("1"));
     }
 
@@ -393,7 +396,7 @@ mod tests {
 
         let mut new_props = Properties::new();
         new_props.set(
-            "roundRobinHostWeightPairs",
+            "round_robin_host_weight_pairs",
             "instance-0:1,instance-1:1,instance-2:3,instance-3:2",
         );
         assert_sequence(
@@ -482,7 +485,7 @@ mod tests {
     fn round_robin_weight_pairs_to_empty_resets() {
         let _guard = isolate();
         let mut empty_props = Properties::new();
-        empty_props.set("roundRobinHostWeightPairs", "");
+        empty_props.set("round_robin_host_weight_pairs", "");
 
         pick(&hosts_123(), &weighted_props());
         assert_sequence(
@@ -497,7 +500,7 @@ mod tests {
     fn zero_default_weight_errors() {
         let _guard = isolate();
         let mut props = Properties::new();
-        props.set("roundRobinDefaultWeight", "0");
+        props.set("round_robin_default_weight", "0");
         let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
             &hosts_123(),
             Some(HostRole::Reader),
@@ -511,7 +514,7 @@ mod tests {
     fn negative_default_weight_errors() {
         let _guard = isolate();
         let mut props = Properties::new();
-        props.set("roundRobinDefaultWeight", "-1");
+        props.set("round_robin_default_weight", "-1");
         let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
             &hosts_123(),
             Some(HostRole::Reader),
@@ -527,7 +530,7 @@ mod tests {
     fn non_integer_default_weight_errors(#[case] value: &str) {
         let _guard = isolate();
         let mut props = Properties::new();
-        props.set("roundRobinDefaultWeight", value);
+        props.set("round_robin_default_weight", value);
         let result = HostSelector::RoundRobin(RoundRobinSelector).get_host(
             &hosts_123(),
             Some(HostRole::Reader),

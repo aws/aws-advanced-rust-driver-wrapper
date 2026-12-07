@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Example: connect and query using aws-tokio-postgres with the AWS Secrets
-//! Manager plugin (`awsSecretsManager`, the stale-while-revalidate variant).
+//! Manager plugin (`aws_secrets_manager`, the stale-while-revalidate variant).
 //!
 //! The plugin fetches the database credentials from an AWS Secrets Manager
 //! secret and injects them as the connection `user`/`password`, so no password
@@ -27,7 +27,7 @@
 //!
 //! Required env vars:
 //!   DB_HOST                    – RDS cluster endpoint
-//!   WRAPPER_PLUGINS            – plugin list (e.g. "awsSecretsManager")
+//!   WRAPPER_PLUGINS            - plugin list (e.g. "aws_secrets_manager")
 //!   SECRETS_MANAGER_SECRET_ID  – secret name or ARN holding the DB credentials
 //!
 //! Optional env vars:
@@ -107,12 +107,12 @@ async fn main() -> Result<(), Error> {
     // injects the credentials fetched from the secret before the connection is
     // opened.
     let conn_str = format!(
-        "host={host} port={port} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} secretsManagerSecretId={secret_id} secretsManagerRegion={region}"
+        "host={host} port={port} dbname={dbname} sslmode=require wrapper_plugins={wrapper_plugins} secrets_manager_secret_id={secret_id} secrets_manager_region={region}"
     );
 
     // Alternative connection string using optional AWS Secrets Manager Plugin properties
     // let conn_str = format!(
-    //     "host={host} port={port} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} secretsManagerSecretId={secret_id} secretsManagerRegion={region} secretsManagerEndpoint={endpoint} secretsManagerSecretUsernameProperty={username_property} secretsManagerSecretPasswordProperty={password_property} secretsManagerExpirationTimeSec={expiration_sec}"
+    //     "host={host} port={port} dbname={dbname} sslmode=require wrapper_plugins={wrapper_plugins} secrets_manager_secret_id={secret_id} secrets_manager_region={region} secrets_manager_endpoint={endpoint} secrets_manager_secret_username_property={username_property} secrets_manager_secret_password_property={password_property} secrets_manager_expiration_time_sec={expiration_sec}"
     // );
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);

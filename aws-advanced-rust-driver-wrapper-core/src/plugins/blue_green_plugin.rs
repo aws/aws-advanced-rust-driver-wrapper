@@ -50,13 +50,13 @@ const DEFAULT_BG_CONNECT_TIMEOUT_MS: u64 = 30_000;
 const SUSPEND_SLEEP_MS: u64 = 100;
 
 pub const BG_CONNECT_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
-    "bgConnectTimeoutMs",
+    "bg_connect_timeout_ms",
     Some("30000"),
     "Connect timeout (in msec) during Blue/Green Deployment switchover.",
 );
 
 pub const BGD_ID: WrapperProperty = WrapperProperty::new(
-    "bgdId",
+    "bgd_id",
     Some("1"),
     "Blue/Green Deployment identifier that helps the driver to distinguish different deployments.",
 );
@@ -74,8 +74,8 @@ const STALE_BLUE_CONNECTION_MSG: &str = "Connection has been closed since a Blue
 /// Spelled out here rather than imported because the plugin that defines them only
 /// exists with the `iam` feature enabled, while this routing path compiles either way.
 /// A test asserts the two spellings agree whenever the feature is on.
-pub(crate) const IAM_HOST_KEY: &str = "iamHost";
-const IAM_DEFAULT_PORT_KEY: &str = "iamDefaultPort";
+pub(crate) const IAM_HOST_KEY: &str = "iam_host";
+const IAM_DEFAULT_PORT_KEY: &str = "iam_default_port";
 
 /// Sets the IAM token host for a single connect attempt and restores the prior state
 /// when dropped.
@@ -86,7 +86,7 @@ const IAM_DEFAULT_PORT_KEY: &str = "iamDefaultPort";
 /// so writing them influences only IAM token generation.
 ///
 /// Restoration is in `Drop` rather than on the success path so it also covers a failed
-/// attempt, an early return, and a caller-supplied `iamHost` that must survive the loop.
+/// attempt, an early return, and a caller-supplied `iam_host` that must survive the loop.
 struct IamHostGuard<'a, D: DriverDialect, P: ConnectionStringParser> {
     ctx: &'a PipelineContext<'a, D, P>,
     prior_host: Option<String>,
@@ -133,7 +133,7 @@ impl<D: DriverDialect, P: ConnectionStringParser> Drop for IamHostGuard<'_, D, P
     }
 }
 
-/// Holds `endpointSubstitutionRole=none` for a substituted connect, so the initial
+/// Holds `endpoint_substitution_role=none` for a substituted connect, so the initial
 /// connection plugin keeps the host this rule chose. Restoration is in `Drop`, which
 /// also covers a failed attempt and an early return.
 struct SubstitutionGuard<'a, D: DriverDialect, P: ConnectionStringParser> {
@@ -306,7 +306,7 @@ impl BlueGreenPlugin {
         // as an error. Wait for confirmation; the execute path retries this on every call.
         if !ctx.plugin_service.is_dialect_confirmed() {
             log::debug!(
-                "[BlueGreenPlugin, bgdId: '{}'] deferring initialization until the dialect is confirmed",
+                "[BlueGreenPlugin, bgd_id: '{}'] deferring initialization until the dialect is confirmed",
                 resolve_bgd_id(&ctx.props())
             );
             return;
@@ -341,10 +341,10 @@ impl BlueGreenPlugin {
             });
 
         // Status connections must use the monitoring properties so that
-        // `blue-green-monitoring-*` overrides actually reach them.
+        // `blue_green_monitoring_*` overrides actually reach them.
         let monitoring_props = build_monitoring_properties(&props);
 
-        // Container initialization installs one of these under the bgdId of every
+        // Container initialization installs one of these under the bgd_id of every
         // connection whose chain holds this plugin, and this runs only on such a chain,
         // so an absent factory means the container was built some other way.
         let Some(factory) = ctx.core_services.bg_connect_factory(&bgd_id) else {
@@ -353,7 +353,7 @@ impl BlueGreenPlugin {
                 "container initialization did not install the bg connect factory"
             );
             log::warn!(
-                "[BlueGreenPlugin, bgdId: '{bgd_id}'] no monitor connection factory on the \
+                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] no monitor connection factory on the \
                  shared container; a switchover will not be detected"
             );
             return;
@@ -658,7 +658,7 @@ impl BlueGreenPlugin {
         };
 
         log::debug!(
-            "[BlueGreenPlugin, bgdId: '{bgd_id}'] connecting to '{}' with IAM host candidates {:?}",
+            "[BlueGreenPlugin, bgd_id: '{bgd_id}'] connecting to '{}' with IAM host candidates {:?}",
             redirected.host,
             iam_hosts.candidates
         );
@@ -677,7 +677,7 @@ impl BlueGreenPlugin {
                         return Err(e);
                     }
                     log::debug!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] IAM host '{candidate}' was rejected, trying the next candidate: {e}"
+                        "[BlueGreenPlugin, bgd_id: '{bgd_id}'] IAM host '{candidate}' was rejected, trying the next candidate: {e}"
                     );
                 }
             }
@@ -734,7 +734,7 @@ impl BlueGreenPlugin {
             let Some(rule) = rule else {
                 self.end_hold_time();
                 log::debug!(
-                    "[BlueGreenPlugin, bgdId: '{bgd_id}'] connect: no routing rule for host='{}' role={:?} phase={:?}, passing through",
+                    "[BlueGreenPlugin, bgd_id: '{bgd_id}'] connect: no routing rule for host='{}' role={:?} phase={:?}, passing through",
                     host_lower,
                     role,
                     status.phase
@@ -746,7 +746,7 @@ impl BlueGreenPlugin {
                 ConnectAction::Reject => {
                     self.end_hold_time();
                     log::info!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] connect rejected for host='{}' role={:?} phase={:?}",
+                        "[BlueGreenPlugin, bgd_id: '{bgd_id}'] connect rejected for host='{}' role={:?} phase={:?}",
                         host_lower,
                         role,
                         status.phase
@@ -769,7 +769,7 @@ impl BlueGreenPlugin {
                         Ok(conn) => {
                             self.end_hold_time();
                             log::info!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] connect substituted host='{}' -> '{}' role={:?}, held for {}ms",
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] connect substituted host='{}' -> '{}' role={:?}, held for {}ms",
                                 host_lower,
                                 target_host,
                                 role,
@@ -795,7 +795,7 @@ impl BlueGreenPlugin {
                             }
 
                             log::debug!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] substitute connect failed, retrying: {e}"
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] substitute connect failed, retrying: {e}"
                             );
                             tokio::time::sleep(Duration::from_millis(SUSPEND_SLEEP_MS)).await;
                             continue;
@@ -804,19 +804,19 @@ impl BlueGreenPlugin {
                 }
                 ConnectAction::Suspend => {
                     log::info!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] suspending connect for host='{}' role={:?} during switchover",
+                        "[BlueGreenPlugin, bgd_id: '{bgd_id}'] suspending connect for host='{}' role={:?} during switchover",
                         host_lower,
                         role
                     );
                     if let Err(e) = self.wait_for_phase_change(deadline, timeout_ms).await {
                         self.end_hold_time();
                         log::warn!(
-                            "[BlueGreenPlugin, bgdId: '{bgd_id}'] connect suspend timed out: {e}"
+                            "[BlueGreenPlugin, bgd_id: '{bgd_id}'] connect suspend timed out: {e}"
                         );
                         return Err(e);
                     }
                     log::info!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] switchover phase ended, resuming connect for host='{}' after {}ms",
+                        "[BlueGreenPlugin, bgd_id: '{bgd_id}'] switchover phase ended, resuming connect for host='{}' after {}ms",
                         host_lower,
                         self.hold_time_ns() / 1_000_000
                     );
@@ -825,7 +825,7 @@ impl BlueGreenPlugin {
                 }
                 ConnectAction::SuspendUntilCorrespondingNodeFound => {
                     log::info!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] suspending connect for host='{}' role={:?} until a corresponding node is found",
+                        "[BlueGreenPlugin, bgd_id: '{bgd_id}'] suspending connect for host='{}' role={:?} until a corresponding node is found",
                         host_lower,
                         role
                     );
@@ -836,7 +836,7 @@ impl BlueGreenPlugin {
                         Ok(Some(target)) => {
                             self.end_hold_time();
                             log::info!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] corresponding node for host='{}' resolved to '{}' after {}ms",
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] corresponding node for host='{}' resolved to '{}' after {}ms",
                                 host_lower,
                                 target,
                                 self.hold_time_ns() / 1_000_000
@@ -852,7 +852,7 @@ impl BlueGreenPlugin {
                             // deadline, so connect to the requested host directly.
                             self.end_hold_time();
                             log::debug!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] no corresponding node for host='{}' and switchover is no longer in progress, continuing with connect after {}ms",
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] no corresponding node for host='{}' and switchover is no longer in progress, continuing with connect after {}ms",
                                 host_lower,
                                 self.hold_time_ns() / 1_000_000
                             );
@@ -861,7 +861,7 @@ impl BlueGreenPlugin {
                         Err(e) => {
                             self.end_hold_time();
                             log::warn!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] corresponding-node wait timed out for host='{}': {e}",
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] corresponding-node wait timed out for host='{}': {e}",
                                 host_lower
                             );
                             return Err(e);
@@ -960,7 +960,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
             let bgd_id = self.bgd_id.lock().clone();
             let host = self.opened_host.lock().clone().unwrap_or_default();
             log::info!(
-                "[BlueGreenPlugin, bgdId: '{bgd_id}'] closing connection to blue host='{host}': \
+                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] closing connection to blue host='{host}': \
                  it was opened before a Blue/Green switchover and is no longer current"
             );
             ctx.plugin_service
@@ -1001,7 +1001,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
             let rule = Self::find_execute_rule(&status, &current_host, role);
             let Some(rule) = rule else {
                 log::debug!(
-                    "[BlueGreenPlugin, bgdId: '{bgd_id}'] execute: no routing rule for host='{}' role={:?} phase={:?}, passing through",
+                    "[BlueGreenPlugin, bgd_id: '{bgd_id}'] execute: no routing rule for host='{}' role={:?} phase={:?}, passing through",
                     current_host,
                     role,
                     status.phase
@@ -1013,7 +1013,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
             match &rule.action {
                 ExecuteAction::Suspend => {
                     log::info!(
-                        "[BlueGreenPlugin, bgdId: '{bgd_id}'] suspending query for host='{}' role={:?} during switchover",
+                        "[BlueGreenPlugin, bgd_id: '{bgd_id}'] suspending query for host='{}' role={:?} during switchover",
                         current_host,
                         role
                     );
@@ -1021,7 +1021,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
                     match self.wait_for_phase_change(deadline, timeout_ms).await {
                         Ok(()) => {
                             log::info!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] switchover phase ended, resuming query"
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] switchover phase ended, resuming query"
                             );
                             // Loop back to re-read status and check next routing
                             continue;
@@ -1029,7 +1029,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
                         Err(e) => {
                             self.end_hold_time();
                             log::warn!(
-                                "[BlueGreenPlugin, bgdId: '{bgd_id}'] switchover suspend timed out: {e}"
+                                "[BlueGreenPlugin, bgd_id: '{bgd_id}'] switchover suspend timed out: {e}"
                             );
                             return (Some(wrapper), Err(e));
                         }
@@ -1315,7 +1315,7 @@ mod tests {
     fn bgd_id_is_normalized_for_surrounding_whitespace() {
         for raw in ["1", " 1", "1 ", "  1  "] {
             let mut props = Properties::new();
-            props.set("bgdId", raw);
+            props.set("bgd_id", raw);
             assert_eq!(resolve_bgd_id(&props), "1", "raw input {raw:?}");
         }
     }
@@ -1323,7 +1323,7 @@ mod tests {
     #[test]
     fn bgd_id_is_lowercased() {
         let mut props = Properties::new();
-        props.set("bgdId", " Deployment-A ");
+        props.set("bgd_id", " Deployment-A ");
         assert_eq!(resolve_bgd_id(&props), "deployment-a");
     }
 
@@ -1453,7 +1453,7 @@ mod tests {
             );
         }
 
-        // The `iamHost` spellings must agree with the plugin that reads them. They are
+        // The `iam_host` spellings must agree with the plugin that reads them. They are
         // duplicated because that plugin only exists with the feature enabled.
         #[cfg(feature = "iam")]
         #[test]
@@ -1817,7 +1817,7 @@ mod tests {
             assert_eq!(props.get(IAM_DEFAULT_PORT_KEY), None);
         }
 
-        // A user who set `iamHost` themselves must still have it afterwards, so the
+        // A user who set `iam_host` themselves must still have it afterwards, so the
         // guard restores the prior value rather than removing the key.
         #[tokio::test]
         async fn a_user_supplied_token_host_survives_the_alternation() {

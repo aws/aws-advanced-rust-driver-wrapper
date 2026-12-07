@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Configuration for the `federatedAuth` plugin code — ADFS.
+//! Configuration for the `federated_auth` plugin code: ADFS.
 //!
 //! The plugin itself is [`crate::plugins::federated_auth::SamlAuthPlugin`], shared
 //! with the `okta` code; this module holds the plugin code, the properties only ADFS

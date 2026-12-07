@@ -15,7 +15,7 @@
 //! `AutoReadWriteSplittingPlugin` — SQL-routed, topology-aware read/write splitting.
 //!
 //! Routes reads to a reader and writes to the writer based on SQL analysis produced by
-//! the `sqlParser` plugin (which must be ordered ahead of it). Built on the shared
+//! the `sql_parser` plugin (which must be ordered ahead of it). Built on the shared
 //! `RwSplitEngine` with the `auto` seam bundle.
 //!
 //! The plugin forwards the `ConnectionPlugin` hooks to the engine, which holds the
@@ -44,7 +44,7 @@ use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPlugi
 use super::engine::{RwSplitEngine, subscribed_method_names};
 
 /// Plugin code for the automatic read/write splitting plugin.
-pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "autoReadWriteSplitting";
+pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "auto_read_write_splitting";
 
 /// Automatic (SQL-routed, topology-aware) read/write splitting plugin.
 ///
@@ -92,7 +92,7 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         &self.subscribed_methods
     }
 
-    /// Opens a connection and, on the initial connection with `verifyInitialConnectionRole`
+    /// Opens a connection and, on the initial connection with `verify_initial_connection_role`
     /// enabled, verifies the opened connection's actual role against the database,
     /// correcting the recorded role on a mismatch. All logic lives in
     /// `RwSplitEngine::verify_initial_connection`, which also builds the engine's seam
@@ -122,7 +122,7 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     }
 
     /// Routes the call: resolves the target role from the parsed SQL analysis
-    /// (`ctx.sql_context()`, produced by the `sqlParser` plugin), resolves a target host,
+    /// (`ctx.sql_context()`, produced by the `sql_parser` plugin), resolves a target host,
     /// and, when a switch is warranted and the transaction gate allows it, switches the
     /// connection the pipeline is carrying to the target. All orchestration lives in
     /// `RwSplitEngine::perform_switch`; `execute` hands it the plugin chain and the
@@ -238,7 +238,7 @@ mod tests {
     }
 
     impl Env {
-        /// The dialect is pinned (`aurora-pg`), so opening a connection runs no dialect
+        /// The dialect is pinned (`aurora_pg`), so opening a connection runs no dialect
         /// detection queries.
         fn new() -> Self {
             let mut env = PluginEnv::new("writer.example.com", []);
@@ -297,7 +297,7 @@ mod tests {
     }
 
     /// Force a read decision by planting a reader routing hint in the shared SqlContext
-    /// (what the `sqlParser` plugin would produce for a read).
+    /// (what the `sql_parser` plugin would produce for a read).
     fn plant_read_decision(ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
         ctx.update_sql_context(|sql| sql.routing_hint = Some(RoutingHint::Reader));
     }
@@ -376,10 +376,10 @@ mod tests {
     }
 
     /// Run a plain read on a connection seeded on a reader with autocommit off, with
-    /// `assumeWriteTransaction` set to `assume`. Returns the host the read ran on.
+    /// `assume_write_transaction` set to `assume`. Returns the host the read ran on.
     async fn plain_read_with_autocommit_off_on_a_reader(assume: &str) -> HostSpec {
         let mut env = Env::new();
-        env.props.set("assumeWriteTransaction", assume);
+        env.props.set("assume_write_transaction", assume);
         let env = env.with_topology(multi_host_topology());
         let mut old = MockWrapper::new();
         crate::client_wrapper::SessionStateMutable::session_values_mut(&mut old).auto_commit =
@@ -399,7 +399,7 @@ mod tests {
         env.holder.current_host().unwrap()
     }
 
-    /// With `assumeWriteTransaction`, the read about to open a transaction (autocommit
+    /// With `assume_write_transaction`, the read about to open a transaction (autocommit
     /// off) moves to the writer, so the transaction starts there.
     #[tokio::test]
     async fn assumed_write_transaction_moves_the_read_to_the_writer() {
@@ -548,12 +548,12 @@ mod tests {
     async fn open_builds_the_seam_bundle_from_the_connection_properties() {
         let mut env = Env::new();
         env.props.set(
-            "readerHostSelectorStrategy",
+            "reader_host_selector_strategy",
             crate::host_selector::STRATEGY_ROUND_ROBIN,
         );
         // This test is about where the bundle comes from, not role verification (which
         // has its own tests and would need a scripted role answer here).
-        env.props.set("verifyInitialConnectionRole", "false");
+        env.props.set("verify_initial_connection_role", "false");
         assert!(env.auto_plugin().engine().helpers().is_none());
 
         let ctx = env.ctx();
@@ -719,14 +719,15 @@ mod tests {
         HostSpec::new(name.to_string(), name.to_string(), 5432, role, weight)
     }
 
-    /// Env using `highestWeight` selection (deterministic: reader-1, then reader-2, then
+    /// Env using `highest_weight` selection (deterministic: reader-1, then reader-2, then
     /// reader-3), a dialect adjusted by `configure` (to script connect failures), and a
     /// current connection seeded on a host that is not in the topology (so a writer
     /// fallback is a real switch). Its role is `Unknown` so the "already on a reader"
     /// role check does not skip the switch.
     async fn retry_env(configure: impl FnOnce(ScriptedDialect) -> ScriptedDialect) -> Env {
         let mut env = Env::new();
-        env.props.set("readerHostSelectorStrategy", "highestWeight");
+        env.props
+            .set("reader_host_selector_strategy", "highest_weight");
         env.dialect = configure(std::mem::take(&mut env.dialect));
         let env = env.with_topology(vec![
             weighted("writer.example.com", HostRole::Writer, 0),
@@ -1093,7 +1094,7 @@ mod tests {
         // 1ms keep-alive so the parked reader expires before the second read. The seam
         // bundle is built from the connection properties on first use.
         let mut env = Env::new();
-        env.props.set("cachedReaderKeepAliveTimeoutMs", "1");
+        env.props.set("cached_reader_keep_alive_timeout_ms", "1");
         let env = env.with_topology(single_reader_topology());
         env.seed_old_connection().await; // current = writer, tagged TAG_OLD
 
@@ -1131,7 +1132,7 @@ mod tests {
     #[tokio::test]
     async fn the_writer_slot_is_reused_regardless_of_keep_alive() {
         let mut env = Env::new();
-        env.props.set("cachedReaderKeepAliveTimeoutMs", "1");
+        env.props.set("cached_reader_keep_alive_timeout_ms", "1");
         let env = env.with_topology(single_reader_topology());
         env.seed_old_connection().await; // current = writer, tagged TAG_OLD
 
@@ -1436,12 +1437,12 @@ mod tests {
     }
 
     /// An env whose scripted `host_role` probe reports `is_reader`; `verify` controls
-    /// `verifyInitialConnectionRole`.
+    /// `verify_initial_connection_role`.
     fn verify_env(is_reader: bool, verify: bool) -> Env {
         rw_env(
             [is_reader],
             &[(
-                "verifyInitialConnectionRole",
+                "verify_initial_connection_role",
                 if verify { "true" } else { "false" },
             )],
         )
@@ -1495,7 +1496,7 @@ mod tests {
         );
     }
 
-    /// With `verifyInitialConnectionRole=false`, no probe runs and the role is not
+    /// With `verify_initial_connection_role=false`, no probe runs and the role is not
     /// touched — even though the scripted probe (were it consulted) would say reader.
     #[tokio::test]
     async fn verification_disabled_does_not_probe_or_correct() {
@@ -1533,7 +1534,7 @@ mod tests {
     async fn unsupported_reader_strategy_is_rejected() {
         let env = rw_env(
             [false],
-            &[("readerHostSelectorStrategy", "definitely-not-a-strategy")],
+            &[("reader_host_selector_strategy", "definitely-not-a-strategy")],
         );
 
         let target = host("writer.example.com", HostRole::Writer);

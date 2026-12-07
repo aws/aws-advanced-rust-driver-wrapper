@@ -45,7 +45,7 @@ async fn main() -> Result<(), Error> {
     let mut client = connect(
         &app,
         "host=my-cluster.cluster-xyz.us-east-1.rds.amazonaws.com user=<username> \
-         password=<password> dbname=mydb wrapperPlugins=initialConnection,failover",
+         password=<password> dbname=mydb wrapper_plugins=initial_connection,failover",
         tls,
     )
     .await?;

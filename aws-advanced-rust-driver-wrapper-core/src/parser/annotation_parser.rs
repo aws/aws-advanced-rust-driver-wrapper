@@ -86,7 +86,7 @@ pub fn parse_annotations(sql: &str) -> HashMap<u32, String> {
             ] if skip_whitespace(bytes, end) == start => {
                 let body = &sql[ann_start + 2 + ANNOTATION_PREFIX.len()..end - 2];
                 log::warn!(
-                    "ignoring kmsEncryption annotation {body:?}: expected column, \
+                    "ignoring kms_encryption annotation {body:?}: expected column, \
                      table.column, or schema.table.column; the value will be sent unencrypted"
                 );
             }

@@ -49,14 +49,14 @@ pub enum WriteMappingMode {
 }
 
 impl WriteMappingMode {
-    /// The mode named by `encryptionWriteMapping`, or the default when the
+    /// The mode named by `encryption_write_mapping`, or the default when the
     /// property is unset or holds an unrecognized value. Value validation
     /// happens at connect time in the encryption config; this read only selects
     /// a known mode and never fails.
     pub fn from_props(props: &crate::properties::Properties) -> Self {
-        match props.get("encryptionWriteMapping") {
-            Some("AstOnly") => Self::AstOnly,
-            Some("AnnotationsOnly") => Self::AnnotationsOnly,
+        match props.get("encryption_write_mapping") {
+            Some("ast_only") => Self::AstOnly,
+            Some("annotations_only") => Self::AnnotationsOnly,
             _ => Self::AstWithAnnotationOverride,
         }
     }
@@ -177,7 +177,7 @@ fn resolve_target(target: &str, analysis: &WriteAnalysis) -> Option<String> {
 /// Logs that an annotation could not be bound to a single table and is dropped.
 fn warn_ambiguous_annotation(target: &str, written_tables: usize) {
     log::warn!(
-        "ignoring kmsEncryption annotation {target:?}: it cannot be bound to a single table \
+        "ignoring kms_encryption annotation {target:?}: it cannot be bound to a single table \
          ({written_tables} written); qualify it as table.column with a written table or alias. \
          The value will be sent unencrypted."
     );
@@ -231,9 +231,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case(Some("AstOnly"), AstOnly)]
-    #[case(Some("AnnotationsOnly"), AnnotationsOnly)]
-    #[case(Some("AstWithAnnotationOverride"), AstWithAnnotationOverride)]
+    #[case(Some("ast_only"), AstOnly)]
+    #[case(Some("annotations_only"), AnnotationsOnly)]
+    #[case(Some("ast_with_annotation_override"), AstWithAnnotationOverride)]
     // Unset or unrecognized falls back to the default; config validation rejects
     // a bad value at connect time, so this read never needs to fail.
     #[case(None, AstWithAnnotationOverride)]
@@ -244,7 +244,7 @@ mod tests {
     ) {
         let mut props = crate::properties::Properties::new();
         if let Some(v) = value {
-            props.set("encryptionWriteMapping", v);
+            props.set("encryption_write_mapping", v);
         }
         assert_eq!(WriteMappingMode::from_props(&props), expected);
     }

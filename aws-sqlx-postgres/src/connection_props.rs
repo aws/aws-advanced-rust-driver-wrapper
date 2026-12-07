@@ -74,8 +74,8 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
             .get_string(props)
             .unwrap_or("postgres");
         // Forward only real driver parameters. Drop the driver keys handled
-        // explicitly above, and drop wrapper-owned props (e.g. wrapperPlugins,
-        // clusterId) so they never reach PgConnection::connect.
+        // explicitly above, and drop wrapper-owned props (e.g. wrapper_plugins,
+        // cluster_id) so they never reach PgConnection::connect.
         let extra: String = props
             .iter()
             // `hostaddr` is dropped alongside `host`: sqlx applies it by overwriting the
@@ -143,10 +143,10 @@ mod tests {
         let url = SqlxPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
 
         assert!(
-            !url.contains("wrapperPlugins"),
-            "url leaked wrapperPlugins: {url}"
+            !url.contains("wrapper_plugins"),
+            "url leaked wrapper_plugins: {url}"
         );
-        assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+        assert!(!url.contains("cluster_id"), "url leaked cluster_id: {url}");
     }
 
     #[test]

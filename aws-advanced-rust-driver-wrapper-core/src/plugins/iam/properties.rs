@@ -21,9 +21,9 @@
 //! these names are stripped from the target driver's connection string on every
 //! build.
 //!
-//! A build without `iam` can still be handed `iamRegion` or `iamHost` — from a config
+//! A build without `iam` can still be handed `iam_region` or `iam_host` (from a config
 //! template, or a connection string carried over from a deployment that had the
-//! feature on — and forwarding them is worse than ignoring them: the libpq
+//! feature on), and forwarding them is worse than ignoring them: the libpq
 //! `key=value` form rejects an unknown key outright, so the connection fails, and
 //! sqlx-postgres logs one at `WARN` with its value.
 //!
@@ -33,14 +33,14 @@ use crate::properties::WrapperProperty;
 
 /// Overrides the host that is used to generate the IAM token.
 pub const IAM_HOST: WrapperProperty = WrapperProperty::new(
-    "iamHost",
+    "iam_host",
     None,
     "Overrides the host that is used to generate the IAM token",
 );
 
 /// Overrides the port used for IAM token generation.
 pub const IAM_DEFAULT_PORT: WrapperProperty = WrapperProperty::new(
-    "iamDefaultPort",
+    "iam_default_port",
     None,
     "Overrides the port used for IAM token generation. When set, it takes precedence over \
      the connection port; otherwise the connection port, then the dialect default, is used",
@@ -49,7 +49,7 @@ pub const IAM_DEFAULT_PORT: WrapperProperty = WrapperProperty::new(
 /// Overrides the AWS region used for IAM token generation.
 /// If not set, the region is extracted from the RDS hostname.
 pub const IAM_REGION: WrapperProperty = WrapperProperty::new(
-    "iamRegion",
+    "iam_region",
     None,
     "Overrides the AWS region used for IAM token generation",
 );
@@ -59,7 +59,7 @@ pub const IAM_REGION: WrapperProperty = WrapperProperty::new(
 /// Default: 870 seconds (14.5 minutes), leaving a 30-second buffer before the
 /// token's hard 15-minute expiry.
 pub const IAM_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "iamExpiration",
+    "iam_expiration",
     Some("870"),
     "IAM token cache expiration in seconds, capped at 86400",
 );
@@ -68,7 +68,7 @@ pub const IAM_EXPIRATION: WrapperProperty = WrapperProperty::new(
 /// Default: "password". Change this if your driver uses a different property name
 /// for the connection password.
 pub const IAM_ACCESS_TOKEN_PROPERTY_NAME: WrapperProperty = WrapperProperty::new(
-    "iamAccessTokenPropertyName",
+    "iam_access_token_property_name",
     Some("password"),
     "The property name to set the token on (default: password)",
 );

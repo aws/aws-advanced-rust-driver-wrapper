@@ -64,7 +64,7 @@ impl GlobalAuroraTopologyUtils {
         }
     }
 
-    /// Parse the `globalClusterInstanceHostPatterns` value into a region-to-template map.
+    /// Parse the `global_cluster_instance_host_patterns` value into a region-to-template map.
     ///
     /// Each comma-separated entry names one region's DNS template. Two spellings are
     /// accepted:
@@ -85,7 +85,7 @@ impl GlobalAuroraTopologyUtils {
     ) -> Result<HashMap<String, HostSpec>, Error> {
         if templates.trim().is_empty() {
             return Err(Error::configuration(
-                "'globalClusterInstanceHostPatterns' is required for Aurora Global Databases \
+                "'global_cluster_instance_host_patterns' is required for Aurora Global Databases \
                  and must list one instance host pattern per region",
             ));
         }
@@ -124,7 +124,7 @@ impl GlobalAuroraTopologyUtils {
 
             if let Some(previous) = parsed.insert(region.clone(), template) {
                 return Err(Error::configuration(format!(
-                    "'globalClusterInstanceHostPatterns' lists region '{region}' more than \
+                    "'global_cluster_instance_host_patterns' lists region '{region}' more than \
                      once ('{}' and the entry that replaced it). Give each region exactly \
                      one instance host pattern.",
                     previous.host
@@ -134,7 +134,7 @@ impl GlobalAuroraTopologyUtils {
 
         if parsed.is_empty() {
             return Err(Error::configuration(
-                "'globalClusterInstanceHostPatterns' did not yield any region templates",
+                "'global_cluster_instance_host_patterns' did not yield any region templates",
             ));
         }
 
@@ -147,7 +147,7 @@ impl GlobalAuroraTopologyUtils {
             return Ok(());
         }
         Err(Error::configuration(format!(
-            "'globalClusterInstanceHostPatterns': '{region}' in entry '{entry}' is not an AWS \
+            "'global_cluster_instance_host_patterns': '{region}' in entry '{entry}' is not an AWS \
              region this build recognizes. Check the spelling, or update the wrapper if the \
              region launched recently."
         )))
@@ -295,7 +295,7 @@ impl TopologyUtils for GlobalAuroraTopologyUtils {
                     log::info!(
                         "[GlobalAuroraTopologyUtils] discarding the topology snapshot because a \
                          row could not be resolved to a reachable host; check that \
-                         'globalClusterInstanceHostPatterns' covers every region of the global \
+                         'global_cluster_instance_host_patterns' covers every region of the global \
                          cluster"
                     );
                     return Ok(None);

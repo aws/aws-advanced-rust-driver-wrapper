@@ -362,7 +362,7 @@ mod tests {
 
     /// A SAML cache key: plugin code, then length-prefixed segments. Everything
     /// after the port identifies the federated principal.
-    const SAML_KEY: &str = "federatedAuth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com\
+    const SAML_KEY: &str = "federated_auth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com\
          |S4:5432|S7:dbadmin|S20:idp.example.com|S24:federated@example.com|N|N|S4:adfs";
 
     /// The IAM plugin's format, `host:port/username/region/identity`.
@@ -376,7 +376,7 @@ mod tests {
         let masked = mask_token_cache_key(SAML_KEY);
         assert_eq!(
             masked,
-            "federatedAuth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com|S4:5432|***"
+            "federated_auth|S9:us-east-1|S41:db.cluster-abc.us-east-1.rds.amazonaws.com|S4:5432|***"
         );
         assert!(!masked.contains("dbadmin"), "{masked}");
         assert!(!masked.contains("federated@example.com"), "{masked}");
@@ -403,7 +403,7 @@ mod tests {
     /// principal would survive in the "target".
     #[rstest]
     fn a_saml_key_with_a_slash_does_not_take_the_iam_branch() {
-        let key = "federatedAuth|S9:us-east-1|S5:h/x/y|S4:5432|S7:dbadmin";
+        let key = "federated_auth|S9:us-east-1|S5:h/x/y|S4:5432|S7:dbadmin";
         let masked = mask_token_cache_key(key);
         assert!(!masked.contains("dbadmin"), "{masked}");
         assert!(masked.ends_with("|***"), "{masked}");
@@ -422,8 +422,8 @@ mod tests {
 
     /// A SAML key shorter than the kept prefix must not gain segments or panic.
     #[rstest]
-    #[case::code_only("federatedAuth|")]
-    #[case::two("federatedAuth|S9:us-east-1")]
+    #[case::code_only("federated_auth|")]
+    #[case::two("federated_auth|S9:us-east-1")]
     fn a_short_saml_key_is_handled(#[case] key: &str) {
         let masked = mask_token_cache_key(key);
         assert!(masked.ends_with("|***"), "{masked}");

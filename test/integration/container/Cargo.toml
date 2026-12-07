@@ -38,7 +38,7 @@ path = "src/lib.rs"
 [dependencies]
 # The wrapper crates under test. `iam`, `aws-secrets-manager`, `kms` and `gdb-auth` are
 # non-default features on all of them, and each plugin is only registered under
-# its own `#[cfg(feature)]` - without it, `wrapperPlugins=iam`/`kmsEncryption`
+# its own `#[cfg(feature)]` - without it, `wrapper_plugins=iam`/`kms_encryption`
 # fails with `Unknown plugin code`. The host runner invokes plain
 # `cargo build --tests` / `cargo test`, so the features have to be requested
 # here, on every wrapper crate: Cargo unifies features across the graph.

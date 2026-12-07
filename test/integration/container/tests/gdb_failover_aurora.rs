@@ -20,9 +20,9 @@
 //! *same* bodies as `failover.rs` from `common::failover_suite`; only the plugin
 //! code, the readiness gate, and how a mode is spelled differ.
 //!
-//! The plugin reads two home-relative properties instead of one `failoverMode`,
+//! The plugin reads two home-relative properties instead of one `failover_mode`,
 //! both set to the same value here because the writer is always in the only
-//! region there is. `failoverMode` is never set: leaving it unset is what proves
+//! region there is. `failover_mode` is never set: leaving it unset is what proves
 //! the plugin does not read the other plugin's property.
 
 mod common;
@@ -82,7 +82,7 @@ async fn writer_failover_writer_reelected() {
 
 // ===== Reader failover =====
 //
-// Each needs a mode other than `strict-writer`; the spelling lives in
+// Each needs a mode other than `strict_writer`; the spelling lives in
 // `Variant::mode_props`, so the bodies stay shared.
 
 #[tokio::test]
@@ -114,7 +114,7 @@ async fn connect_failover_disabled_by_default_fails_normally() {
     suite::connect_failover_disabled_by_default_fails_normally(VARIANT).await;
 }
 
-// ===== Read-only error in strict-writer mode =====
+// ===== Read-only error in strict_writer mode =====
 
 #[tokio::test]
 async fn read_only_error_in_strict_writer_mode_fails_over_to_writer() {

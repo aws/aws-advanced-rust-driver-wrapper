@@ -39,7 +39,7 @@ use aws_sqlx_postgres::AwsPgConnection;
 use aws_tokio_postgres::{AwsGenericClient, connect as tokio_connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-/// The default `bgdId`, which no case overrides.
+/// The default `bgd_id`, which no case overrides.
 const BGD_ID: &str = "1";
 
 /// Budget for the first status read: a connect plus one status query, not a switchover.
@@ -222,5 +222,5 @@ async fn blue_green_monitors_authenticate_with_secrets_manager() {
     secret.delete().await;
 
     connected.expect("Secrets Manager authentication for a blue/green user connection");
-    assert_monitors_read_status(status, "awsSecretsManager");
+    assert_monitors_read_status(status, "aws_secrets_manager");
 }

@@ -44,17 +44,17 @@ use crate::{
 
 /// The spellings accepted by the two mode properties.
 const MODE_CHOICES: &[&str] = &[
-    "strict-writer",
-    "strict-home-reader",
-    "strict-out-of-home-reader",
-    "strict-any-reader",
-    "home-reader-or-writer",
-    "out-of-home-reader-or-writer",
-    "any-reader-or-writer",
+    "strict_writer",
+    "strict_home_reader",
+    "strict_out_of_home_reader",
+    "strict_any_reader",
+    "home_reader_or_writer",
+    "out_of_home_reader_or_writer",
+    "any_reader_or_writer",
 ];
 
 pub const FAILOVER_HOME_REGION: WrapperProperty = WrapperProperty::new(
-    "failoverHomeRegion",
+    "failover_home_region",
     None,
     "The AWS region the application treats as home, which failover modes are \
      expressed relative to. Read from the connection endpoint when unset, which \
@@ -63,22 +63,22 @@ pub const FAILOVER_HOME_REGION: WrapperProperty = WrapperProperty::new(
 );
 
 pub const ACTIVE_HOME_FAILOVER_MODE: WrapperProperty = WrapperProperty::with_choices(
-    "activeHomeFailoverMode",
+    "active_home_failover_mode",
     None,
     "Which hosts failover may choose from when the newly elected writer is in the \
-     home region. Defaults to 'strict-writer' for a writer or global writer cluster \
-     endpoint, and 'home-reader-or-writer' otherwise.",
+     home region. Defaults to 'strict_writer' for a writer or global writer cluster \
+     endpoint, and 'home_reader_or_writer' otherwise.",
     MODE_CHOICES,
 );
 
 pub const INACTIVE_HOME_FAILOVER_MODE: WrapperProperty = WrapperProperty::with_choices(
-    "inactiveHomeFailoverMode",
+    "inactive_home_failover_mode",
     None,
     "Which hosts failover may choose from when the newly elected writer is outside \
      the home region, which is the case after a cross-region failover. Set this \
-     differently from 'activeHomeFailoverMode' to keep reads local rather than \
-     paying cross-region latency on every statement. Defaults to 'strict-writer' \
-     for a writer or global writer cluster endpoint, and 'home-reader-or-writer' \
+     differently from 'active_home_failover_mode' to keep reads local rather than \
+     paying cross-region latency on every statement. Defaults to 'strict_writer' \
+     for a writer or global writer cluster endpoint, and 'home_reader_or_writer' \
      otherwise.",
     MODE_CHOICES,
 );
@@ -373,7 +373,7 @@ mod tests {
 
         // A later call with a conflicting property must not re-resolve.
         let mut later = env.props.clone();
-        later.set(ACTIVE_HOME_FAILOVER_MODE.name, "strict-any-reader");
+        later.set(ACTIVE_HOME_FAILOVER_MODE.name, "strict_any_reader");
         plugin
             .core
             .init(&plugin.scope, &env.holder, &later)
@@ -409,8 +409,8 @@ mod tests {
     #[test]
     fn each_mode_can_be_configured_independently() {
         let env = global_env(GLOBAL_CLUSTER)
-            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict-writer")
-            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict-home-reader");
+            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict_writer")
+            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict_home_reader");
 
         assert_eq!(
             global_failover_of(&initialized(&env)).modes(),
@@ -434,8 +434,8 @@ mod tests {
         #[case] expected: GdbFailoverMode,
     ) {
         let env = global_env(GLOBAL_CLUSTER)
-            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict-writer")
-            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict-home-reader");
+            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict_writer")
+            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict_home_reader");
         let plugin = initialized(&env);
 
         assert_eq!(
@@ -449,10 +449,10 @@ mod tests {
     #[rstest]
     // The host that reported the error is the one that was demoted, so its region
     // decides which of the two modes is in force.
-    #[case::home_host_strict_writer(EAST_WRITER, "strict-writer", "strict-home-reader", true)]
-    #[case::home_host_reader_mode(EAST_WRITER, "strict-home-reader", "strict-writer", false)]
-    #[case::away_host_strict_writer(WEST_WRITER, "strict-home-reader", "strict-writer", true)]
-    #[case::away_host_reader_mode(WEST_WRITER, "strict-writer", "strict-home-reader", false)]
+    #[case::home_host_strict_writer(EAST_WRITER, "strict_writer", "strict_home_reader", true)]
+    #[case::home_host_reader_mode(EAST_WRITER, "strict_home_reader", "strict_writer", false)]
+    #[case::away_host_strict_writer(WEST_WRITER, "strict_home_reader", "strict_writer", true)]
+    #[case::away_host_reader_mode(WEST_WRITER, "strict_writer", "strict_home_reader", false)]
     #[tokio::test]
     async fn a_read_only_error_moves_only_under_a_writer_only_mode(
         #[case] current_host: &str,
@@ -654,8 +654,8 @@ mod tests {
         // the mode accepts nothing else. Reported rather than retried, because no
         // amount of waiting makes that region reachable.
         let env = global_env(GLOBAL_CLUSTER)
-            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict-writer")
-            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict-writer")
+            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict_writer")
+            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict_writer")
             .prop(GDB_ACCESSIBLE_REGIONS.name, "us-east-1")
             .provider(StagedProvider::fetching(vec![
                 host(EU_READER, HostRole::Writer),
@@ -702,8 +702,8 @@ mod tests {
         // current host: recorded as unknown, the host satisfies no role filter and
         // the connection switch is reported without naming what it switched to.
         let env = global_env(GLOBAL_CLUSTER)
-            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "home-reader-or-writer")
-            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "home-reader-or-writer")
+            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "home_reader_or_writer")
+            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "home_reader_or_writer")
             .provider(StagedProvider::fetching(vec![host(
                 EAST_WRITER,
                 HostRole::Writer,
@@ -723,8 +723,8 @@ mod tests {
         // No candidate ever connects, so the retry loop runs until the single
         // failover budget is exhausted and reports a failure.
         let env = global_env(GLOBAL_CLUSTER)
-            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict-home-reader")
-            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict-home-reader")
+            .prop(ACTIVE_HOME_FAILOVER_MODE.name, "strict_home_reader")
+            .prop(INACTIVE_HOME_FAILOVER_MODE.name, "strict_home_reader")
             .prop(
                 crate::plugins::failover::failover_plugin::FAILOVER_TIMEOUT_MS.name,
                 "150",
@@ -740,7 +740,7 @@ mod tests {
 
         // The message names the mode, since an empty candidate set is usually a
         // mode that does not match the cluster's shape.
-        assert!(cause.contains("strict-home-reader"), "{cause}");
+        assert!(cause.contains("strict_home_reader"), "{cause}");
     }
 
     #[test]

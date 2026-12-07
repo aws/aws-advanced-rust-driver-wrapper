@@ -231,7 +231,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::idp_password("idpPassword")]
+    #[case::idp_password("idp_password")]
     #[case::password("password")]
     fn redact_masks_secret_query_parameters(#[case] key: &str) {
         let url = format!("mysql://u@db.example.com:3306/db?{key}=hunter2&sslmode=require");
@@ -247,20 +247,20 @@ mod tests {
     fn redact_masks_the_secrets_manager_secret_id() {
         let arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:MySecret-a1b2c3";
         let url = format!(
-            "postgres://db.example.com:5432/postgres?wrapperPlugins=awsSecretsManager\
-             &secretsManagerSecretId={arn}&secretsManagerRegion=us-east-1"
+            "postgres://db.example.com:5432/postgres?wrapper_plugins=aws_secrets_manager\
+             &secrets_manager_secret_id={arn}&secrets_manager_region=us-east-1"
         );
         let redacted = redact_connection_url(&url);
 
         assert!(!redacted.contains("123456789012"), "leaked: {redacted}");
         assert!(!redacted.contains("MySecret"), "leaked: {redacted}");
         assert!(
-            redacted.contains("secretsManagerSecretId=***"),
+            redacted.contains("secrets_manager_secret_id=***"),
             "{redacted}"
         );
         // The region stays visible; it keeps a misdirected lookup diagnosable.
         assert!(
-            redacted.contains("secretsManagerRegion=us-east-1"),
+            redacted.contains("secrets_manager_region=us-east-1"),
             "{redacted}"
         );
     }

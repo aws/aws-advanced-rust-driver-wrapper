@@ -28,7 +28,7 @@ use crate::properties::Properties;
 use crate::rds_utils;
 
 /// Resolve the host used to generate the token.
-/// Priority: the `iamHost` override, then the target host.
+/// Priority: the `iam_host` override, then the target host.
 pub(crate) fn get_iam_host(iam_host: Option<&str>, host_spec: &HostSpec) -> String {
     match iam_host {
         Some(host) if !host.is_empty() => host.to_string(),
@@ -37,7 +37,7 @@ pub(crate) fn get_iam_host(iam_host: Option<&str>, host_spec: &HostSpec) -> Stri
 }
 
 /// Resolve the port used to generate the token.
-/// Priority: the `iamDefaultPort` override, then the target port, then the dialect default.
+/// Priority: the `iam_default_port` override, then the target port, then the dialect default.
 pub(crate) fn get_iam_port(
     iam_default_port: Option<i64>,
     host_spec: &HostSpec,
@@ -57,7 +57,7 @@ pub(crate) fn get_iam_port(
     dialect_default_port
 }
 
-/// The `iamRegion` property, when set to a non-empty value.
+/// The `iam_region` property, when set to a non-empty value.
 ///
 /// An explicit region always wins: callers check this before reading a region
 /// from the hostname or looking one up for a global writer endpoint.
@@ -209,7 +209,7 @@ mod tests {
 
     fn props_with_region(region: &str) -> Properties {
         let mut props = Properties::new();
-        props.set("iamRegion", region);
+        props.set("iam_region", region);
         props
     }
 
@@ -241,6 +241,6 @@ mod tests {
         let message = get_region_from_host(host).unwrap_err().to_string();
         assert!(message.contains("Unable to determine the connection region"));
         assert!(message.contains(host));
-        assert!(message.contains("iamRegion"));
+        assert!(message.contains("iam_region"));
     }
 }

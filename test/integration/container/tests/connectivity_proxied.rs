@@ -421,7 +421,7 @@ async fn proxied_cluster_endpoint_outage() {
 ///
 /// Needs no failover plugin — the host list provider is built from the dialect
 /// — and covers the two mechanisms the failover suite depends on:
-/// `clusterInstanceHostPattern` rewriting and the `.proxied` host hook.
+/// `cluster_instance_host_pattern` rewriting and the `.proxied` host hook.
 #[tokio::test]
 async fn proxied_topology_resolves_to_proxy_endpoints() {
     let info = common::env_info();
@@ -440,7 +440,7 @@ async fn proxied_topology_resolves_to_proxy_endpoints() {
     // Plugins stay disabled: topology discovery is driven by the host list
     // provider, not by a plugin.
     let url = format!(
-        "{}&clusterInstanceHostPattern={}",
+        "{}&cluster_instance_host_pattern={}",
         sqlx_pg_url(&target),
         host_pattern.replace('?', "%3F").replace(':', "%3A")
     );
@@ -458,7 +458,7 @@ async fn proxied_topology_resolves_to_proxy_endpoints() {
         assert!(
             host.host.ends_with(".proxied"),
             "discovered host '{}' was not rewritten to a proxied endpoint \
-             (clusterInstanceHostPattern did not take effect)",
+             (cluster_instance_host_pattern did not take effect)",
             host.host
         );
     }
@@ -488,12 +488,12 @@ async fn tokio_postgres_proxied_connectivity() {
 
     let host_pattern = proxied_host_pattern(&info).expect("build proxied host pattern");
     // Wrapper-owned keys in libpq form; an unregistered key fails the connection.
-    // `wrapperPlugins` is quoted-empty: a bare `wrapperPlugins= ` would, per libpq
-    // value rules, swallow the following `clusterInstanceHostPattern=...` token as
+    // `wrapper_plugins` is quoted-empty: a bare `wrapper_plugins= ` would, per libpq
+    // value rules, swallow the following `cluster_instance_host_pattern=...` token as
     // its value. The quoted empty string pins the value to "" unambiguously.
     let conn_str = format!(
         "host={} port={} user={} password={} dbname={} sslmode=require \
-         wrapperPlugins='' clusterInstanceHostPattern={}",
+         wrapper_plugins='' cluster_instance_host_pattern={}",
         target.host, target.port, target.user, target.password, target.dbname, host_pattern
     );
 

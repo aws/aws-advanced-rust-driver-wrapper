@@ -198,19 +198,19 @@ mod tests {
     #[test]
     fn test_new_registers_default_plugins() {
         let registry = PluginRegistry::new();
-        assert!(registry.get("initialConnection").is_some());
+        assert!(registry.get("initial_connection").is_some());
         assert!(registry.get("failover").is_some());
-        assert!(registry.get("gdbFailover").is_some());
+        assert!(registry.get("gdb_failover").is_some());
         assert!(registry.get("bg").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
-        assert!(registry.get("sqlParser").is_some());
+        assert!(registry.get("sql_parser").is_some());
         #[cfg(feature = "kms")]
-        assert!(registry.get("kmsEncryption").is_some());
-        assert!(registry.get("autoReadWriteSplitting").is_some());
+        assert!(registry.get("kms_encryption").is_some());
+        assert!(registry.get("auto_read_write_splitting").is_some());
         #[cfg(feature = "aws-secrets-manager")]
-        assert!(registry.get("awsSecretsManager").is_some());
-        assert!(registry.get("federatedAuth").is_some());
+        assert!(registry.get("aws_secrets_manager").is_some());
+        assert!(registry.get("federated_auth").is_some());
         assert!(registry.get("okta").is_some());
     }
 
@@ -219,8 +219,8 @@ mod tests {
     fn test_kms_factory_builds_plugin() {
         let registry = PluginRegistry::new();
         let factory = registry
-            .get("kmsEncryption")
-            .expect("kmsEncryption registered");
+            .get("kms_encryption")
+            .expect("kms_encryption registered");
         let plugin = factory(&[]).expect("factory builds plugin");
         assert!(matches!(plugin, ConnectionPlugin::KmsEncryptionPlugin(_)));
     }
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn test_sql_parser_factory_builds_plugin() {
         let registry = PluginRegistry::new();
-        let factory = registry.get("sqlParser").expect("sqlParser registered");
+        let factory = registry.get("sql_parser").expect("sql_parser registered");
         let plugin = factory(&[]).expect("factory builds plugin");
         assert!(matches!(plugin, ConnectionPlugin::SqlParserPlugin(_)));
     }
@@ -237,8 +237,8 @@ mod tests {
     fn test_auto_read_write_splitting_factory_builds_plugin() {
         let registry = PluginRegistry::new();
         let factory = registry
-            .get("autoReadWriteSplitting")
-            .expect("autoReadWriteSplitting registered");
+            .get("auto_read_write_splitting")
+            .expect("auto_read_write_splitting registered");
         let plugin = factory(&[]).expect("factory builds plugin");
         assert!(matches!(
             plugin,
@@ -252,11 +252,11 @@ mod tests {
     #[test]
     fn test_disabled_plugin_names_its_feature() {
         let registry = PluginRegistry::new();
-        let factory = registry.get("federatedAuth").expect("code is registered");
+        let factory = registry.get("federated_auth").expect("code is registered");
         let err = factory(&[])
             .expect_err("plugin is not in this build")
             .to_string();
-        assert!(err.contains("federatedAuth"), "{err}");
+        assert!(err.contains("federated_auth"), "{err}");
         assert!(err.contains("'federated-auth' feature"), "{err}");
     }
 
@@ -292,26 +292,26 @@ mod tests {
 
         // The always-present codes, plus the feature-gated ones. Build the
         // expected set from the same cfgs that drive registration so this test
-        // holds for every feature permutation. `federatedAuth` and `okta` are
+        // holds for every feature permutation. `federated_auth` and `okta` are
         // always present: without their feature the code still resolves, to a
         // factory that names the feature.
         let mut expected = vec![
-            "autoReadWriteSplitting",
+            "auto_read_write_splitting",
             "bg",
             "failover",
-            "federatedAuth",
-            "gdbFailover",
-            "initialConnection",
+            "federated_auth",
+            "gdb_failover",
+            "initial_connection",
             "okta",
-            "sqlParser",
+            "sql_parser",
         ];
 
         #[cfg(feature = "kms")]
-        expected.push("kmsEncryption");
+        expected.push("kms_encryption");
         #[cfg(feature = "iam")]
         expected.push("iam");
         #[cfg(feature = "aws-secrets-manager")]
-        expected.push("awsSecretsManager");
+        expected.push("aws_secrets_manager");
         expected.sort();
 
         assert_eq!(codes, expected);

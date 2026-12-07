@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example: strict-writer failover using aws-tokio-postgres.
+//! Example: strict_writer failover using aws-tokio-postgres.
 //!
 //! Connects to an Aurora PostgreSQL cluster through the failover plugin in
-//! `strict-writer` mode, then waits for you to trigger a failover and reacts to
+//! `strict_writer` mode, then waits for you to trigger a failover and reacts to
 //! the outcome, which surfaces as `Error::Failover(..)`. The failover is
 //! triggered out of band so the example needs no AWS SDK dependency — run it,
 //! then from another terminal start a failover:
@@ -112,10 +112,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
 
-    // wrapperPlugins=failover + failoverMode=strict-writer: always reconnect to the writer.
+    // wrapper_plugins=failover + failover_mode=strict_writer: always reconnect to the writer.
     let conn_str = format!(
         "host={host} port={port} user={user} password={password} dbname={dbname} \
-         sslmode=require wrapperPlugins=failover failoverMode=strict-writer"
+         sslmode=require wrapper_plugins=failover failover_mode=strict_writer"
     );
 
     let tls = MakeRustlsConnect::new(rustls_config()?);

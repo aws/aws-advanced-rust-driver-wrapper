@@ -35,42 +35,42 @@ pub const CACHE_DISPOSAL_TIME: Duration = Duration::from_secs(30 * 60);
 
 /// The name or the ARN of the secret to retrieve.
 pub const SECRET_ID: WrapperProperty = WrapperProperty::new(
-    "secretsManagerSecretId",
+    "secrets_manager_secret_id",
     None,
     "The name or the ARN of the secret to retrieve.",
 );
 
 /// The region of the secret to retrieve.
 pub const REGION: WrapperProperty = WrapperProperty::new(
-    "secretsManagerRegion",
+    "secrets_manager_region",
     Some("us-east-1"),
     "The region of the secret to retrieve.",
 );
 
 /// The endpoint of the secret to retrieve.
 pub const ENDPOINT: WrapperProperty = WrapperProperty::new(
-    "secretsManagerEndpoint",
+    "secrets_manager_endpoint",
     None,
     "The endpoint of the secret to retrieve.",
 );
 
 /// The key in the JSON secret that contains the username for database connection.
 pub const SECRET_USERNAME: WrapperProperty = WrapperProperty::new(
-    "secretsManagerSecretUsernameProperty",
+    "secrets_manager_secret_username_property",
     Some("username"),
     "Set this value to be the key in the JSON secret that contains the username for database connection.",
 );
 
 /// The key in the JSON secret that contains the password for database connection.
 pub const SECRET_PASSWORD: WrapperProperty = WrapperProperty::new(
-    "secretsManagerSecretPasswordProperty",
+    "secrets_manager_secret_password_property",
     Some("password"),
     "Set this value to be the key in the JSON secret that contains the password for database connection.",
 );
 
 /// Secrets Manager credentials' expiration time in seconds.
 pub const EXPIRATION_SEC: WrapperProperty = WrapperProperty::new(
-    "secretsManagerExpirationTimeSec",
+    "secrets_manager_expiration_time_sec",
     Some(DEFAULT_CREDENTIALS_EXPIRATION_SEC),
     "Secrets Manager credentials' expiration time in seconds.",
 );
@@ -132,7 +132,7 @@ impl SecretsManagerConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`] if `secretsManagerSecretId` is
+    /// Returns [`Error::Configuration`] if `secrets_manager_secret_id` is
     /// missing, if the region cannot be resolved from the property or the ARN,
     /// or if either JSON key is configured to an empty string.
     pub fn from_props(
@@ -206,7 +206,7 @@ impl SecretsManagerConfig {
     }
 }
 
-/// Resolve the region from the `secretsManagerRegion` property, falling back to
+/// Resolve the region from the `secrets_manager_region` property, falling back to
 /// the region embedded in the secret ARN.
 fn resolve_region(props: &Properties, secret_id: &str) -> String {
     // The property has a non-empty default ("us-east-1"), so an explicitly-set

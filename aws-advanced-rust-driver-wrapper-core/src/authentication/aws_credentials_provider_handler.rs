@@ -88,7 +88,7 @@ pub trait AwsCredentialsProviderHandler: Send + Sync {
     /// Resolve an AWS credentials provider for the given host and properties.
     ///
     /// Return `Some(provider)` to use a custom provider, or `None` to fall back
-    /// to the default credential chain (respecting `awsProfile` if set).
+    /// to the default credential chain (respecting `aws_profile` if set).
     async fn get_aws_credentials_provider(
         &self,
         host_spec: &HostSpec,
@@ -100,7 +100,7 @@ pub trait AwsCredentialsProviderHandler: Send + Sync {
 ///
 /// Resolves credentials via `aws_config::defaults(...)`, which checks the full
 /// chain (environment variables, shared config/credentials profile, STS web
-/// identity, ECS/EKS container role, and EC2 IMDS). Respects the `awsProfile`
+/// identity, ECS/EKS container role, and EC2 IMDS). Respects the `aws_profile`
 /// connection property when set; when it is unset this behaves identically to
 /// `load_defaults`.
 ///

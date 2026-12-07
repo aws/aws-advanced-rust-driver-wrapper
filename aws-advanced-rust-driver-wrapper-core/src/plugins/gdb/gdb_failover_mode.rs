@@ -75,21 +75,21 @@ impl GdbFailoverMode {
     /// The canonical spelling, as it appears in configuration and documentation.
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::StrictWriter => "strict-writer",
-            Self::StrictHomeReader => "strict-home-reader",
-            Self::StrictOutOfHomeReader => "strict-out-of-home-reader",
-            Self::StrictAnyReader => "strict-any-reader",
-            Self::HomeReaderOrWriter => "home-reader-or-writer",
-            Self::OutOfHomeReaderOrWriter => "out-of-home-reader-or-writer",
-            Self::AnyReaderOrWriter => "any-reader-or-writer",
+            Self::StrictWriter => "strict_writer",
+            Self::StrictHomeReader => "strict_home_reader",
+            Self::StrictOutOfHomeReader => "strict_out_of_home_reader",
+            Self::StrictAnyReader => "strict_any_reader",
+            Self::HomeReaderOrWriter => "home_reader_or_writer",
+            Self::OutOfHomeReaderOrWriter => "out_of_home_reader_or_writer",
+            Self::AnyReaderOrWriter => "any_reader_or_writer",
         }
     }
 
     /// Parse a configured value.
     ///
     /// `None` means the property was not set, leaving the mode to be inferred from
-    /// the endpoint. Separators and case are not significant, so `strict-any-reader`,
-    /// `strict_any_reader`, and `StrictAnyReader` are all the same mode; an
+    /// the endpoint. Separators and case are not significant, so `strict_any_reader`,
+    /// `strict-any-reader`, and `StrictAnyReader` are all the same mode; an
     /// unrecognized value is an error rather than a silent fallback.
     pub fn parse(value: Option<&str>) -> Result<Option<Self>, Error> {
         let Some(value) = value else {
@@ -208,7 +208,7 @@ mod tests {
     #[case::squashed("strictanyreader")]
     #[case::pascal("StrictAnyReader")]
     #[case::shouted("STRICT-ANY-READER")]
-    #[case::padded("  strict-any-reader  ")]
+    #[case::padded("  strict_any_reader  ")]
     #[case::mixed_separators("strict_any-reader")]
     fn separators_and_case_are_not_significant(#[case] value: &str) {
         assert_eq!(
@@ -227,7 +227,7 @@ mod tests {
 
     #[rstest]
     #[case::nonsense("sideways")]
-    #[case::single_region_mode("strict-reader")]
+    #[case::single_region_mode("strict_reader")]
     #[case::partial("strict")]
     #[case::invented("writer-reelected")]
     fn an_unrecognized_mode_is_rejected(#[case] value: &str) {
@@ -237,14 +237,14 @@ mod tests {
 
         assert!(err.contains(value), "{err}");
         // The message lists the alternatives, since the names are not guessable.
-        assert!(err.contains("strict-out-of-home-reader"), "{err}");
+        assert!(err.contains("strict_out_of_home_reader"), "{err}");
     }
 
     #[test]
     fn the_single_region_reader_mode_is_not_accepted() {
-        // `strict-reader` is the single-region spelling. In a global cluster it is
+        // `strict_reader` is the single-region spelling. In a global cluster it is
         // ambiguous about region, so the user has to say which they meant.
-        assert!(GdbFailoverMode::parse(Some("strict-reader")).is_err());
+        assert!(GdbFailoverMode::parse(Some("strict_reader")).is_err());
     }
 
     // ─── Role verification ───────────────────────────────────────────────────
@@ -452,7 +452,7 @@ mod tests {
     fn display_matches_the_configured_spelling() {
         assert_eq!(
             GdbFailoverMode::OutOfHomeReaderOrWriter.to_string(),
-            "out-of-home-reader-or-writer"
+            "out_of_home_reader_or_writer"
         );
     }
 }

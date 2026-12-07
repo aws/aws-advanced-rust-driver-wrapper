@@ -132,7 +132,7 @@ where
     );
 
     // Built here because this is where the owned handles a plugin chain needs exist, and
-    // installed on the shared container under this connection's `bgdId` so every chain
+    // installed on the shared container under this connection's `bgd_id` so every chain
     // that serves the same deployment resolves the same factory. Only a chain that holds
     // the plugin installs one, since nothing else reads it.
     if chain_has_blue_green(&plugins) {
@@ -459,18 +459,18 @@ mod preset_tests {
     fn presets_fill_unset_properties() {
         let mut props = Properties::new();
         let mut presets = Properties::new();
-        presets.set("connectTimeout", "10000");
+        presets.set("connect_timeout", "10000");
         apply_property_presets(&mut props, &presets);
-        assert_eq!(props.get("connectTimeout"), Some("10000"));
+        assert_eq!(props.get("connect_timeout"), Some("10000"));
     }
 
     #[test]
     fn user_values_win_over_presets() {
         let mut props = Properties::new();
-        props.set("connectTimeout", "2500");
+        props.set("connect_timeout", "2500");
         let mut presets = Properties::new();
-        presets.set("connectTimeout", "10000");
+        presets.set("connect_timeout", "10000");
         apply_property_presets(&mut props, &presets);
-        assert_eq!(props.get("connectTimeout"), Some("2500"));
+        assert_eq!(props.get("connect_timeout"), Some("2500"));
     }
 }
