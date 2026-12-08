@@ -20,7 +20,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 documentation.workspace = true
-description = "Deadpool-managed external connection pool for the AWS Advanced Rust Wrapper sqlx-mysql connection"
+description = "Deadpool-managed external connection pool for the AWS Advanced Rust Driver Wrapper sqlx-mysql connection"
 
 [features]
 default = []

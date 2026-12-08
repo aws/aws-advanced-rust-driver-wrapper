@@ -20,7 +20,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 documentation.workspace = true
-description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
+description = "Core plugin chain and dialect infrastructure for the AWS Advanced Rust Driver Wrapper"
 
 [features]
 default = []
