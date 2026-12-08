@@ -102,10 +102,6 @@ impl AuroraStaleDnsHelper {
             plugin_service.refresh_host_list(plugins, props).await?;
         }
 
-        // Uncomment this line when debugging
-        // TODO: Add log_topology function
-        //log::debug!(log_topology(plugin_service.all_hosts()));
-
         let cached_writer = self.writer_host_spec.lock().unwrap().clone();
         let writer_host = if cached_writer.is_some() {
             cached_writer
@@ -152,13 +148,6 @@ impl AuroraStaleDnsHelper {
                     "[AuroraStaleDnsHelper] Stale DNS data detected. Opening a connection to '{}'.",
                     writer_host.url()
                 );
-
-                // TODO: Uncomment this when telemetry is implemented
-                /*
-                if self.stale_dns_detected_counter.is_some() {
-                    self.stale_dns_detected_counter.inc();
-                }
-                */
 
                 let allowed_hosts = plugin_service.hosts(&core_services);
                 if !utils::contains_host_and_port(allowed_hosts, &writer_host.host_and_port()) {
