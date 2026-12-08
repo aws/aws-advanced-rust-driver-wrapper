@@ -21,7 +21,7 @@ use aws_credential_types::Credentials;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::plugins::iam::properties::IAM_REGION;
 use crate::properties::Properties;
@@ -70,13 +70,13 @@ pub(crate) fn get_iam_region_property(props: &Properties) -> Option<&str> {
 /// The region in an RDS hostname.
 ///
 /// A global writer endpoint carries none; see [`super::gdb_region`].
-pub(crate) fn get_region_from_host(host: &str) -> Result<String, PluginError> {
+pub(crate) fn get_region_from_host(host: &str) -> Result<String, Error> {
     rds_utils::get_rds_region(host).ok_or_else(|| region_not_found(host))
 }
 
 /// The error for a host whose signing region cannot be determined.
-pub(crate) fn region_not_found(host: &str) -> PluginError {
-    PluginError::configuration(format!(
+pub(crate) fn region_not_found(host: &str) -> Error {
+    Error::configuration(format!(
         "Unable to determine the connection region for '{host}'. If you are using a \
          non-standard RDS URL, please set the '{}' property.",
         IAM_REGION.name

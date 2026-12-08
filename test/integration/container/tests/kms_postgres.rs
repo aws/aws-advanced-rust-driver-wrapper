@@ -45,8 +45,8 @@ use aws_rust_integration_tests::{
 };
 use aws_sdk_kms::types::DataKeySpec;
 use aws_tokio_postgres::{
-    App, AwsGenericClient, PluginError, Row, ToAwsStatement, TokioDriverDialect,
-    TokioPgClientWrapper, connect,
+    App, AwsGenericClient, Error, Row, ToAwsStatement, TokioDriverDialect, TokioPgClientWrapper,
+    connect,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -1506,7 +1506,7 @@ async fn write_through<S>(
     method: EntryPoint,
     statement: &S,
     params: &[&(dyn ToSql + Sync)],
-) -> Result<(), PluginError>
+) -> Result<(), Error>
 where
     S: ?Sized + ToAwsStatement,
 {
@@ -1531,7 +1531,7 @@ async fn read_through<S>(
     method: EntryPoint,
     statement: &S,
     params: &[&(dyn ToSql + Sync)],
-) -> Result<Row, PluginError>
+) -> Result<Row, Error>
 where
     S: ?Sized + ToAwsStatement,
 {
@@ -1834,7 +1834,7 @@ async fn kms_simple_query_guard() {
     assert!(
         matches!(
             err,
-            PluginError::Encryption(
+            Error::Encryption(
                 aws_advanced_rust_driver_wrapper_core::EncryptionError::ResultNotDescribable
             )
         ),
@@ -2243,9 +2243,9 @@ async fn kms_unlisted_column_writes_rely_on_the_trigger() {
 /// SQLSTATE (`P0001`, a PL/pgSQL `RAISE EXCEPTION`). A client-side failure, such
 /// as a type mismatch, carries no SQLSTATE and fails this check, so the trigger
 /// must actually have run.
-fn assert_trigger_rejected<T: std::fmt::Debug>(result: Result<T, PluginError>, case: &str) {
+fn assert_trigger_rejected<T: std::fmt::Debug>(result: Result<T, Error>, case: &str) {
     match result {
-        Err(PluginError::Driver(e)) => assert_eq!(
+        Err(Error::Driver(e)) => assert_eq!(
             e.info.sql_state.as_deref(),
             Some("P0001"),
             "{case}: expected the trigger's rejection, got {e}"

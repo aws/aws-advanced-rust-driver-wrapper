@@ -31,7 +31,7 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::host_selector::HostSelector;
 use crate::pipeline_context::PipelineContext;
@@ -64,7 +64,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -172,7 +172,7 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -203,25 +203,25 @@ impl ConnectionPluginTrait for DefaultConnectionPlugin {
         role: Option<&HostRole>,
         strategy: &str,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         if role.copied() == Some(HostRole::Unknown) {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "Host selection requires a Writer or Reader role, not Unknown.",
             ));
         }
 
         if hosts.is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "No hosts available for host selection.",
             ));
         }
 
         let selector = HostSelector::from_strategy_name(strategy).ok_or_else(|| {
-            PluginError::configuration(format!("Unsupported host selection strategy: {}", strategy))
+            Error::configuration(format!("Unsupported host selection strategy: {}", strategy))
         })?;
 
         selector.get_host(hosts, role.copied(), &ctx.props())
@@ -248,7 +248,7 @@ impl DefaultConnectionPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _open_func: &OpenFunc<'_, D>,
         force: bool,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -267,9 +267,10 @@ impl DefaultConnectionPlugin {
         log::trace!(
             "[DefaultConnectionPlugin] open() - built connection URL, connecting via driver dialect"
         );
-        let connect_props = ctx.parser.parse(&url).map_err(|e| {
-            PluginError::configuration(format!("failed to parse connection URL: {e}"))
-        })?;
+        let connect_props = ctx
+            .parser
+            .parse(&url)
+            .map_err(|e| Error::configuration(format!("failed to parse connection URL: {e}")))?;
 
         let manager = ctx.connection_provider_manager;
         let mut wrapper = if force {

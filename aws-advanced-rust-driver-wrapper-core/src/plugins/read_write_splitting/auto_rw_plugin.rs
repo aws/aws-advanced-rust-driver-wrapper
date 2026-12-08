@@ -31,7 +31,7 @@ use enumset::EnumSet;
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
@@ -106,7 +106,7 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -318,7 +318,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(7u8))
             })
@@ -348,7 +348,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = DBMethod::new(db_method::PREPARE, false, false, false, false);
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(3u8))
             })
@@ -390,7 +390,7 @@ mod tests {
         let ctx = env.ctx();
         plant_plain_read(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(2u8))
             })
@@ -423,7 +423,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(1u8))
             })
@@ -451,7 +451,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(2u8))
             })
@@ -484,7 +484,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 // Must never run: a fatal topology refresh short-circuits before execute.
                 (w, Ok(3u8))
@@ -523,7 +523,7 @@ mod tests {
         // No routing hint → SQL signal falls back to Writer → wants to switch to the
         // writer, whose connect is scripted to fail.
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 // Must never run: the fatal writer-switch failure short-circuits execute.
                 (w, Ok(5u8))
@@ -559,7 +559,7 @@ mod tests {
         let ctx = env.ctx();
         let terminal: Box<OpenFunc<'static, ScriptedDialect>> = Box::new(|_host: &HostSpec| {
             Box::pin(async { Ok(MockWrapper::new()) })
-                as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+                as Pin<Box<dyn Future<Output = Result<MockWrapper, Error>> + Send>>
         });
         env.auto_plugin()
             .open(
@@ -593,7 +593,7 @@ mod tests {
         // No routing hint → SQL signal falls back to Writer; already on the writer, so no
         // switch.
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(9u8))
             })
@@ -630,7 +630,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(4u8))
             })
@@ -662,7 +662,7 @@ mod tests {
         let ctx = env.ctx();
         // No routing hint → SQL signal falls back to Writer.
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(5u8))
             })
@@ -694,7 +694,7 @@ mod tests {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
-        let result: Result<u8, PluginError> =
+        let result: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, &ctx, &method, |w| async move {
                 (w, Ok(6u8))
             })
@@ -742,7 +742,7 @@ mod tests {
         env
     }
 
-    async fn run_read(env: &Env) -> Result<u8, PluginError> {
+    async fn run_read(env: &Env) -> Result<u8, Error> {
         let ctx = env.ctx();
         plant_read_decision(&ctx);
         let method = exec_method();
@@ -957,7 +957,7 @@ mod tests {
             &ctx,
         );
         assert!(
-            matches!(result, Err(PluginError::HostSelection(_))),
+            matches!(result, Err(Error::HostSelection(_))),
             "a multi-host cluster with no reader must report the selection error, \
              not an unsupported strategy, got {result:?}"
         );
@@ -1035,7 +1035,7 @@ mod tests {
     /// Run one execute call on `env` with the SqlContext already planted on `ctx`.
     async fn run_once(env: &Env, ctx: &PipelineContext<'_, ScriptedDialect, MockParser>) {
         let method = exec_method();
-        let _: Result<u8, PluginError> =
+        let _: Result<u8, Error> =
             crate::plugin_manager::run_execute(&env.plugins, ctx, &method, |w| async move {
                 (w, Ok(0u8))
             })
@@ -1448,7 +1448,7 @@ mod tests {
     }
 
     /// Open the initial connection through the chain to the given host.
-    async fn open_initial(env: &Env, target: &HostSpec) -> Result<(), PluginError> {
+    async fn open_initial(env: &Env, target: &HostSpec) -> Result<(), Error> {
         let ctx = env.ctx();
         crate::plugin_manager::run_open(&env.plugins, target, &ctx, None, true)
             .await
@@ -1523,7 +1523,7 @@ mod tests {
             .await
             .expect_err("an unknown host role must be rejected");
         assert!(
-            matches!(err, PluginError::Configuration(_)),
+            matches!(err, Error::Configuration(_)),
             "expected a configuration error, got {err:?}"
         );
     }
@@ -1541,7 +1541,7 @@ mod tests {
             .await
             .expect_err("an unsupported reader strategy must be rejected");
         assert!(
-            matches!(err, PluginError::Configuration(_)),
+            matches!(err, Error::Configuration(_)),
             "expected a configuration error, got {err:?}"
         );
     }

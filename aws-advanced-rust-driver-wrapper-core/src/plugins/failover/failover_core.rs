@@ -24,8 +24,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::{
-    ClientWrapper, ConnectionStringParser, DriverDialect, HostAvailability, HostSpec,
-    PipelineContext, PluginError, PluginServiceHolder, Properties, RdsUrlType, TransactionState,
+    ClientWrapper, ConnectionStringParser, DriverDialect, Error, HostAvailability, HostSpec,
+    PipelineContext, PluginServiceHolder, Properties, RdsUrlType, TransactionState,
     db_method::{self, DBMethod},
     error_handler::ErrorCategory,
     failover_error::FailoverError,
@@ -148,7 +148,7 @@ impl FailoverCore {
         scope: &FailoverScope,
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         if self.rds_url_type().is_some() {
             return Ok(());
         }
@@ -156,7 +156,7 @@ impl FailoverCore {
         let initial_host_spec = plugin_service
             .initial_connection_host_spec()
             .ok_or_else(|| {
-                PluginError::configuration("failover: initial connection host spec is not set")
+                Error::configuration("failover: initial connection host spec is not set")
             })?;
         let url_type = rds_utils::identify_rds_type(&initial_host_spec.host);
 
@@ -180,7 +180,7 @@ impl FailoverCore {
     pub(crate) fn should_err_trigger_connection_switch<D: DriverDialect + 'static>(
         &self,
         scope: &FailoverScope,
-        err: &PluginError,
+        err: &Error,
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
     ) -> bool {
@@ -199,7 +199,7 @@ impl FailoverCore {
             return false;
         }
 
-        let err_cat = plugin_service.classify_plugin_error(err);
+        let err_cat = plugin_service.classify_wrapper_error(err);
 
         // A read-only error means the host was demoted. Only a mode that insists on
         // a writer has to move; a reader-tolerant mode is already where it wants to be.
@@ -261,7 +261,7 @@ impl FailoverCore {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<Option<(D::Wrapper, HostSpec)>, PluginError>
+    ) -> Result<Option<(D::Wrapper, HostSpec)>, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -292,8 +292,8 @@ impl FailoverCore {
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
         wrapper: &mut Option<D::Wrapper>,
-        err: PluginError,
-    ) -> PluginError
+        err: Error,
+    ) -> Error
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -304,7 +304,7 @@ impl FailoverCore {
                 Some(failed) => {
                     invalidate_current_connection(
                         failed,
-                        plugin_service.classify_plugin_error(&err),
+                        plugin_service.classify_wrapper_error(&err),
                     )
                     .await
                 }
@@ -325,7 +325,7 @@ impl FailoverCore {
                     let _ = plugin_service
                         .set_current_connection(plugins, wrapper, conn, host_spec, None)
                         .await;
-                    return PluginError::Failover(Self::return_failover_success(
+                    return Error::Failover(Self::return_failover_success(
                         plugin_service,
                         was_in_transaction,
                     ));
@@ -347,7 +347,7 @@ impl FailoverCore {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -370,7 +370,7 @@ impl FailoverCore {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -380,7 +380,7 @@ impl FailoverCore {
 
         // Reject negative failover timeout values on connect.
         if FAILOVER_TIMEOUT_MS.get_u64(props).is_none() {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Parameter '{}' must be a non-negative number of milliseconds.",
                 FAILOVER_TIMEOUT_MS.name
             )));
@@ -401,9 +401,7 @@ impl FailoverCore {
             if let Some(conn) = conn {
                 return Ok(conn);
             } else {
-                return Err(PluginError::HostSelection(
-                    STALE_DNS_NO_WRITER_MSG.to_string(),
-                ));
+                return Err(Error::HostSelection(STALE_DNS_NO_WRITER_MSG.to_string()));
             }
         }
 
@@ -464,9 +462,7 @@ impl FailoverCore {
         // instance-level writer to redirect to" that way. Report it instead of
         // unwrapping, so callers can retry rather than take a panic.
         let Some(conn) = conn else {
-            return Err(PluginError::HostSelection(
-                STALE_DNS_NO_WRITER_MSG.to_string(),
-            ));
+            return Err(Error::HostSelection(STALE_DNS_NO_WRITER_MSG.to_string()));
         };
 
         if is_initial_connection {

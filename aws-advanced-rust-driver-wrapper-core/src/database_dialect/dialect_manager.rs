@@ -26,7 +26,7 @@ use jiff::Timestamp;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::DatabaseFamily;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::properties::Properties;
 use crate::property_definition;
 
@@ -59,14 +59,14 @@ pub fn get_dialect(
     url: &str,
     props: &Properties,
     family: DatabaseFamily,
-) -> Result<DialectInfo, PluginError> {
+) -> Result<DialectInfo, Error> {
     // An explicitly empty value should fallthrough to detection instead of erroring.
     if let Some(user_dialect) = property_definition::DIALECT
         .get_string(props)
         .filter(|code| !code.is_empty())
     {
         let dialect = DatabaseDialect::from_code(user_dialect).ok_or_else(|| {
-            PluginError::Configuration(format!(
+            Error::Configuration(format!(
                 "Unknown dialect code '{}'. Valid codes: {}",
                 user_dialect,
                 DatabaseDialect::valid_codes().join(", ")
@@ -107,7 +107,7 @@ pub async fn get_dialect_on_connect(
     original_url: &str,
     host_url: &str,
     executor: &mut impl QueryExecutor,
-) -> Result<DatabaseDialect, PluginError> {
+) -> Result<DatabaseDialect, Error> {
     if !can_update {
         return Ok(dialect);
     }
@@ -115,7 +115,7 @@ pub async fn get_dialect_on_connect(
     let confirmed = dialect.try_upgrade(executor).await?;
 
     if matches!(confirmed, DatabaseDialect::Unknown) {
-        return Err(PluginError::Configuration(format!(
+        return Err(Error::Configuration(format!(
             "Unable to determine the database dialect. \
              No candidate matched the live connection. \
              Set the '{}' property to specify it explicitly.",
@@ -175,7 +175,7 @@ mod tests {
         let mut props = Properties::new();
         property_definition::DIALECT.set(&mut props, "unknown");
         let result = get_dialect("localhost", &props, DatabaseFamily::Postgres);
-        assert!(matches!(result, Err(PluginError::Configuration(_))));
+        assert!(matches!(result, Err(Error::Configuration(_))));
     }
 
     /// An explicitly empty `wrapperDialect=` falls through to detection instead of
@@ -197,6 +197,6 @@ mod tests {
         let mut props = Properties::new();
         property_definition::DIALECT.set(&mut props, "not-a-real-code");
         let result = get_dialect("localhost", &props, DatabaseFamily::Postgres);
-        assert!(matches!(result, Err(PluginError::Configuration(_))));
+        assert!(matches!(result, Err(Error::Configuration(_))));
     }
 }

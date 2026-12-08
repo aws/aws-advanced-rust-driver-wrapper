@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use url::Url;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::properties::{Properties, WrapperProperty};
 
 /// Character allowlist for an Identity Provider URL.
@@ -90,10 +90,10 @@ pub(crate) fn normalize_host(value: &str) -> Option<String> {
 }
 
 /// Read the Identity Provider host from the `idpEndpoint` value.
-pub(crate) fn idp_host(endpoint: Option<&str>) -> Result<String, PluginError> {
+pub(crate) fn idp_host(endpoint: Option<&str>) -> Result<String, Error> {
     let endpoint = endpoint.unwrap_or_default();
     normalize_host(endpoint).ok_or_else(|| {
-        PluginError::configuration(format!(
+        Error::configuration(format!(
             "The 'idpEndpoint' property must be a host name or host:port, optionally prefixed \
              with http:// or https://, but is '{endpoint}'."
         ))
@@ -200,7 +200,7 @@ fn numeric_character_reference(tail: &str) -> Option<(char, usize)> {
 pub(crate) fn parse_allowed_redirect_hosts(
     idp_host: &str,
     allowed_redirect_hosts: Option<&str>,
-) -> Result<Vec<String>, PluginError> {
+) -> Result<Vec<String>, Error> {
     let mut hosts = vec![idp_host.to_string()];
 
     for entry in allowed_redirect_hosts
@@ -210,14 +210,14 @@ pub(crate) fn parse_allowed_redirect_hosts(
         .filter(|entry| !entry.is_empty())
     {
         if entry.contains('*') {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Invalid 'idpAllowedRedirectHosts' entry '{entry}'. Hosts are matched exactly; \
                  wildcards are not supported."
             )));
         }
 
         let host = normalize_host(entry).ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "Invalid 'idpAllowedRedirectHosts' entry '{entry}'."
             ))
         })?;
@@ -237,9 +237,9 @@ pub(crate) fn validate_url(
     url: &str,
     expected_host: &str,
     require_https: bool,
-) -> Result<(), PluginError> {
+) -> Result<(), Error> {
     let invalid = || {
-        PluginError::configuration(format!(
+        Error::configuration(format!(
             "Invalid Identity Provider URL: '{url}'. {}",
             if require_https {
                 "Only the HTTPS scheme is allowed for the 'idpEndpoint'. Set \

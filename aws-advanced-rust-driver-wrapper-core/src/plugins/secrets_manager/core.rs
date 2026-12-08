@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::PluginError;
+use crate::Error;
 use crate::core_services_container::CoreServicesContainer;
 use crate::properties::Properties;
 
@@ -136,7 +136,7 @@ impl SecretsManagerCore {
         props: &Properties,
         fetcher: Arc<dyn SecretFetcher>,
         strategy: RefreshStrategy,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let config =
             SecretsManagerConfig::from_props(props, |secs| strategy.resolve_expiration_secs(secs))?;
         Ok(Self {
@@ -165,7 +165,7 @@ impl SecretsManagerCore {
         &self,
         core_services: &Arc<CoreServicesContainer>,
         force_refetch: bool,
-    ) -> Result<SecretOutcome, PluginError> {
+    ) -> Result<SecretOutcome, Error> {
         let cache_key = self.config.cache_key();
         let cached = core_services.storage_service.get_secrets(&cache_key, true);
 
@@ -210,7 +210,7 @@ impl SecretsManagerCore {
     pub async fn fetch_and_store_secret(
         &self,
         core_services: &CoreServicesContainer,
-    ) -> Result<Secret, PluginError> {
+    ) -> Result<Secret, Error> {
         let secret = Self::fetch_parse_store(&self.fetcher, &self.config, core_services).await?;
         Ok(secret)
     }
@@ -221,7 +221,7 @@ impl SecretsManagerCore {
         fetcher: &Arc<dyn SecretFetcher>,
         config: &SecretsManagerConfig,
         core_services: &CoreServicesContainer,
-    ) -> Result<Secret, PluginError> {
+    ) -> Result<Secret, Error> {
         log::debug!("[SecretsManager] Fetching, parsing, and storing secret.");
         let secret_string = fetcher.fetch_secret_string(config).await?;
         let secret = Self::parse_secret(config, &secret_string)?;
@@ -235,12 +235,9 @@ impl SecretsManagerCore {
 
     /// Parse the raw JSON secret payload into a [`Secret`], reading the
     /// configured username/password keys and stamping the expiration.
-    fn parse_secret(
-        config: &SecretsManagerConfig,
-        secret_string: &str,
-    ) -> Result<Secret, PluginError> {
+    fn parse_secret(config: &SecretsManagerConfig, secret_string: &str) -> Result<Secret, Error> {
         let json: Value = serde_json::from_str(secret_string)
-            .map_err(|e| PluginError::configuration(format!("Failed to parse secret JSON: {e}")))?;
+            .map_err(|e| Error::configuration(format!("Failed to parse secret JSON: {e}")))?;
 
         let username = json
             .get(&config.secret_username_key)
@@ -250,7 +247,7 @@ impl SecretsManagerCore {
             .and_then(Value::as_str);
 
         let (Some(username), Some(password)) = (username, password) else {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Secret is missing the configured keys '{}' and/or '{}'",
                 config.secret_username_key, config.secret_password_key
             )));
@@ -259,7 +256,7 @@ impl SecretsManagerCore {
         let expiration = jiff::Timestamp::now()
             .checked_add(jiff::Span::new().seconds(config.expiration.as_secs() as i64))
             .map_err(|e| {
-                PluginError::configuration(format!("Failed to compute secret expiration: {e}"))
+                Error::configuration(format!("Failed to compute secret expiration: {e}"))
             })?;
 
         Ok(Secret::new(username, password, expiration))
@@ -329,7 +326,7 @@ mod tests {
         async fn fetch_secret_string(
             &self,
             _config: &SecretsManagerConfig,
-        ) -> Result<String, PluginError> {
+        ) -> Result<String, Error> {
             *self.calls.lock().unwrap() += 1;
             Ok(self.payload.clone())
         }
@@ -359,7 +356,7 @@ mod tests {
         async fn fetch_secret_string(
             &self,
             _config: &SecretsManagerConfig,
-        ) -> Result<String, PluginError> {
+        ) -> Result<String, Error> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.gate.notified().await;
             Ok(self.payload.clone())
@@ -377,9 +374,9 @@ mod tests {
         async fn fetch_secret_string(
             &self,
             _config: &SecretsManagerConfig,
-        ) -> Result<String, PluginError> {
+        ) -> Result<String, Error> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(PluginError::configuration("boom"))
+            Err(Error::configuration("boom"))
         }
     }
 
@@ -442,7 +439,7 @@ mod tests {
         );
         let err =
             SecretsManagerCore::parse_secret(core.config(), r#"{"user":"alice"}"#).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]

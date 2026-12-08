@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use tokio::time::{Duration, Instant};
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostAvailability, HostAvailabilityStrategy, HostRole,
-    HostSpec, HostSpecBuilder, PipelineContext, PluginError, PluginServiceHolder, Properties,
+    ConnectionStringParser, DriverDialect, Error, HostAvailability, HostAvailabilityStrategy,
+    HostRole, HostSpec, HostSpecBuilder, PipelineContext, PluginServiceHolder, Properties,
     plugins::{
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
         failover::loop_result::LoopResult,
@@ -33,7 +33,7 @@ pub(crate) async fn get_writer_connection<D, P>(
     verify_role: bool,
     deadline: Instant,
     ctx: &PipelineContext<'_, D, P>,
-) -> Result<(D::Wrapper, HostSpec), PluginError>
+) -> Result<(D::Wrapper, HostSpec), Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -108,7 +108,7 @@ async fn loop_body<D, P>(
     // whether it ran out waiting for topology or waiting on hosts that refused.
     attempted: &mut bool,
     ctx: &PipelineContext<'_, D, P>,
-) -> Result<LoopResult<D>, PluginError>
+) -> Result<LoopResult<D>, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -127,9 +127,9 @@ where
                     .availability_strategy(host_availability_strategy.clone())
                     .availability(HostAvailability::Available)
                     .build()
-                    .map_err(PluginError::from)
+                    .map_err(Error::from)
             })
-            .collect::<Result<HashSet<HostSpec>, PluginError>>()?;
+            .collect::<Result<HashSet<HostSpec>, Error>>()?;
         let mut remaining_allowed_hosts: HashSet<HostSpec> = updated_allowed_hosts.clone();
 
         if remaining_allowed_hosts.is_empty() {
@@ -247,7 +247,7 @@ async fn connect_and_get_role<D, P>(
     skip: Option<PluginType>,
     candidate_host: &HostSpec,
     verify_role: &Option<HostRole>,
-) -> Result<(D::Wrapper, HostRole), PluginError>
+) -> Result<(D::Wrapper, HostRole), Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -280,7 +280,7 @@ pub(crate) async fn get_allowed_connection<D, P>(
     // has already spent its share.
     deadline: Instant,
     ctx: &PipelineContext<'_, D, P>,
-) -> Result<(D::Wrapper, HostSpec), PluginError>
+) -> Result<(D::Wrapper, HostSpec), Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -319,7 +319,7 @@ where
     // The two exhaustion causes need different responses, so they are reported
     // differently: a budget spent before any host was dialled means the earlier
     // phase consumed it, not that the hosts are unreachable.
-    Err(PluginError::timeout(if attempted {
+    Err(Error::timeout(if attempted {
         "every candidate refused a connection before the failover budget ran out"
     } else {
         "the failover budget was spent before any host could be attempted"

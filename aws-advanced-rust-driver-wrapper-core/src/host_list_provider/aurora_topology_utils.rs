@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use crate::database_dialect::TopologyInfo;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::HostSpec;
-use crate::{PluginError, database_dialect::dialect::DatabaseDialectType};
+use crate::{Error, database_dialect::dialect::DatabaseDialectType};
 
 use super::topology_utils::{TopologyUtils, verify_writer};
 
@@ -60,7 +60,7 @@ impl TopologyUtils for AuroraTopologyUtils {
         executor: &mut dyn QueryExecutor,
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         let instance_host_pattern = &instance_template.host;
 
         let default_port = if instance_template.is_port_specified() {
@@ -96,10 +96,7 @@ impl TopologyUtils for AuroraTopologyUtils {
         Ok(verify_writer(deduplicated))
     }
 
-    async fn is_writer_instance(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<bool, PluginError> {
+    async fn is_writer_instance(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         let writer_id_exists = executor
             .check_writer_id_exists(self.topology_info.writer_id_query, self.dialect_type)
             .await?;

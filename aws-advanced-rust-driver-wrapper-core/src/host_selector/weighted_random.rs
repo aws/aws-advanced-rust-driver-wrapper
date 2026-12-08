@@ -17,7 +17,7 @@ use std::sync::{LazyLock, Mutex};
 
 use rand::RngExt;
 
-use crate::PluginError;
+use crate::Error;
 use crate::host_info::HostSpec;
 use crate::properties::{Properties, WrapperProperty};
 
@@ -48,7 +48,7 @@ const DEFAULT_WEIGHT: i64 = 1;
 pub struct WeightedRandomSelector;
 
 impl Strategy for WeightedRandomSelector {
-    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, PluginError> {
+    fn select(&self, eligible: &[HostSpec], props: &Properties) -> Result<HostSpec, Error> {
         let pairs_value = WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS
             .get_string(props)
             .unwrap_or("")
@@ -69,7 +69,7 @@ impl Strategy for WeightedRandomSelector {
 
         let total_weight: i64 = weights.iter().sum();
         if total_weight <= 0 {
-            return Err(PluginError::HostSelection(
+            return Err(Error::HostSelection(
                 "Total weight is zero; cannot select host".into(),
             ));
         }

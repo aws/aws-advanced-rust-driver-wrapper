@@ -25,14 +25,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Future returned by ClientWrapper::rollback. Boxed to match the crate's
 /// async-in-trait style and to keep the trait usable behind generic bounds.
-pub type RollbackFuture<'a> = Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
+pub type RollbackFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 
 /// Future returned by the [`SessionStateMutable`] setters. Boxed, like [`RollbackFuture`],
 /// so the trait stays object-safe (`&mut dyn SessionStateMutable`) and the `Send` bound is
 /// explicit in the type. A setter may need to run SQL on the connection, which is why it
 /// returns a future and why it can fail.
-pub type SessionStateFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
+pub type SessionStateFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 
 /// An already-completed, successful [`SessionStateFuture`], for setters with nothing to do
 /// (the trait defaults) or that only update a local flag.
@@ -40,7 +39,7 @@ pub fn session_state_ready<'a>() -> SessionStateFuture<'a> {
     Box::pin(std::future::ready(Ok(())))
 }
 
-use crate::PluginError;
+use crate::Error;
 // Defined with the other session-state types; re-exported here because the wrapper
 // trait below is built around it.
 use crate::states::session_state::IsolationLevel;

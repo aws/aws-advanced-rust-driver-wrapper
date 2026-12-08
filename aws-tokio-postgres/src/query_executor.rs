@@ -26,9 +26,7 @@ use aws_advanced_rust_driver_wrapper_core::driver_dialect::query_executor::{
 };
 use aws_advanced_rust_driver_wrapper_core::errors::sql_state;
 use aws_advanced_rust_driver_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
-use aws_advanced_rust_driver_wrapper_core::{
-    DriverError, ErrorInfo, HostAvailability, PluginError,
-};
+use aws_advanced_rust_driver_wrapper_core::{DriverError, Error, ErrorInfo, HostAvailability};
 use jiff::Timestamp;
 use tokio_postgres::Row;
 
@@ -59,9 +57,7 @@ fn decode_column(row: &Row, i: usize) -> SqlValue {
 /// being unreachable). A failed initial connect carries no `DbError` and is not
 /// `is_closed()`, so this is the only signal that the failure was a network one.
 fn is_connect_level_io_failure(err: &tokio_postgres::Error) -> bool {
-    use std::error::Error;
-
-    let mut source: Option<&(dyn Error + 'static)> = Some(err);
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(e) = source {
         if let Some(io_err) = e.downcast_ref::<std::io::Error>()
             && is_transport_failure_kind(io_err.kind())
@@ -132,10 +128,10 @@ fn derive_error_info(
     }
 }
 
-/// Convert a tokio_postgres::Error directly into a PluginError with extracted ErrorInfo.
-/// Convenience helper combining `pg_driver_error` + `PluginError::from`.
-pub fn pg_plugin_error(err: tokio_postgres::Error) -> PluginError {
-    PluginError::from(pg_driver_error(err))
+/// Convert a tokio_postgres::Error directly into an Error with extracted ErrorInfo.
+/// Convenience helper combining `pg_driver_error` + `Error::from`.
+pub fn pg_wrapper_error(err: tokio_postgres::Error) -> Error {
+    Error::from(pg_driver_error(err))
 }
 
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
@@ -274,7 +270,7 @@ impl QueryExecutor for TokioPgQueryExecutor<'_> {
                     let endpoint: String = row.try_get(1).map_err(pg_driver_error)?; // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
                     let instance_name: &str =
                         &endpoint[0..endpoint.find(".").ok_or_else(|| {
-                            DriverError::without_info(PluginError::from(format!(
+                            DriverError::without_info(Error::from(format!(
                                 "Endpoint malformed: could not extract instance name from {}",
                                 endpoint
                             )))
@@ -431,22 +427,22 @@ mod tests {
     }
 
     // =========================================================================
-    // pg_plugin_error — wraps into PluginError::Driver
+    // pg_wrapper_error — wraps into Error::Driver
     // =========================================================================
 
     #[rstest]
-    fn pg_plugin_error_returns_driver_variant() {
+    fn pg_wrapper_error_returns_driver_variant() {
         let err = tokio_postgres::Error::__private_api_timeout();
-        let plugin_err = pg_plugin_error(err);
-        assert!(matches!(plugin_err, PluginError::Driver(_)));
+        let plugin_err = pg_wrapper_error(err);
+        assert!(matches!(plugin_err, Error::Driver(_)));
     }
 
     #[rstest]
-    fn pg_plugin_error_preserves_source() {
+    fn pg_wrapper_error_preserves_source() {
         let err = tokio_postgres::Error::__private_api_timeout();
-        let plugin_err = pg_plugin_error(err);
+        let plugin_err = pg_wrapper_error(err);
         match plugin_err {
-            PluginError::Driver(de) => {
+            Error::Driver(de) => {
                 let source = de.source.downcast::<tokio_postgres::Error>().unwrap();
                 // Verify it's a valid error
                 assert!(!format!("{}", source).is_empty());
@@ -456,9 +452,9 @@ mod tests {
     }
 
     #[rstest]
-    fn pg_plugin_error_default_error_info_for_non_db_error() {
+    fn pg_wrapper_error_default_error_info_for_non_db_error() {
         let err = tokio_postgres::Error::__private_api_timeout();
-        let plugin_err = pg_plugin_error(err);
+        let plugin_err = pg_wrapper_error(err);
         assert_eq!(plugin_err.error_info(), &ErrorInfo::default());
     }
 }

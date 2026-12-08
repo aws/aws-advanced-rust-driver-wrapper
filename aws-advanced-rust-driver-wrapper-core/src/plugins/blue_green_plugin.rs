@@ -29,8 +29,8 @@ use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::host_info::HostSpec;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::MonitoringConnectFn;
@@ -423,8 +423,8 @@ impl BlueGreenPlugin {
     }
 
     /// Switchover did not leave the in-progress phase before the deadline.
-    fn switchover_timeout(timeout_ms: u64) -> PluginError {
-        PluginError::timeout(format!(
+    fn switchover_timeout(timeout_ms: u64) -> Error {
+        Error::timeout(format!(
             "Blue/Green Deployment switchover is still in progress after {} ms. \
              Adjust \"{}\" to allow more time.",
             timeout_ms, BG_CONNECT_TIMEOUT_MS.name
@@ -432,8 +432,8 @@ impl BlueGreenPlugin {
     }
 
     /// No corresponding node appeared for `host` before the deadline.
-    fn corresponding_node_timeout(host: &str, timeout_ms: u64) -> PluginError {
-        PluginError::timeout(format!(
+    fn corresponding_node_timeout(host: &str, timeout_ms: u64) -> Error {
+        Error::timeout(format!(
             "Blue/Green Deployment switchover is still in progress and a corresponding node \
              for '{host}' was not found after {timeout_ms} ms. \
              Adjust \"{}\" to allow more time.",
@@ -443,11 +443,7 @@ impl BlueGreenPlugin {
 
     /// Wait in a loop until the phase leaves IN_PROGRESS (Switchover) or the deadline passes.
     /// Returns Ok(()) when the phase changed, Err on timeout.
-    async fn wait_for_phase_change(
-        &self,
-        deadline: Instant,
-        timeout_ms: u64,
-    ) -> Result<(), PluginError> {
+    async fn wait_for_phase_change(&self, deadline: Instant, timeout_ms: u64) -> Result<(), Error> {
         let Some(provider) = self.get_provider() else {
             return Ok(());
         };
@@ -478,7 +474,7 @@ impl BlueGreenPlugin {
         host: &str,
         deadline: Instant,
         timeout_ms: u64,
-    ) -> Result<Option<String>, PluginError> {
+    ) -> Result<Option<String>, Error> {
         let Some(provider) = self.get_provider() else {
             return Ok(None);
         };
@@ -508,7 +504,7 @@ impl BlueGreenPlugin {
 
     /// Classify a connect error to determine if it's a login/auth failure.
     /// Login errors should not be retried during substitute routing.
-    fn classify_connect_error(&self, error: &PluginError) -> ErrorCategory {
+    fn classify_connect_error(&self, error: &Error) -> ErrorCategory {
         let info = error.error_info();
         match info.sql_state.as_deref() {
             Some(sql_state) => {
@@ -609,7 +605,7 @@ impl BlueGreenPlugin {
         ctx: &PipelineContext<'_, D, P>,
         iam_host: &str,
         connect_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -639,7 +635,7 @@ impl BlueGreenPlugin {
         iam_in_use: bool,
         iam_hosts: &IamHostPlan,
         connect_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -653,7 +649,7 @@ impl BlueGreenPlugin {
         // Splitting the last candidate off keeps "try the next one" and "give up" as
         // separate code paths, so neither needs a bounds check to tell them apart.
         let Some((last, earlier)) = iam_hosts.candidates.split_last() else {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Blue/Green switchover redirects this connection to '{}', which cannot be \
                  used to generate an IAM authentication token, and the routing rule names \
                  no host to use in its place.",
@@ -702,7 +698,7 @@ impl BlueGreenPlugin {
         ctx: &PipelineContext<'_, D, P>,
         iam_in_use: bool,
         connect_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -755,7 +751,7 @@ impl BlueGreenPlugin {
                         role,
                         status.phase
                     );
-                    return Err(PluginError::configuration(
+                    return Err(Error::configuration(
                         "Connection rejected: blue/green switchover in progress, endpoint is no longer valid.",
                     ));
                 }
@@ -892,7 +888,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -915,7 +911,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
         ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -971,7 +967,7 @@ impl ConnectionPluginTrait for BlueGreenPlugin {
                 .request_dispose(STALE_BLUE_CONNECTION_MSG);
             return (
                 Some(wrapper),
-                Err(PluginError::configuration(STALE_BLUE_CONNECTION_MSG)),
+                Err(Error::configuration(STALE_BLUE_CONNECTION_MSG)),
             );
         }
 
@@ -1410,7 +1406,7 @@ mod tests {
         use crate::connection_provider::ConnectionProviderManager;
         use crate::core_services_container::CoreServicesContainer;
         use crate::driver_dialect::DatabaseFamily;
-        use crate::errors::plugin_error::ErrorInfo;
+        use crate::errors::ErrorInfo;
         use crate::monitoring::blue_green::BlueGreenStatusProvider;
         use crate::tests::mock::{MockDialect, MockParser, MockWrapper};
         use std::future::Future;
@@ -1533,8 +1529,8 @@ mod tests {
                 .unwrap()
         }
 
-        fn driver_error(sql_state: &str) -> PluginError {
-            PluginError::driver_with_info(
+        fn driver_error(sql_state: &str) -> Error {
+            Error::driver_with_info(
                 std::io::Error::other(format!("simulated {sql_state}")),
                 ErrorInfo {
                     sql_state: Some(sql_state.to_string()),
@@ -1551,7 +1547,7 @@ mod tests {
         fn recording_open<'a>(
             ctx: &'a PipelineContext<'a, MockDialect, MockParser>,
             log: Arc<parking_lot::Mutex<Vec<Attempt>>>,
-            outcome: impl Fn(Option<&str>) -> Result<(), PluginError> + Send + Sync + 'a,
+            outcome: impl Fn(Option<&str>) -> Result<(), Error> + Send + Sync + 'a,
         ) -> Box<OpenFunc<'a, MockDialect>> {
             Box::new(move |_host_spec: &HostSpec| {
                 let props = ctx.props();
@@ -1560,7 +1556,7 @@ mod tests {
                 let result = outcome(iam_host.as_deref());
                 log.lock().push((iam_host, iam_port));
                 Box::pin(async move { result.map(|()| MockWrapper::new()) })
-                    as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+                    as Pin<Box<dyn Future<Output = Result<MockWrapper, Error>> + Send>>
             })
         }
 
@@ -1907,7 +1903,7 @@ mod tests {
                     .map(str::to_string);
                 log.lock().push((host_spec.host.clone(), role));
                 Box::pin(async move { Ok(MockWrapper::new()) })
-                    as Pin<Box<dyn Future<Output = Result<MockWrapper, PluginError>> + Send>>
+                    as Pin<Box<dyn Future<Output = Result<MockWrapper, Error>> + Send>>
             })
         }
 

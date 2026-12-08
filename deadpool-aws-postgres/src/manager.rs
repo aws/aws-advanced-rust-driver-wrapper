@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use aws_tokio_postgres::{App, AwsClient, AwsGenericClient, PluginError, TokioDriverDialect};
+use aws_tokio_postgres::{App, AwsClient, AwsGenericClient, Error, TokioDriverDialect};
 use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 use tokio_postgres::Socket;
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
@@ -74,9 +74,9 @@ where
     <Tls::TlsConnect as TlsConnect<Socket>>::Future: Send,
 {
     type Type = AwsClient<Tls>;
-    type Error = PluginError;
+    type Error = aws_tokio_postgres::Error;
 
-    async fn create(&self) -> Result<AwsClient<Tls>, PluginError> {
+    async fn create(&self) -> Result<AwsClient<Tls>, Error> {
         match &self.profile_name {
             None => AwsClient::connect(&self.conn_str, self.tls.clone(), &self.app).await,
             Some(profile) => {
@@ -95,7 +95,7 @@ where
         &self,
         client: &mut AwsClient<Tls>,
         _metrics: &Metrics,
-    ) -> RecycleResult<PluginError> {
+    ) -> RecycleResult<Error> {
         // Unconditional: tracked state can miss a transaction opened with raw
         // SQL, for example after a `BEGIN` batch that failed partway. It also
         // replaces the health check, because an aborted transaction rejects

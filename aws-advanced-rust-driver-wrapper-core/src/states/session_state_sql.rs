@@ -22,7 +22,7 @@
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 
-use crate::PluginError;
+use crate::Error;
 use crate::states::session_state::IsolationLevel;
 
 /// The SQL name of an isolation level, the same in Postgres and MySQL.
@@ -64,14 +64,14 @@ pub mod postgres {
     /// original connection. It must be a comma-separated list of identifiers, quoted
     /// identifiers or string literals; anything else is rejected, so no other SQL can be
     /// carried in.
-    pub fn set_schema_sql(search_path: &str) -> Result<String, PluginError> {
+    pub fn set_schema_sql(search_path: &str) -> Result<String, Error> {
         validate_search_path(search_path)?;
         Ok(format!("SET SESSION search_path TO {}", search_path.trim()))
     }
 
-    fn validate_search_path(search_path: &str) -> Result<(), PluginError> {
+    fn validate_search_path(search_path: &str) -> Result<(), Error> {
         let invalid =
-            || PluginError::configuration(format!("not a valid search_path list: {search_path:?}"));
+            || Error::configuration(format!("not a valid search_path list: {search_path:?}"));
 
         let tokens = Tokenizer::new(&PostgreSqlDialect {}, search_path)
             .tokenize()
@@ -137,9 +137,9 @@ pub mod mysql {
 
     /// Make `catalog` the session's current database. `catalog` is a plain database
     /// name (unquoted, as the session-change detector records it); it is quoted here.
-    pub fn set_catalog_sql(catalog: &str) -> Result<String, PluginError> {
+    pub fn set_catalog_sql(catalog: &str) -> Result<String, Error> {
         if catalog.is_empty() || catalog.contains('\0') {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "not a valid database name: {catalog:?}"
             )));
         }

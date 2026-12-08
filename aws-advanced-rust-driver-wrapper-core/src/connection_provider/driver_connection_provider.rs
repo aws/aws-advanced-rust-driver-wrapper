@@ -17,7 +17,7 @@
 
 use crate::connection_provider::{ConnectFuture, ConnectionProvider};
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_selector::HostSelector;
 use crate::properties::Properties;
@@ -53,9 +53,9 @@ impl<'d, D: DriverDialect + 'd> ConnectionProvider<D> for DriverConnectionProvid
         role: Option<HostRole>,
         strategy: &str,
         props: &Properties,
-    ) -> Result<HostSpec, PluginError> {
+    ) -> Result<HostSpec, Error> {
         let selector = HostSelector::from_strategy_name(strategy).ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "Unsupported host selection strategy '{strategy}' for DriverConnectionProvider"
             ))
         })?;
@@ -71,7 +71,7 @@ impl<'d, D: DriverDialect + 'd> ConnectionProvider<D> for DriverConnectionProvid
             self.dialect
                 .create_client_wrapper(props)
                 .await
-                .map_err(PluginError::from)
+                .map_err(Error::from)
         })
     }
 
@@ -85,7 +85,7 @@ mod tests {
     use super::*;
     use crate::db_method::DBMethod;
     use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily};
-    use crate::errors::plugin_error::DriverError;
+    use crate::errors::DriverError;
     use crate::host_info::HostAvailability;
     use crate::host_selector::{
         STRATEGY_HIGHEST_WEIGHT, STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN, STRATEGY_WEIGHTED_RANDOM,
@@ -226,7 +226,7 @@ mod tests {
             if !recognized {
                 let hosts = vec![make_host(0, HostRole::Writer, true)];
                 let res = provider.get_host_spec_by_strategy(&hosts, role, &strategy, &props);
-                prop_assert!(matches!(res, Err(PluginError::Configuration(_))));
+                prop_assert!(matches!(res, Err(Error::Configuration(_))));
             }
         }
 
@@ -304,7 +304,7 @@ mod tests {
         let hosts = vec![make_host(0, HostRole::Writer, true)];
         let props = Properties::new();
         let result = provider.get_host_spec_by_strategy(&hosts, None, strategy, &props);
-        assert!(matches!(result, Err(PluginError::Configuration(_))));
+        assert!(matches!(result, Err(Error::Configuration(_))));
     }
 
     #[rstest]
@@ -343,6 +343,6 @@ mod tests {
         let host_spec = make_host(0, HostRole::Writer, true);
         let props = Properties::new();
         let result = provider.connect(&host_spec, &props).await;
-        assert!(matches!(result, Err(PluginError::Driver(_))));
+        assert!(matches!(result, Err(Error::Driver(_))));
     }
 }

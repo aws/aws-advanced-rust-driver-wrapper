@@ -29,7 +29,7 @@ use crate::database_dialect::TopologyInfo;
 use crate::database_dialect::dialect::DatabaseDialectType;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::{CreateWrapperFuture, DatabaseFamily, DriverDialect, SqlValue};
-use crate::errors::plugin_error::{DriverError, ErrorInfo};
+use crate::errors::{DriverError, ErrorInfo};
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use std::collections::VecDeque;

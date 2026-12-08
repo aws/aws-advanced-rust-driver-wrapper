@@ -23,7 +23,7 @@
 
 use std::fmt;
 
-use crate::PluginError;
+use crate::Error;
 
 /// The maximum length, in bytes, of a PostgreSQL identifier.
 const MAX_IDENTIFIER_LEN: usize = 63;
@@ -42,14 +42,14 @@ impl SchemaName {
     /// contain only `[A-Za-z0-9_]`, and be at most 63 bytes. Any other input is
     /// rejected with a configuration error that names the offending value, which
     /// is a schema name and never a secret.
-    pub fn new(s: &str) -> Result<Self, PluginError> {
+    pub fn new(s: &str) -> Result<Self, Error> {
         if s.is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "schema name must not be empty".to_string(),
             ));
         }
         if s.len() > MAX_IDENTIFIER_LEN {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "schema name {s:?} exceeds the {MAX_IDENTIFIER_LEN}-byte identifier limit"
             )));
         }
@@ -57,12 +57,12 @@ impl SchemaName {
         let mut chars = s.chars();
         let first = chars.next().expect("non-empty checked above");
         if !(first.is_ascii_alphabetic() || first == '_') {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "schema name {s:?} must start with a letter or underscore"
             )));
         }
         if !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "schema name {s:?} may contain only letters, digits, and underscores"
             )));
         }
@@ -131,14 +131,14 @@ mod tests {
     #[case::trailing_paren("evil()")]
     fn rejects_invalid_identifiers(#[case] input: &str) {
         let err = SchemaName::new(input).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]
     fn rejects_a_64_byte_identifier() {
         let name: String = std::iter::repeat_n('a', 64).collect();
         let err = SchemaName::new(&name).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]

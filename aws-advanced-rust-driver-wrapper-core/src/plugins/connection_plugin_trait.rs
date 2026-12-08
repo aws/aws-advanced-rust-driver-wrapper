@@ -33,7 +33,7 @@ use async_trait::async_trait;
 use enumset::EnumSet;
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostRole, HostSpec, PipelineContext, PluginError,
+    ConnectionStringParser, DriverDialect, Error, HostRole, HostSpec, PipelineContext,
     db_method::DBMethod,
     node_change_options::NodeChangeOptions,
     old_connection_suggested_action::OldConnectionSuggestedAction,
@@ -65,7 +65,7 @@ pub trait ConnectionPlugin: Send + Sync {
         _ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -100,7 +100,7 @@ pub trait ConnectionPlugin: Send + Sync {
         _ctx: &PipelineContext<'_, D, P>,
         _is_initial_connection: bool,
         force_open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -127,12 +127,12 @@ pub trait ConnectionPlugin: Send + Sync {
         _role: Option<&HostRole>,
         _strategy: &str,
         _ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<HostSpec, PluginError>
+    ) -> Result<HostSpec, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        Err(PluginError::configuration(
+        Err(Error::configuration(
             "get_host_spec_by_strategy_from_hosts is not supported by this plugin.",
         ))
     }

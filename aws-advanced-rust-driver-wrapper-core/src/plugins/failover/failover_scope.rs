@@ -20,8 +20,8 @@
 //! reason.
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError,
-    PluginServiceHolder, Properties, RdsUrlType,
+    ConnectionStringParser, DriverDialect, Error, HostSpec, PipelineContext, PluginServiceHolder,
+    Properties, RdsUrlType,
     plugins::{
         connection_plugin::ConnectionPlugin as ConnectionPluginEnum,
         failover::regional_failover::RegionalFailover, gdb::global_failover::GlobalFailover,
@@ -53,7 +53,7 @@ impl FailoverScope {
         url_type: RdsUrlType,
         initial_host: &str,
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         match self {
             Self::Regional(regional) => regional.init(url_type, props),
             Self::Global(global) => global.init(url_type, initial_host, props),
@@ -84,7 +84,7 @@ impl FailoverScope {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,

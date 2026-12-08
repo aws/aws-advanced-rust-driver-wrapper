@@ -22,7 +22,7 @@ pub mod weighted_random;
 
 use std::collections::HashMap;
 
-use crate::PluginError;
+use crate::Error;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::properties::Properties;
 
@@ -69,7 +69,7 @@ impl HostSelector {
         hosts: &[HostSpec],
         role: Option<HostRole>,
         props: &Properties,
-    ) -> Result<HostSpec, PluginError> {
+    ) -> Result<HostSpec, Error> {
         let eligible = filter_eligible_hosts(hosts, role)?;
         delegate!(self, select, &eligible, props)
     }
@@ -89,7 +89,7 @@ impl HostSelector {
 fn filter_eligible_hosts(
     hosts: &[HostSpec],
     role: Option<HostRole>,
-) -> Result<Vec<HostSpec>, PluginError> {
+) -> Result<Vec<HostSpec>, Error> {
     let eligible: Vec<HostSpec> = hosts
         .iter()
         .filter(|h| {
@@ -99,7 +99,7 @@ fn filter_eligible_hosts(
         .collect();
 
     if eligible.is_empty() {
-        return Err(PluginError::HostSelection(format!(
+        return Err(Error::HostSelection(format!(
             "No eligible hosts found for role {:?}",
             role
         )));
@@ -107,7 +107,7 @@ fn filter_eligible_hosts(
     Ok(eligible)
 }
 
-fn parse_weight_pairs(input: &str) -> Result<HashMap<String, i64>, PluginError> {
+fn parse_weight_pairs(input: &str) -> Result<HashMap<String, i64>, Error> {
     let mut map = HashMap::new();
     for pair in input.split(',') {
         let pair = pair.trim();
@@ -119,7 +119,7 @@ fn parse_weight_pairs(input: &str) -> Result<HashMap<String, i64>, PluginError> 
         // yields a weight like "1:3" that fails integer parsing below, so the malformed
         // pair is rejected.
         let (host, weight_str) = pair.split_once(':').ok_or_else(|| {
-            PluginError::HostSelection(format!(
+            Error::HostSelection(format!(
                 "Invalid host weight pair format: '{}'. Expected '<host>:<weight>'",
                 pair
             ))
@@ -127,19 +127,19 @@ fn parse_weight_pairs(input: &str) -> Result<HashMap<String, i64>, PluginError> 
         let host = host.trim();
         let weight_str = weight_str.trim();
         if host.is_empty() || weight_str.is_empty() {
-            return Err(PluginError::HostSelection(format!(
+            return Err(Error::HostSelection(format!(
                 "Invalid host weight pair: '{}'. Host and weight must not be empty",
                 pair
             )));
         }
         let weight: i64 = weight_str.parse().map_err(|_| {
-            PluginError::HostSelection(format!(
+            Error::HostSelection(format!(
                 "Invalid weight '{}' in pair '{}': must be a valid integer",
                 weight_str, pair
             ))
         })?;
         if weight < 1 {
-            return Err(PluginError::HostSelection(format!(
+            return Err(Error::HostSelection(format!(
                 "Weight must be >= 1, got {} for host '{}'",
                 weight, host
             )));

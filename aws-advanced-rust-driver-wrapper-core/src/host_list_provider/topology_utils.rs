@@ -23,7 +23,7 @@
 
 use async_trait::async_trait;
 
-use crate::PluginError;
+use crate::Error;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::host_info::{HostRole, HostSpec};
 
@@ -44,13 +44,10 @@ pub trait TopologyUtils: Send + Sync {
         executor: &mut dyn QueryExecutor,
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError>;
+    ) -> Result<Option<Vec<HostSpec>>, Error>;
 
     /// Check whether the current connection is to a writer instance.
-    async fn is_writer_instance(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<bool, PluginError>;
+    async fn is_writer_instance(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error>;
 }
 
 /// Verify that exactly one writer exists in the host list.

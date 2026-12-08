@@ -29,7 +29,7 @@
 //!   DB_NAME     – defaults to "postgres"
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
@@ -63,7 +63,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install default CryptoProvider");
@@ -84,7 +84,7 @@ async fn main() -> Result<(), PluginError> {
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
     );
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
     let app = App::new();
     let mut client = connect(&app, &conn_str, tls).await?;
 

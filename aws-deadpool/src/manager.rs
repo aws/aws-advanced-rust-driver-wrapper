@@ -24,7 +24,7 @@
 use std::sync::Mutex;
 
 use aws_advanced_rust_driver_wrapper_core::property_definition::{PASSWORD, USER};
-use aws_advanced_rust_driver_wrapper_core::{PluginError, PooledDialect, Properties};
+use aws_advanced_rust_driver_wrapper_core::{Error, PooledDialect, Properties};
 use deadpool::managed::{Manager, Metrics, RecycleError, RecycleResult};
 
 /// The credentials the manager applies when opening a raw connection.
@@ -105,9 +105,9 @@ impl<D: PooledDialect> WrapperManager<D> {
 
 impl<D: PooledDialect> Manager for WrapperManager<D> {
     type Type = D::Pooled;
-    type Error = PluginError;
+    type Error = aws_advanced_rust_driver_wrapper_core::Error;
 
-    async fn create(&self) -> Result<D::Pooled, PluginError> {
+    async fn create(&self) -> Result<D::Pooled, Error> {
         // Clone the credentials out from under the lock so the lock is not held
         // across the raw connect, then overlay them onto the base props.
         let creds = self.current_credentials.lock().unwrap().clone();
@@ -116,11 +116,7 @@ impl<D: PooledDialect> Manager for WrapperManager<D> {
         self.dialect.create_pooled(&props).await
     }
 
-    async fn recycle(
-        &self,
-        conn: &mut D::Pooled,
-        _metrics: &Metrics,
-    ) -> RecycleResult<PluginError> {
+    async fn recycle(&self, conn: &mut D::Pooled, _metrics: &Metrics) -> RecycleResult<Error> {
         // Delegate liveness check + rollback to the dialect; a failure means
         // deadpool discards the connection.
         D::recycle_pooled(conn).await.map_err(RecycleError::Backend)
@@ -210,7 +206,7 @@ mod tests {
 
         // A recycle failure must map to a deadpool backend error so the pool discards.
         match result {
-            Err(RecycleError::Backend(PluginError::Configuration(msg))) => {
+            Err(RecycleError::Backend(Error::Configuration(msg))) => {
                 assert_eq!(msg, "dead connection");
             }
             other => panic!("expected backend error, got {other:?}"),

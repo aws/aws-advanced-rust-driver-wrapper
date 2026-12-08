@@ -19,7 +19,7 @@ use std::time::Duration;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect};
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::federated_auth::saml_utils;
 
 pub(crate) const MAX_IDP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -44,7 +44,7 @@ pub(crate) fn get_http_client(
     ssl_insecure: bool,
     allowed_redirect_hosts: Vec<String>,
     require_https: bool,
-) -> Result<Client, PluginError> {
+) -> Result<Client, Error> {
     let (socket_timeout_ms, connect_timeout_ms, total_timeout_ms) =
         resolve_timeouts(socket_timeout_ms, connect_timeout_ms);
 
@@ -68,9 +68,9 @@ pub(crate) fn get_http_client(
         builder = builder.tls_danger_accept_invalid_certs(true);
     }
 
-    builder.build().map_err(|e| {
-        PluginError::configuration(format!("Failed to initialize the HTTP client: {e}"))
-    })
+    builder
+        .build()
+        .map_err(|e| Error::configuration(format!("Failed to initialize the HTTP client: {e}")))
 }
 
 /// Cap the timeouts.
@@ -114,15 +114,15 @@ fn allowed_hosts_policy(allowed: Vec<String>, require_https: bool) -> redirect::
 /// `reqwest::Error` renders the full URL, query string included, in both its
 /// `Display` and `Debug` forms. The Okta SAML request carries a live one-time
 /// token there. This is the only place a `reqwest::Error` is formatted.
-pub(crate) fn map_http_error(context: &str, error: reqwest::Error) -> PluginError {
+pub(crate) fn map_http_error(context: &str, error: reqwest::Error) -> Error {
     let is_timeout = error.is_timeout();
     let error = error.without_url();
     let message = format!("{context}: {}", describe(&error));
 
     if is_timeout {
-        PluginError::timeout(message)
+        Error::timeout(message)
     } else {
-        PluginError::configuration(message)
+        Error::configuration(message)
     }
 }
 
@@ -170,7 +170,7 @@ pub(crate) async fn read_body_bounded(
     context: &str,
     mut response: Response,
     max_bytes: usize,
-) -> Result<(StatusCode, String, ResponseSummary), PluginError> {
+) -> Result<(StatusCode, String, ResponseSummary), Error> {
     let status = response.status();
 
     let content_type = response
@@ -221,7 +221,7 @@ pub(crate) async fn read_body_bounded(
 pub(crate) async fn send_and_read(
     context: &str,
     request: RequestBuilder,
-) -> Result<(StatusCode, String, ResponseSummary), PluginError> {
+) -> Result<(StatusCode, String, ResponseSummary), Error> {
     let response = request
         .send()
         .await
@@ -243,8 +243,8 @@ pub(crate) fn body_excerpt(body: &str) -> &str {
     &body[..end]
 }
 
-fn too_large(max_bytes: usize) -> PluginError {
-    PluginError::configuration(format!(
+fn too_large(max_bytes: usize) -> Error {
+    Error::configuration(format!(
         "The Identity Provider response exceeded the maximum size of {max_bytes} bytes."
     ))
 }

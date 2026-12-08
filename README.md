@@ -36,10 +36,10 @@ Create one `App` and open connections through it. Wrapper properties go in the c
 string alongside the driver's own:
 
 ```rust
-use aws_tokio_postgres::{App, AwsGenericClient, PluginError, connect};
+use aws_tokio_postgres::{App, AwsGenericClient, Error, connect};
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     let app = App::new();
     let tls = make_tls_connector(); // any tokio-postgres TLS connector
     let mut client = connect(

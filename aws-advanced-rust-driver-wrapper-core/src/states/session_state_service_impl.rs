@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    PluginError, Properties, SessionStateMutable,
+    Error, Properties, SessionStateMutable,
     client_wrapper::SessionValues,
     property_definition,
     states::{
@@ -32,11 +32,7 @@ pub struct SessionStateServiceImpl {
 
 /// Keep the first setter failure in `first_error` and log any later one, so every field
 /// can be attempted and the caller still learns that applying the session state failed.
-fn keep_first_error(
-    first_error: &mut Option<PluginError>,
-    field: &str,
-    result: Result<(), PluginError>,
-) {
+fn keep_first_error(first_error: &mut Option<Error>, field: &str, result: Result<(), Error>) {
     if let Err(error) = result {
         if first_error.is_none() {
             *first_error = Some(error);
@@ -49,7 +45,7 @@ fn keep_first_error(
 /// Log a failure to restore a pristine value. Restoring is best effort: the connection is
 /// about to be closed or returned to its pool, so a failure must not stop the remaining
 /// fields from being restored.
-fn log_restore_failure(field: &str, result: Result<(), PluginError>) {
+fn log_restore_failure(field: &str, result: Result<(), Error>) {
     if let Err(error) = result {
         log::warn!("[SessionStateService] failed to restore the pristine {field}: {error}");
     }
@@ -178,7 +174,7 @@ impl SessionStateService for SessionStateServiceImpl {
     }
 
     // Begin session transfer process
-    fn begin(&mut self) -> Result<(), PluginError> {
+    fn begin(&mut self) -> Result<(), Error> {
         // Bumped before any early return: a switch happened even when transfer is
         // disabled, and callers rely on the counter to detect it.
         self.switch_counter = self.switch_counter.wrapping_add(1);
@@ -189,7 +185,7 @@ impl SessionStateService for SessionStateServiceImpl {
         }
 
         if self.copy_session_state.is_some() {
-            return Err(PluginError::from(
+            return Err(Error::from(
                 "Previous session state transfer is not completed.",
             ));
         }
@@ -215,7 +211,7 @@ impl SessionStateService for SessionStateServiceImpl {
         &mut self,
         new_connection: &mut dyn SessionStateMutable,
         transfer_session_state_on_switch: Option<SessionStateFn>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         if !self.transfer_state_enabled_setting() {
             return Ok(());
         }
@@ -319,7 +315,7 @@ impl SessionStateService for SessionStateServiceImpl {
         &self,
         connection: &mut dyn SessionStateMutable,
         reset_session_state_on_close: Option<SessionStateFn>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         if !self.reset_state_enabled_setting() {
             return Ok(());
         }
@@ -460,9 +456,7 @@ mod tests {
         fn discard_open_transaction(&mut self) -> SessionStateFuture<'_> {
             self.calls.lock().unwrap().push("rollback".to_string());
             if self.fail_rollback {
-                return Box::pin(std::future::ready(Err(PluginError::from(
-                    "rollback rejected",
-                ))));
+                return Box::pin(std::future::ready(Err(Error::from("rollback rejected"))));
             }
             session_state_ready()
         }
@@ -470,9 +464,7 @@ mod tests {
         fn set_schema<'a>(&'a mut self, schema: &'a str) -> SessionStateFuture<'a> {
             self.calls.lock().unwrap().push(format!("schema={schema}"));
             if self.fail_schema {
-                return Box::pin(std::future::ready(Err(PluginError::from(
-                    "schema rejected",
-                ))));
+                return Box::pin(std::future::ready(Err(Error::from("schema rejected"))));
             }
             session_state_ready()
         }

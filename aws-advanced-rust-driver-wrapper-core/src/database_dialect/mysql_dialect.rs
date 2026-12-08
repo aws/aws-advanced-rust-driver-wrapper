@@ -22,14 +22,14 @@ use crate::database_dialect::global_aurora_mysql_dialect::GlobalAuroraMysqlDiale
 use crate::database_dialect::multi_az_cluster_mysql_dialect::MultiAzClusterMysqlDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MysqlDialect;
 
 impl Dialect for MysqlDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         // `SHOW VARIABLES` returns `(Variable_name, Value)` rows; the value is column 1.
         let rows = executor.query_rows(MYSQL_VERSION_QUERY).await?;
         Ok(rows.iter().any(|row| {
@@ -40,7 +40,7 @@ impl Dialect for MysqlDialect {
         }))
     }
 
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         match executor.query_bool(MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -51,7 +51,7 @@ impl Dialect for MysqlDialect {
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         Ok(executor.query_string_pair(MYSQL_HOST_ID_QUERY).await?)
     }
 

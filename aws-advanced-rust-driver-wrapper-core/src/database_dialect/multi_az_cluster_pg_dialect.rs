@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    DatabaseDialect, HostRole, PluginError, QueryExecutor,
+    DatabaseDialect, Error, HostRole, QueryExecutor,
     database_dialect::{
         HostListProviderType, TopologyInfo,
         constants::{
@@ -29,7 +29,7 @@ use crate::{
 pub struct MultiAzClusterPgDialect;
 
 impl Dialect for MultiAzClusterPgDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         match executor
             .query_string(MULTI_AZ_CLUSTER_PG_IS_RDS_CLUSTER_QUERY)
             .await
@@ -43,7 +43,7 @@ impl Dialect for MultiAzClusterPgDialect {
         }
     }
 
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         match executor.query_bool(PG_HOST_ROLE_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -54,7 +54,7 @@ impl Dialect for MultiAzClusterPgDialect {
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         Ok(executor.query_string_pair(RDS_PG_HOST_ID_QUERY).await?)
     }
 

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::PluginError;
+use crate::Error;
 use crate::properties::{Properties, WrapperProperty};
 
 /// Default Secrets Manager credentials' expiration time, in seconds (15m - 30s).
@@ -132,18 +132,18 @@ impl SecretsManagerConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginError::Configuration`] if `secretsManagerSecretId` is
+    /// Returns [`Error::Configuration`] if `secretsManagerSecretId` is
     /// missing, if the region cannot be resolved from the property or the ARN,
     /// or if either JSON key is configured to an empty string.
     pub fn from_props(
         props: &Properties,
         resolve_expiration: impl FnOnce(i64) -> i64,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let secret_id = SECRET_ID
             .get_string(props)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                PluginError::configuration(format!(
+                Error::configuration(format!(
                     "Missing required configuration parameter: {}",
                     SECRET_ID.name
                 ))
@@ -156,7 +156,7 @@ impl SecretsManagerConfig {
             .get_string(props)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                PluginError::configuration(format!("{} shouldn't be empty", SECRET_USERNAME.name))
+                Error::configuration(format!("{} shouldn't be empty", SECRET_USERNAME.name))
             })?
             .to_string();
 
@@ -164,7 +164,7 @@ impl SecretsManagerConfig {
             .get_string(props)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                PluginError::configuration(format!("{} shouldn't be empty", SECRET_PASSWORD.name))
+                Error::configuration(format!("{} shouldn't be empty", SECRET_PASSWORD.name))
             })?
             .to_string();
 
@@ -269,7 +269,7 @@ mod tests {
     fn from_props_missing_secret_id_errors() {
         let props = props_with(&[(REGION.name, "us-west-2")]);
         let err = SecretsManagerConfig::from_props(&props, identity).unwrap_err();
-        assert!(matches!(err, PluginError::Configuration(_)));
+        assert!(matches!(err, Error::Configuration(_)));
     }
 
     #[test]

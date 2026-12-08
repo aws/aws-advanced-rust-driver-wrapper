@@ -27,8 +27,8 @@ use std::sync::Mutex;
 use tokio::time::{Duration, Instant};
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError,
-    PluginServiceHolder, Properties, RdsUrlType,
+    ConnectionStringParser, DriverDialect, Error, HostSpec, PipelineContext, PluginServiceHolder,
+    Properties, RdsUrlType,
     failover_error::FailoverError,
     gdb::{RegionPosition, Regions},
     plugins::{
@@ -79,7 +79,7 @@ impl GlobalFailover {
         url_type: RdsUrlType,
         initial_host: &str,
         props: &Properties,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         let regions =
             Regions::resolve(FAILOVER_HOME_REGION.get_string(props), initial_host, props)?;
 
@@ -120,7 +120,7 @@ impl GlobalFailover {
         property: &crate::properties::WrapperProperty,
         url_type: RdsUrlType,
         props: &Properties,
-    ) -> Result<GdbFailoverMode, PluginError> {
+    ) -> Result<GdbFailoverMode, Error> {
         if let Some(mode) = GdbFailoverMode::parse(property.get_string(props))? {
             return Ok(mode);
         }
@@ -236,20 +236,20 @@ impl GlobalFailover {
         plugin_service: &PluginServiceHolder<D>,
         props: &Properties,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
         let resolved = self.resolved().ok_or_else(|| {
-            PluginError::Failover(FailoverError::Failed {
+            Error::Failover(FailoverError::Failed {
                 cause: "global database failover ran before its configuration was resolved".into(),
             })
         })?;
 
         let timeout_ms = FAILOVER_TIMEOUT_MS
             .get_u64(props)
-            .ok_or_else(|| PluginError::from("Failed to parse failover timeout ms setting."))?;
+            .ok_or_else(|| Error::from("Failed to parse failover timeout ms setting."))?;
         // One budget for the whole operation: the election wait and the connection
         // attempts are phases of the same failover, so whatever the wait spends is
         // gone from what the attempts get.
@@ -261,18 +261,18 @@ impl GlobalFailover {
             .force_refresh_host_list_with_timeout(plugins, props, true, timeout_ms)
             .await
             .map_err(|e| {
-                PluginError::Failover(FailoverError::Failed {
+                Error::Failover(FailoverError::Failed {
                     cause: format!("unable to refresh host list: {e}").into(),
                 })
             })?;
         if !refreshed {
-            return Err(PluginError::Failover(FailoverError::Failed {
+            return Err(Error::Failover(FailoverError::Failed {
                 cause: "unable to refresh host list".into(),
             }));
         }
 
         let writer = utils::get_writer(plugin_service.all_hosts()).ok_or_else(|| {
-            PluginError::Failover(FailoverError::Failed {
+            Error::Failover(FailoverError::Failed {
                 cause: Self::no_reachable_writer_cause(&resolved).into(),
             })
         })?;
@@ -306,7 +306,7 @@ impl GlobalFailover {
 
         if mode.is_writer_only() {
             if !resolved.regions.is_in_accessible_region(&writer.host) {
-                return Err(PluginError::Failover(FailoverError::Failed {
+                return Err(Error::Failover(FailoverError::Failed {
                     cause: format!(
                         "the new writer {} is not in a region this application can reach, and \
                          the failover mode accepts only the writer",
@@ -343,7 +343,7 @@ impl GlobalFailover {
         writer: &HostSpec,
         deadline: Instant,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -361,7 +361,7 @@ impl GlobalFailover {
 
         match outcome {
             Ok(found) => Ok(found),
-            Err(PluginError::Timeout(msg)) => Err(PluginError::Failover(FailoverError::Failed {
+            Err(Error::Timeout(msg)) => Err(Error::Failover(FailoverError::Failed {
                 cause: format!(
                     "unable to connect to the new writer {}: {msg}",
                     writer.host_and_port()
@@ -384,7 +384,7 @@ impl GlobalFailover {
         props: &Properties,
         deadline: Instant,
         ctx: &PipelineContext<'_, D, P>,
-    ) -> Result<(D::Wrapper, HostSpec), PluginError>
+    ) -> Result<(D::Wrapper, HostSpec), Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -412,7 +412,7 @@ impl GlobalFailover {
 
         match outcome {
             Ok(found) => Ok(found),
-            Err(PluginError::Timeout(msg)) => Err(PluginError::Failover(FailoverError::Failed {
+            Err(Error::Timeout(msg)) => Err(Error::Failover(FailoverError::Failed {
                 cause: format!(
                     "unable to connect to any host accepted by failover mode '{mode}': {msg}"
                 )

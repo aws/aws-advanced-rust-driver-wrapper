@@ -38,7 +38,7 @@ use crate::encryption::key_management::{KeyManager, KeyStorage, KmsClient};
 use crate::encryption::metadata::{ColumnEncryptionConfig, MetadataManager, RefreshHandle};
 use crate::encryption::span_to_duration;
 use crate::encryption::type_marker::TypeMarker;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 
 /// The current data key and HMAC key for an encrypted column.
 ///
@@ -137,13 +137,13 @@ pub trait MetadataBootstrap: Send + Sync {
     fn load<'a>(
         &'a self,
         manager: Arc<MetadataManager>,
-    ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, PluginError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, Error>> + Send + 'a>>;
 
     /// Reloads `manager` once over the metadata connection, returning any error.
     fn refresh<'a>(
         &'a self,
         manager: &'a MetadataManager,
-    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 }
 
 /// Encryption services scoped to a single connection.
@@ -213,7 +213,7 @@ impl EncryptionServices {
     /// starts the background refresh, storing its handle; concurrent and later
     /// callers wait on the same cell and then return. With no bootstrap attached
     /// (test constructors) this is a no-op.
-    pub async fn ensure_metadata_loaded(&self) -> Result<(), PluginError> {
+    pub async fn ensure_metadata_loaded(&self) -> Result<(), Error> {
         let Some(bootstrap) = self.bootstrap.as_ref() else {
             return Ok(());
         };
@@ -221,7 +221,7 @@ impl EncryptionServices {
         self.refresh
             .get_or_try_init(|| async {
                 let handle = bootstrap.load(Arc::clone(&self.metadata)).await?;
-                Ok::<_, PluginError>(Mutex::new(Some(handle)))
+                Ok::<_, Error>(Mutex::new(Some(handle)))
             })
             .await?;
         Ok(())
@@ -238,7 +238,7 @@ impl EncryptionServices {
     ///
     /// With `encryptionMetadataCacheEnabled` off, every statement reloads,
     /// except the first, which the bootstrap has just loaded.
-    pub async fn ensure_metadata_current(&self) -> Result<(), PluginError> {
+    pub async fn ensure_metadata_current(&self) -> Result<(), Error> {
         let Some(bootstrap) = self.bootstrap.as_ref() else {
             return Ok(());
         };
@@ -271,7 +271,7 @@ impl EncryptionServices {
     /// this connection picks up the change without waiting for the background
     /// refresh. Other connections still pick it up on their next refresh. A
     /// no-op when no metadata bootstrap is attached.
-    pub async fn refresh_metadata(&self) -> Result<(), PluginError> {
+    pub async fn refresh_metadata(&self) -> Result<(), Error> {
         self.ensure_metadata_loaded().await?;
         let Some(bootstrap) = self.bootstrap.as_ref() else {
             return Ok(());
@@ -765,7 +765,7 @@ mod tests {
         fn load<'a>(
             &'a self,
             manager: Arc<MetadataManager>,
-        ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, PluginError>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<RefreshHandle, Error>> + Send + 'a>> {
             Box::pin(async move {
                 manager.load_all_metadata(&mut EmptyExecutor).await?;
                 // The background task never fires within a test.
@@ -780,7 +780,7 @@ mod tests {
         fn refresh<'a>(
             &'a self,
             manager: &'a MetadataManager,
-        ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
             Box::pin(async move {
                 self.refreshes.fetch_add(1, Ordering::SeqCst);
                 // Yield to the clock so concurrent callers queue behind the lock.
@@ -857,7 +857,7 @@ mod tests {
         bootstrap.fail.store(true, Ordering::SeqCst);
 
         let err = services.ensure_metadata_current().await.unwrap_err();
-        assert!(matches!(err, PluginError::Encryption(_)));
+        assert!(matches!(err, Error::Encryption(_)));
         // The failed reload did not reset the age; the next statement retries.
         assert!(services.ensure_metadata_current().await.is_err());
         assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 2);
@@ -919,7 +919,7 @@ mod tests {
         services.ensure_metadata_current().await.unwrap();
         bootstrap.fail.store(true, Ordering::SeqCst);
         let err = services.ensure_metadata_current().await.unwrap_err();
-        assert!(matches!(err, PluginError::Encryption(_)));
+        assert!(matches!(err, Error::Encryption(_)));
     }
 
     #[tokio::test]

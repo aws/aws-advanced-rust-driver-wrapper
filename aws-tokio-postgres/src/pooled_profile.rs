@@ -24,7 +24,7 @@ use std::sync::Arc;
 use crate::dialect::TokioDriverDialect;
 use aws_advanced_rust_driver_wrapper_core::connection_provider::ConnectionProvider;
 use aws_advanced_rust_driver_wrapper_core::profile::Builder;
-use aws_advanced_rust_driver_wrapper_core::{ConfigurationProfile, PluginError};
+use aws_advanced_rust_driver_wrapper_core::{ConfigurationProfile, Error};
 use aws_deadpool::{DeadpoolConnectionProvider, PoolSizing};
 use tokio_postgres::Socket;
 
@@ -40,7 +40,7 @@ pub fn pooled_profile<Tls>(
     config: PoolSizing,
     cluster_id: impl Into<String>,
     tls: Tls,
-) -> Result<ConfigurationProfile<TokioDriverDialect<Tls>>, PluginError>
+) -> Result<ConfigurationProfile<TokioDriverDialect<Tls>>, Error>
 where
     Tls: tokio_postgres::tls::MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
     Tls::Stream: Send + 'static,

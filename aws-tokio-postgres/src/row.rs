@@ -222,7 +222,7 @@ impl EncryptionHandle {
     pub(crate) async fn guard_simple_query(
         &self,
         sql: &str,
-    ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
+    ) -> Result<(), aws_advanced_rust_driver_wrapper_core::Error> {
         use aws_advanced_rust_driver_wrapper_core::EncryptionError;
 
         let Some(enc) = self.services() else {
@@ -244,7 +244,7 @@ impl EncryptionHandle {
     pub(crate) async fn guard_simple_query(
         &self,
         _sql: &str,
-    ) -> Result<(), aws_advanced_rust_driver_wrapper_core::PluginError> {
+    ) -> Result<(), aws_advanced_rust_driver_wrapper_core::Error> {
         Ok(())
     }
 
@@ -258,7 +258,7 @@ impl EncryptionHandle {
     pub(crate) async fn wrap_rows(
         &self,
         rows: Vec<tokio_postgres::Row>,
-    ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
+    ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::Error> {
         let decrypted = match self.services() {
             Some(enc) => crate::decrypt_read::decrypt_result(enc, &rows).await?,
             None => None,
@@ -282,7 +282,7 @@ impl EncryptionHandle {
     pub(crate) async fn wrap_rows(
         &self,
         rows: Vec<tokio_postgres::Row>,
-    ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
+    ) -> Result<Vec<Row>, aws_advanced_rust_driver_wrapper_core::Error> {
         Ok(rows.into_iter().map(Row::plain).collect())
     }
 
@@ -290,7 +290,7 @@ impl EncryptionHandle {
     pub(crate) async fn wrap_opt(
         &self,
         row: Option<tokio_postgres::Row>,
-    ) -> Result<Option<Row>, aws_advanced_rust_driver_wrapper_core::PluginError> {
+    ) -> Result<Option<Row>, aws_advanced_rust_driver_wrapper_core::Error> {
         match row {
             Some(row) => Ok(Some(
                 self.wrap_rows(vec![row])

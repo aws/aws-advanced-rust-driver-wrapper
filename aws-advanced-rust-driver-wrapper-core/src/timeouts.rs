@@ -21,8 +21,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::errors::plugin_error::{ErrorInfo, PluginError};
 use crate::errors::sql_state;
+use crate::errors::{Error, ErrorInfo};
 use crate::properties::{Properties, WrapperProperty};
 use crate::property_definition::{CONNECT_TIMEOUT, SOCKET_TIMEOUT};
 
@@ -44,9 +44,9 @@ fn positive_ms(prop: &WrapperProperty, props: &Properties) -> Option<Duration> {
 
 /// Runs a connection attempt under `timeout`. An expired attempt fails with
 /// SQLSTATE 08001 (unable to connect).
-pub async fn with_connect_timeout<T, F>(timeout: Option<Duration>, fut: F) -> Result<T, PluginError>
+pub async fn with_connect_timeout<T, F>(timeout: Option<Duration>, fut: F) -> Result<T, Error>
 where
-    F: Future<Output = Result<T, PluginError>>,
+    F: Future<Output = Result<T, Error>>,
 {
     bounded(
         timeout,
@@ -62,9 +62,9 @@ where
 ///
 /// The call is abandoned mid-exchange, so the connection it ran on must not be
 /// reused.
-pub async fn with_socket_timeout<T, F>(timeout: Option<Duration>, fut: F) -> Result<T, PluginError>
+pub async fn with_socket_timeout<T, F>(timeout: Option<Duration>, fut: F) -> Result<T, Error>
 where
-    F: Future<Output = Result<T, PluginError>>,
+    F: Future<Output = Result<T, Error>>,
 {
     bounded(
         timeout,
@@ -80,9 +80,9 @@ async fn bounded<T, F>(
     fut: F,
     property: &str,
     state: &str,
-) -> Result<T, PluginError>
+) -> Result<T, Error>
 where
-    F: Future<Output = Result<T, PluginError>>,
+    F: Future<Output = Result<T, Error>>,
 {
     let Some(limit) = timeout else {
         return fut.await;
@@ -94,12 +94,12 @@ where
 }
 
 /// The error for a call that exceeded `socketTimeout` (SQLSTATE 08006).
-pub(crate) fn socket_timeout_error(limit: Duration) -> PluginError {
+pub(crate) fn socket_timeout_error(limit: Duration) -> Error {
     timeout_error(SOCKET_TIMEOUT.name, limit, sql_state::CONNECTION_FAILURE)
 }
 
-fn timeout_error(property: &str, limit: Duration, state: &str) -> PluginError {
-    PluginError::driver_with_info(
+fn timeout_error(property: &str, limit: Duration, state: &str) -> Error {
+    Error::driver_with_info(
         std::io::Error::new(
             std::io::ErrorKind::TimedOut,
             format!("{property} of {}ms expired", limit.as_millis()),
@@ -154,17 +154,15 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn no_timeout_passes_through() {
-        let r = with_socket_timeout(None, async { Ok::<_, PluginError>(7) }).await;
+        let r = with_socket_timeout(None, async { Ok::<_, Error>(7) }).await;
         assert_eq!(r.ok(), Some(7));
     }
 
     #[rstest]
     #[tokio::test]
     async fn fast_call_keeps_its_result() {
-        let r = with_connect_timeout(Some(Duration::from_secs(30)), async {
-            Ok::<_, PluginError>(7)
-        })
-        .await;
+        let r =
+            with_connect_timeout(Some(Duration::from_secs(30)), async { Ok::<_, Error>(7) }).await;
         assert_eq!(r.ok(), Some(7));
     }
 
@@ -172,10 +170,10 @@ mod tests {
     #[tokio::test]
     async fn inner_error_is_preserved() {
         let r: Result<(), _> = with_socket_timeout(Some(Duration::from_secs(30)), async {
-            Err(PluginError::configuration("inner failure"))
+            Err(Error::configuration("inner failure"))
         })
         .await;
-        assert!(matches!(r, Err(PluginError::Configuration(msg)) if msg == "inner failure"));
+        assert!(matches!(r, Err(Error::Configuration(msg)) if msg == "inner failure"));
     }
 
     /// Both timeouts must classify as network errors on every dialect family so
@@ -191,7 +189,7 @@ mod tests {
         #[case] handler: &dyn ErrorHandler,
         #[case] expected_state: &str,
     ) {
-        let pending = std::future::pending::<Result<(), PluginError>>();
+        let pending = std::future::pending::<Result<(), Error>>();
         let limit = Some(Duration::from_millis(20));
         let r = if connect {
             with_connect_timeout(limit, pending).await

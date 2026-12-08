@@ -36,7 +36,7 @@ use crate::client_wrapper::{ClientWrapper, SessionStateMutable, SessionValues};
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
@@ -78,7 +78,7 @@ pub fn build_plugin_chain<D>(
     props: &Properties,
     configuration_profile: Option<&ConfigurationProfile<D>>,
     network_bound_methods: &[&'static str],
-) -> Result<PluginChain, PluginError> {
+) -> Result<PluginChain, Error> {
     log::trace!("[plugin_manager] build_plugin_chain() called");
     let builder = ConnectionPluginChainBuilder::new();
     let plugins = if let Some(profile) = configuration_profile
@@ -87,7 +87,7 @@ pub fn build_plugin_chain<D>(
         let mut plugins = factories
             .iter()
             .map(|factory| factory(network_bound_methods))
-            .collect::<Result<Vec<ConnectionPlugin>, PluginError>>()?;
+            .collect::<Result<Vec<ConnectionPlugin>, Error>>()?;
         if crate::property_definition::AUTO_SORT_PLUGIN_ORDER.get_bool(props) {
             plugins = builder.sort_plugins(plugins);
         }
@@ -130,7 +130,7 @@ pub async fn run_open<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<PluginType>,
     is_initial_connection: bool,
-) -> Result<D::Wrapper, PluginError>
+) -> Result<D::Wrapper, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -167,7 +167,7 @@ pub async fn run_force_open<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     skip: Option<PluginType>,
     is_initial_connection: bool,
-) -> Result<D::Wrapper, PluginError>
+) -> Result<D::Wrapper, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -196,12 +196,12 @@ pub async fn run_execute<'a, D, P, F, Fut, R>(
     ctx: &'a PipelineContext<'a, D, P>,
     method: &'a DBMethod,
     f: F,
-) -> Result<R, PluginError>
+) -> Result<R, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (D::Wrapper, Result<R, PluginError>)> + Send + 'a,
+    Fut: Future<Output = (D::Wrapper, Result<R, Error>)> + Send + 'a,
     R: Send + 'static,
 {
     run_execute_closing(plugins, ctx, method, |wrapper| async move {
@@ -220,12 +220,12 @@ pub async fn run_execute_closing<'a, D, P, F, Fut, R>(
     ctx: &'a PipelineContext<'a, D, P>,
     method: &'a DBMethod,
     f: F,
-) -> Result<R, PluginError>
+) -> Result<R, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (Option<D::Wrapper>, Result<R, PluginError>)> + Send + 'a,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, Error>)> + Send + 'a,
     R: Send + 'static,
 {
     log::trace!("[pipeline] run_execute() called for method=\"{}\"", method);
@@ -289,8 +289,8 @@ where
         // No wrapper. Either the connection was never opened, or a plugin disposed
         // of it — the latter carries a reason worth surfacing instead.
         None => Err(match ctx.plugin_service.dispose_reason() {
-            Some(reason) => PluginError::configuration(reason),
-            None => PluginError::configuration("connection not established; call open first"),
+            Some(reason) => Error::configuration(reason),
+            None => Error::configuration("connection not established; call open first"),
         }),
     };
 
@@ -419,7 +419,7 @@ pub fn get_host_spec_by_strategy_from_hosts<D, P>(
     role: Option<&HostRole>,
     strategy: &str,
     ctx: &PipelineContext<'_, D, P>,
-) -> Result<HostSpec, PluginError>
+) -> Result<HostSpec, Error>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -440,7 +440,7 @@ where
         }
     }
     Err(accepted_error.unwrap_or_else(|| {
-        PluginError::configuration(format!(
+        Error::configuration(format!(
             "No plugin supports the requested host selection strategy: {}",
             strategy
         ))
@@ -491,12 +491,12 @@ async fn execute_inner<'a, D, P, F, Fut, R>(
     ctx: &'a PipelineContext<'a, D, P>,
     f: F,
     wrapper: D::Wrapper,
-) -> (Option<D::Wrapper>, Result<R, PluginError>)
+) -> (Option<D::Wrapper>, Result<R, Error>)
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut + Send + 'a,
-    Fut: Future<Output = (Option<D::Wrapper>, Result<R, PluginError>)> + Send + 'a,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, Error>)> + Send + 'a,
     R: Send + 'static,
 {
     let subscribed: Vec<usize> = plugins
@@ -545,7 +545,7 @@ where
             Ok(b) => (wrapper, Ok(*b)),
             Err(_) => (
                 wrapper,
-                Err(PluginError::configuration(
+                Err(Error::configuration(
                     "execute chain: failed to downcast result to expected type",
                 )),
             ),
@@ -566,12 +566,12 @@ async fn call_with_socket_timeout<D, P, F, Fut, R>(
     socket_timeout: Option<Duration>,
     f: F,
     wrapper: D::Wrapper,
-) -> (Option<D::Wrapper>, Result<R, PluginError>)
+) -> (Option<D::Wrapper>, Result<R, Error>)
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
     F: FnOnce(D::Wrapper) -> Fut,
-    Fut: Future<Output = (Option<D::Wrapper>, Result<R, PluginError>)>,
+    Fut: Future<Output = (Option<D::Wrapper>, Result<R, Error>)>,
 {
     let Some(limit) = socket_timeout else {
         return f(wrapper).await;
@@ -642,7 +642,7 @@ fn run_open_chain<'a, D, P>(
     ctx: &'a PipelineContext<'a, D, P>,
     skip: Option<PluginType>,
     is_initial_connection: bool,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -683,7 +683,7 @@ fn call_open_at<'a, D, P>(
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
     is_initial_connection: bool,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -706,7 +706,7 @@ where
         );
 
         let next_func = |h: &HostSpec| -> Pin<
-            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+            Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + '_>,
         > {
             let h_clone = h.clone();
             Box::pin(async move {
@@ -734,7 +734,7 @@ fn run_force_open_chain<'a, D, P>(
     ctx: &'a PipelineContext<'a, D, P>,
     skip: Option<PluginType>,
     is_initial_connection: bool,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -775,7 +775,7 @@ fn call_force_open_at<'a, D, P>(
     host_spec: &'a HostSpec,
     ctx: &'a PipelineContext<'a, D, P>,
     is_initial_connection: bool,
-) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + 'a>>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
@@ -798,7 +798,7 @@ where
         );
 
         let next_func = |h: &HostSpec| -> Pin<
-            Box<dyn Future<Output = Result<D::Wrapper, PluginError>> + Send + '_>,
+            Box<dyn Future<Output = Result<D::Wrapper, Error>> + Send + '_>,
         > {
             let h_clone = h.clone();
             Box::pin(async move {
@@ -959,7 +959,7 @@ mod tests {
             };
 
             let ctx = fixture.ctx();
-            let result: Result<(), PluginError> = run_execute(
+            let result: Result<(), Error> = run_execute(
                 &fixture.plugins,
                 &ctx,
                 &method(db_method::EXECUTE),
@@ -999,7 +999,7 @@ mod tests {
             let fixture = Fixture::new(Some("20"), true);
             fixture.install(MockWrapper::new()).await;
             let ctx = fixture.ctx();
-            let first: Result<(), PluginError> = run_execute(
+            let first: Result<(), Error> = run_execute(
                 &fixture.plugins,
                 &ctx,
                 &method(db_method::EXECUTE),
@@ -1011,7 +1011,7 @@ mod tests {
             .await;
             assert!(first.is_err());
 
-            let second: Result<(), PluginError> = run_execute(
+            let second: Result<(), Error> = run_execute(
                 &fixture.plugins,
                 &ctx,
                 &method(db_method::EXECUTE),
@@ -1019,7 +1019,7 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(&second, Err(PluginError::Configuration(r)) if r.contains("socketTimeout")),
+                matches!(&second, Err(Error::Configuration(r)) if r.contains("socketTimeout")),
                 "got {second:?}"
             );
         }
@@ -1036,7 +1036,7 @@ mod tests {
             let fixture = Fixture::new(socket_timeout, true);
             fixture.install(MockWrapper::new()).await;
             let ctx = fixture.ctx();
-            let result: Result<u8, PluginError> =
+            let result: Result<u8, Error> =
                 run_execute(&fixture.plugins, &ctx, &method(name), |w| async move {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                     (w, Ok(7))
@@ -1055,7 +1055,7 @@ mod tests {
             let fixture = Fixture::new(None, true);
             fixture.install(MockWrapper::new()).await;
             let ctx = fixture.ctx();
-            let result: Result<(), PluginError> = run_execute_closing(
+            let result: Result<(), Error> = run_execute_closing(
                 &fixture.plugins,
                 &ctx,
                 &method(db_method::CONNECTION_CLOSE),
@@ -1176,7 +1176,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
+        let result: Result<(), Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
@@ -1189,7 +1189,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET autocommit = 0");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
+        let result: Result<(), Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
@@ -1210,7 +1210,7 @@ mod tests {
         let method = execute_method();
         let holder = &env.holder;
 
-        let seen: Result<Option<String>, PluginError> =
+        let seen: Result<Option<String>, Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move {
                 let schema = holder
                     .with_session_state_service(|service| service.session_values().schema)
@@ -1237,11 +1237,10 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
-                (w, Err(PluginError::configuration("statement failed")))
-            })
-            .await;
+        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
+            (w, Err(Error::configuration("statement failed")))
+        })
+        .await;
 
         assert!(result.is_err());
         assert_eq!(tracked_schema(&env).await.as_deref(), Some("public"));
@@ -1256,18 +1255,17 @@ mod tests {
         let method = execute_method();
         let holder = &env.holder;
 
-        let result: Result<(), PluginError> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
-                // What a switch does to the session-state service.
-                holder
-                    .with_session_state_service(|service| {
-                        service.begin().expect("begin succeeds");
-                        service.complete();
-                    })
-                    .await;
-                (w, Err(PluginError::configuration("statement failed")))
-            })
-            .await;
+        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
+            // What a switch does to the session-state service.
+            holder
+                .with_session_state_service(|service| {
+                    service.begin().expect("begin succeeds");
+                    service.complete();
+                })
+                .await;
+            (w, Err(Error::configuration("statement failed")))
+        })
+        .await;
 
         assert!(result.is_err());
         assert_eq!(tracked_schema(&env).await.as_deref(), Some("tenant_a"));
@@ -1280,7 +1278,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
+        let result: Result<(), Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_err());
@@ -1295,7 +1293,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = DBMethod::new("prepare", false, false, false, false);
 
-        let result: Result<(), PluginError> =
+        let result: Result<(), Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
@@ -1316,7 +1314,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
+        let result: Result<(), Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
@@ -1335,7 +1333,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let seen: Result<Option<String>, PluginError> =
+        let seen: Result<Option<String>, Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move {
                 let schema = w.session_values().schema.clone();
                 (w, Ok(schema))
@@ -1354,11 +1352,10 @@ mod tests {
         let ctx = env.ctx().with_sql("SET search_path TO tenant_a");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
-                (w, Err(PluginError::configuration("statement failed")))
-            })
-            .await;
+        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
+            (w, Err(Error::configuration("statement failed")))
+        })
+        .await;
 
         assert!(result.is_err());
         assert_eq!(wrapper_values(&env).schema.as_deref(), Some("public"));
@@ -1371,17 +1368,16 @@ mod tests {
         let method = execute_method();
         let holder = &env.holder;
 
-        let result: Result<(), PluginError> =
-            run_execute(&env.plugins, &ctx, &method, |w| async move {
-                holder
-                    .with_session_state_service(|service| {
-                        service.begin().expect("begin succeeds");
-                        service.complete();
-                    })
-                    .await;
-                (w, Err(PluginError::configuration("statement failed")))
-            })
-            .await;
+        let result: Result<(), Error> = run_execute(&env.plugins, &ctx, &method, |w| async move {
+            holder
+                .with_session_state_service(|service| {
+                    service.begin().expect("begin succeeds");
+                    service.complete();
+                })
+                .await;
+            (w, Err(Error::configuration("statement failed")))
+        })
+        .await;
 
         assert!(result.is_err());
         assert_eq!(wrapper_values(&env).schema.as_deref(), Some("tenant_a"));
@@ -1395,7 +1391,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET autocommit = 0");
         let method = execute_method();
 
-        let seen: Result<Option<bool>, PluginError> =
+        let seen: Result<Option<bool>, Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move {
                 let auto_commit = w.session_values().auto_commit;
                 (w, Ok(auto_commit))
@@ -1421,7 +1417,7 @@ mod tests {
         let ctx = env.ctx().with_sql("SET autocommit = 1");
         let method = execute_method();
 
-        let result: Result<(), PluginError> =
+        let result: Result<(), Error> =
             run_execute(&env.plugins, &ctx, &method, |w| async move { (w, Ok(())) }).await;
 
         assert!(result.is_ok());
@@ -1454,7 +1450,7 @@ mod tests {
             .expect_err("the chain must be rejected");
 
         assert!(
-            matches!(err, PluginError::Configuration(_)),
+            matches!(err, Error::Configuration(_)),
             "expected a configuration error, got: {err:?}"
         );
         let message = err.to_string();

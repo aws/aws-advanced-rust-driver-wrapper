@@ -18,7 +18,7 @@
 //! on every refresh.
 
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::host_list_provider::topology_utils::TopologyUtils;
 use crate::host_list_provider::traits::{HostListProvider, StaticHostListProvider};
@@ -50,11 +50,11 @@ impl StaticHostListProvider for ConnectionStringHostListProvider {}
 
 #[async_trait]
 impl HostListProvider for ConnectionStringHostListProvider {
-    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
         Ok(self.hosts.clone())
     }
 
-    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(&self, _props: &Properties) -> Result<Vec<HostSpec>, Error> {
         Ok(self.hosts.clone())
     }
 
@@ -63,7 +63,7 @@ impl HostListProvider for ConnectionStringHostListProvider {
         _props: &Properties,
         _verify_writer: bool,
         _timeout_ms: u64,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         Ok(Some(self.hosts.clone()))
     }
 
@@ -75,7 +75,7 @@ impl HostListProvider for ConnectionStringHostListProvider {
         &self,
         _executor: &mut dyn QueryExecutor,
         _topology_utils: &dyn TopologyUtils,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Vec<HostSpec>, Error> {
         Ok(self.hosts.clone())
     }
 }

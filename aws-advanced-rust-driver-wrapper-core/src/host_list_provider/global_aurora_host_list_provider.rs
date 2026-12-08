@@ -30,7 +30,7 @@ use async_trait::async_trait;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::query_executor::QueryExecutor;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::HostSpec;
 use crate::properties::Properties;
 use crate::property_definition;
@@ -72,13 +72,13 @@ impl GlobalAuroraHostListProvider {
         dialect_confirmed: Arc<AtomicBool>,
         dialect: DatabaseDialect,
         core_services: Arc<CoreServicesContainer>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let instance_templates_by_region = Arc::new(Self::init_settings(&props)?);
 
         // Taken rather than tested: the provider needs the queries themselves, not just the
         // global/regional answer.
         let global_topology_info = dialect.global_topology_info().ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "Dialect '{}' does not support Aurora Global Database topology. \
                  Set 'wrapperDialect' to 'global-aurora-pg' or 'global-aurora-mysql'.",
                 dialect.code()
@@ -166,7 +166,7 @@ impl GlobalAuroraHostListProvider {
     fn validate_regions_are_readable(
         instance_templates_by_region: &HashMap<String, HostSpec>,
         accessible_regions: Option<&HashSet<String>>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), Error> {
         let Some(regions) = accessible_regions else {
             return Ok(());
         };
@@ -188,7 +188,7 @@ impl GlobalAuroraHostListProvider {
         let mut listed: Vec<&str> = regions.iter().map(String::as_str).collect();
         listed.sort_unstable();
 
-        Err(PluginError::configuration(format!(
+        Err(Error::configuration(format!(
             "'{restriction}' is set to [{listed}], but these '{patterns}' entries produce \
              endpoints whose region cannot be read from the hostname: [{unreadable}]. \
              Topology monitoring determines a node's region from its hostname, so every \
@@ -207,7 +207,7 @@ impl GlobalAuroraHostListProvider {
     /// Unlike a single-region cluster, there is no fallback: a template cannot be derived
     /// from the connected endpoint because each member cluster has its own DNS token, so the
     /// patterns must be supplied.
-    fn init_settings(props: &Properties) -> Result<HashMap<String, HostSpec>, PluginError> {
+    fn init_settings(props: &Properties) -> Result<HashMap<String, HostSpec>, Error> {
         let patterns = property_definition::GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS
             .get_string(props)
             .unwrap_or_default();
@@ -223,12 +223,12 @@ impl DynamicHostListProvider for GlobalAuroraHostListProvider {}
 
 #[async_trait]
 impl HostListProvider for GlobalAuroraHostListProvider {
-    async fn refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, Error> {
         let hosts = self.inner.refresh(props).await?;
         Ok(self.retain_reachable(hosts))
     }
 
-    async fn force_refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, PluginError> {
+    async fn force_refresh(&self, props: &Properties) -> Result<Vec<HostSpec>, Error> {
         let hosts = self.inner.force_refresh(props).await?;
         Ok(self.retain_reachable(hosts))
     }
@@ -238,7 +238,7 @@ impl HostListProvider for GlobalAuroraHostListProvider {
         props: &Properties,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         let hosts = self
             .inner
             .force_refresh_with_timeout(props, verify_writer, timeout_ms)
@@ -254,7 +254,7 @@ impl HostListProvider for GlobalAuroraHostListProvider {
         &self,
         executor: &mut dyn QueryExecutor,
         _topology_utils: &dyn TopologyUtils,
-    ) -> Result<Vec<HostSpec>, PluginError> {
+    ) -> Result<Vec<HostSpec>, Error> {
         // The caller's utils are ignored on purpose: only the cross-region utils this
         // provider was built with can read the four-column global view, and handing the
         // single-region parser that view would misread the region column as a number.
@@ -306,7 +306,7 @@ mod tests {
         DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect)
     }
 
-    fn make_provider(patterns: Option<&str>) -> Result<GlobalAuroraHostListProvider, PluginError> {
+    fn make_provider(patterns: Option<&str>) -> Result<GlobalAuroraHostListProvider, Error> {
         GlobalAuroraHostListProvider::new(
             props_with(patterns),
             Arc::new(AtomicBool::new(false)),

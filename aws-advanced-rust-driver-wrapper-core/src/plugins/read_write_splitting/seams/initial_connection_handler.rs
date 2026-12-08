@@ -24,7 +24,7 @@
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::host_info::{HostRole, HostSpec};
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::OpenFunc;
@@ -49,7 +49,7 @@ pub(crate) trait InitialConnectionHandler {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static;
@@ -93,7 +93,7 @@ impl InitialConnectionHandlerSeam {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -132,7 +132,7 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -150,7 +150,7 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
                 ctx,
             )
         {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "The host selector strategy '{}' is not supported for host {}:{} with role {:?}.",
                 self.reader_strategy, host_spec.host, host_spec.port, host_spec.role
             )));
@@ -214,7 +214,7 @@ impl InitialConnectionHandler for VerifyRoleOnConnect {
                 );
                 return Ok(wrapper);
             }
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "Could not verify the role of the initial connection to {}:{}.",
                 host_spec.host, host_spec.port
             )));

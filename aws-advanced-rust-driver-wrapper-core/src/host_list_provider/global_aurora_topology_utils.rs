@@ -30,7 +30,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jiff::Timestamp;
 
-use crate::PluginError;
+use crate::Error;
 use crate::connection_url_parser;
 use crate::database_dialect::GlobalTopologyInfo;
 use crate::driver_dialect::query_executor::{QueryExecutor, SqlValue};
@@ -82,9 +82,9 @@ impl GlobalAuroraTopologyUtils {
     /// silently resolved to one of its entries.
     pub(crate) fn parse_instance_templates(
         templates: &str,
-    ) -> Result<HashMap<String, HostSpec>, PluginError> {
+    ) -> Result<HashMap<String, HostSpec>, Error> {
         if templates.trim().is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "'globalClusterInstanceHostPatterns' is required for Aurora Global Databases \
                  and must list one instance host pattern per region",
             ));
@@ -100,7 +100,7 @@ impl GlobalAuroraTopologyUtils {
             let (region, template) = Self::parse_instance_template(entry)?;
 
             if !rds_utils::is_dns_pattern_valid(&template.host) {
-                return Err(PluginError::configuration(format!(
+                return Err(Error::configuration(format!(
                     "Invalid instance host pattern '{}' for region '{}'. \
                      Must contain a '?' placeholder for the instance name.",
                     template.host, region
@@ -114,7 +114,7 @@ impl GlobalAuroraTopologyUtils {
                 pattern_type,
                 RdsUrlType::RdsProxy | RdsUrlType::RdsProxyEndpoint | RdsUrlType::RdsCustomCluster
             ) {
-                return Err(PluginError::configuration(format!(
+                return Err(Error::configuration(format!(
                     "Instance host pattern '{}' for region '{}' resolves to unsupported \
                      type: {:?}. Instance endpoints cannot be built from a proxy or custom \
                      cluster endpoint.",
@@ -123,7 +123,7 @@ impl GlobalAuroraTopologyUtils {
             }
 
             if let Some(previous) = parsed.insert(region.clone(), template) {
-                return Err(PluginError::configuration(format!(
+                return Err(Error::configuration(format!(
                     "'globalClusterInstanceHostPatterns' lists region '{region}' more than \
                      once ('{}' and the entry that replaced it). Give each region exactly \
                      one instance host pattern.",
@@ -133,7 +133,7 @@ impl GlobalAuroraTopologyUtils {
         }
 
         if parsed.is_empty() {
-            return Err(PluginError::configuration(
+            return Err(Error::configuration(
                 "'globalClusterInstanceHostPatterns' did not yield any region templates",
             ));
         }
@@ -142,11 +142,11 @@ impl GlobalAuroraTopologyUtils {
     }
 
     /// Reject a written-out region prefix that names no AWS region.
-    fn check_region(region: &str, entry: &str) -> Result<(), PluginError> {
+    fn check_region(region: &str, entry: &str) -> Result<(), Error> {
         if rds_utils::is_valid_region(region) {
             return Ok(());
         }
-        Err(PluginError::configuration(format!(
+        Err(Error::configuration(format!(
             "'globalClusterInstanceHostPatterns': '{region}' in entry '{entry}' is not an AWS \
              region this build recognizes. Check the spelling, or update the wrapper if the \
              region launched recently."
@@ -154,7 +154,7 @@ impl GlobalAuroraTopologyUtils {
     }
 
     /// Parse a single entry into its region and template.
-    fn parse_instance_template(entry: &str) -> Result<(String, HostSpec), PluginError> {
+    fn parse_instance_template(entry: &str) -> Result<(String, HostSpec), Error> {
         match Self::split_region_prefix(entry) {
             // A `region:template` entry. The split keeps everything after the first colon,
             // so a port in the template survives.
@@ -173,7 +173,7 @@ impl GlobalAuroraTopologyUtils {
                 let (region, template) =
                     connection_url_parser::parse_host_port_pair_with_region_prefix(entry).map_err(
                         |e| {
-                            PluginError::configuration(format!(
+                            Error::configuration(format!(
                                 "Cannot determine the AWS region for instance host pattern \
                                  '{entry}'. Prefix it with the region, as in \
                                  '[us-east-1]{entry}': {e}"
@@ -270,7 +270,7 @@ impl TopologyUtils for GlobalAuroraTopologyUtils {
         executor: &mut dyn QueryExecutor,
         initial_host_spec: &HostSpec,
         _instance_template: &HostSpec,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         let rows = executor
             .query_rows(self.topology_info.topology_query)
             .await?;
@@ -306,10 +306,7 @@ impl TopologyUtils for GlobalAuroraTopologyUtils {
         Ok(verify_writer(hosts_by_endpoint.into_values().collect()))
     }
 
-    async fn is_writer_instance(
-        &self,
-        executor: &mut dyn QueryExecutor,
-    ) -> Result<bool, PluginError> {
+    async fn is_writer_instance(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         Ok(executor
             .check_exists(self.topology_info.writer_id_query)
             .await?)

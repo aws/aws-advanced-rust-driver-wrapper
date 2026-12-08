@@ -24,10 +24,10 @@
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_driver_wrapper_core::{
-    CreatePooledFuture, PluginError, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
+    CreatePooledFuture, Error, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
     WrapperInner, property_definition,
 };
 use tokio::task::JoinHandle;
@@ -68,7 +68,7 @@ where
         Box::pin(async move {
             let (client, connection) = tokio_postgres::connect(&conn_str, tls)
                 .await
-                .map_err(pg_plugin_error)?;
+                .map_err(pg_wrapper_error)?;
             let conn_handle = tokio::spawn(async move {
                 let _ = connection.await;
             });
@@ -83,7 +83,7 @@ where
         Box::pin(async move {
             // Cheap liveness check first: a closed connection is discarded.
             if conn.client.is_closed() {
-                return Err(PluginError::configuration("pooled connection is closed"));
+                return Err(Error::configuration("pooled connection is closed"));
             }
 
             // Roll back any active transaction. With none active Postgres emits
@@ -91,7 +91,7 @@ where
             // is unknown and the connection is discarded.
             conn.client.batch_execute("ROLLBACK").await.map_err(|err| {
                 log::warn!("ROLLBACK during pooled connection recycle failed: {err}");
-                pg_plugin_error(err)
+                pg_wrapper_error(err)
             })
         })
     }

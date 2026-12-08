@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    DatabaseDialect, HostRole, PluginError, QueryExecutor,
+    DatabaseDialect, Error, HostRole, QueryExecutor,
     database_dialect::{
         HostListProviderType, TopologyInfo,
         constants::{
@@ -31,7 +31,7 @@ use crate::{
 pub struct MultiAzClusterMysqlDialect;
 
 impl Dialect for MultiAzClusterMysqlDialect {
-    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, PluginError> {
+    async fn is_dialect(&self, executor: &mut dyn QueryExecutor) -> Result<bool, Error> {
         let table_exists = executor
             .check_exists(MULTI_AZ_CLUSTER_MYSQL_TOPOLOGY_TABLE_EXISTS_QUERY)
             .await?;
@@ -52,7 +52,7 @@ impl Dialect for MultiAzClusterMysqlDialect {
         }
     }
 
-    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, PluginError> {
+    async fn host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
         match executor.query_bool(MYSQL_IS_READER_QUERY).await? {
             Some(true) => Ok(HostRole::Reader),
             Some(false) => Ok(HostRole::Writer),
@@ -63,7 +63,7 @@ impl Dialect for MultiAzClusterMysqlDialect {
     async fn host_id(
         &self,
         executor: &mut dyn QueryExecutor,
-    ) -> Result<Option<(String, String)>, PluginError> {
+    ) -> Result<Option<(String, String)>, Error> {
         Ok(executor.query_string_pair(RDS_MYSQL_HOST_ID_QUERY).await?)
     }
 

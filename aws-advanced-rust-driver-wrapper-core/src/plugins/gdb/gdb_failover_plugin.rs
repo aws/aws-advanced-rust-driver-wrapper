@@ -28,7 +28,7 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 
 use crate::{
-    ConnectionStringParser, DriverDialect, HostSpec, PipelineContext, PluginError, WrapperProperty,
+    ConnectionStringParser, DriverDialect, Error, HostSpec, PipelineContext, WrapperProperty,
     db_method::{self, DBMethod},
     plugins::{
         ExecuteFunc, ExecuteOutput, OpenFunc,
@@ -129,7 +129,7 @@ impl ConnectionPlugin for GdbFailoverPlugin {
         ctx: &PipelineContext<'_, D, P>,
         is_initial_connection: bool,
         open_func: &OpenFunc<'_, D>,
-    ) -> Result<D::Wrapper, PluginError>
+    ) -> Result<D::Wrapper, Error>
     where
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
@@ -222,7 +222,7 @@ mod tests {
         plugin
     }
 
-    fn try_init(env: &PluginEnv) -> Result<GdbFailoverPlugin, PluginError> {
+    fn try_init(env: &PluginEnv) -> Result<GdbFailoverPlugin, Error> {
         let plugin = GdbFailoverPlugin::new();
         plugin.core.init(&plugin.scope, &env.holder, &env.props)?;
         Ok(plugin)
@@ -607,10 +607,7 @@ mod tests {
 
     /// Run the scope's failover. Returns the host it connected to, or the error
     /// that stopped it.
-    async fn run_failover(
-        plugin: &GdbFailoverPlugin,
-        env: &PluginEnv,
-    ) -> Result<HostSpec, PluginError> {
+    async fn run_failover(plugin: &GdbFailoverPlugin, env: &PluginEnv) -> Result<HostSpec, Error> {
         plugin
             .scope
             .failover(&env.plugins, &env.holder, &env.props, &env.ctx())
@@ -618,9 +615,9 @@ mod tests {
             .map(|(_conn, host_spec)| host_spec)
     }
 
-    fn failed_cause(outcome: &Result<HostSpec, PluginError>) -> String {
+    fn failed_cause(outcome: &Result<HostSpec, Error>) -> String {
         match outcome {
-            Err(PluginError::Failover(FailoverError::Failed { cause })) => cause.to_string(),
+            Err(Error::Failover(FailoverError::Failed { cause })) => cause.to_string(),
             other => panic!("expected a failed failover, got {other:?}"),
         }
     }

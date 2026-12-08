@@ -25,7 +25,7 @@
 
 use std::collections::HashSet;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::properties::Properties;
 use crate::property_definition::GDB_ACCESSIBLE_REGIONS;
 use crate::rds_utils;
@@ -64,7 +64,7 @@ impl Regions {
         home_region_prop: Option<&str>,
         initial_host: &str,
         props: &Properties,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let home_region = Self::resolve_home_region(home_region_prop, initial_host)?;
         let accessible_regions = Self::resolve_accessible_regions(props)?;
 
@@ -73,7 +73,7 @@ impl Regions {
         {
             let mut listed: Vec<&str> = regions.iter().map(String::as_str).collect();
             listed.sort_unstable();
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "global database failover: the home region '{home_region}' is not among the \
                  reachable regions [{}] configured in '{}'. Failover could never place the \
                  connection in the home region. Add it to the list, or set a home region the \
@@ -92,12 +92,12 @@ impl Regions {
     fn resolve_home_region(
         home_region_prop: Option<&str>,
         initial_host: &str,
-    ) -> Result<String, PluginError> {
+    ) -> Result<String, Error> {
         if let Some(configured) = home_region_prop.map(str::trim).filter(|v| !v.is_empty()) {
             // A misspelled region would otherwise be taken at face value and match
             // no host, leaving every failover target classified as out-of-home.
             if !rds_utils::is_valid_region(configured) {
-                return Err(PluginError::configuration(format!(
+                return Err(Error::configuration(format!(
                     "global database failover: '{configured}' is not an AWS region this build \
                      recognizes. Check the spelling, or update the wrapper if the region \
                      launched recently."
@@ -108,7 +108,7 @@ impl Regions {
 
         let url_type = rds_utils::identify_rds_type(initial_host);
         if !url_type.has_region() {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "global database failover: the home region cannot be read from '{initial_host}', \
                  because this kind of endpoint does not carry one. Configure the home region \
                  explicitly."
@@ -116,16 +116,14 @@ impl Regions {
         }
 
         rds_utils::get_rds_region(initial_host).ok_or_else(|| {
-            PluginError::configuration(format!(
+            Error::configuration(format!(
                 "global database failover: no AWS region could be read from '{initial_host}'. \
                  Configure the home region explicitly."
             ))
         })
     }
 
-    fn resolve_accessible_regions(
-        props: &Properties,
-    ) -> Result<Option<HashSet<String>>, PluginError> {
+    fn resolve_accessible_regions(props: &Properties) -> Result<Option<HashSet<String>>, Error> {
         let regions = rds_utils::parse_accessible_regions(GDB_ACCESSIBLE_REGIONS.get_string(props));
 
         if let Some(regions) = &regions {
@@ -136,7 +134,7 @@ impl Regions {
                 .collect();
             if !invalid.is_empty() {
                 invalid.sort_unstable();
-                return Err(PluginError::configuration(format!(
+                return Err(Error::configuration(format!(
                     "global database failover: '{}' lists values that are not AWS regions \
                      this build recognizes: [{}]. Check the spelling, or update the wrapper \
                      if they launched recently.",

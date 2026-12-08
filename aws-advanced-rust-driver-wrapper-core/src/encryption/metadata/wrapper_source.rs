@@ -51,7 +51,7 @@ use crate::encryption::metadata::connection_source::MetadataConnectionSource;
 use crate::encryption::metadata::manager::{MetadataQueryExecutor, MetadataRow};
 use crate::encryption::schema_name::SchemaName;
 use crate::encryption::schema_validator::{MetadataError, Row, SchemaQueryExecutor};
-use crate::errors::plugin_error::{DriverError, PluginError};
+use crate::errors::{DriverError, Error};
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_force_open};
@@ -196,7 +196,7 @@ where
 
     /// Opens a fresh connection whose plugin chain excludes the KMS encryption
     /// plugin, so a metadata read is never itself intercepted.
-    pub async fn open_connection(&self) -> Result<D::Wrapper, PluginError> {
+    pub async fn open_connection(&self) -> Result<D::Wrapper, Error> {
         let props = properties_without_kms_plugin(&self.props);
 
         let partial =
@@ -672,9 +672,8 @@ where
     fn load<'a>(
         &'a self,
         manager: Arc<crate::encryption::metadata::MetadataManager>,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<crate::encryption::RefreshHandle, PluginError>> + Send + 'a>,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<crate::encryption::RefreshHandle, Error>> + Send + 'a>>
+    {
         Box::pin(async move {
             use crate::encryption::schema_validator::SchemaValidator;
             use crate::encryption::spawn_refresh;
@@ -709,7 +708,7 @@ where
     fn refresh<'a>(
         &'a self,
         manager: &'a crate::encryption::metadata::MetadataManager,
-    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = self.source.acquire().await?;
             manager.refresh(&mut *guard).await?;

@@ -35,14 +35,12 @@ use std::time::Duration;
 use aws_rust_integration_tests::aurora_util::{AuroraTestUtility, GlobalAuroraTestUtility};
 use aws_rust_integration_tests::{
     FailoverKind, GdbFailoverMode, GdbRegion, Target, TestDriver, TestEnvironmentInfo,
-    classify_plugin_error, classify_sqlx_error, describe_error, proxied_tls_connector,
+    classify_sqlx_error, classify_wrapper_error, describe_error, proxied_tls_connector,
     rustls_config, unverified_hostname_tls_connector,
 };
 use aws_sqlx_mysql::{App as MysqlApp, AwsMySqlConnection, SqlxMySqlDriverDialect};
 use aws_sqlx_postgres::{App as PgApp, AwsPgConnection, SqlxPgDriverDialect};
-use aws_tokio_postgres::{
-    App as TokioApp, AwsClient, AwsGenericClient, PluginError, TokioDriverDialect,
-};
+use aws_tokio_postgres::{App as TokioApp, AwsClient, AwsGenericClient, Error, TokioDriverDialect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 static INIT_LOGGER: Once = Once::new();
@@ -151,11 +149,11 @@ pub type ProxiedTls = aws_rust_integration_tests::ProxiedTlsConnector;
 pub type VerifyingTls = MakeRustlsConnect;
 
 /// Error from a test operation. tokio-postgres returns the wrapper's typed
-/// `PluginError` while the sqlx boundary flattens it into `sqlx::Error`, so
+/// `Error` while the sqlx boundary flattens it into `sqlx::Error`, so
 /// both are kept and handed to their respective classifier.
 pub enum TestError {
     Sqlx(sqlx::Error),
-    Plugin(PluginError),
+    Plugin(Error),
 }
 
 impl std::fmt::Display for TestError {
@@ -191,7 +189,7 @@ impl TestError {
 pub fn classify(err: &TestError) -> FailoverKind {
     match err {
         TestError::Sqlx(e) => classify_sqlx_error(e),
-        TestError::Plugin(e) => classify_plugin_error(e),
+        TestError::Plugin(e) => classify_wrapper_error(e),
     }
 }
 

@@ -283,8 +283,8 @@ async fn load_errors_on_unparseable_algorithm() {
 #[tokio::test]
 async fn metadata_error_surfaces_as_plugin_encryption_error() {
     let err = MetadataError::OidUnresolved("users.ssn".to_string());
-    let plugin_err: crate::PluginError = err.into();
-    assert!(matches!(plugin_err, crate::PluginError::Encryption(_)));
+    let plugin_err: crate::Error = err.into();
+    assert!(matches!(plugin_err, crate::Error::Encryption(_)));
 }
 
 #[tokio::test(start_paused = true)]

@@ -24,7 +24,7 @@
 
 use thiserror::Error;
 
-use crate::PluginError;
+use crate::Error;
 use crate::encryption::schema_name::SchemaName;
 
 /// The `key_storage` table name.
@@ -91,9 +91,9 @@ pub enum MetadataError {
     LoadFailed(String),
 }
 
-impl From<MetadataError> for PluginError {
+impl From<MetadataError> for Error {
     fn from(err: MetadataError) -> Self {
-        PluginError::Encryption(crate::encryption::errors::EncryptionError::Metadata(err))
+        Error::Encryption(crate::encryption::errors::EncryptionError::Metadata(err))
     }
 }
 
@@ -344,7 +344,7 @@ mod tests {
     async fn missing_item_surfaces_as_plugin_encryption_error() {
         let mut executor = MockExecutor::default();
         let err = validator().validate(&mut executor).await.unwrap_err();
-        let plugin_err: PluginError = err.into();
-        assert!(matches!(plugin_err, PluginError::Encryption(_)));
+        let plugin_err: Error = err.into();
+        assert!(matches!(plugin_err, Error::Encryption(_)));
     }
 }

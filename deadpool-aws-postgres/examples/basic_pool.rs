@@ -32,7 +32,7 @@
 use std::io::BufReader;
 use std::sync::Arc;
 
-use aws_tokio_postgres::{App, AwsGenericClient, PluginError};
+use aws_tokio_postgres::{App, AwsGenericClient, Error};
 use deadpool_aws_postgres::AwsPostgresPoolConfig;
 use rustls::ClientConfig;
 use rustls::RootCertStore;
@@ -66,7 +66,7 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
 }
 
 #[tokio::main]
-async fn main() -> Result<(), PluginError> {
+async fn main() -> Result<(), Error> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install default CryptoProvider");
@@ -87,7 +87,7 @@ async fn main() -> Result<(), PluginError> {
         "host={host} port={port} user={user} password={password} dbname={dbname} sslmode=require"
     );
 
-    let tls = MakeRustlsConnect::new(rustls_config().map_err(PluginError::from)?);
+    let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
 
     // Every pooled connection shares the one `App`.
     let app = Arc::new(App::new());
@@ -125,7 +125,7 @@ async fn main() -> Result<(), PluginError> {
             let mut client = pool.get().await.map_err(pool_err)?;
             let v: i32 = client.query_one("SELECT 1", &[]).await?.get(0);
             println!("  task {i}: SELECT 1 -> {v}");
-            Ok::<(), PluginError>(())
+            Ok::<(), Error>(())
         }));
     }
     for handle in handles {
@@ -141,9 +141,9 @@ async fn main() -> Result<(), PluginError> {
 
 /// Unwrap backend errors; report other pool errors (such as a timeout) as a
 /// configuration error.
-fn pool_err(e: deadpool::managed::PoolError<PluginError>) -> PluginError {
+fn pool_err(e: deadpool::managed::PoolError<Error>) -> Error {
     match e {
         deadpool::managed::PoolError::Backend(err) => err,
-        other => PluginError::configuration(other.to_string()),
+        other => Error::configuration(other.to_string()),
     }
 }

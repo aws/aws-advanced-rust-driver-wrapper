@@ -16,9 +16,9 @@
 //! deferrability.
 
 use crate::client::AwsClient;
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_wrapper_error;
 use crate::transaction::AwsTransaction;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{ClientWrapper, TransactionState, run_execute};
 use tokio_postgres::IsolationLevel;
@@ -85,7 +85,7 @@ where
     /// Fails if a transaction is already open on this connection, for example
     /// one opened with a raw `BEGIN`: starting another would leave the server
     /// in the first one with a warning, and the requested options unapplied.
-    pub async fn start(self) -> Result<AwsTransaction<'a, Tls>, PluginError> {
+    pub async fn start(self) -> Result<AwsTransaction<'a, Tls>, Error> {
         let statement = start_statement(self.isolation_level, self.read_only, self.deferrable)?;
         let statement = statement.as_str();
         let container = &self.client.container;
@@ -98,14 +98,14 @@ where
                 if w.transaction_state() == TransactionState::Active {
                     return (
                         w,
-                        Err(PluginError::configuration("a transaction is already open")),
+                        Err(Error::configuration("a transaction is already open")),
                     );
                 }
                 let r = w
                     .inner_mut()
                     .batch_execute(statement)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -120,7 +120,7 @@ fn start_statement(
     isolation_level: Option<IsolationLevel>,
     read_only: Option<bool>,
     deferrable: Option<bool>,
-) -> Result<String, PluginError> {
+) -> Result<String, Error> {
     let mut modes = Vec::with_capacity(3);
     if let Some(level) = isolation_level {
         let level = match level {
@@ -129,7 +129,7 @@ fn start_statement(
             IsolationLevel::RepeatableRead => "REPEATABLE READ",
             IsolationLevel::Serializable => "SERIALIZABLE",
             other => {
-                return Err(PluginError::configuration(format!(
+                return Err(Error::configuration(format!(
                     "unsupported isolation level: {other:?}"
                 )));
             }

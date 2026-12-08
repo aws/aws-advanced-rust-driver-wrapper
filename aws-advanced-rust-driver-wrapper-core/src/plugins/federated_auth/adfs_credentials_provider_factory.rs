@@ -22,7 +22,7 @@ use aws_credential_types::provider::SharedCredentialsProvider;
 use regex::Regex;
 use reqwest::Client;
 
-use crate::errors::plugin_error::PluginError;
+use crate::errors::Error;
 use crate::plugins::federated_auth::base_saml_auth_plugin::{
     IDP_ALLOWED_REDIRECT_HOSTS, IDP_ENDPOINT, IDP_PASSWORD, IDP_REQUIRE_HTTPS, IDP_USERNAME,
     SSL_INSECURE, http_timeouts,
@@ -61,7 +61,7 @@ impl CredentialsProviderFactory for AdfsCredentialsProviderFactory {
         &self,
         region: Option<&str>,
         props: &Properties,
-    ) -> Result<SharedCredentialsProvider, PluginError> {
+    ) -> Result<SharedCredentialsProvider, Error> {
         let assertion = self.get_saml_assertion(props).await?;
         get_aws_credentials_provider_from_saml_assertion(&assertion, region, props).await
     }
@@ -75,7 +75,7 @@ impl CredentialsProviderFactory for AdfsCredentialsProviderFactory {
 }
 
 impl AdfsCredentialsProviderFactory {
-    async fn get_saml_assertion(&self, props: &Properties) -> Result<String, PluginError> {
+    async fn get_saml_assertion(&self, props: &Properties) -> Result<String, Error> {
         let idp_host = saml_utils::idp_host(IDP_ENDPOINT.get_string(props))?;
         check_port(props)?;
 
@@ -130,7 +130,7 @@ impl AdfsCredentialsProviderFactory {
         uri: &str,
         idp_host: &str,
         require_https: bool,
-    ) -> Result<String, PluginError> {
+    ) -> Result<String, Error> {
         log::trace!("[AdfsCredentialsProviderFactory] ADFS SignOn URL: '{uri}'");
         saml_utils::validate_url(uri, idp_host, require_https)?;
 
@@ -138,7 +138,7 @@ impl AdfsCredentialsProviderFactory {
             send_and_read("ADFS SignOn page request failed", client.get(uri)).await?;
 
         if !status.is_success() {
-            return Err(PluginError::configuration(format!(
+            return Err(Error::configuration(format!(
                 "ADFS SignOn page request failed with HTTP status '{}', reason phrase '{}', and \
                  response '{}'",
                 summary.status.as_u16(),
@@ -157,7 +157,7 @@ impl AdfsCredentialsProviderFactory {
         idp_host: &str,
         params: Vec<(String, String)>,
         require_https: bool,
-    ) -> Result<String, PluginError> {
+    ) -> Result<String, Error> {
         log::trace!("[AdfsCredentialsProviderFactory] ADFS SignOn Action URL: '{uri}'");
         saml_utils::validate_url(uri, idp_host, require_https)?;
 
@@ -168,7 +168,7 @@ impl AdfsCredentialsProviderFactory {
         .await?;
 
         if !status.is_success() {
-            return Err(PluginError::configuration(post_action_failed(&summary)));
+            return Err(Error::configuration(post_action_failed(&summary)));
         }
 
         Ok(body)
@@ -187,14 +187,14 @@ fn post_action_failed(summary: &ResponseSummary) -> String {
 }
 
 /// Reject an `idpEndpoint` port that disagrees with an explicitly set `idpPort`.
-fn check_port(props: &Properties) -> Result<(), PluginError> {
+fn check_port(props: &Properties) -> Result<(), Error> {
     let endpoint = IDP_ENDPOINT.get_string(props).unwrap_or_default();
     if let (Some(endpoint_port), Some(idp_port)) = (
         saml_utils::endpoint_port(endpoint),
         props.get(IDP_PORT.name),
     ) && idp_port.trim() != endpoint_port.to_string()
     {
-        return Err(PluginError::configuration(format!(
+        return Err(Error::configuration(format!(
             "The 'idpEndpoint' property '{endpoint}' has port {endpoint_port}, but 'idpPort' is \
              '{idp_port}'. Set the port in only one of them."
         )));
@@ -228,14 +228,14 @@ fn form_action_url(props: &Properties, action: &str) -> String {
     format!("{}{action}", adfs_base_url(props))
 }
 
-fn extract_saml_response(content: &str) -> Result<String, PluginError> {
+fn extract_saml_response(content: &str) -> Result<String, Error> {
     SAML_RESPONSE_PATTERN
         .captures(content)
         .and_then(|captures| captures.get(1))
         .map(|value| value.as_str().to_string())
         .ok_or_else(|| {
             // Found no content from the response. This could happen even if the return code is 2xx.
-            PluginError::configuration(
+            Error::configuration(
                 "Failed login. Could not obtain a SAML Assertion from the ADFS SignOn page POST \
                  response.",
             )

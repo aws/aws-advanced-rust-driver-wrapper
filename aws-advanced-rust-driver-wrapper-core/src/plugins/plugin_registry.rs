@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use crate::PluginError;
+use crate::Error;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
@@ -43,7 +43,7 @@ use crate::plugins::sql_parser_plugin::{SQL_PARSER_PLUGIN_CODE, SqlParserPlugin}
 /// is fully subscribed the moment it exists. Plugins with a fixed subscription
 /// ignore the argument.
 pub type PluginFactory =
-    Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, PluginError> + Send + Sync>;
+    Box<dyn Fn(&[&'static str]) -> Result<ConnectionPlugin, Error> + Send + Sync>;
 
 /// A factory for a plugin whose Cargo feature is not enabled in this build.
 ///
@@ -53,7 +53,7 @@ pub type PluginFactory =
 #[cfg(not(all(feature = "federated-auth", feature = "okta")))]
 fn feature_gated(code: &'static str, feature: &'static str) -> PluginFactory {
     Box::new(move |_| {
-        Err(PluginError::configuration(format!(
+        Err(Error::configuration(format!(
             "The '{code}' plugin is not available: this build was compiled without the \
              '{feature}' feature. Enable it on the wrapper crate your project depends on, \
              not on aws-advanced-rust-driver-wrapper-core (which you need not depend on \

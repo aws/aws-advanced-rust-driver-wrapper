@@ -19,13 +19,13 @@
 
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
-use crate::query_executor::sqlx_plugin_error;
+use crate::query_executor::sqlx_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::App;
 use aws_advanced_rust_driver_wrapper_core::connection_props::redact_connection_url;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_driver_wrapper_core::{
-    ClientWrapper, FullServiceContainer, PluginError, TransactionState,
+    ClientWrapper, Error, FullServiceContainer, TransactionState,
     create_standard_service_container, run_execute, run_execute_closing,
 };
 use futures_core::future::BoxFuture;
@@ -34,34 +34,35 @@ use sqlx::postgres::{
     PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
 };
 use sqlx::{
-    ConnectOptions, Connection, Describe, Either, Error, Executor, Postgres, TransactionManager,
+    ConnectOptions, Connection, Describe, Either, Error as SqlxError, Executor, Postgres,
+    TransactionManager,
 };
 use std::borrow::Cow;
 
 mod transaction;
 pub use transaction::AwsPgTransaction;
 
-/// Convert a PluginError back to sqlx::Error at the Executor trait boundary.
+/// Convert an Error back to sqlx::Error at the Executor trait boundary.
 ///
-/// The plugin chain operates on `PluginError` (driver-agnostic) so that plugins
+/// The plugin chain operates on `Error` (driver-agnostic) so that plugins
 /// like failover can classify errors via `ErrorInfo` without driver-specific types.
 /// However, sqlx's `Executor` trait requires `Result<T, sqlx::Error>` at the public
 /// API boundary. This function recovers the original `sqlx::Error` from the boxed
 /// source inside `DriverError` via downcast — this is safe because we know the sqlx
-/// crate is the one that boxed it in the first place (via `sqlx_plugin_error`).
+/// crate is the one that boxed it in the first place (via `sqlx_wrapper_error`).
 ///
-/// A `Failover` error is boxed into `Error::AnyDriverError` so callers can
+/// A `Failover` error is boxed into `SqlxError::AnyDriverError` so callers can
 /// recover the typed `FailoverError` with [`as_failover_error`] instead of
 /// matching on the formatted message. Other non-driver errors fall back to
-/// `Error::Protocol`.
-pub(crate) fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
+/// `SqlxError::Protocol`.
+pub(crate) fn wrapper_error_to_sqlx(e: Error) -> sqlx::Error {
     match e {
-        PluginError::Driver(de) => match de.source.downcast::<sqlx::Error>() {
+        Error::Driver(de) => match de.source.downcast::<sqlx::Error>() {
             Ok(sqlx_err) => *sqlx_err,
-            Err(other) => Error::Protocol(other.to_string()),
+            Err(other) => SqlxError::Protocol(other.to_string()),
         },
-        PluginError::Failover(fe) => Error::AnyDriverError(Box::new(fe)),
-        other => Error::Protocol(other.to_string()),
+        Error::Failover(fe) => SqlxError::AnyDriverError(Box::new(fe)),
+        other => SqlxError::Protocol(other.to_string()),
     }
 }
 
@@ -69,7 +70,7 @@ pub(crate) fn plugin_error_to_sqlx(e: PluginError) -> sqlx::Error {
 /// wrapper, if the error was a failover outcome.
 ///
 /// The failover plugin reports outcomes as a structured `FailoverError`; at the
-/// sqlx boundary it is carried as the `#[source]` of `Error::AnyDriverError`.
+/// sqlx boundary it is carried as the `#[source]` of `SqlxError::AnyDriverError`.
 /// This looks through the error's source chain and downcasts, so callers can
 /// branch on `Success` / `TransactionStateUnknown` / `Failed` without inspecting
 /// error message strings.
@@ -188,7 +189,7 @@ impl AwsPgConnection {
             .unwrap_or(true)
     }
 
-    pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
+    pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, SqlxError>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] begin() called");
             let ctx = self.container.pipeline_context();
@@ -199,12 +200,12 @@ impl AwsPgConnection {
                 |mut w| async move {
                     let r = PgTransactionManager::begin(w.inner_mut(), None)
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)?;
+            .map_err(wrapper_error_to_sqlx)?;
 
             log::debug!("[AwsPgConnection] begin() completed");
             Ok(AwsPgTransaction {
@@ -231,7 +232,7 @@ impl AwsPgConnection {
     pub fn begin_with<'a>(
         &'a mut self,
         statement: impl Into<Cow<'static, str>>,
-    ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, Error>> {
+    ) -> BoxFuture<'a, Result<AwsPgTransaction<'a>, SqlxError>> {
         // Converted before the future so the closure captures an owned, 'static
         // value and needs no extra bounds on the generic.
         let statement = statement.into();
@@ -246,12 +247,12 @@ impl AwsPgConnection {
                 |mut w| async move {
                     let r = PgTransactionManager::begin(w.inner_mut(), Some(call_statement))
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)?;
+            .map_err(wrapper_error_to_sqlx)?;
 
             log::debug!("[AwsPgConnection] begin_with() completed");
             Ok(AwsPgTransaction {
@@ -265,7 +266,7 @@ impl AwsPgConnection {
     /// Routed through the plugin chain like any other call, so a probe that
     /// fails on a broken connection lets failover replace it instead of only
     /// reporting the failure.
-    pub fn ping<'a>(&'a mut self) -> BoxFuture<'a, Result<(), Error>> {
+    pub fn ping<'a>(&'a mut self) -> BoxFuture<'a, Result<(), SqlxError>> {
         Box::pin(async move {
             let ctx = self.container.pipeline_context();
             run_execute(
@@ -273,12 +274,12 @@ impl AwsPgConnection {
                 &ctx,
                 &DBMethod::new(db_method::CONNECTION_PING, false, false, false, false),
                 |mut w| async move {
-                    let r = w.inner_mut().ping().await.map_err(sqlx_plugin_error);
+                    let r = w.inner_mut().ping().await.map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
@@ -293,7 +294,7 @@ impl AwsPgConnection {
     ///
     /// Succeeds with nothing to do when there is no connection to close: never
     /// installed, already disposed of by a plugin, or in use by another call.
-    pub fn close(self) -> BoxFuture<'static, Result<(), Error>> {
+    pub fn close(self) -> BoxFuture<'static, Result<(), SqlxError>> {
         Box::pin(async move {
             log::debug!("[AwsPgConnection] close() called");
             let service = self.container.plugin_service();
@@ -321,13 +322,13 @@ impl AwsPgConnection {
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
     /// Drop every statement this connection has cached, closing them on the
     /// server as well.
-    pub fn clear_cached_statements<'a>(&'a mut self) -> BoxFuture<'a, Result<(), Error>> {
+    pub fn clear_cached_statements<'a>(&'a mut self) -> BoxFuture<'a, Result<(), SqlxError>> {
         Box::pin(async move {
             let ctx = self.container.pipeline_context();
             run_execute(
@@ -345,12 +346,12 @@ impl AwsPgConnection {
                         .inner_mut()
                         .clear_cached_statements()
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
@@ -393,7 +394,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
     fn fetch_many<'e, 'q, E>(
         self,
         query: E,
-    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
+    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -413,7 +414,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                         use futures_util::TryStreamExt;
                         let stream = w.inner_mut().fetch_many(query);
                         let r = stream.try_collect::<Vec<_>>().await
-                            .map_err(sqlx_plugin_error);
+                            .map_err(sqlx_wrapper_error);
                         (w, r)
                     },
                 )
@@ -425,12 +426,12 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                         yield Ok(item);
                     }
                 }
-                Err(e) => yield Err(plugin_error_to_sqlx(e)),
+                Err(e) => yield Err(wrapper_error_to_sqlx(e)),
             }
         })
     }
 
-    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
+    fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -451,12 +452,12 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                         .inner_mut()
                         .fetch_optional(query)
                         .await
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
@@ -464,7 +465,7 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         self,
         sql: &'q str,
         parameters: &'e [PgTypeInfo],
-    ) -> BoxFuture<'e, Result<PgStatement<'q>, Error>>
+    ) -> BoxFuture<'e, Result<PgStatement<'q>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -484,16 +485,16 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                         .prepare_with(sql, parameters)
                         .await
                         .map(|s| sqlx::Statement::to_owned(&s))
-                        .map_err(sqlx_plugin_error);
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, Error>>
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, SqlxError>>
     where
         'q: 'e,
         'c: 'e,
@@ -505,12 +506,16 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
                 &ctx,
                 &DBMethod::new(db_method::DESCRIBE, false, false, false, false),
                 |mut w| async move {
-                    let r = w.inner_mut().describe(sql).await.map_err(sqlx_plugin_error);
+                    let r = w
+                        .inner_mut()
+                        .describe(sql)
+                        .await
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
             .await
-            .map_err(plugin_error_to_sqlx)
+            .map_err(wrapper_error_to_sqlx)
         })
     }
 }
@@ -518,43 +523,43 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_advanced_rust_driver_wrapper_core::PluginError;
-    use aws_advanced_rust_driver_wrapper_core::errors::plugin_error::{DriverError, ErrorInfo};
+    use aws_advanced_rust_driver_wrapper_core::Error;
+    use aws_advanced_rust_driver_wrapper_core::errors::{DriverError, ErrorInfo};
     use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
     use rstest::*;
 
     // =========================================================================
-    // plugin_error_to_sqlx — Driver variant (downcast succeeds)
+    // wrapper_error_to_sqlx — Driver variant (downcast succeeds)
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_recovers_original_sqlx_error() {
+    fn wrapper_error_to_sqlx_recovers_original_sqlx_error() {
         let original = sqlx::Error::RowNotFound;
-        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+        let plugin_err = Error::Driver(DriverError::without_info(original));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = wrapper_error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::RowNotFound));
     }
 
     #[rstest]
-    fn plugin_error_to_sqlx_recovers_configuration_error() {
+    fn wrapper_error_to_sqlx_recovers_configuration_error() {
         let original = sqlx::Error::Configuration("bad config".into());
-        let plugin_err = PluginError::Driver(DriverError::without_info(original));
+        let plugin_err = Error::Driver(DriverError::without_info(original));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = wrapper_error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::Configuration(_)));
     }
 
     // =========================================================================
-    // plugin_error_to_sqlx — Driver variant (downcast fails: non-sqlx source)
+    // wrapper_error_to_sqlx — Driver variant (downcast fails: non-sqlx source)
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_falls_back_to_protocol_for_non_sqlx_driver_error() {
+    fn wrapper_error_to_sqlx_falls_back_to_protocol_for_non_sqlx_driver_error() {
         let io_err = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broke");
-        let plugin_err = PluginError::Driver(DriverError::without_info(io_err));
+        let plugin_err = Error::Driver(DriverError::without_info(io_err));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = wrapper_error_to_sqlx(plugin_err);
         match recovered {
             sqlx::Error::Protocol(msg) => assert!(msg.contains("pipe broke")),
             other => panic!("expected Protocol, got: {:?}", other),
@@ -562,14 +567,14 @@ mod tests {
     }
 
     // =========================================================================
-    // plugin_error_to_sqlx — non-Driver variants
+    // wrapper_error_to_sqlx — non-Driver variants
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_configuration_becomes_protocol() {
-        let plugin_err = PluginError::Configuration("something went wrong".into());
+    fn wrapper_error_to_sqlx_configuration_becomes_protocol() {
+        let plugin_err = Error::Configuration("something went wrong".into());
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = wrapper_error_to_sqlx(plugin_err);
         match recovered {
             sqlx::Error::Protocol(msg) => assert!(msg.contains("something went wrong")),
             other => panic!("expected Protocol, got: {:?}", other),
@@ -577,14 +582,14 @@ mod tests {
     }
 
     #[rstest]
-    fn plugin_error_to_sqlx_failover_is_recoverable() {
-        let plugin_err = PluginError::Failover(FailoverError::TransactionStateUnknown {
+    fn wrapper_error_to_sqlx_failover_is_recoverable() {
+        let plugin_err = Error::Failover(FailoverError::TransactionStateUnknown {
             cause: "connection reset".into(),
         });
 
         // A failover outcome is boxed into AnyDriverError so the typed
         // FailoverError can be recovered at the sqlx boundary.
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = wrapper_error_to_sqlx(plugin_err);
         let failover = as_failover_error(&recovered).expect("expected a recoverable FailoverError");
         assert!(matches!(
             failover,
@@ -593,19 +598,19 @@ mod tests {
     }
 
     // =========================================================================
-    // plugin_error_to_sqlx — preserves ErrorInfo through roundtrip
+    // wrapper_error_to_sqlx — preserves ErrorInfo through roundtrip
     // =========================================================================
 
     #[rstest]
-    fn plugin_error_to_sqlx_with_error_info_still_recovers() {
+    fn wrapper_error_to_sqlx_with_error_info_still_recovers() {
         let original = sqlx::Error::PoolTimedOut;
         let info = ErrorInfo {
             sql_state: Some("08001".into()),
             error_code: Some(1234),
         };
-        let plugin_err = PluginError::Driver(DriverError::new(original, info));
+        let plugin_err = Error::Driver(DriverError::new(original, info));
 
-        let recovered = plugin_error_to_sqlx(plugin_err);
+        let recovered = wrapper_error_to_sqlx(plugin_err);
         assert!(matches!(recovered, sqlx::Error::PoolTimedOut));
     }
 

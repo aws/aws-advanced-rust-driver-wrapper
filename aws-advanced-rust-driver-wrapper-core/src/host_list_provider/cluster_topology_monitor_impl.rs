@@ -38,8 +38,8 @@ use tokio::task::JoinHandle;
 
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
+use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
-use crate::errors::plugin_error::PluginError;
 use crate::events::EventEnvelope;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::host_list_provider::cluster_topology_monitor::{
@@ -88,19 +88,19 @@ pub trait MonitoringConnection: Send {
         topology_utils: &dyn TopologyUtils,
         initial_host_spec: &HostSpec,
         instance_template: &HostSpec,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError>;
+    ) -> Result<Option<Vec<HostSpec>>, Error>;
 
     async fn is_writer_instance(
         &mut self,
         topology_utils: &dyn TopologyUtils,
-    ) -> Result<bool, PluginError>;
+    ) -> Result<bool, Error>;
 
-    async fn host_role(&mut self, dialect: DatabaseDialect) -> Result<HostRole, PluginError>;
+    async fn host_role(&mut self, dialect: DatabaseDialect) -> Result<HostRole, Error>;
 
     async fn host_id(
         &mut self,
         dialect: DatabaseDialect,
-    ) -> Result<Option<(String, String)>, PluginError>;
+    ) -> Result<Option<(String, String)>, Error>;
 }
 
 // ─── MonitoringConnectFn ──────────────────────────────────────────────────────
@@ -114,9 +114,9 @@ pub type MonitoringConnectFn = Arc<
     dyn Fn(
             HostSpec,
             Properties,
-        ) -> Pin<
-            Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, PluginError>> + Send>,
-        > + Send
+        )
+            -> Pin<Box<dyn Future<Output = Result<Box<dyn MonitoringConnection>, Error>> + Send>>
+        + Send
         + Sync,
 >;
 
@@ -384,9 +384,9 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
         &self,
         verify_writer: bool,
         timeout_ms: u64,
-    ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+    ) -> Result<Option<Vec<HostSpec>>, Error> {
         if let Some(ref msg) = *self.shared.fatal_error.lock() {
-            return Err(PluginError::configuration(msg.clone()));
+            return Err(Error::configuration(msg.clone()));
         }
 
         // Sample the generation before signalling the monitor, so a refresh that
@@ -416,14 +416,14 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
         loop {
             let remaining = deadline.saturating_sub(start.elapsed());
             if remaining.is_zero() {
-                return Err(PluginError::timeout(format!(
+                return Err(Error::timeout(format!(
                     "topology not updated within {}ms",
                     timeout_ms
                 )));
             }
 
             if let Some(ref msg) = *self.shared.fatal_error.lock() {
-                return Err(PluginError::configuration(msg.clone()));
+                return Err(Error::configuration(msg.clone()));
             }
 
             // Check if topology was already updated before we start waiting.
@@ -440,7 +440,7 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
                     // this wait, so re-check it before treating the wake as a topology
                     // update and reporting success.
                     if let Some(ref msg) = *self.shared.fatal_error.lock() {
-                        return Err(PluginError::configuration(msg.clone()));
+                        return Err(Error::configuration(msg.clone()));
                     }
                     if *rx.borrow_and_update() != gen_before {
                         return Ok(self.get_stored_hosts());
@@ -451,7 +451,7 @@ impl ClusterTopologyMonitor for ClusterTopologyMonitorImpl {
                     return Ok(self.get_stored_hosts());
                 }
                 Err(_) => {
-                    return Err(PluginError::timeout(format!(
+                    return Err(Error::timeout(format!(
                         "topology not updated within {}ms",
                         timeout_ms
                     )));
@@ -534,8 +534,7 @@ async fn monitor_loop(ctx: MonitorLoopContext) {
     let mut monitoring_conn: Option<Box<dyn MonitoringConnection>> = None;
     let mut submitted_nodes: HashSet<String> = HashSet::new();
     let mut node_handles: Vec<JoinHandle<()>> = Vec::new();
-    let mut upgrade_handle: Option<JoinHandle<Result<Box<dyn MonitoringConnection>, PluginError>>> =
-        None;
+    let mut upgrade_handle: Option<JoinHandle<Result<Box<dyn MonitoringConnection>, Error>>> = None;
 
     // Logged at info because it is the one line that says which topology shape this
     // monitor reads, and the settings that shape depends on.
@@ -1766,7 +1765,7 @@ fn calculate_backoff_with_jitter(attempt: u32) -> u64 {
     (backoff as f64 * jitter_factor) as u64
 }
 
-fn classify_error(dialect: DatabaseDialect, error: &PluginError) -> ErrorCategory {
+fn classify_error(dialect: DatabaseDialect, error: &Error) -> ErrorCategory {
     let info = error.error_info();
     match info.sql_state.as_deref() {
         Some(sql_state) => crate::error_manager::classify(dialect, sql_state, info.error_code),
@@ -1779,7 +1778,7 @@ fn classify_error(dialect: DatabaseDialect, error: &PluginError) -> ErrorCategor
 fn is_unresolvable_due_to_misconfiguration(
     instance_template: &HostSpec,
     initial_host_spec: &HostSpec,
-    error: &PluginError,
+    error: &Error,
 ) -> bool {
     if !rds_utils::is_bare_instance_pattern(&instance_template.host) {
         return false;
@@ -1800,7 +1799,7 @@ async fn connect_with_timeout(
     connect_fn: &MonitoringConnectFn,
     host_spec: HostSpec,
     props: &Properties,
-) -> Result<Box<dyn MonitoringConnection>, PluginError> {
+) -> Result<Box<dyn MonitoringConnection>, Error> {
     let timeout_ms = props
         .get("connectTimeout")
         .and_then(|v| v.parse::<u64>().ok())
@@ -1813,7 +1812,7 @@ async fn connect_with_timeout(
     .await
     {
         Ok(result) => result,
-        Err(_) => Err(PluginError::timeout("monitoring connection timed out")),
+        Err(_) => Err(Error::timeout("monitoring connection timed out")),
     }
 }
 
@@ -1910,7 +1909,7 @@ mod tests {
     /// A connect_fn that always fails (no real connections in unit tests).
     fn failing_connect_fn() -> MonitoringConnectFn {
         Arc::new(|_host, _props| {
-            Box::pin(async { Err(PluginError::timeout("test: connection refused")) })
+            Box::pin(async { Err(Error::timeout("test: connection refused")) })
         })
     }
 
@@ -1978,25 +1977,25 @@ mod tests {
             _topology_utils: &dyn TopologyUtils,
             _initial_host_spec: &HostSpec,
             _instance_template: &HostSpec,
-        ) -> Result<Option<Vec<HostSpec>>, PluginError> {
+        ) -> Result<Option<Vec<HostSpec>>, Error> {
             Ok(Some(self.topology.clone()))
         }
 
         async fn is_writer_instance(
             &mut self,
             _topology_utils: &dyn TopologyUtils,
-        ) -> Result<bool, PluginError> {
+        ) -> Result<bool, Error> {
             Ok(false)
         }
 
-        async fn host_role(&mut self, _dialect: DatabaseDialect) -> Result<HostRole, PluginError> {
+        async fn host_role(&mut self, _dialect: DatabaseDialect) -> Result<HostRole, Error> {
             Ok(HostRole::Reader)
         }
 
         async fn host_id(
             &mut self,
             _dialect: DatabaseDialect,
-        ) -> Result<Option<(String, String)>, PluginError> {
+        ) -> Result<Option<(String, String)>, Error> {
             Ok(None)
         }
     }
@@ -2183,7 +2182,7 @@ mod tests {
             HostRole::Writer,
             0,
         );
-        let error = PluginError::timeout("could not resolve host: DNS resolution failed");
+        let error = Error::timeout("could not resolve host: DNS resolution failed");
         assert!(is_unresolvable_due_to_misconfiguration(
             &template, &initial, &error
         ));
@@ -2205,7 +2204,7 @@ mod tests {
             HostRole::Writer,
             0,
         );
-        let error = PluginError::timeout("could not resolve host: DNS resolution failed");
+        let error = Error::timeout("could not resolve host: DNS resolution failed");
         assert!(!is_unresolvable_due_to_misconfiguration(
             &template, &initial, &error
         ));
@@ -2221,7 +2220,7 @@ mod tests {
             HostRole::Writer,
             0,
         );
-        let error = PluginError::timeout("could not resolve host");
+        let error = Error::timeout("could not resolve host");
         assert!(!is_unresolvable_due_to_misconfiguration(
             &template, &initial, &error
         ));
@@ -2237,7 +2236,7 @@ mod tests {
             HostRole::Writer,
             0,
         );
-        let error = PluginError::timeout("connection refused");
+        let error = Error::timeout("connection refused");
         assert!(!is_unresolvable_due_to_misconfiguration(
             &template, &initial, &error
         ));
@@ -2901,7 +2900,7 @@ mod tests {
         let slow_connect: MonitoringConnectFn = Arc::new(|_host, _props| {
             Box::pin(async {
                 tokio::time::sleep(Duration::from_secs(10)).await;
-                Err(PluginError::timeout("should not reach here"))
+                Err(Error::timeout("should not reach here"))
             })
         });
 
@@ -2925,7 +2924,7 @@ mod tests {
         let connect: MonitoringConnectFn = Arc::new(|_host, _props| {
             Box::pin(async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                Err(PluginError::timeout("deliberate test failure"))
+                Err(Error::timeout("deliberate test failure"))
             })
         });
 

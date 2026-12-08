@@ -5,7 +5,7 @@ use crate::bound_params::bind_params;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
 use crate::generic_client::AwsGenericClient;
-use crate::query_executor::pg_plugin_error;
+use crate::query_executor::pg_wrapper_error;
 use crate::row::{EncryptionHandle, Row};
 use crate::statement::{
     AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
@@ -15,7 +15,7 @@ use crate::transaction::AwsTransaction;
 use crate::transaction_builder::AwsTransactionBuilder;
 use async_trait::async_trait;
 use aws_advanced_rust_driver_wrapper_core::App;
-use aws_advanced_rust_driver_wrapper_core::PluginError;
+use aws_advanced_rust_driver_wrapper_core::Error;
 use aws_advanced_rust_driver_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_driver_wrapper_core::{
     ClientWrapper, FullServiceContainer, TransactionState, create_standard_service_container,
@@ -28,8 +28,7 @@ use tokio_postgres::types::{ToSql, Type};
 
 /// The future an [`AwsClient::execute_with`] closure returns. It may borrow the
 /// driver client for `'c`, so it can await calls on it.
-pub type ExecuteWithFuture<'c, R> =
-    Pin<Box<dyn Future<Output = Result<R, PluginError>> + Send + 'c>>;
+pub type ExecuteWithFuture<'c, R> = Pin<Box<dyn Future<Output = Result<R, Error>> + Send + 'c>>;
 
 #[derive(Debug)]
 pub struct AwsClient<Tls>
@@ -58,7 +57,7 @@ where
         conn_str: &str,
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         Self::open(conn_str, tls, app, None).await
     }
 
@@ -70,7 +69,7 @@ where
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,
         profile_name: &str,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         Self::open(conn_str, tls, app, Some(profile_name)).await
     }
 
@@ -79,7 +78,7 @@ where
         tls: Tls,
         app: &App<TokioDriverDialect<Tls>>,
         profile_name: Option<&str>,
-    ) -> Result<Self, PluginError> {
+    ) -> Result<Self, Error> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
         let core_services = app.core_services();
@@ -114,7 +113,7 @@ where
     /// pick it up on their next background refresh. A no-op when the KMS
     /// encryption plugin is not enabled on this connection.
     #[cfg(feature = "kms")]
-    pub async fn refresh_encryption_metadata(&self) -> Result<(), PluginError> {
+    pub async fn refresh_encryption_metadata(&self) -> Result<(), Error> {
         match self.container.encryption() {
             Some(services) => services.refresh_metadata().await,
             None => Ok(()),
@@ -136,7 +135,7 @@ where
             .unwrap_or(true)
     }
 
-    pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, PluginError> {
+    pub async fn transaction(&mut self) -> Result<AwsTransaction<'_, Tls>, Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -147,7 +146,7 @@ where
                     .inner_mut()
                     .batch_execute("BEGIN")
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -159,8 +158,8 @@ where
     /// or deferrability.
     ///
     /// ```no_run
-    /// # use aws_tokio_postgres::{AwsClient, IsolationLevel, NoTls, PluginError};
-    /// # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), PluginError> {
+    /// # use aws_tokio_postgres::{AwsClient, IsolationLevel, NoTls, Error};
+    /// # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), Error> {
     /// let tx = client
     ///     .build_transaction()
     ///     .isolation_level(IsolationLevel::Serializable)
@@ -180,7 +179,7 @@ where
     /// Routed through the plugin chain like any other call, so a probe that
     /// fails on a broken connection lets failover replace it instead of only
     /// reporting the failure.
-    pub async fn check_connection(&mut self) -> Result<(), PluginError> {
+    pub async fn check_connection(&mut self) -> Result<(), Error> {
         let ctx = self.container.pipeline_context();
         run_execute(
             self.container.plugins(),
@@ -191,7 +190,7 @@ where
                     .inner_mut()
                     .check_connection()
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -239,8 +238,8 @@ where
     /// The closure returns a boxed future so it can borrow the client:
     ///
     /// ```no_run
-    /// # use aws_tokio_postgres::{AwsClient, NoTls, PluginError};
-    /// # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), PluginError> {
+    /// # use aws_tokio_postgres::{AwsClient, NoTls, Error};
+    /// # async fn example(client: &mut AwsClient<NoTls>) -> Result<(), Error> {
     /// use futures_util::TryStreamExt;
     ///
     /// let count = client
@@ -249,12 +248,12 @@ where
     ///             let stream = c
     ///                 .query_raw("SELECT generate_series(1, 1000)", std::iter::empty::<i32>())
     ///                 .await
-    ///                 .map_err(|e| PluginError::configuration(e.to_string()))?;
+    ///                 .map_err(|e| Error::configuration(e.to_string()))?;
     ///             // Drained here, inside the pipeline.
     ///             let rows: Vec<_> = stream
     ///                 .try_collect()
     ///                 .await
-    ///                 .map_err(|e| PluginError::configuration(e.to_string()))?;
+    ///                 .map_err(|e| Error::configuration(e.to_string()))?;
     ///             Ok(rows.len())
     ///         })
     ///     })
@@ -282,7 +281,7 @@ where
     /// [`SimpleQueryStream`]: tokio_postgres::SimpleQueryStream
     /// [`CopyOutStream`]: tokio_postgres::CopyOutStream
     /// [`CopyInSink`]: tokio_postgres::CopyInSink
-    pub async fn execute_with<F, R>(&mut self, f: F) -> Result<R, PluginError>
+    pub async fn execute_with<F, R>(&mut self, f: F) -> Result<R, Error>
     where
         F: for<'c> FnOnce(&'c mut tokio_postgres::Client) -> ExecuteWithFuture<'c, R> + Send,
         R: Send + 'static,
@@ -314,7 +313,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, PluginError>
+    ) -> Result<u64, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -352,7 +351,7 @@ where
                         w.inner_mut().execute(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -363,7 +362,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, PluginError>
+    ) -> Result<Vec<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -401,7 +400,7 @@ where
                         w.inner_mut().query(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -414,7 +413,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, PluginError>
+    ) -> Result<Row, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -452,7 +451,7 @@ where
                         w.inner_mut().query_one(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -469,7 +468,7 @@ where
         &mut self,
         statement: &T,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<Row>, PluginError>
+    ) -> Result<Option<Row>, Error>
     where
         T: ?Sized + ToAwsStatement,
     {
@@ -507,7 +506,7 @@ where
                         w.inner_mut().query_opt(s, &bound.as_refs()).await
                     }
                 }
-                .map_err(pg_plugin_error);
+                .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -516,7 +515,7 @@ where
         handle.wrap_opt(row).await
     }
 
-    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, PluginError> {
+    async fn prepare(&mut self, query: &str) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
         // The terminal returns the exact SQL it prepared so the handle is paired
@@ -534,7 +533,7 @@ where
                     .prepare(&effective)
                     .await
                     .map(|statement| (statement, effective))
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -546,7 +545,7 @@ where
         &mut self,
         query: &str,
         parameter_types: &[Type],
-    ) -> Result<AwsStatement, PluginError> {
+    ) -> Result<AwsStatement, Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         let ctx_ref = &ctx;
         let (statement, effective) = run_execute(
@@ -560,7 +559,7 @@ where
                     .prepare_typed(&effective, parameter_types)
                     .await
                     .map(|statement| (statement, effective))
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
@@ -568,7 +567,7 @@ where
         Ok(prepared_statement(&ctx, statement, effective))
     }
 
-    async fn batch_execute(&mut self, query: &str) -> Result<(), PluginError> {
+    async fn batch_execute(&mut self, query: &str) -> Result<(), Error> {
         let ctx = self.container.pipeline_context().with_sql(query);
         run_execute(
             self.container.plugins(),
@@ -579,14 +578,14 @@ where
                     .inner_mut()
                     .batch_execute(query)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
         .await
     }
 
-    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, PluginError> {
+    async fn simple_query(&mut self, query: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
         // The simple protocol cannot describe its result columns, so an encrypted
         // column would read back as ciphertext. Refuse when the SQL names a table
         // with encrypted columns.
@@ -603,7 +602,7 @@ where
                     .inner_mut()
                     .simple_query(query)
                     .await
-                    .map_err(pg_plugin_error);
+                    .map_err(pg_wrapper_error);
                 (w, r)
             },
         )
