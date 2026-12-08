@@ -1106,7 +1106,7 @@ mod tests {
             }
         }
 
-        async fn execute_ok(fixture: &Fixture) -> Result<u8, PluginError> {
+        async fn execute_ok(fixture: &Fixture) -> Result<u8, Error> {
             let ctx = fixture.ctx();
             run_execute(
                 &fixture.plugins,
@@ -1156,7 +1156,7 @@ mod tests {
             );
             let next = execute_ok(&fixture).await;
             assert!(
-                matches!(&next, Err(PluginError::Configuration(r)) if r == CANCELLED_CALL_REASON),
+                matches!(&next, Err(Error::Configuration(r)) if r == CANCELLED_CALL_REASON),
                 "got {next:?}"
             );
 
