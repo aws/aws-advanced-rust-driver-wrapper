@@ -19,6 +19,7 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation.workspace = true
 description = "Deadpool-managed external connection pool for the AWS Advanced Rust Wrapper tokio-postgres client"
 
 [features]

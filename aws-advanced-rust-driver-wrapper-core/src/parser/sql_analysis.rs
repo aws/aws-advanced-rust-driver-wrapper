@@ -15,7 +15,7 @@
 //! SQL statement classification via the `sqlparser` AST.
 //!
 //! Answers "what *kind* of statement is this?" — distinct from
-//! [`crate::sql_method_analyzer`], which answers "did transaction *state* change?".
+//! `crate::sql_method_analyzer`, which answers "did transaction *state* change?".
 //! This module is a **utility** consumed by plugins (e.g. read-write splitting,
 //! KMS); it is not a `ConnectionPlugin` and is never invoked by the pipeline directly.
 //!

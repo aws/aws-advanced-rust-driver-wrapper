@@ -16,7 +16,7 @@
 //!
 //! Ordered before consumers (read/write routing, encryption). Before delegating
 //! downstream, it classifies the current SQL once and records the result in the
-//! pipeline's [`SqlContext`](crate::parser::SqlContext), so consumers read
+//! pipeline's [`SqlContext`], so consumers read
 //! `ctx.sql_context()` instead of re-parsing.
 //!
 //! The plugin is stateless and side-effect free with respect to the connection:

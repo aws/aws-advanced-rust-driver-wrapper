@@ -42,7 +42,7 @@ use std::sync::Arc;
 /// Owns a snapshot of `Properties` (cloned from `PluginService` at pipeline
 /// start) and borrows all other services. Plugins that need to modify
 /// properties for downstream plugins can use [`props()`](Self::props) and
-/// [`props_mut()`](Self::props_mut) for read/write access.
+/// `props_mut()` for read/write access.
 ///
 /// Generic over `D` (driver dialect) and `P` (connection string parser),
 /// giving monomorphized access to both without dynamic dispatch.
@@ -177,7 +177,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
     }
 
     /// Runs `f` against the parameter replacements for this operation without
-    /// cloning the plan. Prefer this over [`parameter_substitution`] on hot
+    /// cloning the plan. Prefer this over [`parameter_substitution`](Self::parameter_substitution) on hot
     /// paths (every terminal call, and again on retries); the lock is held for
     /// the duration of `f`.
     pub fn with_parameter_substitution<R>(

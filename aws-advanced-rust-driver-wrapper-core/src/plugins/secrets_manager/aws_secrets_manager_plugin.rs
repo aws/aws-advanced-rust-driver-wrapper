@@ -15,7 +15,7 @@
 //! Stale-while-revalidate (SWR) AWS Secrets Manager plugin.
 //!
 //! `AwsSecretsManagerPlugin` is a thin wrapper over the shared
-//! [`SecretsManagerCore`](crate::plugins::secrets_manager::SecretsManagerCore).
+//! [`SecretsManagerCore`].
 //! It contributes only the SWR [`RefreshStrategy`]; all credential fetching,
 //! JSON parsing, caching, and injection live in the shared core so the future
 //! synchronous base plugin can reuse them.

@@ -14,7 +14,7 @@
 
 //! Aurora-specific topology utilities.
 //!
-//! [`AuroraTopologyUtils`] implements the [`TopologyUtils`](super::topology_utils::TopologyUtils)
+//! [`AuroraTopologyUtils`] implements the [`TopologyUtils`]
 //! trait for Amazon Aurora database clusters. It orchestrates topology queries by delegating
 //! SQL execution and row parsing to [`QueryExecutor`], then post-processes results
 //! (deduplication by endpoint, writer verification).

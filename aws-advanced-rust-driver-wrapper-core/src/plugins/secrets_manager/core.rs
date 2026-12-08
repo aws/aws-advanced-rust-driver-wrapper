@@ -16,7 +16,7 @@
 //!
 //! [`SecretsManagerCore`] holds everything the Secrets Manager plugin variants
 //! have in common: parsed [`SecretsManagerConfig`], the [`SecretFetcher`] seam,
-//! the shared credential cache in [`StorageService`], JSON parsing, and
+//! the shared credential cache in [`StorageService`](crate::storage::StorageService), JSON parsing, and
 //! credential injection into connection [`Properties`].
 //!
 //! The single behavioural difference between the variants — the cache-refresh

@@ -62,7 +62,7 @@ use std::sync::atomic::AtomicBool;
 ///
 /// The closure creates a [`PartialPluginService`], wraps it in a
 /// [`PluginServiceHolder::Partial`], builds a plugin chain, and calls
-/// [`run_force_open`]. Auth plugins (e.g., IAM) subscribe to `force_open` as well as
+/// `run_force_open`. Auth plugins (e.g., IAM) subscribe to `force_open` as well as
 /// `open`, so credentials are still injected, while plugins that reshape the user's
 /// initial connection — endpoint substitution and role verification — stay out of
 /// the monitoring path. A monitor must reach the host it asked for.

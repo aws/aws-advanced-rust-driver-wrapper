@@ -39,7 +39,7 @@ use crate::property_definition;
 /// driver crates already hold their concrete parser, so `App` does not need to
 /// carry it. Trait bounds are kept off the struct definition.
 ///
-/// The `App` also owns an optional [`AwsCredentialsProviderHandler`]. It is
+/// The `App` also owns an optional `AwsCredentialsProviderHandler`. It is
 /// application-scoped: configure it once, and every connection opened from this
 /// `App` uses it for IAM authentication. When `None`, the default AWS credential
 /// chain is used.

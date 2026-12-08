@@ -221,7 +221,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Register the first connection for this service, notifying plugins with
-    /// [`NodeChangeOptions::InitialConnection`].
+    /// `NodeChangeOptions::InitialConnection`.
     pub async fn set_initial_connection(
         &self,
         plugins: &[ConnectionPlugin],

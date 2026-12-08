@@ -17,11 +17,11 @@
 //! This module holds everything the Secrets Manager plugin variants have in
 //! common — configuration parsing, region/ARN resolution, the credential
 //! fetch/parse pipeline, the shared cache, and credential injection — so that
-//! the thin plugin types differ only by their [`RefreshStrategy`].
+//! the thin plugin types differ only by their `RefreshStrategy`.
 //!
 //! `AwsSecretsManagerPlugin` (the stale-while-revalidate variant) is
 //! implemented today. The synchronous base plugin is future work and will reuse
-//! this same core with [`RefreshStrategy::Synchronous`].
+//! this same core with `RefreshStrategy::Synchronous`.
 
 #[cfg(feature = "aws-secrets-manager")]
 pub mod aws_secrets_manager_plugin;

@@ -118,7 +118,7 @@ pub struct SecretsManagerConfig {
     /// The JSON key that holds the password in the secret payload.
     pub secret_password_key: String,
     /// How long fetched credentials remain valid before they are considered
-    /// stale. Already clamped by the plugin's [`RefreshStrategy`].
+    /// stale. Already clamped by the plugin's `RefreshStrategy`.
     pub expiration: Duration,
 }
 

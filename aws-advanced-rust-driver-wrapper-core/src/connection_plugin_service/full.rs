@@ -61,7 +61,7 @@ const PRISTINE_RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Outcome of [`PluginService::set_current_connection`].
 ///
-/// `changes` is the set of [`NodeChangeOptions`] that plugins were notified
+/// `changes` is the set of `NodeChangeOptions` that plugins were notified
 /// about. `old_connection` carries the previous wrapper back to the caller when
 /// it must **not** be disposed (a plugin voted `Preserve`); it is `None` when the
 /// old connection was disposed (dropped/closed) or there was nothing to change.
@@ -345,7 +345,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     // -- Connect pipelines (use free functions from plugin_manager) --
 
     /// Register the first connection for this service, notifying plugins with
-    /// [`NodeChangeOptions::InitialConnection`].
+    /// `NodeChangeOptions::InitialConnection`.
     ///
     /// Used after the open pipeline, when no connection exists yet. A switch
     /// during a running pipeline goes through

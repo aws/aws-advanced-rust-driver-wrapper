@@ -17,7 +17,7 @@
 //! Utilities that answer "what kind of statement is this, and how should it be
 //! handled?" — consumed by plugins (the SQL parser plugin, read/write routing,
 //! encryption). Nothing here is a `ConnectionPlugin`; the plugin lives under
-//! [`crate::plugins::sql_parser`].
+//! [`crate::plugins::sql_parser_plugin`].
 //!
 //! - [`statement_type`] — the [`StatementType`] classification enum.
 //! - [`routing_hint`] — the [`RoutingHint`] parsed from SQL comments.
