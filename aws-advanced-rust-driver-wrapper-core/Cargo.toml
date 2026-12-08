@@ -19,6 +19,7 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation.workspace = true
 description = "Core plugin chain and dialect infrastructure for AWS RDS wrappers"
 
 [features]
