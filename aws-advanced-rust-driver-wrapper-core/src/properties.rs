@@ -43,7 +43,7 @@ pub const MASKED_PROPERTIES: &[&str] = &["password", "idp_password", "secrets_ma
 /// [`MASKED_PROPERTIES`] (also under a monitoring prefix such as
 /// `topology-monitoring-`), any key containing "password", a TLS client key,
 /// which the sqlx drivers can carry as inline PEM, or `token_key`, the key the
-/// IAM plugin writes its token to when `iamAccessTokenPropertyName` is set.
+/// IAM plugin writes its token to when `iam_access_token_property_name` is set.
 pub(crate) fn is_masked(key: &str, token_key: Option<&str>) -> bool {
     MASKED_PROPERTIES.iter().any(|m| {
         key.strip_suffix(m)
@@ -57,7 +57,7 @@ impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let token_key = self
             .inner
-            .get("iamAccessTokenPropertyName")
+            .get("iam_access_token_property_name")
             .map(String::as_str);
         let mut map = f.debug_map();
         for (k, v) in &self.inner {

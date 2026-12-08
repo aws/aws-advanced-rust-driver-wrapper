@@ -20,7 +20,7 @@
 //! bundle of injected helpers (`RwSplitHelpers`).
 //!
 //! Because the Rust plugin chain is enum-dispatched, only the leaf plugin becomes a
-//! [`ConnectionPlugin`](crate::plugins::connection_plugin::ConnectionPlugin) variant;
+//! `ConnectionPlugin` variant;
 //! the helper seams are an implementation detail of the engine, invisible to the chain.
 //!
 //! # Behavior

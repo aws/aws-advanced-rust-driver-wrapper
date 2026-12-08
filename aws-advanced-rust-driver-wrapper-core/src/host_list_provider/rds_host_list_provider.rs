@@ -742,7 +742,7 @@ mod tests {
         for (dialect, expected) in [(test_dialect(), 3306), (pg, 5432)] {
             let mut props = Properties::new();
             props.set("host", CLUSTER_HOST);
-            props.set("clusterId", unique_cluster_id());
+            props.set("cluster_id", unique_cluster_id());
             let provider = RdsHostListProvider::new(
                 props,
                 Arc::new(AtomicBool::new(false)),

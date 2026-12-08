@@ -110,7 +110,7 @@ pub fn redact_connection_url(url: &str) -> String {
 
     let token_key = parsed
         .query_pairs()
-        .find(|(k, _)| k == "iamAccessTokenPropertyName")
+        .find(|(k, _)| k == "iam_access_token_property_name")
         .map(|(_, v)| v);
     let mut pairs = parsed.query_pairs().peekable();
     if pairs.peek().is_some() {
@@ -271,13 +271,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::topology_monitoring_password("topology-monitoring-password")]
-    #[case::blue_green_monitoring_password("blue-green-monitoring-password")]
+    #[case::topology_monitoring_password("topology_monitoring_password")]
+    #[case::blue_green_monitoring_password("blue_green_monitoring_password")]
     #[case::ssl_password("sslpassword")]
     #[case::pg_inline_key("sslkey")]
     #[case::mysql_inline_key("ssl-key")]
-    #[case::topology_monitoring_secret_id("topology-monitoring-secretsManagerSecretId")]
-    #[case::blue_green_monitoring_secret_id("blue-green-monitoring-secretsManagerSecretId")]
+    #[case::topology_monitoring_secret_id("topology_monitoring_secrets_manager_secret_id")]
+    #[case::blue_green_monitoring_secret_id("blue_green_monitoring_secrets_manager_secret_id")]
     fn redact_masks_prefixed_passwords_and_tls_keys(#[case] key: &str) {
         let url = format!("postgres://u@h:5432/db?{key}=SECRETVALUE&sslmode=require");
         let redacted = redact_connection_url(&url);
@@ -290,20 +290,20 @@ mod tests {
     }
 
     /// The IAM plugin writes its token to the key named by
-    /// `iamAccessTokenPropertyName`, so that key is a secret too.
+    /// `iam_access_token_property_name`, so that key is a secret too.
     #[rstest]
     fn redact_masks_the_configured_iam_token_key() {
         let url =
-            "postgres://u@h:5432/db?iamAccessTokenPropertyName=authToken&authToken=SECRETVALUE";
+            "postgres://u@h:5432/db?iam_access_token_property_name=authToken&authToken=SECRETVALUE";
         let redacted = redact_connection_url(url);
         assert!(!redacted.contains("SECRETVALUE"), "{redacted}");
         assert!(
-            redacted.contains("iamAccessTokenPropertyName=authToken"),
+            redacted.contains("iam_access_token_property_name=authToken"),
             "{redacted}"
         );
 
         let mut props = Properties::new();
-        props.set("iamAccessTokenPropertyName", "authToken");
+        props.set("iam_access_token_property_name", "authToken");
         props.set("authToken", "SECRETVALUE");
         assert!(!format!("{props:?}").contains("SECRETVALUE"));
     }
