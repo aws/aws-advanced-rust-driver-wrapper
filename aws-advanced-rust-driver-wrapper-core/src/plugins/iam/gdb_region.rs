@@ -15,7 +15,7 @@
 //! Signing-region resolution for the IAM-token authentication plugins.
 //!
 //! An Aurora Global Database writer endpoint carries no region, so when
-//! `iamRegion` is not set the region of the current writer cluster is looked up
+//! `iam_region` is not set the region of the current writer cluster is looked up
 //! with `rds:DescribeGlobalClusters`. The token must be signed for that region,
 //! because the global endpoint resolves to the writer cluster.
 
@@ -62,7 +62,7 @@ impl GlobalClusterLookup for RdsGlobalClusterLookup {
         use aws_sdk_rds::error::DisplayErrorContext;
 
         // The region comes from the SDK default chain (`AWS_REGION`, the shared
-        // config, IMDS). `awsProfile` only selects credentials.
+        // config, IMDS). `aws_profile` only selects credentials.
         let sdk_config = aws_config::defaults(BehaviorVersion::latest())
             .credentials_provider(credentials)
             .load()
@@ -160,7 +160,7 @@ pub(crate) fn region_from_cluster_arn(arn: &str) -> Option<&str> {
 /// The region of the writer cluster behind a global writer endpoint, and the
 /// credentials used to look it up.
 ///
-/// Callers check `iamRegion` first and call this only for a global writer
+/// Callers check `iam_region` first and call this only for a global writer
 /// endpoint without one. The credentials are returned so a caller that had to
 /// assume a role to get them can sign the token with them as well.
 pub(crate) async fn get_global_writer_region<F, Fut>(
@@ -318,7 +318,7 @@ pub(crate) mod tests {
 
         let message = result.err().unwrap().to_string();
         assert!(message.contains("Unable to determine the connection region"));
-        assert!(message.contains("iamRegion"));
+        assert!(message.contains("iam_region"));
     }
 
     #[cfg(feature = "gdb-auth")]
@@ -353,7 +353,7 @@ pub(crate) mod tests {
             .to_string();
 
         assert!(message.contains("gdb-auth"));
-        assert!(message.contains("iamRegion"));
+        assert!(message.contains("iam_region"));
     }
 
     #[cfg(not(feature = "gdb-auth"))]

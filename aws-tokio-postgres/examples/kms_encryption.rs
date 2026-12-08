@@ -17,7 +17,7 @@
 //! Example: client-side column encryption with KMS.
 //!
 //! Provisions the encryption metadata over a plain connection (no plugin),
-//! then opens a wrapper client with the `kmsEncryption` plugin and shows a
+//! then opens a wrapper client with the `kms_encryption` plugin and shows a
 //! value written through the wrapper coming back decrypted, while the same
 //! column read over a plain connection is ciphertext at rest.
 //!
@@ -130,8 +130,8 @@ async fn main() -> Result<(), Error> {
 
     // 2. Open the wrapper client with the plugin enabled and round-trip a value.
     let wrapper_conn = format!(
-        "{base_conn} wrapperPlugins=sqlParser,kmsEncryption \
-         encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
+        "{base_conn} wrapper_plugins=sql_parser,kms_encryption \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
     );
 
     let app = App::new();

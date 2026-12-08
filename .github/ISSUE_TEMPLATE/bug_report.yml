@@ -37,7 +37,7 @@ body:
     attributes:
       label: What plugins are used? What other connection properties were set?
       description: |
-        The value of `wrapperPlugins` (for example `failover,iam`) plus any other properties you set.
+        The value of `wrapper_plugins` (for example `failover,iam`) plus any other properties you set.
     validations:
       required: true
   - type: input

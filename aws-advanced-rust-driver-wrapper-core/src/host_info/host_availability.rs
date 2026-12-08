@@ -35,27 +35,27 @@ pub enum HostAvailability {
 
 /// Property key to override the default host availability strategy.
 pub const DEFAULT_HOST_AVAILABILITY_STRATEGY: WrapperProperty = WrapperProperty::new(
-    "defaultHostAvailabilityStrategy",
+    "default_host_availability_strategy",
     Some(""),
     "An override for specifying the default host availability change strategy.",
 );
 
 /// Property key for the maximum number of retries before a host is permanently unavailable.
 pub const HOST_AVAILABILITY_STRATEGY_MAX_RETRIES: WrapperProperty = WrapperProperty::new(
-    "hostAvailabilityStrategyMaxRetries",
+    "host_availability_strategy_max_retries",
     Some("5"),
     "Max number of retries for checking a host's availability.",
 );
 
 /// Property key for the initial backoff time in seconds.
 pub const HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME: WrapperProperty = WrapperProperty::new(
-    "hostAvailabilityStrategyInitialBackoffTime",
+    "host_availability_strategy_initial_backoff_time",
     Some("30"),
     "The initial backoff time in seconds.",
 );
 
 /// Well-known name for the exponential backoff strategy (used in property configuration).
-const EXPONENTIAL_BACKOFF_STRATEGY_NAME: &str = "exponentialBackoff";
+const EXPONENTIAL_BACKOFF_STRATEGY_NAME: &str = "exponential_backoff";
 
 // ---------------------------------------------------------------------------
 // HostAvailabilityStrategy
@@ -99,13 +99,13 @@ impl HostAvailabilityStrategy {
     ) -> Result<Self, String> {
         if max_retries < 1 {
             return Err(format!(
-                "hostAvailabilityStrategyMaxRetries must be >= 1, got {}",
+                "host_availability_strategy_max_retries must be >= 1, got {}",
                 max_retries
             ));
         }
         if initial_backoff_time_seconds < 1 {
             return Err(format!(
-                "hostAvailabilityStrategyInitialBackoffTime must be >= 1, got {}",
+                "host_availability_strategy_initial_backoff_time must be >= 1, got {}",
                 initial_backoff_time_seconds
             ));
         }
@@ -119,9 +119,9 @@ impl HostAvailabilityStrategy {
 
     /// Create a strategy from a [`Properties`] bag.
     ///
-    /// If `defaultHostAvailabilityStrategy` is set to `"exponentialBackoff"`, creates
-    /// an exponential backoff strategy reading `hostAvailabilityStrategyMaxRetries` and
-    /// `hostAvailabilityStrategyInitialBackoffTime`. Otherwise returns `Simple`.
+    /// If `default_host_availability_strategy` is set to `"exponential_backoff"`, creates
+    /// an exponential backoff strategy reading `host_availability_strategy_max_retries` and
+    /// `host_availability_strategy_initial_backoff_time`. Otherwise returns `Simple`.
     pub fn from_properties(props: &Properties) -> Result<Self, String> {
         let strategy_name = DEFAULT_HOST_AVAILABILITY_STRATEGY
             .get_string(props)
@@ -290,7 +290,7 @@ mod tests {
     ) {
         let mut props = Properties::new();
         if let Some(name) = strategy_name {
-            props.set("defaultHostAvailabilityStrategy", name);
+            props.set("default_host_availability_strategy", name);
         }
         let strategy = HostAvailabilityStrategy::from_properties(&props).unwrap();
         assert!(matches!(strategy, HostAvailabilityStrategy::Simple));
@@ -299,9 +299,9 @@ mod tests {
     #[rstest]
     fn from_properties_creates_exponential_backoff() {
         let mut props = Properties::new();
-        props.set("defaultHostAvailabilityStrategy", "exponentialBackoff");
-        props.set("hostAvailabilityStrategyMaxRetries", "3");
-        props.set("hostAvailabilityStrategyInitialBackoffTime", "10");
+        props.set("default_host_availability_strategy", "exponential_backoff");
+        props.set("host_availability_strategy_max_retries", "3");
+        props.set("host_availability_strategy_initial_backoff_time", "10");
 
         let strategy = HostAvailabilityStrategy::from_properties(&props).unwrap();
         if let HostAvailabilityStrategy::ExponentialBackoff {

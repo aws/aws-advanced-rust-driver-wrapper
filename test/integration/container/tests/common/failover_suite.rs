@@ -53,7 +53,7 @@ type FoError = TestError;
 /// Which failover plugin a run exercises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
-    /// The plain failover plugin, driven by `failoverMode`.
+    /// The plain failover plugin, driven by `failover_mode`.
     Failover,
     /// The global-database failover plugin on a cluster that is *not* part of a
     /// global database, driven by its two home-relative mode properties.
@@ -72,11 +72,11 @@ enum Mode {
 }
 
 impl Variant {
-    /// The `wrapperPlugins` value.
+    /// The `wrapper_plugins` value.
     fn plugins(self) -> &'static str {
         match self {
             Variant::Failover => "failover",
-            Variant::GdbFailover => "gdbFailover",
+            Variant::GdbFailover => "gdb_failover",
         }
     }
 
@@ -91,14 +91,14 @@ impl Variant {
 
     /// Properties every connection carries before any per-test override. The
     /// global plugin pins both mode properties and adds a contradictory
-    /// `failoverMode` decoy, so a plugin that consulted it would fail loudly.
-    /// `failoverHomeRegion` is absent: the home region comes from the endpoint.
+    /// `failover_mode` decoy, so a plugin that consulted it would fail loudly.
+    /// `failover_home_region` is absent: the home region comes from the endpoint.
     fn baseline_props(self) -> Vec<(&'static str, &'static str)> {
         match self {
             Variant::Failover => vec![],
             Variant::GdbFailover => {
                 let mut props = self.mode_props(Mode::StrictWriter);
-                props.push(("failoverMode", "strict-reader"));
+                props.push(("failover_mode", "strict_reader"));
                 props
             }
         }
@@ -111,17 +111,17 @@ impl Variant {
         match self {
             Variant::Failover => {
                 let value = match mode {
-                    Mode::StrictWriter => "strict-writer",
-                    Mode::StrictReader => "strict-reader",
-                    Mode::ReaderOrWriter => "reader-or-writer",
+                    Mode::StrictWriter => "strict_writer",
+                    Mode::StrictReader => "strict_reader",
+                    Mode::ReaderOrWriter => "reader_or_writer",
                 };
-                vec![("failoverMode", value)]
+                vec![("failover_mode", value)]
             }
             Variant::GdbFailover => {
                 let value = match mode {
-                    Mode::StrictWriter => "strict-writer",
-                    Mode::StrictReader => "strict-home-reader",
-                    Mode::ReaderOrWriter => "home-reader-or-writer",
+                    Mode::StrictWriter => "strict_writer",
+                    Mode::StrictReader => "strict_home_reader",
+                    Mode::ReaderOrWriter => "home_reader_or_writer",
                 };
                 vec![
                     (ACTIVE_HOME_FAILOVER_MODE, value),
@@ -150,7 +150,7 @@ fn merge_props<'a>(
 
 // ===== Timeouts =====
 
-/// A raised `failoverTimeoutMs` for cases that need Aurora extra time to
+/// A raised `failover_timeout_ms` for cases that need Aurora extra time to
 /// produce a reachable reader; [`SLOW_FAILOVER_QUERY_TIMEOUT`] guards it.
 const SLOW_FAILOVER_TIMEOUT_MS: &str = "600000";
 /// Outer guard for the tests that set [`SLOW_FAILOVER_TIMEOUT_MS`].
@@ -409,7 +409,7 @@ pub async fn fail_from_reader_to_writer(variant: Variant) {
     assert_outcome(outcome, FailoverKind::Success);
 
     // Landed on a healthy instance, not the partitioned one. The mode in effect
-    // is strict-writer, so that is the writer.
+    // is strict_writer, so that is the writer.
     let landed = conn
         .fetch_instance_id(sql)
         .await
@@ -420,7 +420,7 @@ pub async fn fail_from_reader_to_writer(variant: Variant) {
     );
     assert!(
         aurora_util::verify_writer(&ctx.util, &landed).await,
-        "strict-writer should land on the writer, got '{landed}'"
+        "strict_writer should land on the writer, got '{landed}'"
     );
     conn.execute(sql)
         .await
@@ -649,10 +649,10 @@ pub async fn reader_failover_reader_or_writer(variant: Variant) {
         return;
     };
 
-    // `enableConnectFailover` absorbs a transient connect error from the proxy
+    // `enable_connect_failover` absorbs a transient connect error from the proxy
     // network while the outage is being established.
     let mut props = ctx.variant.mode_props(Mode::ReaderOrWriter);
-    props.push(("enableConnectFailover", "true"));
+    props.push(("enable_connect_failover", "true"));
     let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &props).await;
     let sql = liveness_sql(&info);
 
@@ -674,7 +674,7 @@ pub async fn reader_failover_strict_reader(variant: Variant) {
     };
 
     let mut props = ctx.variant.mode_props(Mode::StrictReader);
-    props.push(("failoverTimeoutMs", SLOW_FAILOVER_TIMEOUT_MS));
+    props.push(("failover_timeout_ms", SLOW_FAILOVER_TIMEOUT_MS));
     let (writer, _app, mut conn) = open_on_writer(&ctx, &info, &props).await;
     let sql = liveness_sql(&info);
 
@@ -728,7 +728,7 @@ pub async fn failover_failed_when_all_hosts_down(variant: Variant) {
 
     // Short failover timeout so the failure surfaces quickly.
     let (_writer, _app, mut conn) =
-        open_on_writer(&ctx, &info, &[("failoverTimeoutMs", "1000")]).await;
+        open_on_writer(&ctx, &info, &[("failover_timeout_ms", "1000")]).await;
     let sql = liveness_sql(&info);
 
     conn.execute(sql).await.expect("baseline query");
@@ -767,7 +767,7 @@ pub async fn connect_failover_disabled_by_default_fails_normally(variant: Varian
         .await
         .expect("disable target instance");
 
-    // No enableConnectFailover property — the default (false) must apply.
+    // No enable_connect_failover property: the default (false) must apply.
     let attempt = tokio::time::timeout(FAILOVER_QUERY_TIMEOUT, try_open(&ctx, &target, &[])).await;
     ctx.registry.enable_all_connectivity().await;
 
@@ -790,10 +790,10 @@ pub async fn connect_failover_disabled_by_default_fails_normally(variant: Varian
     }
 }
 
-// ===== Read-only error in strict-writer mode =====
+// ===== Read-only error in strict_writer mode =====
 
 /// A write rejected as read-only must trigger failover when the mode is
-/// `strict-writer`, landing on the actual writer. No fault injection needed:
+/// `strict_writer`, landing on the actual writer. No fault injection needed:
 /// SQLSTATE 25006 on Postgres and codes 1290/1836 on MySQL classify as
 /// `ErrorCategory::ReadOnly`, the same branch as a writer demoted mid-failover.
 pub async fn read_only_error_in_strict_writer_mode_fails_over_to_writer(
@@ -805,7 +805,7 @@ pub async fn read_only_error_in_strict_writer_mode_fails_over_to_writer(
         return;
     };
 
-    // Connect straight to a reader, but declare strict-writer.
+    // Connect straight to a reader, but declare strict_writer.
     let reader = ctx
         .util
         .random_reader_instance_id()
@@ -836,7 +836,7 @@ pub async fn read_only_error_in_strict_writer_mode_fails_over_to_writer(
     );
     assert!(
         aurora_util::verify_writer(&ctx.util, &landed).await,
-        "strict-writer should land on the writer, got '{landed}'"
+        "strict_writer should land on the writer, got '{landed}'"
     );
 
     // The write now succeeds on the writer; clean up after it.
@@ -927,7 +927,7 @@ pub async fn reader_failover_lands_on_a_different_reader(variant: Variant) {
     let reader = readers[0].clone();
     let target = proxied_instance_target(&info, &reader);
     let mut props = ctx.variant.mode_props(Mode::StrictReader);
-    props.push(("failoverTimeoutMs", SLOW_FAILOVER_TIMEOUT_MS));
+    props.push(("failover_timeout_ms", SLOW_FAILOVER_TIMEOUT_MS));
     let (_app, mut conn) = open(&ctx, &target, &props).await;
     let sql = liveness_sql(&info);
 

@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub const SKIP_INACTIVE_WRITER_CLUSTER_CHECK: WrapperProperty = WrapperProperty::new(
-    "skipInactiveWriterClusterEndpointCheck",
+    "skip_inactive_writer_cluster_endpoint_check",
     Some("false"),
     "Allows to avoid connection check for inactive cluster writer endpoint.",
 );

@@ -14,7 +14,7 @@
 
 //! Plugin chain builder — resolves plugin codes to plugin instances and sorts by weight.
 //!
-//! Reads `wrapperPlugins` from Properties, resolves plugin codes to factories
+//! Reads `wrapper_plugins` from Properties, resolves plugin codes to factories
 //! via the [`PluginRegistry`], optionally sorts by
 //! weight using [`PluginWeightMap`], and always appends [`DefaultConnectionPlugin`] as
 //! the terminal plugin.
@@ -36,8 +36,8 @@ pub struct ConnectionPluginChainBuilder {
 }
 
 impl ConnectionPluginChainBuilder {
-    /// Default plugin codes used when `wrapperPlugins` is not specified.
-    pub const DEFAULT_PLUGINS: &'static str = "initialConnection,failover";
+    /// Default plugin codes used when `wrapper_plugins` is not specified.
+    pub const DEFAULT_PLUGINS: &'static str = "initial_connection,failover";
 
     /// Create a new chain builder with the default registry and weight map.
     pub fn new() -> Self {
@@ -114,7 +114,7 @@ impl ConnectionPluginChainBuilder {
         Ok(())
     }
 
-    /// Parse plugin codes from the `wrapperPlugins` property.
+    /// Parse plugin codes from the `wrapper_plugins` property.
     ///
     /// - If the property is **not set**, falls back to [`DEFAULT_PLUGINS`].
     /// - If the property is set to an **empty string** (or whitespace only),
@@ -249,7 +249,7 @@ mod tests {
     fn test_default_plugins_constant() {
         assert_eq!(
             ConnectionPluginChainBuilder::DEFAULT_PLUGINS,
-            "initialConnection,failover"
+            "initial_connection,failover"
         );
     }
 
@@ -257,18 +257,18 @@ mod tests {
     fn test_get_plugin_codes_uses_default_when_absent() {
         let props = Properties::new();
         let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
-        assert_eq!(codes, vec!["initialConnection", "failover"]);
+        assert_eq!(codes, vec!["initial_connection", "failover"]);
     }
 
     #[test]
     fn test_get_plugin_codes_returns_empty_when_explicitly_empty() {
         let mut props = Properties::new();
-        props.set("wrapperPlugins", "");
+        props.set("wrapper_plugins", "");
         let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Empty string should mean no plugins");
 
         // Also test whitespace-only
-        props.set("wrapperPlugins", "   ");
+        props.set("wrapper_plugins", "   ");
         let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
         assert!(codes.is_empty(), "Whitespace-only should mean no plugins");
     }
@@ -276,18 +276,18 @@ mod tests {
     #[test]
     fn test_get_plugin_codes_splits_and_trims() {
         let mut props = Properties::new();
-        props.set("wrapperPlugins", " failover , initialConnection ");
+        props.set("wrapper_plugins", " failover , initial_connection ");
         let codes = ConnectionPluginChainBuilder::get_plugin_codes(&props);
-        assert_eq!(codes, vec!["failover", "initialConnection"]);
+        assert_eq!(codes, vec!["failover", "initial_connection"]);
     }
 
     #[test]
     fn test_sort_plugin_codes_ascending() {
-        let codes = vec!["failover".to_string(), "initialConnection".to_string()];
+        let codes = vec!["failover".to_string(), "initial_connection".to_string()];
         let builder = ConnectionPluginChainBuilder::new();
         let sorted = builder.sort_plugin_codes(codes);
-        // initialConnection=500, failover=900 → initialConnection first
-        assert_eq!(sorted, vec!["initialConnection", "failover"]);
+        // initial_connection=500, failover=900 → initial_connection first
+        assert_eq!(sorted, vec!["initial_connection", "failover"]);
     }
 
     #[test]
@@ -295,7 +295,7 @@ mod tests {
         use crate::plugins::failover::failover_plugin::FailoverPlugin;
         use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 
-        // failover=900, initialConnection=500 → initialConnection first after sort
+        // failover=900, initial_connection=500 → initial_connection first after sort
         let plugins = vec![
             ConnectionPlugin::FailoverPlugin(FailoverPlugin::new()),
             ConnectionPlugin::InitialConnectionPlugin(InitialConnectionPlugin::new()),
@@ -303,7 +303,7 @@ mod tests {
         let builder = ConnectionPluginChainBuilder::new();
         let sorted = builder.sort_plugins(plugins);
 
-        assert_eq!(sorted[0].plugin_code(), Some("initialConnection"));
+        assert_eq!(sorted[0].plugin_code(), Some("initial_connection"));
         assert_eq!(sorted[1].plugin_code(), Some("failover"));
     }
 
@@ -327,7 +327,7 @@ mod tests {
 
         let plugins = builder.get_plugins(&props, &[]).unwrap();
 
-        // initialConnection + failover + DefaultConnectionPlugin = 3
+        // initial_connection + failover + DefaultConnectionPlugin = 3
         assert_eq!(plugins.len(), 3);
     }
 
@@ -336,7 +336,10 @@ mod tests {
         // Both subscribe to every method and both react to a failure, so a chain
         // holding both would have two plugins replacing the same connection.
         let mut props = Properties::new();
-        props.set("wrapperPlugins", "initialConnection,failover,gdbFailover");
+        props.set(
+            "wrapper_plugins",
+            "initial_connection,failover,gdb_failover",
+        );
         let builder = ConnectionPluginChainBuilder::new();
 
         let err = builder
@@ -345,38 +348,38 @@ mod tests {
             .to_string();
 
         assert!(err.contains("failover"), "{err}");
-        assert!(err.contains("gdbFailover"), "{err}");
+        assert!(err.contains("gdb_failover"), "{err}");
     }
 
     #[test]
     fn test_either_failover_plugin_alone_is_accepted() {
         let builder = ConnectionPluginChainBuilder::new();
 
-        for code in ["failover", "gdbFailover"] {
+        for code in ["failover", "gdb_failover"] {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", format!("initialConnection,{code}"));
+            props.set("wrapper_plugins", format!("initial_connection,{code}"));
             assert!(builder.get_plugins(&props, &[]).is_ok(), "{code}");
         }
     }
 
     #[test]
     fn test_gdb_failover_sorts_after_single_region_failover() {
-        // gdbFailover replaces failover rather than joining it, but its weight
+        // gdb_failover replaces failover rather than joining it, but its weight
         // still has to place it correctly relative to the rest of the chain.
-        let codes = vec!["sqlParser".to_string(), "gdbFailover".to_string()];
+        let codes = vec!["sql_parser".to_string(), "gdb_failover".to_string()];
         let builder = ConnectionPluginChainBuilder::new();
 
-        // gdbFailover=1000, sqlParser=1050
+        // gdb_failover=1000, sql_parser=1050
         assert_eq!(
             builder.sort_plugin_codes(codes),
-            vec!["gdbFailover", "sqlParser"]
+            vec!["gdb_failover", "sql_parser"]
         );
     }
 
     #[test]
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
-        props.set("wrapperPlugins", "nonexistent");
+        props.set("wrapper_plugins", "nonexistent");
         let builder = ConnectionPluginChainBuilder::new();
 
         let result = builder.get_plugins(&props, &[]);
@@ -393,14 +396,14 @@ mod tests {
     #[test]
     fn test_sql_parser_plugin_included_and_ordered_before_terminal() {
         let mut props = Properties::new();
-        // sqlParser (1050) sorts after failover (900); DefaultConnectionPlugin is
+        // sql_parser (1050) sorts after failover (900); DefaultConnectionPlugin is
         // always appended last as the terminal.
-        props.set("wrapperPlugins", "failover,sqlParser");
+        props.set("wrapper_plugins", "failover,sql_parser");
         let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props, &[]).unwrap();
 
-        // failover, sqlParser, default
+        // failover, sql_parser, default
         assert_eq!(plugins.len(), 3);
         assert!(matches!(plugins[1], ConnectionPlugin::SqlParserPlugin(_)));
         // The producer must precede the terminal so its analysis is available to
@@ -415,14 +418,14 @@ mod tests {
     fn test_auto_read_write_splitting_sorts_after_sql_parser_before_terminal() {
         let mut props = Properties::new();
         // Supplied out of weight order to prove the sort places them correctly:
-        // sqlParser (1050) must precede autoReadWriteSplitting (1150), which consumes
+        // sql_parser (1050) must precede auto_read_write_splitting (1150), which consumes
         // the SqlContext the parser produces; DefaultConnectionPlugin is appended last.
-        props.set("wrapperPlugins", "autoReadWriteSplitting,sqlParser");
+        props.set("wrapper_plugins", "auto_read_write_splitting,sql_parser");
         let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props, &[]).unwrap();
 
-        // sqlParser, autoReadWriteSplitting, default
+        // sql_parser, auto_read_write_splitting, default
         assert_eq!(plugins.len(), 3);
         assert!(matches!(plugins[0], ConnectionPlugin::SqlParserPlugin(_)));
         assert!(matches!(
@@ -438,13 +441,13 @@ mod tests {
     #[test]
     fn test_get_plugins_auto_sort_disabled_preserves_order() {
         let mut props = Properties::new();
-        props.set("wrapperPlugins", "failover,initialConnection");
-        props.set("autoSortWrapperPluginOrder", "false");
+        props.set("wrapper_plugins", "failover,initial_connection");
+        props.set("auto_sort_wrapper_plugin_order", "false");
         let builder = ConnectionPluginChainBuilder::new();
 
         let plugins = builder.get_plugins(&props, &[]).unwrap();
 
-        // With auto-sort disabled, order should be: failover, initialConnection, default
+        // With auto-sort disabled, order should be: failover, initial_connection, default
         assert_eq!(plugins.len(), 3);
         let debug_str = format!("{:?}", plugins[0]);
         assert!(
@@ -477,7 +480,7 @@ mod tests {
         #[test]
         fn fails_when_sql_parser_is_absent() {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", "autoReadWriteSplitting");
+            props.set("wrapper_plugins", "auto_read_write_splitting");
             let builder = ConnectionPluginChainBuilder::new();
 
             let message = error_message(builder.get_plugins(&props, &[]));
@@ -491,8 +494,8 @@ mod tests {
         #[test]
         fn fails_when_rw_split_is_ordered_before_sql_parser_with_auto_sort_off() {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", "autoReadWriteSplitting,sqlParser");
-            props.set("autoSortWrapperPluginOrder", "false");
+            props.set("wrapper_plugins", "auto_read_write_splitting,sql_parser");
+            props.set("auto_sort_wrapper_plugin_order", "false");
             let builder = ConnectionPluginChainBuilder::new();
 
             let message = error_message(builder.get_plugins(&props, &[]));
@@ -506,8 +509,8 @@ mod tests {
         #[test]
         fn succeeds_when_sql_parser_is_ahead_with_auto_sort_off() {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", "sqlParser,autoReadWriteSplitting");
-            props.set("autoSortWrapperPluginOrder", "false");
+            props.set("wrapper_plugins", "sql_parser,auto_read_write_splitting");
+            props.set("auto_sort_wrapper_plugin_order", "false");
             let builder = ConnectionPluginChainBuilder::new();
 
             let plugins = builder
@@ -554,7 +557,7 @@ mod tests {
         #[test]
         fn fails_when_sql_parser_is_absent() {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", "kmsEncryption");
+            props.set("wrapper_plugins", "kms_encryption");
             let builder = ConnectionPluginChainBuilder::new();
 
             let message = error_message(builder.get_plugins(&props, &[]));
@@ -565,8 +568,8 @@ mod tests {
         #[test]
         fn fails_when_kms_is_ordered_before_sql_parser_with_auto_sort_off() {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", "kmsEncryption,sqlParser");
-            props.set("autoSortWrapperPluginOrder", "false");
+            props.set("wrapper_plugins", "kms_encryption,sql_parser");
+            props.set("auto_sort_wrapper_plugin_order", "false");
             let builder = ConnectionPluginChainBuilder::new();
 
             let message = error_message(builder.get_plugins(&props, &[]));
@@ -577,8 +580,8 @@ mod tests {
         #[test]
         fn succeeds_when_sql_parser_is_ahead_with_auto_sort_off() {
             let mut props = Properties::new();
-            props.set("wrapperPlugins", "sqlParser,kmsEncryption");
-            props.set("autoSortWrapperPluginOrder", "false");
+            props.set("wrapper_plugins", "sql_parser,kms_encryption");
+            props.set("auto_sort_wrapper_plugin_order", "false");
             let builder = ConnectionPluginChainBuilder::new();
 
             let plugins = builder
@@ -599,7 +602,7 @@ mod tests {
         fn auto_sort_places_sql_parser_ahead_of_kms() {
             let mut props = Properties::new();
             // Declared KMS-first, but auto-sort (parser 1050 < kms 1100) reorders.
-            props.set("wrapperPlugins", "kmsEncryption,sqlParser");
+            props.set("wrapper_plugins", "kms_encryption,sql_parser");
             let builder = ConnectionPluginChainBuilder::new();
 
             let plugins = builder

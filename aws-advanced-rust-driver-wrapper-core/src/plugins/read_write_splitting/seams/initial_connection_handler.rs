@@ -17,7 +17,7 @@
 //! Per the design decision, the read/write splitting plugin verifies the initial
 //! connection's role itself rather than relying on the initial-connection plugin. The
 //! `auto` variant uses [`VerifyRoleOnConnect`], configured from
-//! `verifyInitialConnectionRole`: on the initial connection it probes the opened
+//! `verify_initial_connection_role`: on the initial connection it probes the opened
 //! connection's actual role and, if it disagrees with the role the topology attributed
 //! to the host, corrects the role recorded for the connection so routing decisions are
 //! made against the truth.

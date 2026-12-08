@@ -53,8 +53,8 @@ use crate::plugins::connection_plugin::{
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
-/// Plugin code used in `wrapperPlugins` to enable client-side column encryption.
-pub const KMS_ENCRYPTION_PLUGIN_CODE: &str = "kmsEncryption";
+/// Plugin code used in `wrapper_plugins` to enable client-side column encryption.
+pub const KMS_ENCRYPTION_PLUGIN_CODE: &str = "kms_encryption";
 
 /// Consumer plugin that encrypts write parameters using the shared SQL analysis.
 ///
@@ -1075,7 +1075,7 @@ mod tests {
 
     #[test]
     fn plugin_code_is_kms_encryption() {
-        assert_eq!(KMS_ENCRYPTION_PLUGIN_CODE, "kmsEncryption");
+        assert_eq!(KMS_ENCRYPTION_PLUGIN_CODE, "kms_encryption");
     }
 
     #[test]

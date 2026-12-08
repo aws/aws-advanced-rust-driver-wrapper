@@ -150,7 +150,7 @@ pub trait SessionStateMutable: Send {
 
 /// Shared flag that marks a connection as abandoned in the middle of a call.
 ///
-/// A call cut off by `socketTimeout` leaves its connection with an unfinished
+/// A call cut off by `socket_timeout` leaves its connection with an unfinished
 /// request and possibly unread replies, so the connection must be closed, not
 /// reused. The pipeline sets the flag before dropping the wrapper, and whatever
 /// owns the socket (a pool guard, a background I/O task) checks it on drop to

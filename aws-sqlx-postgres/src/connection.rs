@@ -87,7 +87,7 @@ pub struct AwsPgConnection {
 
 impl AwsPgConnection {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// applying the profile named by `wrapperProfileName` in the URL, if any.
+    /// applying the profile named by `wrapper_profile_name` in the URL, if any.
     pub fn connect<'a>(
         app: &'a App<SqlxPgDriverDialect>,
         url: &'a str,

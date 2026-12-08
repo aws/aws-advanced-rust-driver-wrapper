@@ -17,7 +17,7 @@
 //!
 //! This reaches what the proxied suite in `gdb_failover.rs` cannot. A switchover
 //! moves the writer across the home-region boundary, so which mode property
-//! governs changes mid-connection, and `strict-writer`'s correct landing becomes
+//! governs changes mid-connection, and `strict_writer`'s correct landing becomes
 //! a host in another region. It also flips a host's role while leaving it
 //! reachable, which is a different topology-refresh path from a dead host.
 //!
@@ -48,11 +48,11 @@ use common::{TerminalOutcome, TestApp, TestConn, VerifyingTls};
 type SwApp = TestApp<VerifyingTls>;
 type SwConn = TestConn<VerifyingTls>;
 
-/// The plugin chain under test. `initialConnection` is in it for
-/// `waitForInitialTopologyMs`, which only that plugin reads: a connection whose
+/// The plugin chain under test. `initial_connection` is in it for
+/// `wait_for_initial_topology_ms`, which only that plugin reads: a connection whose
 /// host list has not yet reached the second region has nowhere legal to land,
 /// and would fail for a reason that is not the one under test.
-const PLUGINS: &str = "initialConnection,gdbFailover";
+const PLUGINS: &str = "initial_connection,gdb_failover";
 
 /// The region the application calls home, for every scenario in the file.
 ///
@@ -66,8 +66,8 @@ const HOME: GdbRegion = GdbRegion::Primary;
 /// so a connection can legitimately keep serving for minutes.
 const TRANSITION_DETECT_BUDGET: Duration = Duration::from_secs(1200);
 /// Outer guard on one connection's whole drive. Must exceed
-/// [`TRANSITION_DETECT_BUDGET`] plus the `failoverTimeoutMs` in effect — the
-/// 300s default, since no scenario overrides it — or it fires first and the
+/// [`TRANSITION_DETECT_BUDGET`] plus the `failover_timeout_ms` in effect (the
+/// 300s default, since no scenario overrides it), or it fires first and the
 /// scenario reports a timeout instead of the plugin's own outcome.
 const TRANSITION_DRIVE_GUARD: Duration = Duration::from_secs(1800);
 /// How long to wait for every instance in both regions to report healthy before
@@ -99,7 +99,7 @@ struct Scenario {
     /// The mode placed on whichever property governs the landing, i.e. the one
     /// in force *after* the transition.
     mode: GdbFailoverMode,
-    /// Restrict the connection to the home region with `gdbAccessibleRegions`.
+    /// Restrict the connection to the home region with `gdb_accessible_regions`.
     home_only: bool,
     expected: Expected,
 }
@@ -118,55 +118,55 @@ struct Transition {
 
 /// Scenarios for the writer *leaving* the home region.
 ///
-/// Afterwards the home region holds only readers, so `inactiveHomeFailoverMode`
+/// Afterwards the home region holds only readers, so `inactive_home_failover_mode`
 /// governs every landing here.
 fn out_of_home_scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
             id: "A1",
-            description: "strict-writer follows the writer out of the home region",
+            description: "strict_writer follows the writer out of the home region",
             mode: GdbFailoverMode::StrictWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "A2",
-            description: "strict-home-reader stays on a reader in the home region",
+            description: "strict_home_reader stays on a reader in the home region",
             mode: GdbFailoverMode::StrictHomeReader,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "A3",
-            description: "strict-out-of-home-reader takes a reader in the other region",
+            description: "strict_out_of_home_reader takes a reader in the other region",
             mode: GdbFailoverMode::StrictOutOfHomeReader,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "A4",
-            description: "strict-any-reader takes a reader in either region, never the writer",
+            description: "strict_any_reader takes a reader in either region, never the writer",
             mode: GdbFailoverMode::StrictAnyReader,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "A5",
-            description: "home-reader-or-writer keeps reads in the home region",
+            description: "home_reader_or_writer keeps reads in the home region",
             mode: GdbFailoverMode::HomeReaderOrWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "A6",
-            description: "out-of-home-reader-or-writer keeps reads out of the home region",
+            description: "out_of_home_reader_or_writer keeps reads out of the home region",
             mode: GdbFailoverMode::OutOfHomeReaderOrWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "A7",
-            description: "any-reader-or-writer accepts any host in either region",
+            description: "any_reader_or_writer accepts any host in either region",
             mode: GdbFailoverMode::AnyReaderOrWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
@@ -175,7 +175,7 @@ fn out_of_home_scenarios() -> Vec<Scenario> {
         // the writer and is forbidden from the region the writer moved to.
         Scenario {
             id: "A8",
-            description: "restricted to the home region, strict-writer has nowhere to go",
+            description: "restricted to the home region, strict_writer has nowhere to go",
             mode: GdbFailoverMode::StrictWriter,
             home_only: true,
             expected: Expected::Failed,
@@ -185,55 +185,55 @@ fn out_of_home_scenarios() -> Vec<Scenario> {
 
 /// Scenarios for the writer *returning* to the home region.
 ///
-/// `activeHomeFailoverMode` now governs every landing, and the two "home" modes
+/// `active_home_failover_mode` now governs every landing, and the two "home" modes
 /// mean the opposite of what they meant above.
 fn in_home_scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
             id: "B1",
-            description: "strict-writer follows the writer back into the home region",
+            description: "strict_writer follows the writer back into the home region",
             mode: GdbFailoverMode::StrictWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "B2",
-            description: "strict-home-reader takes a reader in the home region",
+            description: "strict_home_reader takes a reader in the home region",
             mode: GdbFailoverMode::StrictHomeReader,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "B3",
-            description: "strict-out-of-home-reader takes a reader in the other region",
+            description: "strict_out_of_home_reader takes a reader in the other region",
             mode: GdbFailoverMode::StrictOutOfHomeReader,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "B4",
-            description: "strict-any-reader takes a reader in either region, never the writer",
+            description: "strict_any_reader takes a reader in either region, never the writer",
             mode: GdbFailoverMode::StrictAnyReader,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "B5",
-            description: "home-reader-or-writer takes the writer or a home-region reader",
+            description: "home_reader_or_writer takes the writer or a home-region reader",
             mode: GdbFailoverMode::HomeReaderOrWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "B6",
-            description: "out-of-home-reader-or-writer takes the writer or an out-of-home reader",
+            description: "out_of_home_reader_or_writer takes the writer or an out-of-home reader",
             mode: GdbFailoverMode::OutOfHomeReaderOrWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
         },
         Scenario {
             id: "B7",
-            description: "any-reader-or-writer accepts any host in either region",
+            description: "any_reader_or_writer accepts any host in either region",
             mode: GdbFailoverMode::AnyReaderOrWriter,
             home_only: false,
             expected: Expected::LandsPerMode,
@@ -257,7 +257,7 @@ struct SwCtx {
     driver: TestDriver,
     engine: DatabaseEngine,
     util: GlobalAuroraTestUtility,
-    /// The `globalClusterInstanceHostPatterns` value: one template per region,
+    /// The `global_cluster_instance_host_patterns` value: one template per region,
     /// built from the real endpoints.
     patterns: String,
     /// The instance-id query for this engine.
@@ -279,7 +279,7 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<SwCtx> {
     log::info!("[gdb-switchover] running under driver {driver:?}");
 
     let patterns = global_instance_host_patterns(info).expect("build global host patterns");
-    log::info!("[gdb-switchover] globalClusterInstanceHostPatterns={patterns}");
+    log::info!("[gdb-switchover] global_cluster_instance_host_patterns={patterns}");
 
     let util = GlobalAuroraTestUtility::new(info)
         .await
@@ -326,7 +326,7 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<SwCtx> {
 /// The properties for one scenario. Both mode properties are set: a transition
 /// crosses from one being in force to the other, so setting just one leaves the
 /// connection unconfigured for half its run. The mode under test goes on the
-/// governing property; the other is pinned to `strict-writer` as a known value.
+/// governing property; the other is pinned to `strict_writer` as a known value.
 fn scenario_props<'a>(
     home_region: &'a str,
     writer_lands_at_home: bool,
@@ -343,9 +343,9 @@ fn scenario_props<'a>(
         (pinned, GdbFailoverMode::StrictWriter.as_str()),
     ];
     if scenario.home_only {
-        props.push(("gdbAccessibleRegions", home_region));
+        props.push(("gdb_accessible_regions", home_region));
     }
-    // `failoverTimeoutMs` is deliberately left at its default; a switchover was
+    // `failover_timeout_ms` is deliberately left at its default; a switchover was
     // observed to settle in about two minutes, well inside 300s. Do not raise it
     // to clear a "budget was spent before any host could be attempted" failure:
     // the budget went elsewhere before the attempts, so more only delays it.

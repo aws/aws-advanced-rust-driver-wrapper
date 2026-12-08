@@ -21,7 +21,7 @@
 //! the proxied path strips `.proxied` before RDS classification, and these tests
 //! assert on which region a hostname belongs to.
 //!
-//! Every connection pins `wrapperDialect` to the global code, since the host
+//! Every connection pins `wrapper_dialect` to the global code, since the host
 //! list provider is selected by the dialect.
 
 mod common;
@@ -62,7 +62,7 @@ struct GdbCtx {
     driver: TestDriver,
     engine: DatabaseEngine,
     util: GlobalAuroraTestUtility,
-    /// The `globalClusterInstanceHostPatterns` value for this environment: one
+    /// The `global_cluster_instance_host_patterns` value for this environment: one
     /// template per region, built from the real endpoints.
     patterns: String,
     /// The instance-id query for this engine.
@@ -81,7 +81,7 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<GdbCtx> {
     log::info!("[gdb] running under driver {driver:?}");
 
     let patterns = global_instance_host_patterns(info).expect("build global host patterns");
-    log::info!("[gdb] globalClusterInstanceHostPatterns={patterns}");
+    log::info!("[gdb] global_cluster_instance_host_patterns={patterns}");
 
     let util = GlobalAuroraTestUtility::new(info)
         .await
@@ -266,7 +266,7 @@ async fn the_secondary_region_holds_only_readers() {
 
 // ===== Configuration validation =====
 
-/// Omitting `globalClusterInstanceHostPatterns` must fail the connection.
+/// Omitting `global_cluster_instance_host_patterns` must fail the connection.
 ///
 /// Each member cluster has its own DNS token, so unlike a single-region cluster
 /// there is nothing to infer a template from.
@@ -284,7 +284,7 @@ async fn omitting_the_host_patterns_is_refused() {
 
     let message = err.to_string();
     assert!(
-        message.contains("globalClusterInstanceHostPatterns"),
+        message.contains("global_cluster_instance_host_patterns"),
         "the error should name the missing property so the fix is obvious, got: {message}"
     );
 }
@@ -313,7 +313,7 @@ async fn the_global_cluster_endpoint_serves_a_connection() {
         &ctx,
         &target,
         Some(&ctx.patterns),
-        "gdbFailover",
+        "gdb_failover",
         &[(FAILOVER_HOME_REGION, home)],
     )
     .await
@@ -343,7 +343,7 @@ async fn the_global_cluster_endpoint_serves_a_connection() {
 
 /// The global endpoint is the one kind a region cannot be read from — its DNS
 /// name carries `global` where a region would be — so omitting
-/// `failoverHomeRegion` is refused rather than guessed at.
+/// `failover_home_region` is refused rather than guessed at.
 #[tokio::test]
 async fn the_global_cluster_endpoint_requires_an_explicit_home_region() {
     let info = common::env_info();
@@ -357,7 +357,7 @@ async fn the_global_cluster_endpoint_requires_an_explicit_home_region() {
         return;
     };
 
-    let err = open_and_locate(&ctx, &target, Some(&ctx.patterns), "gdbFailover", &[])
+    let err = open_and_locate(&ctx, &target, Some(&ctx.patterns), "gdb_failover", &[])
         .await
         .expect_err("a global endpoint without a home region must not connect");
 
@@ -396,7 +396,7 @@ async fn accessible_regions_naming_an_unrelated_region_still_serves_the_connect_
         &target,
         Some(&ctx.patterns),
         "",
-        &[("gdbAccessibleRegions", UNRELATED_REGION)],
+        &[("gdb_accessible_regions", UNRELATED_REGION)],
     )
     .await
     .unwrap_or_else(|e| {
@@ -437,7 +437,7 @@ async fn accessible_regions_listing_every_region_connects_normally() {
         &target,
         Some(&ctx.patterns),
         "",
-        &[("gdbAccessibleRegions", &all_regions)],
+        &[("gdb_accessible_regions", &all_regions)],
     )
     .await
     .unwrap_or_else(|e| {
@@ -474,7 +474,7 @@ async fn accessible_regions_limited_to_the_connect_region_connects_normally() {
         &target,
         Some(&ctx.patterns),
         "",
-        &[("gdbAccessibleRegions", region_name)],
+        &[("gdb_accessible_regions", region_name)],
     )
     .await
     .unwrap_or_else(|e| {
@@ -495,7 +495,7 @@ async fn accessible_regions_limited_to_the_connect_region_connects_normally() {
 
 /// A real failover of the primary region's cluster keeps a writer connection in
 /// the primary region. This drives the ordinary `failover` plugin over a host
-/// list that now spans two regions, so `strict-writer` must still land on the
+/// list that now spans two regions, so `strict_writer` must still land on the
 /// writer rather than a secondary-region reader that cannot accept writes.
 #[tokio::test]
 async fn writer_failover_stays_in_the_primary_region() {
@@ -562,7 +562,7 @@ async fn writer_failover_stays_in_the_primary_region() {
     assert_eq!(
         (region, role),
         (GdbRegion::Primary, InstanceRole::Writer),
-        "strict-writer failover landed on '{landed}' ({region:?}, {role:?}); a writer connection \
+        "strict_writer failover landed on '{landed}' ({region:?}, {role:?}); a writer connection \
          must end up on the primary region's writer, never on a secondary-region reader"
     );
     log::info!("[gdb] writer {original_writer} -> {landed}");
@@ -572,8 +572,8 @@ async fn writer_failover_stays_in_the_primary_region() {
 /// endpoint instead of an instance endpoint.
 ///
 /// The mode properties are deliberately left unset: a global writer cluster
-/// endpoint resolves to `strict-writer` on its own, so this covers that default
-/// as well as the failover. `failoverHomeRegion` is still required, because the
+/// endpoint resolves to `strict_writer` on its own, so this covers that default
+/// as well as the failover. `failover_home_region` is still required, because the
 /// endpoint carries no region to infer one from.
 #[tokio::test]
 async fn failover_through_the_global_cluster_endpoint_lands_on_the_new_writer() {
@@ -596,7 +596,7 @@ async fn failover_through_the_global_cluster_endpoint_lands_on_the_new_writer() 
         &ctx,
         &target,
         Some(&ctx.patterns),
-        "gdbFailover",
+        "gdb_failover",
         &[(FAILOVER_HOME_REGION, home)],
     )
     .await;
@@ -657,7 +657,7 @@ async fn failover_through_the_global_cluster_endpoint_lands_on_the_new_writer() 
         (region, role),
         (GdbRegion::Primary, InstanceRole::Writer),
         "a connection opened through the global endpoint failed over to '{landed}' \
-         ({region:?}, {role:?}); the endpoint's own strict-writer default must land on the new \
+         ({region:?}, {role:?}); the endpoint's own strict_writer default must land on the new \
          writer"
     );
     log::info!("[gdb] global endpoint {before} -> {landed}");

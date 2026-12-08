@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Example: strict-reader failover using aws-sqlx-postgres.
+//! Example: strict_reader failover using aws-sqlx-postgres.
 //!
 //! Connects to an Aurora PostgreSQL cluster through the failover plugin in
-//! `strict-reader` mode, then waits for you to make the current reader
-//! unavailable and reacts to the outcome. In `strict-reader` mode the plugin
+//! `strict_reader` mode, then waits for you to make the current reader
+//! unavailable and reacts to the outcome. In `strict_reader` mode the plugin
 //! always reconnects to a reader, so after recovery the connection lands on a
 //! (possibly different) reader instance, never the writer.
 //!
@@ -77,10 +77,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let password = std::env::var("DB_PASSWORD").expect("DB_PASSWORD must be set");
     let dbname = std::env::var("DB_NAME").unwrap_or_else(|_| "postgres".to_string());
 
-    // wrapperPlugins=failover + failoverMode=strict-reader: always reconnect to a reader.
+    // wrapper_plugins=failover + failover_mode=strict_reader: always reconnect to a reader.
     let url = format!(
         "postgres://{user}:{password}@{host}:{port}/{dbname}\
-         ?sslmode=require&wrapperPlugins=failover&failoverMode=strict-reader"
+         ?sslmode=require&wrapper_plugins=failover&failover_mode=strict_reader"
     );
 
     let app = App::new();

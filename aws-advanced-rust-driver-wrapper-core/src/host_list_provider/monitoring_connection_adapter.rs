@@ -182,7 +182,7 @@ mod tests {
         .await;
         assert!(
             waited.is_err(),
-            "an unset socketTimeout must not bound the query"
+            "an unset socket_timeout must not bound the query"
         );
     }
 }

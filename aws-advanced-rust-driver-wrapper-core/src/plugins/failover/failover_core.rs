@@ -194,7 +194,7 @@ impl FailoverCore {
 
         if skip_failover_on_interrupted_thread {
             log::debug!(
-                "[FailoverPlugin] Not starting failover because 'skipFailoverOnInterruptedThread' is set."
+                "[FailoverPlugin] Not starting failover because 'skip_failover_on_interrupted_thread' is set."
             );
             return false;
         }

@@ -16,13 +16,13 @@
 //!
 //! AWS Secrets Manager integration tests for all three Rust drivers
 //! (`aws-tokio-postgres`, `aws-sqlx-postgres`, `aws-sqlx-mysql`). The Rust wrapper
-//! exposes a single Secrets Manager plugin (registered under`awsSecretsManager`), which
+//! exposes a single Secrets Manager plugin (registered under`aws_secrets_manager`), which
 //! carries stale-while-revalidate behavior.
 //!
 //! Each case provisions its own secret holding the test database credentials,
 //! connects with **no** user/password in the URL — so only the fetched credentials
 //! can authenticate — and deletes the secret afterwards. Unlike the IAM MySQL
-//! suite, no `allowsCleartextPassword` is needed: Secrets Manager supplies a real
+//! suite, no `allows_cleartext_password` is needed: Secrets Manager supplies a real
 //! password, so this authenticates as an ordinary password connection.
 //!
 //! Rather than hardcoding a driver per file, each test loops over

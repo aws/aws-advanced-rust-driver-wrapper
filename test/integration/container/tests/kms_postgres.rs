@@ -95,10 +95,10 @@ fn base_conn_str(target: &Target) -> String {
 /// The wrapper connection string: the base libpq string plus the plugin chain
 /// and encryption properties, with any extra properties appended.
 fn wrapper_conn_str(target: &Target, region: &str, extra: &str) -> String {
-    wrapper_conn_str_with_plugins(target, region, "sqlParser,kmsEncryption", extra)
+    wrapper_conn_str_with_plugins(target, region, "sql_parser,kms_encryption", extra)
 }
 
-/// Like [`wrapper_conn_str`], with an explicit `wrapperPlugins` list.
+/// Like [`wrapper_conn_str`], with an explicit `wrapper_plugins` list.
 fn wrapper_conn_str_with_plugins(
     target: &Target,
     region: &str,
@@ -107,8 +107,8 @@ fn wrapper_conn_str_with_plugins(
 ) -> String {
     let base = base_conn_str(target);
     let mut conn = format!(
-        "{base} wrapperPlugins={plugins} \
-         encryptionKmsRegion={region} encryptionMetadataSchema={SCHEMA}"
+        "{base} wrapper_plugins={plugins} \
+         encryption_kms_region={region} encryption_metadata_schema={SCHEMA}"
     );
     if !extra.is_empty() {
         conn.push(' ');
@@ -434,8 +434,8 @@ async fn kms_round_trip() {
 /// connection reuses the chain, so failover must not reject that side connection
 /// when the first statement loads the metadata.
 #[rstest]
-#[case::failover_before_kms("sqlParser,failover,kmsEncryption")]
-#[case::failover_after_kms("sqlParser,kmsEncryption,failover")]
+#[case::failover_before_kms("sql_parser,failover,kms_encryption")]
+#[case::failover_after_kms("sql_parser,kms_encryption,failover")]
 #[tokio::test]
 async fn kms_round_trip_with_failover_plugin(#[case] plugins: &str) {
     let info = common::env_info();
@@ -1136,7 +1136,7 @@ async fn kms_legacy_plaintext() {
     // Unverified mode: the same read returns the stored bytes undecrypted.
     {
         let unverified_conn =
-            wrapper_conn_str(&target, &region, "encryptionReturnUnverifiedData=true");
+            wrapper_conn_str(&target, &region, "encryption_return_unverified_data=true");
         let mut client = connect(&app, &unverified_conn, tls.clone())
             .await
             .expect("unverified-mode connect failed");
@@ -1659,7 +1659,7 @@ async fn kms_every_entry_point_round_trips() {
     let _ = plain_join.await;
 }
 
-/// With `encryptionWriteMapping=AnnotationsOnly` a parameter is encrypted only
+/// With `encryption_write_mapping=annotations_only` a parameter is encrypted only
 /// when an `/*@encrypt:...*/` annotation names its column, so these writes fail
 /// unless the annotation is honoured. Each accepted form (plain, schema-qualified,
 /// alias-qualified, bare) is checked both unprepared and prepared, and in an
@@ -1678,7 +1678,11 @@ async fn kms_annotations_drive_encryption() {
     teardown(&plain).await;
     provision(&plain, &key_arn, &region).await;
 
-    let wrapper_conn = wrapper_conn_str(&target, &region, "encryptionWriteMapping=AnnotationsOnly");
+    let wrapper_conn = wrapper_conn_str(
+        &target,
+        &region,
+        "encryption_write_mapping=annotations_only",
+    );
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -1751,7 +1755,7 @@ async fn kms_annotations_drive_encryption() {
     assert_ciphertext_at_rest(&plain, "ann-plain", "updated-secret").await;
 
     // A value whose annotation names no configured column, and a value with no
-    // annotation at all, are not encrypted by the plugin under AnnotationsOnly.
+    // annotation at all, are not encrypted by the plugin under annotations_only.
     // The write goes out as the plaintext bytes we passed. These assert the
     // plugin's non-encryption directly, reading the stored bytes back rather
     // than relying on the trigger (the trigger's own rejection of plaintext is
@@ -2055,7 +2059,7 @@ async fn kms_admin_utility_round_trip() {
     let _ = plain_join.await;
 }
 
-/// With `encryptionMetadataCacheEnabled=false`, every statement reloads the
+/// With `encryption_metadata_cache_enabled=false`, every statement reloads the
 /// metadata, so a column configured after the connection opened is encrypted on
 /// the very next write with no refresh call. The column starts unconfigured and
 /// without a trigger, so the first write stores plaintext.
@@ -2071,7 +2075,8 @@ async fn kms_disabled_metadata_cache_reloads_each_statement() {
     teardown(&plain).await;
     create_tables(&plain).await;
 
-    let wrapper_conn = wrapper_conn_str(&target, &region, "encryptionMetadataCacheEnabled=false");
+    let wrapper_conn =
+        wrapper_conn_str(&target, &region, "encryption_metadata_cache_enabled=false");
     let app = App::new();
     let mut client = connect(&app, &wrapper_conn, tls.clone())
         .await
@@ -2420,7 +2425,7 @@ async fn kms_multiple_encrypted_columns_one_row() {
 /// legacy case, this value is the right length and carries a real key id, so it
 /// passes the length check and the key-id lookup and fails only at the HMAC
 /// check. The default read surfaces that integrity failure; with
-/// `encryptionReturnUnverifiedData=true` the same read returns the stored
+/// `encryption_return_unverified_data=true` the same read returns the stored
 /// bytes undecrypted.
 #[tokio::test]
 async fn kms_unverifiable_value_without_trigger() {
@@ -2498,7 +2503,7 @@ async fn kms_unverifiable_value_without_trigger() {
     // Unverified mode: the same read returns the stored (tampered) bytes.
     {
         let unverified_conn =
-            wrapper_conn_str(&target, &region, "encryptionReturnUnverifiedData=true");
+            wrapper_conn_str(&target, &region, "encryption_return_unverified_data=true");
         let mut c = connect(&app, &unverified_conn, tls.clone())
             .await
             .expect("unverified-mode connect failed");

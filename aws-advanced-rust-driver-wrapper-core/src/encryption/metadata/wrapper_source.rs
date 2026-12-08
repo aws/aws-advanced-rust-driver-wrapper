@@ -229,7 +229,7 @@ where
 }
 
 /// Clones `props` with the KMS encryption plugin code stripped from the
-/// `wrapperPlugins` list, so the metadata connection's chain never carries it.
+/// `wrapper_plugins` list, so the metadata connection's chain never carries it.
 ///
 /// The chain builder reads plugin codes from this property; removing the code
 /// here keeps the KMS plugin out of the built chain. When the property is unset
@@ -813,9 +813,9 @@ mod tests {
         // sense on the application connection, such as failover, must not stop it
         // from opening.
         #[rstest]
-        #[case::kms_only("sqlParser,kmsEncryption")]
-        #[case::failover_before_kms("sqlParser,failover,kmsEncryption")]
-        #[case::failover_after_kms("sqlParser,kmsEncryption,failover")]
+        #[case::kms_only("sql_parser,kms_encryption")]
+        #[case::failover_before_kms("sql_parser,failover,kms_encryption")]
+        #[case::failover_after_kms("sql_parser,kms_encryption,failover")]
         #[tokio::test]
         async fn test_open_connection_with_plugin_chain_opens(#[case] plugins: &str) {
             let result = source(plugins).open_connection().await;

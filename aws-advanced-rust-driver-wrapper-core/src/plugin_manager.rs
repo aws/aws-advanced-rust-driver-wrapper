@@ -894,7 +894,7 @@ mod tests {
             pub(super) fn new(socket_timeout: Option<&str>, with_plugins: bool) -> Self {
                 let mut props = Properties::new();
                 if let Some(ms) = socket_timeout {
-                    props.set("socketTimeout", ms);
+                    props.set("socket_timeout", ms);
                 }
                 let plugin_service = PluginService::<MockDialect>::new(
                     props.clone(),
@@ -992,7 +992,7 @@ mod tests {
                 fixture
                     .holder
                     .dispose_reason()
-                    .is_some_and(|r| r.contains("socketTimeout"))
+                    .is_some_and(|r| r.contains("socket_timeout"))
             );
         }
 
@@ -1022,7 +1022,7 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(&second, Err(Error::Configuration(r)) if r.contains("socketTimeout")),
+                matches!(&second, Err(Error::Configuration(r)) if r.contains("socket_timeout")),
                 "got {second:?}"
             );
         }
@@ -1326,7 +1326,7 @@ mod tests {
         let props = Properties::new();
         let chain = build_plugin_chain(&props, Some(&profile), &[]).unwrap();
 
-        // Default set (initialConnection, failover) + terminal DefaultConnectionPlugin.
+        // Default set (initial_connection, failover) + terminal DefaultConnectionPlugin.
         assert_eq!(chain.len(), 3);
         assert!(matches!(
             chain[2],
@@ -1617,7 +1617,7 @@ mod tests {
     }
 
     /// The profile path enforces the same plugin dependencies as the property path:
-    /// a profile with `autoReadWriteSplitting` but no `sqlParser` is rejected.
+    /// a profile with `auto_read_write_splitting` but no `sql_parser` is rejected.
     #[test]
     fn build_plugin_chain_with_profile_rejects_rw_split_without_sql_parser() {
         use crate::plugins::read_write_splitting::auto_rw_plugin::AutoReadWriteSplittingPlugin;
@@ -1641,7 +1641,7 @@ mod tests {
             "expected a configuration error, got: {err:?}"
         );
         let message = err.to_string();
-        assert!(message.contains("autoReadWriteSplitting"), "{message}");
-        assert!(message.contains("sqlParser"), "{message}");
+        assert!(message.contains("auto_read_write_splitting"), "{message}");
+        assert!(message.contains("sql_parser"), "{message}");
     }
 }

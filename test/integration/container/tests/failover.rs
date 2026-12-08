@@ -107,7 +107,7 @@ async fn connect_failover_disabled_by_default_fails_normally() {
     suite::connect_failover_disabled_by_default_fails_normally(VARIANT).await;
 }
 
-// ===== Read-only error in strict-writer mode =====
+// ===== Read-only error in strict_writer mode =====
 
 #[tokio::test]
 async fn read_only_error_in_strict_writer_mode_fails_over_to_writer() {

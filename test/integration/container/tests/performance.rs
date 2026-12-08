@@ -16,11 +16,11 @@
 //!
 //! Measures the time from a network stall on `instances[0]` to the error the
 //! wrapper returns once failover has finished. A `sleep(600)` query runs with
-//! `failoverMode=strict-reader` and `socketTimeout`. After a delay, Toxiproxy
-//! stalls the instance without closing the socket, so only `socketTimeout` can
+//! `failover_mode=strict_reader` and `socket_timeout`. After a delay, Toxiproxy
+//! stalls the instance without closing the socket, so only `socket_timeout` can
 //! end the query.
 //!
-//! `socketTimeout` counts from the start of the query, so a delay at or past it
+//! `socket_timeout` counts from the start of the query, so a delay at or past it
 //! times the query out before the stall. That sample is recorded as 0 ms.
 //!
 //! Gated on `PERFORMANCE`, `NETWORK_OUTAGES_ENABLED` and `FAILOVER_SUPPORTED`,
@@ -57,7 +57,7 @@ type PerfConn = TestConn<ProxiedTls>;
 
 /// Delay between starting the sleep query and stalling the network.
 const OUTAGE_DELAYS_MS: [u64; 6] = [5_000, 10_000, 15_000, 20_000, 25_000, 30_000];
-/// `socketTimeout` values to measure, in seconds.
+/// `socket_timeout` values to measure, in seconds.
 const SOCKET_TIMEOUTS_SEC: [u64; 1] = [30];
 /// Long enough that the query can only end by failing.
 const SLEEP_QUERY_SECONDS: u32 = 600;
@@ -82,7 +82,7 @@ struct PerfCtx {
     instance_id: String,
     /// The proxied endpoint of `instances[0]`.
     target: Target,
-    /// Writer or reader, recorded because strict-reader failover from a writer
+    /// Writer or reader, recorded because strict_reader failover from a writer
     /// is not the same path as from a reader.
     instance_role: &'static str,
     repeat_times: usize,
@@ -404,9 +404,9 @@ fn markdown_report(ctx: &PerfCtx, driver: TestDriver, name: &str, stats: &[Delay
          Outage: Toxiproxy `bandwidth` toxics at rate 0 (stall, socket left open).\n\
          Workload: one `sleep({SLEEP_QUERY_SECONDS})` query per sample; 0 ms means it timed out before the stall.\n\
          Samples per row: {}, rest {} s.\n\
-         Properties: `wrapperPlugins=failover`, `failoverMode=strict-reader`, \
-         `failoverTimeoutMs={FAILOVER_TIMEOUT_MS}`, `connectTimeout={CONNECT_TIMEOUT_MS}`, \
-         `socketTimeout` = SocketTimeoutSec x 1000.\n\
+         Properties: `wrapper_plugins=failover`, `failover_mode=strict_reader`, \
+         `failover_timeout_ms={FAILOVER_TIMEOUT_MS}`, `connect_timeout={CONNECT_TIMEOUT_MS}`, \
+         `socket_timeout` = SocketTimeoutSec x 1000.\n\
          \n| SocketTimeoutSec | NetworkOutageDelayMs | SamplesMs |\n|---|---|---|\n",
         engine_label(ctx.info.request.engine),
         ctx.info
@@ -482,19 +482,19 @@ async fn performance_failover_time() {
                 &ctx.host_pattern,
                 "failover",
                 &[
-                    ("connectTimeout", CONNECT_TIMEOUT_MS),
-                    ("socketTimeout", &socket_timeout_ms),
-                    ("failoverTimeoutMs", &FAILOVER_TIMEOUT_MS.to_string()),
-                    ("failoverMode", "strict-reader"),
-                    ("clusterId", "test-cluster-id"),
+                    ("connect_timeout", CONNECT_TIMEOUT_MS),
+                    ("socket_timeout", &socket_timeout_ms),
+                    ("failover_timeout_ms", &FAILOVER_TIMEOUT_MS.to_string()),
+                    ("failover_mode", "strict_reader"),
+                    ("cluster_id", "test-cluster-id"),
                 ],
             );
-            // A fresh App per socket timeout: monitors take `socketTimeout` from the
+            // A fresh App per socket timeout: monitors take `socket_timeout` from the
             // properties they are created with, and the App caches them.
             let app = PerfApp::proxied(driver);
             for delay_ms in OUTAGE_DELAYS_MS {
                 log::info!(
-                    "[perf] {driver:?}: socketTimeout {socket_timeout_sec} s, delay {delay_ms} ms"
+                    "[perf] {driver:?}: socket_timeout {socket_timeout_sec} s, delay {delay_ms} ms"
                 );
                 match measure_delay(&ctx, &app, &conn_str, delay_ms).await {
                     Ok(samples) => stats.push(DelayStats {
@@ -504,7 +504,7 @@ async fn performance_failover_time() {
                     }),
                     Err(e) => {
                         failure = Some(format!(
-                            "{driver:?}, socketTimeout {socket_timeout_sec} s, delay {delay_ms} ms: {e}"
+                            "{driver:?}, socket_timeout {socket_timeout_sec} s, delay {delay_ms} ms: {e}"
                         ));
                         break 'socket_timeouts;
                     }

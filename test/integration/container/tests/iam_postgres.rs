@@ -25,7 +25,7 @@
 //! (this wrapper has none); a user supplied in the URL versus in a separate
 //! property bag (there is one connection string); datasource property
 //! preservation (no datasource, no pool); configuration-profile inheritance by
-//! the topology monitor (no public API selects a profile — `wrapperProfileName`
+//! the topology monitor (no public API selects a profile; `wrapper_profile_name`
 //! is declared but unread); and token-generator equivalence (there is one
 //! generator, `core/src/plugins/iam/iam_token_utility.rs`).
 

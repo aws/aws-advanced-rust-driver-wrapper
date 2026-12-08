@@ -27,7 +27,7 @@ use crate::{
 /// connection provider instance. Trait bounds are kept off the struct definition
 /// (placed on impl blocks) per project conventions.
 pub struct ConfigurationProfile<D> {
-    /// Profile name (e.g., "aurora-pg", "rds-mysql").
+    /// Profile name (e.g., "aurora_pg", "rds_mysql").
     pub(crate) name: String,
 
     /// Property presets applied as defaults (user-supplied props take precedence).

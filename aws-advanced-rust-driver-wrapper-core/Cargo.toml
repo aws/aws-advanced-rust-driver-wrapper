@@ -53,7 +53,7 @@ _saml = ["iam", "dep:aws-sdk-sts", "dep:encoding_rs", "dep:reqwest"]
 federated-auth = ["_saml"]
 okta = ["_saml"]
 # Aurora Global Database support for the IAM, Okta and federated auth plugins.
-# Without `iamRegion`, a global writer endpoint carries no region, so the plugins
+# Without `iam_region`, a global writer endpoint carries no region, so the plugins
 # call `rds:DescribeGlobalClusters` to find the writer's region. Pulls in
 # aws-sdk-rds, which is large, so it is kept out of `iam`.
 gdb-auth = ["iam", "dep:aws-sdk-rds"]

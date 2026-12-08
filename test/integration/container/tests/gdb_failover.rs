@@ -47,23 +47,23 @@ type GdbFoApp = TestApp<ProxiedTls>;
 type GdbFoConn = TestConn<ProxiedTls>;
 type GdbFoError = TestError;
 
-/// The plugin chain under test. `initialConnection` is in it for
-/// `waitForInitialTopologyMs`, which only that plugin reads: without it a
+/// The plugin chain under test. `initial_connection` is in it for
+/// `wait_for_initial_topology_ms`, which only that plugin reads: without it a
 /// connection can reach its first query before the host list holds the second
 /// region, leaving a region-aware mode nowhere legal to land.
-const PLUGINS: &str = "initialConnection,gdbFailover";
+const PLUGINS: &str = "initial_connection,gdb_failover";
 
 /// How long to keep using a connection while waiting for it to notice an outage.
 ///
 /// Bounds only the "still answering normally" phase; once a call starts failing
-/// over it blocks for up to `failoverTimeoutMs`, which [`DRIVE_GUARD`] covers.
+/// over it blocks for up to `failover_timeout_ms`, which [`DRIVE_GUARD`] covers.
 const DETECT_BUDGET: Duration = Duration::from_secs(60);
 /// Outer guard around a whole drive-to-outcome. Must exceed [`DETECT_BUDGET`]
-/// plus the `failoverTimeoutMs` in effect (300s default), or the guard fires
+/// plus the `failover_timeout_ms` in effect (300s default), or the guard fires
 /// first and the test reports a timeout instead of the plugin's own outcome.
-/// A fast failure comes from shortening `failoverTimeoutMs`, not this.
+/// A fast failure comes from shortening `failover_timeout_ms`, not this.
 const DRIVE_GUARD: Duration = Duration::from_secs(400);
-/// A short `failoverTimeoutMs` for the case whose expected outcome is failure,
+/// A short `failover_timeout_ms` for the case whose expected outcome is failure,
 /// so it does not spend the default five minutes getting there.
 const FAST_FAILOVER_TIMEOUT_MS: &str = "1000";
 /// How long the writer stays unreachable in [`reader_mode_case`]. Bounded,
@@ -71,7 +71,7 @@ const FAST_FAILOVER_TIMEOUT_MS: &str = "1000";
 /// cut elects nobody: held open, that wait never resolves and burns the whole
 /// failover budget. Letting the writer back lets it finish.
 const READER_MODE_OUTAGE: Duration = Duration::from_secs(20);
-/// `failoverTimeoutMs` for [`reader_mode_case`], replacing the 300s default.
+/// `failover_timeout_ms` for [`reader_mode_case`], replacing the 300s default.
 /// Must exceed [`READER_MODE_OUTAGE`], which is dead time inside the budget,
 /// and must leave [`DETECT_BUDGET`] plus itself inside [`DRIVE_GUARD`].
 const READER_MODE_FAILOVER_TIMEOUT_MS: &str = "120000";
@@ -88,7 +88,7 @@ struct GdbFoCtx {
     engine: DatabaseEngine,
     registry: ProxyRegistry,
     util: GlobalAuroraTestUtility,
-    /// The `globalClusterInstanceHostPatterns` value for this environment, built
+    /// The `global_cluster_instance_host_patterns` value for this environment, built
     /// from the **Toxiproxy** endpoints: one template per region, each carrying
     /// that region's proxy listen port.
     patterns: String,
@@ -120,7 +120,7 @@ async fn setup(info: &TestEnvironmentInfo) -> Option<GdbFoCtx> {
     let registry = ProxyRegistry::from_env_info(info).expect("build proxy registry");
     let patterns =
         global_proxy_instance_host_patterns(info).expect("build proxied global host patterns");
-    log::info!("[gdb-failover] globalClusterInstanceHostPatterns={patterns}");
+    log::info!("[gdb-failover] global_cluster_instance_host_patterns={patterns}");
 
     let util = GlobalAuroraTestUtility::new(info)
         .await
@@ -239,12 +239,12 @@ fn expect_landed(outcome: TerminalOutcome) -> String {
     }
 }
 
-// ===== strict-writer, home = the primary region =====
+// ===== strict_writer, home = the primary region =====
 //
 // The writer is where the environment was built, so the home region is active
-// and `activeHomeFailoverMode` is the property in play.
+// and `active_home_failover_mode` is the property in play.
 
-/// Cutting the primary region's reader in `strict-writer` must move the
+/// Cutting the primary region's reader in `strict_writer` must move the
 /// connection to that region's writer. The outage stays in place until the
 /// landing is read, so the plugin cannot drift back onto the host it was cut
 /// off from.
@@ -290,7 +290,7 @@ async fn strict_writer_failover_lands_on_the_primary_writer() {
         &landed,
     )
     .await;
-    log::info!("[gdb-failover] strict-writer: {reader} -> {landed}");
+    log::info!("[gdb-failover] strict_writer: {reader} -> {landed}");
 
     conn.fetch_instance_id(ctx.sql)
         .await
@@ -298,7 +298,7 @@ async fn strict_writer_failover_lands_on_the_primary_writer() {
 }
 
 /// An open transaction interrupted by failover must report that its outcome is
-/// unknown, and must have rolled back. The outage is bounded: `strict-writer`
+/// unknown, and must have rolled back. The outage is bounded: `strict_writer`
 /// has one legal host here, so a writer that never returns would test a failed
 /// failover instead of a lost transaction.
 #[tokio::test]
@@ -401,7 +401,7 @@ async fn failover_fails_when_neither_region_is_reachable() {
         .expect("the primary region's writer");
     let target = proxied_target(&info, GdbRegion::Primary, &writer);
     let mut props = mode_props(home, true, GdbFailoverMode::StrictWriter);
-    props.push(("failoverTimeoutMs", FAST_FAILOVER_TIMEOUT_MS));
+    props.push(("failover_timeout_ms", FAST_FAILOVER_TIMEOUT_MS));
     let (_app, mut conn) = open_ready(&ctx, &target, &props).await;
 
     ctx.registry.disable_all_connectivity().await;
@@ -476,7 +476,7 @@ async fn concurrent_connections_each_report_failover() {
     }
 }
 
-/// A write rejected as read-only must trigger failover in `strict-writer`,
+/// A write rejected as read-only must trigger failover in `strict_writer`,
 /// landing the connection on the writer. No fault injection needed: the error
 /// is deterministic and already classified — SQLSTATE 25006 on Postgres, error
 /// codes 1290/1836 on MySQL.
@@ -511,7 +511,7 @@ async fn a_read_only_error_fails_over_to_the_primary_writer() {
         Ok(Err(e)) => assert_eq!(
             classify(&e),
             FailoverKind::Success,
-            "a read-only error in strict-writer must trigger failover: {e}"
+            "a read-only error in strict_writer must trigger failover: {e}"
         ),
     }
 
@@ -543,7 +543,7 @@ async fn a_read_only_error_fails_over_to_the_primary_writer() {
 // ===== Every reader-admitting mode, home = the primary region =====
 //
 // One case per mode, sharing a body. Every host but the writer stays reachable,
-// which is what distinguishes `strict-home-reader` from the out-of-home mode.
+// which is what distinguishes `strict_home_reader` from the out-of-home mode.
 
 /// Break the connection from the primary writer and assert the landing is one
 /// the mode permits.
@@ -562,7 +562,7 @@ async fn reader_mode_case(mode: GdbFailoverMode) {
         .expect("the primary region's writer");
     let target = proxied_target(&info, GdbRegion::Primary, &writer);
     let mut props = mode_props(home, true, mode);
-    props.push(("failoverTimeoutMs", READER_MODE_FAILOVER_TIMEOUT_MS));
+    props.push(("failover_timeout_ms", READER_MODE_FAILOVER_TIMEOUT_MS));
     let (_app, mut conn) = open_ready(&ctx, &target, &props).await;
 
     ctx.registry
@@ -621,10 +621,10 @@ async fn any_reader_or_writer_accepts_any_host() {
 
 // ===== Home = the secondary region =====
 //
-// The writer is not in its home region, so `inactiveHomeFailoverMode` is the
+// The writer is not in its home region, so `inactive_home_failover_mode` is the
 // property in play and the two "home" modes mean the opposite of above.
 
-/// `strict-home-reader` with the secondary region as home must stay inside that
+/// `strict_home_reader` with the secondary region as home must stay inside that
 /// region. Cutting one of its two readers leaves exactly one legal host; the
 /// primary region's reader stays reachable and would satisfy a region-blind
 /// implementation.
@@ -676,7 +676,7 @@ async fn strict_home_reader_stays_inside_the_secondary_region() {
     .await;
 }
 
-/// `strict-out-of-home-reader` with the secondary region as home must cross into
+/// `strict_out_of_home_reader` with the secondary region as home must cross into
 /// the primary region, and must pick a reader there rather than the writer.
 #[tokio::test]
 async fn strict_out_of_home_reader_leaves_the_secondary_region() {
@@ -734,8 +734,8 @@ async fn accessible_regions_limited_to_home_refuses_an_out_of_home_reader() {
         .expect("a reader in the secondary region");
     let target = proxied_target(&info, GdbRegion::Secondary, &connected);
     let mut props = mode_props(home, false, GdbFailoverMode::StrictOutOfHomeReader);
-    props.push(("gdbAccessibleRegions", home));
-    props.push(("failoverTimeoutMs", FAST_FAILOVER_TIMEOUT_MS));
+    props.push(("gdb_accessible_regions", home));
+    props.push(("failover_timeout_ms", FAST_FAILOVER_TIMEOUT_MS));
 
     // The restriction constrains only where failover may land, so connect is
     // expected to succeed and a failure here is an environment problem.
@@ -751,7 +751,7 @@ async fn accessible_regions_limited_to_home_refuses_an_out_of_home_reader() {
     if let TerminalOutcome::Succeeded { landed } = &outcome {
         panic!(
             "failover succeeded onto {landed:?} while restricted to {home}, which holds no host \
-             strict-out-of-home-reader permits"
+             strict_out_of_home_reader permits"
         );
     }
     log::info!("[gdb-failover] refused as expected: {outcome:?}");

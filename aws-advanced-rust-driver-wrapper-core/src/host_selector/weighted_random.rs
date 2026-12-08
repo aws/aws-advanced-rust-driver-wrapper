@@ -25,7 +25,7 @@ use super::parse_weight_pairs;
 use super::traits::Strategy;
 
 pub const WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS: WrapperProperty = WrapperProperty::new(
-    "weightedRandomHostWeightPairs",
+    "weighted_random_host_weight_pairs",
     None,
     "Comma separated list of host-weight pairs: <host>:<weight>,<host>:<weight>",
 );
@@ -128,7 +128,7 @@ mod tests {
     fn wrapper_property_weighted_random_host_weight_pairs() {
         assert_eq!(
             WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name,
-            "weightedRandomHostWeightPairs"
+            "weighted_random_host_weight_pairs"
         );
         assert_eq!(WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.default_value, None);
     }
@@ -157,7 +157,7 @@ mod tests {
         ];
         let mut props = Properties::new();
         if !pairs.is_empty() {
-            props.set("weightedRandomHostWeightPairs", pairs);
+            props.set("weighted_random_host_weight_pairs", pairs);
         }
         (hosts, props)
     }
@@ -184,7 +184,7 @@ mod tests {
             0,
         )];
         let mut props = Properties::new();
-        props.set("weightedRandomHostWeightPairs", "someInvalidString");
+        props.set("weighted_random_host_weight_pairs", "someInvalidString");
         assert!(WeightedRandomSelector.select(&hosts, &props).is_err());
     }
 

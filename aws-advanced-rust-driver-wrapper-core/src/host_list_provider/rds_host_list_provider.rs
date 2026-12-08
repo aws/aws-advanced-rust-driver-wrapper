@@ -514,7 +514,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", host);
         props.set("port", port.to_string());
-        props.set("clusterId", unique_cluster_id());
+        props.set("cluster_id", unique_cluster_id());
         props
     }
 
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn test_global_cluster_honours_accessible_regions() {
         let provider =
-            make_provider_with(global_dialect(), &[("gdbAccessibleRegions", "us-east-1")]);
+            make_provider_with(global_dialect(), &[("gdb_accessible_regions", "us-east-1")]);
 
         let regions = provider.accessible_regions.as_ref().unwrap();
         assert_eq!(regions.len(), 1);
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn test_regional_cluster_ignores_accessible_regions() {
         let provider =
-            make_provider_with(test_dialect(), &[("gdbAccessibleRegions", "ap-south-1")]);
+            make_provider_with(test_dialect(), &[("gdb_accessible_regions", "ap-south-1")]);
 
         assert!(provider.accessible_regions.is_none());
     }
@@ -631,7 +631,7 @@ mod tests {
     fn test_new_rejects_invalid_host_pattern_without_placeholder() {
         let mut props = props_for(CLUSTER_HOST, CLUSTER_PORT);
         props.set(
-            "clusterInstanceHostPattern",
+            "cluster_instance_host_pattern",
             "no-placeholder.us-east-1.rds.amazonaws.com",
         );
         let result = RdsHostListProvider::new(
@@ -647,7 +647,7 @@ mod tests {
     fn test_new_with_custom_cluster_instance_host_pattern() {
         let mut props = props_for(CLUSTER_HOST, CLUSTER_PORT);
         props.set(
-            "clusterInstanceHostPattern",
+            "cluster_instance_host_pattern",
             "?.custom-xyz.us-east-1.rds.amazonaws.com",
         );
         let dialect_confirmed = Arc::new(AtomicBool::new(false));
@@ -670,7 +670,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", CLUSTER_HOST);
         props.set("port", CLUSTER_PORT.to_string());
-        props.set("clusterId", "my-explicit-cluster");
+        props.set("cluster_id", "my-explicit-cluster");
         let provider = RdsHostListProvider::new(
             props,
             Arc::new(AtomicBool::new(false)),
@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn test_cluster_id_derived_when_no_property() {
-        // Host set, but no clusterId property → cluster_id is derived from the host.
+        // Host set, but no cluster_id property → cluster_id is derived from the host.
         let mut props = Properties::new();
         props.set("host", CLUSTER_HOST);
         props.set("port", CLUSTER_PORT.to_string());

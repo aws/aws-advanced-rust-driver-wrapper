@@ -155,7 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Test 3: Connect to invalid host → expect sql_state = 08001 or None (not a DB error)");
     {
         let conn_str = format!(
-            "host=192.0.2.1 port=5432 user={user} password={password} dbname={dbname} connect_timeout=3"
+            "host=192.0.2.1 port=5432 user={user} password={password} dbname={dbname} connect_timeout=3000"
         );
         let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);
         let result = connect(&app, &conn_str, tls).await;

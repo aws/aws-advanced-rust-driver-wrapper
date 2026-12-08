@@ -90,12 +90,12 @@ async fn main() -> Result<(), Error> {
     //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
     let conn_str = format!(
-        "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region}"
+        "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapper_plugins={wrapper_plugins} iam_region={iam_region}"
     );
 
     // Alternative connection string using optional IAM Authentication Plugin properties
     // let conn_str = format!(
-    //     "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapperPlugins={wrapper_plugins} iamRegion={iam_region} iamExpiration={iam_expiration}  iamAccessTokenPropertyName={iam_access_token_property_name}"
+    //     "host={host} port={port} user={user} dbname={dbname} sslmode=require wrapper_plugins={wrapper_plugins} iam_region={iam_region} iam_expiration={iam_expiration}  iam_access_token_property_name={iam_access_token_property_name}"
     // );
 
     let tls = MakeRustlsConnect::new(rustls_config().map_err(Error::from)?);

@@ -84,8 +84,8 @@ pub(crate) async fn get_aws_credentials_provider_from_saml_assertion(
 
     let credentials = output.credentials().ok_or_else(|| {
         Error::configuration(
-            "AssumeRoleWithSAML returned no credentials. Verify the 'iamRoleArn' and \
-             'iamIdpArn' properties.",
+            "AssumeRoleWithSAML returned no credentials. Verify the 'iam_role_arn' and \
+             'iam_idp_arn' properties.",
         )
     })?;
 
@@ -101,7 +101,7 @@ pub(crate) async fn get_aws_credentials_provider_from_saml_assertion(
 }
 
 /// The SDK default region chain (`AWS_REGION`, the shared config, IMDS). The
-/// `awsProfile` property is not applied; it only selects credentials.
+/// `aws_profile` property is not applied; it only selects credentials.
 async fn default_region() -> Option<Region> {
     aws_config::default_provider::region::DefaultRegionChain::builder()
         .build()

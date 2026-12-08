@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `connectTimeout` and `socketTimeout` handling.
+//! `connect_timeout` and `socket_timeout` handling.
 //!
 //! Both bound an async call with `tokio::time::timeout`. On expiry the call's
 //! future is dropped and the error carries a connection-class SQLSTATE, so it
@@ -26,12 +26,12 @@ use crate::errors::{Error, ErrorInfo};
 use crate::properties::{Properties, WrapperProperty};
 use crate::property_definition::{CONNECT_TIMEOUT, SOCKET_TIMEOUT};
 
-/// The configured `connectTimeout`, or `None` when unset, unparseable or zero.
+/// The configured `connect_timeout`, or `None` when unset, unparseable or zero.
 pub fn connect_timeout(props: &Properties) -> Option<Duration> {
     positive_ms(&CONNECT_TIMEOUT, props)
 }
 
-/// The configured `socketTimeout`, or `None` when unset, unparseable or zero.
+/// The configured `socket_timeout`, or `None` when unset, unparseable or zero.
 pub fn socket_timeout(props: &Properties) -> Option<Duration> {
     positive_ms(&SOCKET_TIMEOUT, props)
 }
@@ -93,7 +93,7 @@ where
     }
 }
 
-/// The error for a call that exceeded `socketTimeout` (SQLSTATE 08006).
+/// The error for a call that exceeded `socket_timeout` (SQLSTATE 08006).
 pub(crate) fn socket_timeout_error(limit: Duration) -> Error {
     timeout_error(SOCKET_TIMEOUT.name, limit, sql_state::CONNECTION_FAILURE)
 }
@@ -129,10 +129,10 @@ mod tests {
 
     #[rstest]
     #[case::unset(&[], None)]
-    #[case::zero_disables(&[("connectTimeout", "0")], None)]
-    #[case::unparseable(&[("connectTimeout", "soon")], None)]
-    #[case::negative(&[("connectTimeout", "-5")], None)]
-    #[case::set(&[("connectTimeout", "2500")], Some(Duration::from_millis(2500)))]
+    #[case::zero_disables(&[("connect_timeout", "0")], None)]
+    #[case::unparseable(&[("connect_timeout", "soon")], None)]
+    #[case::negative(&[("connect_timeout", "-5")], None)]
+    #[case::set(&[("connect_timeout", "2500")], Some(Duration::from_millis(2500)))]
     fn connect_timeout_reads_property(
         #[case] entries: &[(&str, &str)],
         #[case] expected: Option<Duration>,
@@ -142,8 +142,8 @@ mod tests {
 
     #[rstest]
     #[case::unset(&[], None)]
-    #[case::zero_disables(&[("socketTimeout", "0")], None)]
-    #[case::set(&[("socketTimeout", "5000")], Some(Duration::from_millis(5000)))]
+    #[case::zero_disables(&[("socket_timeout", "0")], None)]
+    #[case::set(&[("socket_timeout", "5000")], Some(Duration::from_millis(5000)))]
     fn socket_timeout_reads_property(
         #[case] entries: &[(&str, &str)],
         #[case] expected: Option<Duration>,

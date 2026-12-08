@@ -58,7 +58,7 @@ pub(crate) fn get_http_client(
 
     if ssl_insecure {
         log::warn!(
-            "[{plugin_code}] sslInsecure is enabled: the Identity Provider's certificate \
+            "[{plugin_code}] ssl_insecure is enabled: the Identity Provider's certificate \
              will not be verified, and a redirect injected by an on-path attacker will not be \
              detected. Prefer installing the Identity Provider's CA in the operating system \
              trust store, which is honored without this property."
@@ -84,7 +84,7 @@ fn resolve_timeouts(socket_timeout_ms: u64, connect_timeout_ms: u64) -> (u64, u6
 
 /// Follow redirects to an allowed host over a permitted scheme.
 ///
-/// A hop to HTTPS is always allowed; one to HTTP only when `idpRequireHttps` is off. That
+/// A hop to HTTPS is always allowed; one to HTTP only when `idp_require_https` is off. That
 /// asymmetry is deliberate — an HTTP endpoint that redirects to HTTPS is an upgrade, while
 /// the reverse would downgrade a request that had been protected.
 fn allowed_hosts_policy(allowed: Vec<String>, require_https: bool) -> redirect::Policy {
@@ -102,7 +102,7 @@ fn allowed_hosts_policy(allowed: Vec<String>, require_https: bool) -> redirect::
             .host_str()
             .is_some_and(|host| allowed.iter().any(|entry| entry == host))
         {
-            attempt.error("redirect to a host outside idpAllowedRedirectHosts")
+            attempt.error("redirect to a host outside idp_allowed_redirect_hosts")
         } else {
             attempt.follow()
         }
@@ -276,7 +276,7 @@ mod tests {
     fn get_http_client_builds(#[case] ssl_insecure: bool) {
         assert!(
             get_http_client(
-                "federatedAuth",
+                "federated_auth",
                 60_000,
                 60_000,
                 ssl_insecure,
@@ -289,7 +289,7 @@ mod tests {
 
     #[rstest]
     fn get_http_client_builds_with_the_https_requirement_off() {
-        assert!(get_http_client("federatedAuth", 60_000, 60_000, false, allowed(), false).is_ok());
+        assert!(get_http_client("federated_auth", 60_000, 60_000, false, allowed(), false).is_ok());
     }
 
     /// `http_timeouts` already rejects a negative or zero property, but the bound is
@@ -300,7 +300,7 @@ mod tests {
     fn get_http_client_clamps_timeouts(#[case] timeout_ms: u64) {
         assert!(
             get_http_client(
-                "federatedAuth",
+                "federated_auth",
                 timeout_ms,
                 timeout_ms,
                 false,
@@ -348,7 +348,7 @@ mod tests {
             .host_str()
             .is_some_and(|host| allowed_hosts.iter().any(|entry| entry == host))
         {
-            "redirect to a host outside idpAllowedRedirectHosts".to_string()
+            "redirect to a host outside idp_allowed_redirect_hosts".to_string()
         } else {
             drop(policy);
             "follow".to_string()
@@ -358,11 +358,11 @@ mod tests {
     #[rstest]
     #[case::off_allowlist(
         "https://attacker.example/x",
-        "redirect to a host outside idpAllowedRedirectHosts"
+        "redirect to a host outside idp_allowed_redirect_hosts"
     )]
     #[case::link_local(
         "https://169.254.169.254/latest/meta-data",
-        "redirect to a host outside idpAllowedRedirectHosts"
+        "redirect to a host outside idp_allowed_redirect_hosts"
     )]
     #[case::listed("https://idp.example.com/x", "follow")]
     fn redirect_decisions(
@@ -404,7 +404,7 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn map_http_error_keeps_the_url_out_of_the_message() {
-        let client = get_http_client("federatedAuth", 1, 1, false, allowed(), true).unwrap();
+        let client = get_http_client("federated_auth", 1, 1, false, allowed(), true).unwrap();
         let error = client
             .get("https://127.0.0.1:1/app/amazon_aws/app/sso/saml?onetimetoken=SECRET-TOKEN")
             .send()
@@ -429,7 +429,7 @@ mod tests {
         struct Inner;
         impl std::fmt::Display for Inner {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("redirect to a host outside idpAllowedRedirectHosts")
+                f.write_str("redirect to a host outside idp_allowed_redirect_hosts")
             }
         }
         impl std::error::Error for Inner {}
@@ -449,7 +449,7 @@ mod tests {
 
         assert_eq!(
             describe(&Outer(Inner)),
-            "error following redirect: redirect to a host outside idpAllowedRedirectHosts"
+            "error following redirect: redirect to a host outside idp_allowed_redirect_hosts"
         );
     }
 

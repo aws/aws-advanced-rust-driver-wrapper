@@ -65,25 +65,25 @@ use crate::plugins::stale_dns::aurora_stale_dns_helper::SKIP_INACTIVE_WRITER_CLU
 use crate::properties::WrapperProperty;
 
 pub const PLUGINS: WrapperProperty = WrapperProperty::new(
-    "wrapperPlugins",
+    "wrapper_plugins",
     None,
     "Comma separated list of connection plugin codes",
 );
 
 pub const AUTO_SORT_PLUGIN_ORDER: WrapperProperty = WrapperProperty::new(
-    "autoSortWrapperPluginOrder",
+    "auto_sort_wrapper_plugin_order",
     Some("true"),
     "Automatically adjust plugin order to prevent misconfiguration",
 );
 
 pub const PROFILE_NAME: WrapperProperty = WrapperProperty::new(
-    "wrapperProfileName",
+    "wrapper_profile_name",
     None,
     "Driver configuration profile name",
 );
 
 pub const DIALECT: WrapperProperty = WrapperProperty::new(
-    "wrapperDialect",
+    "wrapper_dialect",
     None,
     "Dialect code override, bypassing dialect detection",
 );
@@ -99,7 +99,7 @@ pub const HOST: WrapperProperty = WrapperProperty::new("host", None, "Database h
 pub const PORT: WrapperProperty = WrapperProperty::new("port", None, "Database port");
 
 pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
-    "awsProfile",
+    "aws_profile",
     None,
     "Name of the AWS Profile to use for IAM/SecretsManager auth.",
 );
@@ -107,7 +107,7 @@ pub const AWS_PROFILE: WrapperProperty = WrapperProperty::new(
 /// Wrapper-owned despite naming a MySQL authentication plugin: it is consumed by
 /// the sqlx-mysql dialect, not forwarded. See [`ALL_WRAPPER_PROPERTIES`].
 pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
-    "allowsCleartextPassword",
+    "allows_cleartext_password",
     Some("false"),
     "Enables mysql_clear_password plugin support. This may also be required for \
      authentication plugins that store token information in the password field. \
@@ -115,14 +115,14 @@ pub const ALLOWS_CLEARTEXT_PASSWORD: WrapperProperty = WrapperProperty::new(
 );
 
 pub const CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "connectTimeout",
+    "connect_timeout",
     None,
     "Connect timeout in msec for every connection the wrapper opens. Unset or 0 \
      disables the timeout. Topology monitors default to 5000 and blue/green status \
      monitors to 10000.",
 );
 pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "socketTimeout",
+    "socket_timeout",
     None,
     "Socket timeout in msec for each network-bound call and monitor query. A call \
      that exceeds it fails as a connection failure and its connection is closed. \
@@ -131,40 +131,40 @@ pub const SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
 );
 
 pub const TRANSFER_SESSION_STATE_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
-    "transferSessionStateOnSwitch",
+    "transfer_session_state_on_switch",
     Some("true"),
     "Enables session state transfer to a new connection",
     &["true", "false"],
 );
 
 pub const RESET_SESSION_STATE_ON_CLOSE: WrapperProperty = WrapperProperty::with_choices(
-    "resetSessionStateOnClose",
+    "reset_session_state_on_close",
     Some("true"),
     "Enables resetting connection session state before closing",
     &["true", "false"],
 );
 
 pub const ROLLBACK_ON_SWITCH: WrapperProperty = WrapperProperty::with_choices(
-    "rollbackOnSwitch",
+    "rollback_on_switch",
     Some("true"),
     "Enables rollback of in-progress transaction when switching connections",
     &["true", "false"],
 );
 
 pub const CLUSTER_ID: WrapperProperty = WrapperProperty::new(
-    "clusterId",
+    "cluster_id",
     None,
     "A unique identifier for the cluster. Connections with the same cluster id share a topology cache.",
 );
 
 pub const CLUSTER_INSTANCE_HOST_PATTERN: WrapperProperty = WrapperProperty::new(
-    "clusterInstanceHostPattern",
+    "cluster_instance_host_pattern",
     None,
     "The cluster instance DNS pattern. Use '?' as a placeholder for instance names.",
 );
 
 pub const GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS: WrapperProperty = WrapperProperty::new(
-    "globalClusterInstanceHostPatterns",
+    "global_cluster_instance_host_patterns",
     None,
     "Comma-separated instance DNS patterns for an Aurora Global Database, one per region. \
      Use '?' as a placeholder for instance names, and prefix an entry with its region \
@@ -173,25 +173,25 @@ pub const GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS: WrapperProperty = WrapperProper
 );
 
 pub const GDB_ACCESSIBLE_REGIONS: WrapperProperty = WrapperProperty::new(
-    "gdbAccessibleRegions",
+    "gdb_accessible_regions",
     None,
     "Comma-separated list of AWS regions the application can reach. When set, topology \
      monitoring only opens connections to Aurora Global Database nodes in these regions, \
      and nodes outside them are left out of the host list that failover and host selection \
      draw from. Leave unset to treat every region as reachable. A node's region is read \
      from its hostname, so this cannot be combined with custom-domain entries in \
-     'globalClusterInstanceHostPatterns' — their region is not recoverable from the \
+     'global_cluster_instance_host_patterns': their region is not recoverable from the \
      resulting endpoint, and every node would be treated as unreachable.",
 );
 
 pub const CLUSTER_TOPOLOGY_REFRESH_RATE_MS: WrapperProperty = WrapperProperty::new(
-    "clusterTopologyRefreshRateMs",
+    "cluster_topology_refresh_rate_ms",
     Some("30000"),
     "Cluster topology refresh rate in milliseconds.",
 );
 
 pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProperty::new(
-    "clusterTopologyHighRefreshRateMs",
+    "cluster_topology_high_refresh_rate_ms",
     Some("100"),
     "Cluster topology high refresh rate in milliseconds.",
 );
@@ -214,7 +214,7 @@ pub const CLUSTER_TOPOLOGY_HIGH_REFRESH_RATE_MS: WrapperProperty = WrapperProper
 /// property names — from a config template, or a connection string carried over from
 /// another deployment — and must strip them rather than forward them: the libpq
 /// `key=value` form rejects an unknown key outright, and sqlx-postgres logs one at
-/// `WARN` with its **value**, which for `idpPassword` is a credential in cleartext.
+/// `WARN` with its **value**, which for `idp_password` is a credential in cleartext.
 /// `federated_auth_properties_are_wrapper_only` checks the gated names against the
 /// property constants whenever a plugin feature is enabled.
 pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
@@ -330,12 +330,12 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
 /// Prefix applied to a topology-monitoring connection's property overrides.
 /// `<prefix><prop>` overrides `<prop>` for that connection only; applied in
 /// [`crate::host_list_provider::cluster_topology_monitor_impl`].
-pub const TOPOLOGY_MONITORING_PREFIX: &str = "topology-monitoring-";
+pub const TOPOLOGY_MONITORING_PREFIX: &str = "topology_monitoring_";
 
 /// Prefix applied to a blue/green-monitoring connection's property overrides.
 /// `<prefix><prop>` overrides `<prop>` for that connection only; applied in
 /// [`crate::monitoring::blue_green::status_provider`].
-pub const BLUE_GREEN_MONITORING_PREFIX: &str = "blue-green-monitoring-";
+pub const BLUE_GREEN_MONITORING_PREFIX: &str = "blue_green_monitoring_";
 
 pub const WRAPPER_PROPERTY_PREFIXES: &[&str] =
     &[TOPOLOGY_MONITORING_PREFIX, BLUE_GREEN_MONITORING_PREFIX];
@@ -361,10 +361,10 @@ mod tests {
     #[test]
     fn is_wrapper_only_matches_wrapper_props() {
         assert!(is_wrapper_only(PLUGINS.name));
-        assert!(is_wrapper_only("wrapperPlugins"));
-        assert!(is_wrapper_only("clusterId"));
-        assert!(is_wrapper_only("connectTimeout"));
-        assert!(is_wrapper_only("socketTimeout"));
+        assert!(is_wrapper_only("wrapper_plugins"));
+        assert!(is_wrapper_only("cluster_id"));
+        assert!(is_wrapper_only("connect_timeout"));
+        assert!(is_wrapper_only("socket_timeout"));
     }
 
     #[test]
@@ -382,7 +382,15 @@ mod tests {
         // A legitimate driver parameter must not be misclassified as wrapper-only.
         assert!(!is_wrapper_only("application_name"));
         assert!(!is_wrapper_only("sslmode"));
-        assert!(!is_wrapper_only("connect_timeout"));
+        assert!(!is_wrapper_only("tcp_user_timeout"));
+    }
+
+    /// `connect_timeout` shares its name with the libpq parameter. The wrapper owns
+    /// it and applies it to every connection it opens, so it is never forwarded.
+    #[test]
+    fn connect_timeout_is_wrapper_owned_not_forwarded() {
+        assert_eq!(CONNECT_TIMEOUT.name, "connect_timeout");
+        assert!(is_wrapper_only("connect_timeout"));
     }
 
     /// Curated classification check: every wrapper-owned property that lives in a
@@ -498,17 +506,17 @@ mod tests {
     #[test]
     fn iam_properties_are_stripped_without_the_iam_feature() {
         for name in [
-            "iamHost",
-            "iamDefaultPort",
-            "iamRegion",
-            "iamExpiration",
-            "iamAccessTokenPropertyName",
+            "iam_host",
+            "iam_default_port",
+            "iam_region",
+            "iam_expiration",
+            "iam_access_token_property_name",
         ] {
             assert!(is_wrapper_only(name), "{name} would reach the driver");
         }
     }
 
-    /// `allowsCleartextPassword` is wrapper-owned and needs to be passed to the driver dialect.
+    /// `allows_cleartext_password` is wrapper-owned and needs to be passed to the driver dialect.
     /// So it must not be stripped out of the URL.
     #[test]
     fn allows_cleartext_password_is_wrapper_owned_but_readable_from_the_bag() {
@@ -527,12 +535,12 @@ mod tests {
     #[test]
     fn secrets_manager_properties_are_stripped_without_the_feature() {
         for name in [
-            "secretsManagerSecretId",
-            "secretsManagerRegion",
-            "secretsManagerEndpoint",
-            "secretsManagerSecretUsernameProperty",
-            "secretsManagerSecretPasswordProperty",
-            "secretsManagerExpirationTimeSec",
+            "secrets_manager_secret_id",
+            "secrets_manager_region",
+            "secrets_manager_endpoint",
+            "secrets_manager_secret_username_property",
+            "secrets_manager_secret_password_property",
+            "secrets_manager_expiration_time_sec",
         ] {
             assert!(is_wrapper_only(name), "{name} would reach the driver");
         }
@@ -541,20 +549,20 @@ mod tests {
     #[test]
     fn saml_properties_are_stripped_without_the_plugin_features() {
         for name in [
-            "idpEndpoint",
-            "idpUsername",
-            "idpPassword",
-            "iamRoleArn",
-            "iamIdpArn",
-            "iamTokenExpiration",
-            "dbUser",
-            "httpClientSocketTimeout",
-            "httpClientConnectTimeout",
-            "sslInsecure",
-            "idpAllowedRedirectHosts",
-            "idpPort",
-            "rpIdentifier",
-            "appId",
+            "idp_endpoint",
+            "idp_username",
+            "idp_password",
+            "iam_role_arn",
+            "iam_idp_arn",
+            "iam_token_expiration",
+            "db_user",
+            "http_client_socket_timeout",
+            "http_client_connect_timeout",
+            "ssl_insecure",
+            "idp_allowed_redirect_hosts",
+            "idp_port",
+            "rp_identifier",
+            "app_id",
         ] {
             assert!(is_wrapper_only(name), "{name} would reach the driver");
         }
@@ -591,10 +599,10 @@ mod tests {
     #[test]
     fn is_wrapper_only_matches_every_monitoring_prefix() {
         for name in [
-            "topology-monitoring-connectTimeout",
-            "topology-monitoring-anySuffix",
-            "blue-green-monitoring-connectTimeout",
-            "blue-green-monitoring-anySuffix",
+            "topology_monitoring_connect_timeout",
+            "topology_monitoring_any_suffix",
+            "blue_green_monitoring_connect_timeout",
+            "blue_green_monitoring_any_suffix",
         ] {
             assert!(is_wrapper_only(name), "{name} would reach the driver");
         }
@@ -602,25 +610,35 @@ mod tests {
 
     #[test]
     fn prefix_constants_hold_their_wire_strings() {
-        assert_eq!(TOPOLOGY_MONITORING_PREFIX, "topology-monitoring-");
-        assert_eq!(BLUE_GREEN_MONITORING_PREFIX, "blue-green-monitoring-");
+        assert_eq!(TOPOLOGY_MONITORING_PREFIX, "topology_monitoring_");
+        assert_eq!(BLUE_GREEN_MONITORING_PREFIX, "blue_green_monitoring_");
         assert_eq!(WRAPPER_PROPERTY_PREFIXES.len(), 2);
     }
 
     #[test]
     fn dialect_override_is_wrapper_only() {
-        assert_eq!(DIALECT.name, "wrapperDialect");
-        assert!(is_wrapper_only("wrapperDialect"));
+        assert_eq!(DIALECT.name, "wrapper_dialect");
+        assert!(is_wrapper_only("wrapper_dialect"));
     }
 
-    #[test]
-    fn the_pre_rename_dialect_spelling_is_deliberately_unsupported() {
+    /// Property names are snake_case only. A camelCase spelling is not an alias:
+    /// it reaches the driver and is rejected there, rather than being swallowed.
+    #[rstest::rstest]
+    #[case::dialect("wrapperDialect")]
+    #[case::plugins("wrapperPlugins")]
+    #[case::cluster_id("clusterId")]
+    #[case::connect_timeout("connectTimeout")]
+    #[case::secret_id("secretsManagerSecretId")]
+    #[case::monitoring_prefix("topology-monitoring-connectTimeout")]
+    fn camel_case_spellings_are_deliberately_unsupported(#[case] name: &str) {
         assert!(
-            !ALL_WRAPPER_PROPERTIES.contains(&"wrapper_dialect"),
-            "a stale spelling should reach the driver and be rejected, not be swallowed"
+            !ALL_WRAPPER_PROPERTIES.contains(&name),
+            "{name} should reach the driver and be rejected, not be swallowed"
         );
-        assert!(!is_wrapper_only("wrapper_dialect"));
-        assert_ne!(DIALECT.name, "wrapper_dialect");
+        assert!(
+            !is_wrapper_only(name),
+            "{name} is still treated as wrapper-owned"
+        );
     }
 
     #[test]
@@ -960,16 +978,16 @@ mod tests {
         let keys: Vec<&str> = scan.declared.iter().map(|(key, _)| key.as_str()).collect();
 
         assert!(
-            keys.contains(&"bgdId"),
-            "scan missed bgdId, declared in plugins/blue_green_plugin.rs"
+            keys.contains(&"bgd_id"),
+            "scan missed bgd_id, declared in plugins/blue_green_plugin.rs"
         );
         assert!(
-            keys.contains(&"roundRobinHostWeightPairs"),
-            "scan missed roundRobinHostWeightPairs, declared in host_selector/round_robin.rs"
+            keys.contains(&"round_robin_host_weight_pairs"),
+            "scan missed round_robin_host_weight_pairs, declared in host_selector/round_robin.rs"
         );
         assert!(
-            !keys.contains(&"testProp"),
-            "scan picked up testProp, a #[cfg(test)] fixture in properties.rs"
+            !keys.contains(&"test_prop"),
+            "scan picked up test_prop, a #[cfg(test)] fixture in properties.rs"
         );
     }
 }

@@ -222,14 +222,14 @@ fn resolve_region(
 fn parse_write_mapping(props: &Properties) -> Result<WriteMappingMode, Error> {
     let value = WRITE_MAPPING
         .get_string(props)
-        .unwrap_or("AstWithAnnotationOverride");
+        .unwrap_or("ast_with_annotation_override");
     match value {
-        "AstWithAnnotationOverride" => Ok(WriteMappingMode::AstWithAnnotationOverride),
-        "AstOnly" => Ok(WriteMappingMode::AstOnly),
-        "AnnotationsOnly" => Ok(WriteMappingMode::AnnotationsOnly),
+        "ast_with_annotation_override" => Ok(WriteMappingMode::AstWithAnnotationOverride),
+        "ast_only" => Ok(WriteMappingMode::AstOnly),
+        "annotations_only" => Ok(WriteMappingMode::AnnotationsOnly),
         _ => Err(invalid(
             &WRITE_MAPPING,
-            "must be one of AstWithAnnotationOverride, AstOnly, AnnotationsOnly",
+            "must be one of ast_with_annotation_override, ast_only, annotations_only",
         )),
     }
 }
@@ -516,11 +516,11 @@ mod tests {
 
     #[rstest::rstest]
     #[case(
-        "AstWithAnnotationOverride",
+        "ast_with_annotation_override",
         WriteMappingMode::AstWithAnnotationOverride
     )]
-    #[case("AstOnly", WriteMappingMode::AstOnly)]
-    #[case("AnnotationsOnly", WriteMappingMode::AnnotationsOnly)]
+    #[case("ast_only", WriteMappingMode::AstOnly)]
+    #[case("annotations_only", WriteMappingMode::AnnotationsOnly)]
     fn write_mapping_parses_each_mode(#[case] value: &str, #[case] expected: WriteMappingMode) {
         let props = props_with(&[(KMS_REGION.name, "us-east-1"), (WRITE_MAPPING.name, value)]);
         let config = EncryptionConfig::from_properties(&props, no_env).unwrap();

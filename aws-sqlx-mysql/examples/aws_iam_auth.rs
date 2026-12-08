@@ -59,17 +59,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // let iam_access_token_property_name =
     //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
-    // `allowsCleartextPassword=true` is required: the IAM token is carried in the
+    // `allows_cleartext_password=true` is required: the IAM token is carried in the
     // password field, and RDS answers with an auth switch to `mysql_clear_password`,
     // which sqlx refuses unless the plugin is enabled. The wrapper consumes this
     // property and turns it into `MySqlConnectOptions::enable_cleartext_plugin` —
     // it is not forwarded to sqlx as a query parameter, which has no key for it.
     let url = format!(
-        "mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&allowsCleartextPassword=true"
+        "mysql://{user}@{host}:{port}/{dbname}?wrapper_plugins={wrapper_plugins}&iam_region={iam_region}&allows_cleartext_password=true"
     );
 
     // Alternative URL using optional IAM Authentication Plugin properties
-    // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}");
+    // let url = format!("mysql://{user}@{host}:{port}/{dbname}?wrapper_plugins={wrapper_plugins}&iam_region={iam_region}&iam_expiration={iam_expiration}&iam_access_token_property_name={iam_access_token_property_name}");
 
     // Construct the App once, outside the loop. The App owns the shared
     // CoreServicesContainer (and therefore the IAM token cache), so every

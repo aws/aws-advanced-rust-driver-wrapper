@@ -522,7 +522,7 @@ impl RegionalFailover {
         remaining_readers.remove(reader_candidate);
         drop(candidate_conn);
         if role == HostRole::Writer {
-            // The reader candidate is actually a writer, which is not valid when failoverMode is STRICT_READER.
+            // The reader candidate is actually a writer, which is not valid when failover_mode is STRICT_READER.
             // We will remove it from the list of reader candidates to avoid retrying it in future iterations.
             reader_candidates.remove(reader_candidate);
         } else {

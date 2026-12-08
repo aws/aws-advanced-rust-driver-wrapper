@@ -25,20 +25,20 @@ use crate::properties::{Properties, WrapperProperty};
 /// Character allowlist for an Identity Provider URL.
 ///
 /// Both schemes are admitted here; which one is permitted is decided by [`validate_url`]
-/// from `idpRequireHttps`.
+/// from `idp_require_https`.
 static IDP_URL_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(https?)://[-a-zA-Z0-9+&@#/%?=~_!:,.']*[-a-zA-Z0-9+&@#/%=~_']").unwrap()
 });
 
 /// The scheme to build Identity Provider URLs with.
 ///
-/// With `idpRequireHttps` off the endpoint is assumed to be plaintext, because there is
+/// With `idp_require_https` off the endpoint is assumed to be plaintext, because there is
 /// no way to attempt both. A redirect from it to HTTPS is still followed.
 pub(crate) fn idp_scheme(require_https: bool) -> &'static str {
     if require_https { "https" } else { "http" }
 }
 
-/// Whether a scheme is permitted under the current `idpRequireHttps` setting.
+/// Whether a scheme is permitted under the current `idp_require_https` setting.
 pub(crate) fn scheme_is_allowed(scheme: &str, require_https: bool) -> bool {
     scheme == "https" || (!require_https && scheme == "http")
 }
@@ -89,12 +89,12 @@ pub(crate) fn normalize_host(value: &str) -> Option<String> {
     Some(host.strip_suffix('.').unwrap_or(host).to_string())
 }
 
-/// Read the Identity Provider host from the `idpEndpoint` value.
+/// Read the Identity Provider host from the `idp_endpoint` value.
 pub(crate) fn idp_host(endpoint: Option<&str>) -> Result<String, Error> {
     let endpoint = endpoint.unwrap_or_default();
     normalize_host(endpoint).ok_or_else(|| {
         Error::configuration(format!(
-            "The 'idpEndpoint' property must be a host name or host:port, optionally prefixed \
+            "The 'idp_endpoint' property must be a host name or host:port, optionally prefixed \
              with http:// or https://, but is '{endpoint}'."
         ))
     })
@@ -102,8 +102,8 @@ pub(crate) fn idp_host(endpoint: Option<&str>) -> Result<String, Error> {
 
 /// The scheme and authority to build Identity Provider URLs on.
 ///
-/// A scheme in `idpEndpoint` is kept rather than replaced, so [`validate_url`] can
-/// reject an `http://` endpoint while `idpRequireHttps` is on.
+/// A scheme in `idp_endpoint` is kept rather than replaced, so [`validate_url`] can
+/// reject an `http://` endpoint while `idp_require_https` is on.
 ///
 /// Surrounding whitespace is trimmed, as [`normalize_host`] does, so the URL is built
 /// on the same host that is validated.
@@ -116,7 +116,7 @@ pub(crate) fn idp_base_url(endpoint: &str, require_https: bool) -> String {
     )
 }
 
-/// The port written in the `idpEndpoint` value, if any.
+/// The port written in the `idp_endpoint` value, if any.
 ///
 /// Parsed under a scheme with no default port, so an explicit `:443` is still
 /// reported rather than dropped as the HTTPS default.
@@ -193,7 +193,7 @@ fn numeric_character_reference(tail: &str) -> Option<(char, usize)> {
     Some((character, prefix_len + end + 1))
 }
 
-/// Parse `idpAllowedRedirectHosts` into normalized hosts.
+/// Parse `idp_allowed_redirect_hosts` into normalized hosts.
 ///
 /// `idp_host` is always allowed. Entries are matched exactly, so a wildcard is
 /// rejected rather than left to silently match nothing.
@@ -211,14 +211,14 @@ pub(crate) fn parse_allowed_redirect_hosts(
     {
         if entry.contains('*') {
             return Err(Error::configuration(format!(
-                "Invalid 'idpAllowedRedirectHosts' entry '{entry}'. Hosts are matched exactly; \
+                "Invalid 'idp_allowed_redirect_hosts' entry '{entry}'. Hosts are matched exactly; \
                  wildcards are not supported."
             )));
         }
 
         let host = normalize_host(entry).ok_or_else(|| {
             Error::configuration(format!(
-                "Invalid 'idpAllowedRedirectHosts' entry '{entry}'."
+                "Invalid 'idp_allowed_redirect_hosts' entry '{entry}'."
             ))
         })?;
 
@@ -232,7 +232,7 @@ pub(crate) fn parse_allowed_redirect_hosts(
 
 /// Validate an Identity Provider URL before it is requested.
 ///
-/// `require_https` comes from `idpRequireHttps`. When disabled, http scheme is accepted.
+/// `require_https` comes from `idp_require_https`. When disabled, http scheme is accepted.
 pub(crate) fn validate_url(
     url: &str,
     expected_host: &str,
@@ -242,10 +242,10 @@ pub(crate) fn validate_url(
         Error::configuration(format!(
             "Invalid Identity Provider URL: '{url}'. {}",
             if require_https {
-                "Only the HTTPS scheme is allowed for the 'idpEndpoint'. Set \
-                 'idpRequireHttps=false' to allow HTTP scheme."
+                "Only the HTTPS scheme is allowed for the 'idp_endpoint'. Set \
+                 'idp_require_https=false' to allow HTTP scheme."
             } else {
-                "The 'idpEndpoint' host must use either the HTTPS or the HTTP scheme."
+                "The 'idp_endpoint' host must use either the HTTPS or the HTTP scheme."
             }
         ))
     };
@@ -295,9 +295,9 @@ mod tests {
     use rstest::*;
 
     const IDP_USERNAME: WrapperProperty =
-        WrapperProperty::new("idpUsername", None, "The federated user name");
+        WrapperProperty::new("idp_username", None, "The federated user name");
     const IDP_PASSWORD: WrapperProperty =
-        WrapperProperty::new("idpPassword", None, "The federated user password");
+        WrapperProperty::new("idp_password", None, "The federated user password");
 
     // ─── normalize_host ─────────────────────────────────────────────────────
 
@@ -342,7 +342,7 @@ mod tests {
     #[case::path(Some("adfs.example.com/adfs"))]
     fn idp_host_names_the_property_and_the_value(#[case] endpoint: Option<&str>) {
         let err = idp_host(endpoint).unwrap_err().to_string();
-        assert!(err.contains("'idpEndpoint'"), "{err}");
+        assert!(err.contains("'idp_endpoint'"), "{err}");
         assert!(
             err.contains(&format!("'{}'", endpoint.unwrap_or_default())),
             "{err}"
@@ -398,7 +398,7 @@ mod tests {
     }
 
     /// The endpoint's own scheme reaches the validation, which enforces
-    /// `idpRequireHttps` on it.
+    /// `idp_require_https` on it.
     #[rstest]
     fn an_http_endpoint_fails_validation_while_https_is_required() {
         let url = format!(
@@ -408,7 +408,7 @@ mod tests {
         let err = validate_url(&url, "idp.example.com", true)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Set 'idpRequireHttps=false'"), "{err}");
+        assert!(err.contains("Set 'idp_require_https=false'"), "{err}");
     }
 
     // ─── unescape_html_entities ─────────────────────────────────────────────
@@ -588,8 +588,8 @@ mod tests {
 
         check_idp_credentials_with_fallback(&IDP_USERNAME, &IDP_PASSWORD, &mut props);
 
-        assert_eq!(props.get("idpUsername"), Some("db_user"));
-        assert_eq!(props.get("idpPassword"), Some("db_password"));
+        assert_eq!(props.get("idp_username"), Some("db_user"));
+        assert_eq!(props.get("idp_password"), Some("db_password"));
     }
 
     #[rstest]
@@ -597,13 +597,13 @@ mod tests {
         let mut props = Properties::new();
         props.set("user", "db_user");
         props.set("password", "db_password");
-        props.set("idpUsername", "federated_user");
-        props.set("idpPassword", "federated_password");
+        props.set("idp_username", "federated_user");
+        props.set("idp_password", "federated_password");
 
         check_idp_credentials_with_fallback(&IDP_USERNAME, &IDP_PASSWORD, &mut props);
 
-        assert_eq!(props.get("idpUsername"), Some("federated_user"));
-        assert_eq!(props.get("idpPassword"), Some("federated_password"));
+        assert_eq!(props.get("idp_username"), Some("federated_user"));
+        assert_eq!(props.get("idp_password"), Some("federated_password"));
     }
 
     #[rstest]
@@ -612,7 +612,7 @@ mod tests {
 
         check_idp_credentials_with_fallback(&IDP_USERNAME, &IDP_PASSWORD, &mut props);
 
-        assert!(props.get("idpUsername").is_none());
-        assert!(props.get("idpPassword").is_none());
+        assert!(props.get("idp_username").is_none());
+        assert!(props.get("idp_password").is_none());
     }
 }

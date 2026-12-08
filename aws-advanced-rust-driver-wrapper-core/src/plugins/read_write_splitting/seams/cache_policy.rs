@@ -15,7 +15,7 @@
 //! Connection cache policy seam — how long a cached reader connection is kept alive.
 //!
 //! The `auto` variant uses [`DefaultCachePolicy`], configured from
-//! `cachedReaderKeepAliveTimeoutMs`. A keep-alive of zero means the cached reader
+//! `cached_reader_keep_alive_timeout_ms`. A keep-alive of zero means the cached reader
 //! connection is reused indefinitely.
 
 use std::time::Duration;

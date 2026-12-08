@@ -299,36 +299,36 @@ impl DatabaseDialect {
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
             "pg" => Some(Self::Pg(PgDialect)),
-            "aurora-pg" => Some(Self::AuroraPg(AuroraPgDialect)),
-            "global-aurora-pg" => Some(Self::GlobalAuroraPg(GlobalAuroraPgDialect)),
-            "rds-pg" => Some(Self::RdsPg(RdsPgDialect)),
-            "rds-multi-az-pg-cluster" => Some(Self::MultiAzClusterPg(MultiAzClusterPgDialect)),
+            "aurora_pg" => Some(Self::AuroraPg(AuroraPgDialect)),
+            "global_aurora_pg" => Some(Self::GlobalAuroraPg(GlobalAuroraPgDialect)),
+            "rds_pg" => Some(Self::RdsPg(RdsPgDialect)),
+            "rds_multi_az_pg_cluster" => Some(Self::MultiAzClusterPg(MultiAzClusterPgDialect)),
             "mysql" => Some(Self::Mysql(MysqlDialect)),
-            "aurora-mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
-            "global-aurora-mysql" => Some(Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect)),
-            "rds-mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
-            "rds-multi-az-mysql-cluster" => {
+            "aurora_mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
+            "global_aurora_mysql" => Some(Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect)),
+            "rds_mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
+            "rds_multi_az_mysql_cluster" => {
                 Some(Self::MultiAzClusterMysql(MultiAzClusterMysqlDialect))
             }
             _ => None,
         }
     }
 
-    /// All dialect codes a user may set via the `wrapperDialect` property.
+    /// All dialect codes a user may set via the `wrapper_dialect` property.
     /// `unknown` is intentionally excluded — it is only used transiently during
     /// dialect resolution and is never a valid user-specified value.
     pub fn valid_codes() -> &'static [&'static str] {
         &[
             "pg",
-            "aurora-pg",
-            "global-aurora-pg",
-            "rds-pg",
-            "rds-multi-az-pg-cluster",
+            "aurora_pg",
+            "global_aurora_pg",
+            "rds_pg",
+            "rds_multi_az_pg_cluster",
             "mysql",
-            "aurora-mysql",
-            "global-aurora-mysql",
-            "rds-mysql",
-            "rds-multi-az-mysql-cluster",
+            "aurora_mysql",
+            "global_aurora_mysql",
+            "rds_mysql",
+            "rds_multi_az_mysql_cluster",
         ]
     }
 
@@ -336,15 +336,15 @@ impl DatabaseDialect {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Pg(_) => "pg",
-            Self::AuroraPg(_) => "aurora-pg",
-            Self::GlobalAuroraPg(_) => "global-aurora-pg",
-            Self::RdsPg(_) => "rds-pg",
-            Self::MultiAzClusterPg(_) => "rds-multi-az-pg-cluster",
+            Self::AuroraPg(_) => "aurora_pg",
+            Self::GlobalAuroraPg(_) => "global_aurora_pg",
+            Self::RdsPg(_) => "rds_pg",
+            Self::MultiAzClusterPg(_) => "rds_multi_az_pg_cluster",
             Self::Mysql(_) => "mysql",
-            Self::AuroraMysql(_) => "aurora-mysql",
-            Self::GlobalAuroraMysql(_) => "global-aurora-mysql",
-            Self::RdsMysql(_) => "rds-mysql",
-            Self::MultiAzClusterMysql(_) => "rds-multi-az-mysql-cluster",
+            Self::AuroraMysql(_) => "aurora_mysql",
+            Self::GlobalAuroraMysql(_) => "global_aurora_mysql",
+            Self::RdsMysql(_) => "rds_mysql",
+            Self::MultiAzClusterMysql(_) => "rds_multi_az_mysql_cluster",
             Self::Unknown => "unknown",
         }
     }
@@ -653,11 +653,11 @@ mod tests {
 
     #[rstest]
     #[case::pg(
-        "global-aurora-pg",
+        "global_aurora_pg",
         DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect)
     )]
     #[case::mysql(
-        "global-aurora-mysql",
+        "global_aurora_mysql",
         DatabaseDialect::GlobalAuroraMysql(GlobalAuroraMysqlDialect)
     )]
     fn test_global_dialect_codes_round_trip(#[case] code: &str, #[case] expected: DatabaseDialect) {

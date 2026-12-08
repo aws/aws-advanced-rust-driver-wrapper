@@ -17,7 +17,7 @@
 //!
 //! Exercises the plugin end to end against a provisioned Aurora MySQL or
 //! Multi-AZ DB cluster
-//! through `aws-sqlx-mysql` with `wrapperPlugins=initialConnection`, asserting
+//! through `aws-sqlx-mysql` with `wrapper_plugins=initial_connection`, asserting
 //! both where the connection lands and which host the wrapper registered it
 //! against. The registered host is the instance endpoint when the plugin
 //! substituted, and the URL endpoint when it did not.
@@ -28,11 +28,11 @@
 //! - Writer cluster endpoint is kept on a cold start, while the writer is still
 //!   unknown, and the connection is verified to be on the writer.
 //! - Reader cluster endpoint substitutes a reader instance endpoint.
-//! - `roundRobin` spreads reader connections across more than one reader.
-//! - `endpointSubstitutionRole=none` keeps the cluster endpoint.
+//! - `round_robin` spreads reader connections across more than one reader.
+//! - `endpoint_substitution_role=none` keeps the cluster endpoint.
 //! - An instance endpoint is never substituted.
 //!
-//! Every substitution case sets `waitForInitialTopologyMs`, so a reader cluster
+//! Every substitution case sets `wait_for_initial_topology_ms`, so a reader cluster
 //! endpoint substitutes even when the topology cache is still empty. A writer
 //! cluster endpoint is only substituted once the topology shows its writer is in
 //! the same region, so the writer cases first warm the topology cache through a
@@ -56,7 +56,7 @@ use aws_rust_integration_tests::{
 use aws_sqlx_mysql::{App, AwsMySqlConnection};
 use sqlx::Row;
 
-const PLUGIN: &str = "initialConnection";
+const PLUGIN: &str = "initial_connection";
 
 /// Long enough for the topology monitor's first fetch on a freshly opened cluster.
 const TOPOLOGY_WAIT_MS: &str = "10000";
@@ -102,7 +102,7 @@ fn require_cluster_mysql(info: &TestEnvironmentInfo) -> bool {
 
 /// Plugin options that substitute on the very first connection.
 fn substituting_opts() -> WrapperOpts {
-    WrapperOpts::with_plugins(PLUGIN).prop("waitForInitialTopologyMs", TOPOLOGY_WAIT_MS)
+    WrapperOpts::with_plugins(PLUGIN).prop("wait_for_initial_topology_ms", TOPOLOGY_WAIT_MS)
 }
 
 /// Whether the measured connection starts with an empty topology cache.
@@ -289,7 +289,7 @@ async fn reader_cluster_substitutes_reader_instance() {
     );
 }
 
-/// With `roundRobin`, several connections through the reader endpoint reach more
+/// With `round_robin`, several connections through the reader endpoint reach more
 /// than one reader. Skipped with fewer than two readers, since a single reader
 /// leaves nothing to spread across.
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn reader_round_robin_spreads_across_readers() {
     let Some(target) = reader_target(&info) else {
         return;
     };
-    let opts = substituting_opts().prop("initialConnectionHostSelectorStrategy", "roundRobin");
+    let opts = substituting_opts().prop("initial_connection_host_selector_strategy", "round_robin");
 
     let attempts = readers.len() * 2;
     let mut seen = HashSet::new();
@@ -323,11 +323,11 @@ async fn reader_round_robin_spreads_across_readers() {
     }
     assert!(
         seen.len() >= 2,
-        "roundRobin over {attempts} connections should reach at least 2 readers, saw {seen:?}"
+        "round_robin over {attempts} connections should reach at least 2 readers, saw {seen:?}"
     );
 }
 
-/// `endpointSubstitutionRole=none` keeps the cluster endpoint from the URL even
+/// `endpoint_substitution_role=none` keeps the cluster endpoint from the URL even
 /// when the topology is available.
 #[tokio::test]
 async fn no_substitution_keeps_cluster_endpoint() {
@@ -336,7 +336,7 @@ async fn no_substitution_keeps_cluster_endpoint() {
         return;
     }
     let target = Target::from_env_info(&info).expect("cluster endpoint target");
-    let opts = substituting_opts().prop("endpointSubstitutionRole", "none");
+    let opts = substituting_opts().prop("endpoint_substitution_role", "none");
 
     let landing = landing(&info, &target, &opts, Topology::Cold).await;
     assert_eq!(

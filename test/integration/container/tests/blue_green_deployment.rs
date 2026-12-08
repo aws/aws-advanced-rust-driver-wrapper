@@ -2516,7 +2516,7 @@ fn assert_wrapper_engaged(results: &BlueGreenResults) {
 
 /// A connection opened before the switchover must not serve traffic afterwards. The wrapper
 /// closes it on next use and reports why, which is what keeps reads and writes off a cluster
-/// that has been retired. `bgDropBlueConnections` is on by default, so this is the behaviour
+/// that has been retired. `bg_drop_blue_connections` is on by default, so this is the behaviour
 /// an ordinary deployment gets.
 fn assert_idle_blue_connection_was_dropped(results: &BlueGreenResults) {
     const STALE_MARKER: &str = "moved this host off the blue cluster";

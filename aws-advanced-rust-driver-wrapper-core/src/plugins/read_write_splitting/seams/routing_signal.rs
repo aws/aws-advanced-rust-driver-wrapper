@@ -46,7 +46,7 @@ pub(crate) trait RoutingSignal {
     /// analysis, and the session the call runs on.
     ///
     /// Takes the method the plugin was called for, the per-call [`SqlContext`] (produced
-    /// upstream by the `sqlParser` plugin), whether the connection is inside an active
+    /// upstream by the `sql_parser` plugin), whether the connection is inside an active
     /// transaction, and the connection's locally tracked [`SessionValues`]. The engine
     /// reads the last two from the wrapper the pipeline is carrying, the same source the
     /// switch gate uses. A signal decides only on the methods it routes on and returns
@@ -114,14 +114,14 @@ const SQL_ROUTED_METHODS: &[&str] = &[
 ];
 
 /// SQL-driven routing: reads the parsed `SqlContext` (routing hint, statement types,
-/// `FOR UPDATE`) to decide the role. Requires the `sqlParser` plugin ordered ahead of
+/// `FOR UPDATE`) to decide the role. Requires the `sql_parser` plugin ordered ahead of
 /// the read/write splitting plugin.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqlRoutingSignal {
     /// When true, a transaction with no explicit read-only declaration is treated as
     /// read-write, so a plain read that belongs to it is routed to the writer (see
     /// [`is_write_transaction_assumed`](Self::is_write_transaction_assumed)). Opt-in,
-    /// from the `assumeWriteTransaction` property.
+    /// from the `assume_write_transaction` property.
     pub assume_write_transaction: bool,
 }
 
@@ -431,7 +431,7 @@ mod tests {
         );
     }
 
-    // ─── assumeWriteTransaction ───────────────────────────────────────────────
+    // ─── assume_write_transaction ───────────────────────────────────────────────
 
     fn plain_read() -> SqlContext {
         sql_with(None, Some(vec![StatementType::Read]), Some(false))

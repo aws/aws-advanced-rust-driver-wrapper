@@ -48,7 +48,7 @@ use crate::{db_method, host_selector};
 // ─── Properties ──────────────────────────────────────────────────────────────
 
 pub const ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
-    "endpointSubstitutionRole",
+    "endpoint_substitution_role",
     None,
     "Whether the initial connection URL should be replaced with an instance URL from the \
      topology when one is available, and if so the role of the instance to select. \
@@ -58,13 +58,13 @@ pub const ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty = WrapperProperty::with_ch
 );
 
 pub const INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
-    "initialConnectionHostSelectorStrategy",
+    "initial_connection_host_selector_strategy",
     Some(host_selector::STRATEGY_RANDOM),
     "The host selection strategy used to pick a host when opening a new connection.",
 );
 
 pub const VERIFY_OPENED_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
-    "verifyOpenedConnectionType",
+    "verify_opened_connection_type",
     None,
     "Whether an opened connection should be verified to be a writer or a reader, or \
      whether no role verification should be performed. Overrides the verification \
@@ -73,32 +73,32 @@ pub const VERIFY_OPENED_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with
 );
 
 pub const OPEN_CONNECTION_RETRY_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
-    "openConnectionRetryTimeoutMs",
+    "open_connection_retry_timeout_ms",
     Some("30000"),
     "Maximum allowed time, in milliseconds, for retries when opening a connection.",
 );
 
 pub const OPEN_CONNECTION_RETRY_INTERVAL_MS: WrapperProperty = WrapperProperty::new(
-    "openConnectionRetryIntervalMs",
+    "open_connection_retry_interval_ms",
     Some("1000"),
     "Time, in milliseconds, between each retry of opening a connection.",
 );
 
 pub const WAIT_FOR_INITIAL_TOPOLOGY_MS: WrapperProperty = WrapperProperty::new(
-    "waitForInitialTopologyMs",
+    "wait_for_initial_topology_ms",
     Some("0"),
     "Maximum allowed time, in milliseconds, to wait for the cluster topology to be fetched \
      before opening a new connection. When greater than 0 and the topology is not yet \
      available, the plugin waits for it instead of keeping the connection opened through the \
-     endpoint from the connection URL, so that host selection strategies such as roundRobin \
+     endpoint from the connection URL, so that host selection strategies such as round_robin \
      distribute concurrent connections across instances rather than following DNS to a single \
      one. Concurrent connections to the same cluster share one fetch. The wait counts against \
-     'openConnectionRetryTimeoutMs'. When 0, no wait is performed.",
+     'open_connection_retry_timeout_ms'. When 0, no wait is performed.",
 );
 
 pub const INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty =
     WrapperProperty::with_choices(
-        "inactiveClusterWriterEndpointSubstitutionRole",
+        "inactive_cluster_writer_endpoint_substitution_role",
         Some("writer"),
         "Whether a writer cluster endpoint that does not front the writer should be \
          replaced with the writer instance endpoint. Applies when the writer is in a \
@@ -110,7 +110,7 @@ pub const INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE: WrapperProperty =
 
 pub const VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE: WrapperProperty =
     WrapperProperty::with_choices(
-        "verifyInactiveClusterWriterEndpointConnectionType",
+        "verify_inactive_cluster_writer_endpoint_connection_type",
         Some("writer"),
         "Whether a connection opened through a writer cluster endpoint that does not front \
          the writer should be verified to be a writer. Also applies before the topology is \
@@ -447,7 +447,7 @@ fn has_readers(hosts: &[HostSpec]) -> bool {
 
 /// The host selection strategy to use when opening a connection.
 ///
-/// Uses `initialConnectionHostSelectorStrategy` when set, otherwise the random strategy.
+/// Uses `initial_connection_host_selector_strategy` when set, otherwise the random strategy.
 fn resolve_selection_strategy(props: &Properties) -> &str {
     INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY
         .get_string(props)
@@ -1632,9 +1632,9 @@ mod tests {
         let mut props = Properties::new();
         props.set(
             INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.name,
-            "highestWeight",
+            "highest_weight",
         );
-        assert_eq!(resolve_selection_strategy(&props), "highestWeight");
+        assert_eq!(resolve_selection_strategy(&props), "highest_weight");
     }
 
     // Neither set: the random default.
@@ -1699,7 +1699,7 @@ mod tests {
 
     #[test]
     fn duration_uses_the_property_default_when_unset() {
-        let prop = WrapperProperty::new("someTimeout", Some("250"), "test");
+        let prop = WrapperProperty::new("some_timeout", Some("250"), "test");
         let mut props = Properties::new();
         assert_eq!(
             duration_from_millis_prop(&prop, &props).unwrap(),
@@ -1723,7 +1723,7 @@ mod tests {
     #[case::underscores("30_000")]
     #[case::empty("")]
     fn duration_rejects_values_it_cannot_use(#[case] value: &str) {
-        let prop = WrapperProperty::new("someTimeout", Some("250"), "test");
+        let prop = WrapperProperty::new("some_timeout", Some("250"), "test");
         let mut props = Properties::new();
         props.set(prop.name, value);
         let error = duration_from_millis_prop(&prop, &props).unwrap_err();
@@ -1782,7 +1782,7 @@ mod tests {
             props.set("host", url_host);
             props.set("port", "5432");
             // Pin the dialect so resolution never depends on the shared endpoint cache.
-            props.set(property_definition::DIALECT.name, "aurora-pg");
+            props.set(property_definition::DIALECT.name, "aurora_pg");
             // The retry window only has to be long enough that a test expecting a second
             // pass reliably gets one on a loaded machine; the loop returns as soon as it
             // succeeds, so a generous window costs nothing. Tests that assert on the

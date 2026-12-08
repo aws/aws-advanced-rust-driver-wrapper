@@ -351,16 +351,16 @@ pub fn clear_token_cache(storage_service: &StorageService) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SamlIdp {
-    /// Active Directory Federation Services, selected by `wrapperPlugins=federatedAuth`.
+    /// Active Directory Federation Services, selected by `wrapper_plugins=federated_auth`.
     #[cfg(feature = "federated-auth")]
     Adfs,
-    /// Okta, selected by `wrapperPlugins=okta`.
+    /// Okta, selected by `wrapper_plugins=okta`.
     #[cfg(feature = "okta")]
     Okta,
 }
 
 impl SamlIdp {
-    /// The `wrapperPlugins` code that selects this Identity Provider.
+    /// The `wrapper_plugins` code that selects this Identity Provider.
     pub fn plugin_code(self) -> &'static str {
         match self {
             #[cfg(feature = "federated-auth")]
@@ -395,7 +395,7 @@ impl SamlAuthPlugin {
         }
     }
 
-    /// The `federatedAuth` plugin — ADFS.
+    /// The `federated_auth` plugin: ADFS.
     #[cfg(feature = "federated-auth")]
     pub fn federated_auth() -> Self {
         Self::new(SamlIdp::Adfs)
@@ -491,7 +491,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    const TEST_PLUGIN_CODE: &str = "federatedAuth";
+    const TEST_PLUGIN_CODE: &str = "federated_auth";
 
     /// What the stub factories contribute to the cache key. `cache_key_for` repeats
     /// it, so a key built without the factory's segments fails the cache assertions.
@@ -621,12 +621,12 @@ mod tests {
     fn test_props(db_user: &str) -> Properties {
         let mut props = Properties::new();
         props.set("host", "db.cluster-abc.us-east-1.rds.amazonaws.com");
-        props.set("iamRegion", "us-east-1");
-        props.set("idpEndpoint", "idp.example.com");
-        props.set("idpUsername", "federated@example.com");
-        props.set("idpPassword", "federated-password");
+        props.set("iam_region", "us-east-1");
+        props.set("idp_endpoint", "idp.example.com");
+        props.set("idp_username", "federated@example.com");
+        props.set("idp_password", "federated-password");
         if !db_user.is_empty() {
-            props.set("dbUser", db_user);
+            props.set("db_user", db_user);
         }
         props
     }
@@ -759,8 +759,8 @@ mod tests {
     #[rstest]
     fn http_timeouts_read_configured_values() {
         let mut props = Properties::new();
-        props.set("httpClientSocketTimeout", "1000");
-        props.set("httpClientConnectTimeout", "2000");
+        props.set("http_client_socket_timeout", "1000");
+        props.set("http_client_connect_timeout", "2000");
         assert_eq!(http_timeouts("okta", &props), (1000, 2000));
     }
 
@@ -773,8 +773,8 @@ mod tests {
     #[case::zero("0")]
     fn an_unusable_timeout_falls_back(#[case] value: &str) {
         let mut props = Properties::new();
-        props.set("httpClientSocketTimeout", value);
-        props.set("httpClientConnectTimeout", value);
+        props.set("http_client_socket_timeout", value);
+        props.set("http_client_connect_timeout", value);
         assert_eq!(
             http_timeouts("okta", &props),
             (DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)
@@ -784,8 +784,8 @@ mod tests {
     #[rstest]
     fn a_timeout_above_the_cap_is_capped() {
         let mut props = Properties::new();
-        props.set("httpClientSocketTimeout", "600001");
-        props.set("httpClientConnectTimeout", "600000");
+        props.set("http_client_socket_timeout", "600001");
+        props.set("http_client_connect_timeout", "600000");
         assert_eq!(
             http_timeouts("okta", &props),
             (MAX_TIMEOUT_MS, MAX_TIMEOUT_MS)
@@ -819,11 +819,11 @@ mod tests {
     #[cfg(feature = "federated-auth")]
     #[rstest]
     fn adfs_carries_the_federated_auth_code() {
-        assert_eq!(SamlIdp::Adfs.plugin_code(), "federatedAuth");
+        assert_eq!(SamlIdp::Adfs.plugin_code(), "federated_auth");
         assert_eq!(SamlAuthPlugin::federated_auth().idp(), SamlIdp::Adfs);
         assert_eq!(
             SamlAuthPlugin::federated_auth().idp().plugin_code(),
-            "federatedAuth"
+            "federated_auth"
         );
     }
 
@@ -916,7 +916,7 @@ mod tests {
             Duration::from_secs(870),
         );
         let mut props = test_props("wrong_password_user");
-        props.set("idpPassword", "wrong-password");
+        props.set("idp_password", "wrong-password");
 
         let (open_func, open_calls) = make_open_func();
         let result = run_connect(
@@ -1117,7 +1117,7 @@ mod tests {
     }
 
     /// A "make it consistent with the IAM plugin" refactor would fall back to
-    /// `user`; the error must still name `dbUser`.
+    /// `user`; the error must still name `db_user`.
     #[rstest]
     #[tokio::test]
     async fn a_missing_db_user_is_not_satisfied_by_user() {
@@ -1136,10 +1136,10 @@ mod tests {
 
         let err = match result {
             Err(e) => e.to_string(),
-            Ok(_) => panic!("a missing dbUser must fail even when user is set"),
+            Ok(_) => panic!("a missing db_user must fail even when user is set"),
         };
         assert!(
-            err.contains("'dbUser' property is required"),
+            err.contains("'db_user' property is required"),
             "message: {err}"
         );
         assert_eq!(open_calls.load(Ordering::Relaxed), 0);
@@ -1161,9 +1161,9 @@ mod tests {
 
         let err = match result {
             Err(e) => e.to_string(),
-            Ok(_) => panic!("a missing dbUser must fail"),
+            Ok(_) => panic!("a missing db_user must fail"),
         };
-        assert!(err.contains("'dbUser' property is required"));
+        assert!(err.contains("'db_user' property is required"));
         assert_eq!(open_calls.load(Ordering::Relaxed), 0);
     }
 
@@ -1173,8 +1173,8 @@ mod tests {
     async fn the_idp_credentials_fall_back_to_the_database_credentials() {
         let core_services = Arc::new(CoreServicesContainer::new());
         let mut props = test_props("fallback_user");
-        props.remove("idpUsername");
-        props.remove("idpPassword");
+        props.remove("idp_username");
+        props.remove("idp_password");
         props.set("user", "db_user");
         props.set("password", "db_password");
 
@@ -1194,7 +1194,7 @@ mod tests {
     async fn the_token_expiration_is_clamped(#[case] expiration: &str) {
         let core_services = Arc::new(CoreServicesContainer::new());
         let mut props = test_props("clamped_user");
-        props.set("iamTokenExpiration", expiration);
+        props.set("iam_token_expiration", expiration);
 
         let (factory, _) = StubCredentialsProviderFactory::new();
         let (open_func, _) = make_open_func();
@@ -1237,8 +1237,8 @@ mod tests {
     #[case::plugin_segment_0("plugin_segments[0]")]
     #[case::plugin_segment_1("plugin_segments[1]")]
     fn cache_key_separates_every_field(#[case] field: &str) {
-        let baseline = parts("federatedAuth");
-        let mut other = parts("federatedAuth");
+        let baseline = parts("federated_auth");
+        let mut other = parts("federated_auth");
         match field {
             "region" => other.region = "eu-west-1",
             "host" => other.host = "other.us-east-1.rds.amazonaws.com",
@@ -1266,16 +1266,16 @@ mod tests {
 
     #[rstest]
     fn cache_key_separates_role_arns() {
-        let mut other = parts("federatedAuth");
+        let mut other = parts("federated_auth");
         other.iam_role_arn = Some("arn:aws:iam::111111111111:role/other");
-        assert_ne!(parts("federatedAuth").to_cache_key(), other.to_cache_key());
+        assert_ne!(parts("federated_auth").to_cache_key(), other.to_cache_key());
     }
 
     #[rstest]
     fn cache_key_separates_idp_users() {
-        let mut other = parts("federatedAuth");
+        let mut other = parts("federated_auth");
         other.idp_username = Some("other@example.com");
-        assert_ne!(parts("federatedAuth").to_cache_key(), other.to_cache_key());
+        assert_ne!(parts("federated_auth").to_cache_key(), other.to_cache_key());
     }
 
     #[rstest]
@@ -1290,7 +1290,7 @@ mod tests {
     #[rstest]
     fn cache_key_separates_plugins() {
         assert_ne!(
-            parts("federatedAuth").to_cache_key(),
+            parts("federated_auth").to_cache_key(),
             parts("okta").to_cache_key()
         );
     }
@@ -1306,17 +1306,17 @@ mod tests {
             "us-east-1",
             "id",
         );
-        assert_ne!(parts("federatedAuth").to_cache_key(), iam_key);
+        assert_ne!(parts("federated_auth").to_cache_key(), iam_key);
     }
 
     /// An absent value must not be spellable by a present one.
     #[rstest]
     fn cache_key_distinguishes_absent_empty_and_dash() {
-        let mut absent = parts("federatedAuth");
+        let mut absent = parts("federated_auth");
         absent.plugin_segments[0] = None;
-        let mut empty = parts("federatedAuth");
+        let mut empty = parts("federated_auth");
         empty.plugin_segments[0] = Some("");
-        let mut dash = parts("federatedAuth");
+        let mut dash = parts("federated_auth");
         dash.plugin_segments[0] = Some("-");
 
         let keys = [
@@ -1334,19 +1334,22 @@ mod tests {
     #[case::colon("dbadmin:5432")]
     #[case::pipe("dbadmin|S9:us-east-1")]
     fn cache_key_resists_delimiter_injection(#[case] db_user: &str) {
-        let mut forged = parts("federatedAuth");
+        let mut forged = parts("federated_auth");
         forged.db_user = db_user;
-        assert_ne!(parts("federatedAuth").to_cache_key(), forged.to_cache_key());
+        assert_ne!(
+            parts("federated_auth").to_cache_key(),
+            forged.to_cache_key()
+        );
     }
 
     // ─── Global Database endpoints ──────────────────────────────────────────
 
     const GLOBAL_HOST: &str = "my-global-db.global-abc123.global.rds.amazonaws.com";
 
-    /// Props for a global endpoint: no `iamRegion`, so the region is looked up.
+    /// Props for a global endpoint: no `iam_region`, so the region is looked up.
     fn global_props(db_user: &str) -> Properties {
         let mut props = test_props(db_user);
-        props.remove("iamRegion");
+        props.remove("iam_region");
         props
     }
 
@@ -1441,7 +1444,7 @@ mod tests {
         let lookup = FakeLookup::writer_in("eu-west-2");
         let (open_func, _) = make_open_func();
         let mut props = global_props("global_user");
-        props.set("iamRegion", "us-west-2");
+        props.set("iam_region", "us-west-2");
 
         let result = run_connect_to(
             GLOBAL_HOST,
@@ -1467,7 +1470,7 @@ mod tests {
         let (factory, _) = StubCredentialsProviderFactory::new();
         let (open_func, _) = make_open_func();
         let mut props = test_props("regional_user");
-        props.remove("iamRegion");
+        props.remove("iam_region");
 
         let result = run_connect(
             &factory,
