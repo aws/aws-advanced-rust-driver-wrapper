@@ -91,6 +91,12 @@ jobs:
       run: cargo test -p ${{ matrix.crate }} --all-features
     - name: Check formatting of crates 
       run: cargo fmt --check -p ${{ matrix.crate }}
+    # Build each crate's docs on its own with every feature enabled, so broken
+    # intra-doc links and other rustdoc warnings fail CI.
+    - name: Check documentation
+      run: cargo doc -p ${{ matrix.crate }} --all-features --no-deps
+      env:
+        RUSTDOCFLAGS: -D warnings
 
   code-coverage:
     name: "Code Coverage"
