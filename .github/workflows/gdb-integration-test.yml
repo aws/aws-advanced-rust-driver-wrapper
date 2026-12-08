@@ -78,17 +78,21 @@ jobs:
         id: params
         # Resolved in a step rather than only in the input default, because workflow_dispatch
         # input defaults are empty when the trigger is a schedule.
+        env:
+          INPUT_SECONDARY_REGION: ${{ github.event.inputs.secondaryRegion }}
+          SECRET_SECONDARY_REGION: ${{ secrets.GDB_SECONDARY_REGION }}
+          PRIMARY_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
         run: |
           set -uo pipefail
-          SECONDARY_REGION="${{ github.event.inputs.secondaryRegion }}"
+          SECONDARY_REGION="${INPUT_SECONDARY_REGION}"
           if [ -z "${SECONDARY_REGION}" ]; then
-            SECONDARY_REGION="${{ secrets.GDB_SECONDARY_REGION }}"
+            SECONDARY_REGION="${SECRET_SECONDARY_REGION}"
           fi
           if [ -z "${SECONDARY_REGION}" ]; then
             echo "::error::No secondary region. Set the GDB_SECONDARY_REGION secret or pass the secondaryRegion input." >&2
             exit 1
           fi
-          if [ "${SECONDARY_REGION}" = "${{ secrets.AWS_DEFAULT_REGION }}" ]; then
+          if [ "${SECONDARY_REGION}" = "${PRIMARY_REGION}" ]; then
             echo "::error::The secondary region must differ from the primary region (${SECONDARY_REGION})." >&2
             exit 1
           fi
@@ -139,6 +143,9 @@ jobs:
         # runner in the primary region and in the secondary, so revoking only the primary leaves a
         # rule behind — and those accumulate against the per-group rule quota until a later run
         # fails with an error that points at the security group rather than at whoever left them.
+        env:
+          PRIMARY_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          SECONDARY_REGION: ${{ steps.params.outputs.secondaryRegion }}
         run: |
           set -uo pipefail
           RUNNER_IP=""
@@ -157,7 +164,7 @@ jobs:
           fi
 
           failed=0
-          for region in "${{ secrets.AWS_DEFAULT_REGION }}" "${{ steps.params.outputs.secondaryRegion }}"; do
+          for region in "${PRIMARY_REGION}" "${SECONDARY_REGION}"; do
             if [ -z "${region}" ]; then
               continue
             fi
