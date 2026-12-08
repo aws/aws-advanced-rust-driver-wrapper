@@ -20,6 +20,7 @@
 //! the `driver_dialect`; pool-based providers can intercept without changing the
 //! open pipeline.
 
+use crate::App;
 #[cfg(feature = "iam")]
 use crate::authentication::AwsCredentialsProviderHandler;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
@@ -74,23 +75,26 @@ fn apply_property_presets(props: &mut Properties, presets: &Properties) {
 /// Create a standard service container with the default plugin chain.
 /// Parses the connection string into Properties, then runs the open pipeline.
 ///
-/// `core_services` and `credentials_handler` are application-scoped handles from
-/// [`App`](crate::App). `configuration_profile` and `connection_provider` are
-/// optional per-connection settings.
-#[allow(clippy::too_many_arguments)]
+/// The application-scoped handles (core services, credentials handler, custom
+/// connection provider) come from `app`, so this signature does not change with
+/// the core crate's Cargo features: a driver crate that did not enable `iam`
+/// still compiles when another crate in the build turns it on.
+/// `configuration_profile` is the optional per-connection profile.
 pub async fn create_standard_service_container<D, P>(
     driver_dialect: D,
     parser: P,
     conn_str: &str,
-    core_services: Arc<CoreServicesContainer>,
-    #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
+    app: &App<D>,
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
-    connection_provider: Option<Arc<dyn ConnectionProvider<D>>>,
 ) -> Result<FullServiceContainer<D, P>, Error>
 where
     D: DriverDialect + std::fmt::Debug + Clone + 'static,
     P: ConnectionStringParser + Clone + 'static,
 {
+    let core_services = app.core_services();
+    #[cfg(feature = "iam")]
+    let credentials_handler = app.credentials_handler();
+    let connection_provider = app.connection_provider();
     log::debug!("[ServiceUtility] create_standard_service_container() called");
 
     log::debug!("[ServiceUtility] parsing connection string into Properties");

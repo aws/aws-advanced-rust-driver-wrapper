@@ -81,18 +81,14 @@ where
     ) -> Result<Self, Error> {
         let dialect = TokioDriverDialect::new(tls);
         let parser = TokioPgConnectionStringParser;
-        let core_services = app.core_services();
         let configuration_profile = app.resolve_profile_for(profile_name, &parser, conn_str)?;
 
         let container = create_standard_service_container(
             dialect,
             parser,
             conn_str,
-            core_services,
-            #[cfg(feature = "iam")]
-            app.credentials_handler(),
+            app,
             configuration_profile,
-            app.connection_provider(),
         )
         .await?;
         Ok(AwsClient { container })

@@ -120,7 +120,6 @@ impl AwsPgConnection {
                 redact_connection_url(url)
             );
             let parser = SqlxPgConnectionStringParser;
-            let core_services = app.core_services();
             let configuration_profile = app
                 .resolve_profile_for(profile_name, &parser, url)
                 .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
@@ -128,11 +127,8 @@ impl AwsPgConnection {
                 SqlxPgDriverDialect,
                 parser,
                 url,
-                core_services,
-                #[cfg(feature = "iam")]
-                app.credentials_handler(),
+                app,
                 configuration_profile,
-                app.connection_provider(),
             )
             .await
             .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
