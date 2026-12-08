@@ -42,31 +42,31 @@ path = "src/lib.rs"
 # fails with `Unknown plugin code`. The host runner invokes plain
 # `cargo build --tests` / `cargo test`, so the features have to be requested
 # here, on every wrapper crate: Cargo unifies features across the graph.
-aws-tokio-postgres = { path = "../../../aws-tokio-postgres", features = [
+aws-advanced-rust-wrapper-tokio-postgres = { path = "../../../aws-advanced-rust-wrapper-tokio-postgres", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
     "gdb-auth",
 ] }
-aws-sqlx-postgres = { path = "../../../aws-sqlx-postgres", features = [
+aws-advanced-rust-wrapper-sqlx-postgres = { path = "../../../aws-advanced-rust-wrapper-sqlx-postgres", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
     "gdb-auth",
 ] }
-aws-sqlx-mysql = { path = "../../../aws-sqlx-mysql", features = [
+aws-advanced-rust-wrapper-sqlx-mysql = { path = "../../../aws-advanced-rust-wrapper-sqlx-mysql", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
     "gdb-auth",
 ] }
-deadpool-aws-postgres = { path = "../../../deadpool-aws-postgres" }
-deadpool-aws-sqlx-postgres = { path = "../../../deadpool-aws-sqlx-postgres" }
-deadpool-aws-sqlx-mysql = { path = "../../../deadpool-aws-sqlx-mysql" }
+aws-advanced-rust-wrapper-deadpool-tokio-postgres = { path = "../../../aws-advanced-rust-wrapper-deadpool-tokio-postgres" }
+aws-advanced-rust-wrapper-deadpool-sqlx-postgres = { path = "../../../aws-advanced-rust-wrapper-deadpool-sqlx-postgres" }
+aws-advanced-rust-wrapper-deadpool-sqlx-mysql = { path = "../../../aws-advanced-rust-wrapper-deadpool-sqlx-mysql" }
 # For matching `PoolError` variants in the external-pool tests. Same version and
 # features the pool crates already pull in, so no new packages are added.
 deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
-aws-advanced-rust-driver-wrapper-core = { path = "../../../aws-advanced-rust-driver-wrapper-core", features = [
+aws-advanced-rust-wrapper-core = { path = "../../../aws-advanced-rust-wrapper-core", features = [
     "iam",
     "aws-secrets-manager",
     "kms",
@@ -114,7 +114,7 @@ tokio = { version = "1", features = ["full"] }
 log = "0.4"
 env_logger = "0.11"
 
-# TLS for the tokio-postgres path (mirrors aws-tokio-postgres/examples/basic_usage.rs).
+# TLS for the tokio-postgres path (mirrors aws-advanced-rust-wrapper-tokio-postgres/examples/basic_usage.rs).
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 tokio-postgres-rustls = "0.14"

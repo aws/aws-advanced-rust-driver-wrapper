@@ -15,7 +15,7 @@
 //! PostgreSQL basic connectivity integration tests.
 //!
 //! Plain-connectivity cases for the two Rust Postgres drivers:
-//! `aws-tokio-postgres` and `aws-sqlx-postgres`. Each connects through the
+//! `aws-advanced-rust-wrapper-tokio-postgres` and `aws-advanced-rust-wrapper-sqlx-postgres`. Each connects through the
 //! wrapper and runs the deployment-appropriate connectivity query plus a
 //! parameterized query.
 //!
@@ -30,12 +30,14 @@
 
 mod common;
 
+use aws_advanced_rust_wrapper_sqlx_postgres::{App as SqlxApp, AwsPgConnection};
+use aws_advanced_rust_wrapper_tokio_postgres::{
+    App as TokioApp, AwsGenericClient, IsolationLevel, connect,
+};
 use aws_rust_integration_tests::{
     Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver,
     require_single_region_target, rustls_config, sqlx_pg_url, tokio_conn_str,
 };
-use aws_sqlx_postgres::{App as SqlxApp, AwsPgConnection};
-use aws_tokio_postgres::{App as TokioApp, AwsGenericClient, IsolationLevel, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Run the deployment-appropriate connectivity query on a tokio connection and
@@ -446,10 +448,9 @@ async fn tokio_postgres_execute_with_runs_driver_calls() {
     let value: i32 = client
         .execute_with(|c| {
             Box::pin(async move {
-                let row = c
-                    .query_one("SELECT $1::int", &[&7i32])
-                    .await
-                    .map_err(|e| aws_tokio_postgres::Error::configuration(e.to_string()))?;
+                let row = c.query_one("SELECT $1::int", &[&7i32]).await.map_err(|e| {
+                    aws_advanced_rust_wrapper_tokio_postgres::Error::configuration(e.to_string())
+                })?;
                 Ok(row.get(0))
             })
         })

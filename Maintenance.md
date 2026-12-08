@@ -28,18 +28,18 @@ This repository is a Cargo workspace. The following crates are published to [cra
 
 | Crate | Purpose |
 |-------|---------|
-| [`aws-advanced-rust-driver-wrapper-core`](https://crates.io/crates/aws-advanced-rust-driver-wrapper-core) | Core plugin chain and dialect infrastructure shared by the target driver crates. |
-| [`aws-sqlx-postgres`](https://crates.io/crates/aws-sqlx-postgres) | Wrapper for `sqlx-postgres`. |
-| [`aws-sqlx-mysql`](https://crates.io/crates/aws-sqlx-mysql) | Wrapper for `sqlx-mysql`. |
-| [`aws-tokio-postgres`](https://crates.io/crates/aws-tokio-postgres) | Wrapper for `tokio-postgres`. |
-| [`aws-deadpool`](https://crates.io/crates/aws-deadpool) | Deadpool-backed connection provider. |
+| [`aws-advanced-rust-wrapper-core`](https://crates.io/crates/aws-advanced-rust-wrapper-core) | Core plugin chain and dialect infrastructure shared by the target driver crates. |
+| [`aws-advanced-rust-wrapper-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-postgres) | Wrapper for `sqlx-postgres`. |
+| [`aws-advanced-rust-wrapper-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-mysql) | Wrapper for `sqlx-mysql`. |
+| [`aws-advanced-rust-wrapper-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-tokio-postgres) | Wrapper for `tokio-postgres`. |
+| [`aws-advanced-rust-wrapper-deadpool-internal-pooling`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-internal-pooling) | Deadpool-backed connection provider. |
 
 The crates are released together under a single version number, so the version of a target driver crate always
 matches the version of the core crate it depends on. The release schedule and maintenance policy on this page apply
 to that shared version.
 
 Features of a crate are additive. Enabling a feature such as `iam`, `aws-secrets-manager`, `federated-auth`, `okta`,
-or `aws-deadpool` turns on optional functionality and its dependencies; it does not change the behavior of code that
+or `deadpool-internal-pooling` turns on optional functionality and its dependencies; it does not change the behavior of code that
 does not use it. Removing a feature, or changing what an existing feature enables in a way that breaks a build, is a
 breaking change.
 

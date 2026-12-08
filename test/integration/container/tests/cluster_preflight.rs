@@ -26,13 +26,13 @@
 
 mod common;
 
+use aws_advanced_rust_wrapper_sqlx_mysql::{App as MysqlApp, AwsMySqlConnection};
+use aws_advanced_rust_wrapper_sqlx_postgres::{App as PgApp, AwsPgConnection};
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentFeatures, TestEnvironmentInfo,
     aurora_util, instance_id_sql, require_deployment_any, require_feature, skip_for_feature,
     sqlx_mysql_url, sqlx_pg_url, toxiproxy::ProxyRegistry,
 };
-use aws_sqlx_mysql::{App as MysqlApp, AwsMySqlConnection};
-use aws_sqlx_postgres::{App as PgApp, AwsPgConnection};
 
 /// Connect to one specific instance (non-proxied, plugins disabled) and return
 /// the instance id it reports, proving the node is reachable and live.

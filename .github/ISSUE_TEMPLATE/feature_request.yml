@@ -24,11 +24,11 @@ body:
     attributes:
       label: Which crate would this affect?
       options:
-        - aws-sqlx-postgres
-        - aws-sqlx-mysql
-        - aws-tokio-postgres
-        - aws-deadpool
-        - aws-advanced-rust-driver-wrapper-core
+        - aws-advanced-rust-wrapper-sqlx-postgres
+        - aws-advanced-rust-wrapper-sqlx-mysql
+        - aws-advanced-rust-wrapper-tokio-postgres
+        - aws-advanced-rust-wrapper-deadpool-internal-pooling
+        - aws-advanced-rust-wrapper-core
         - A new target driver crate
         - Not sure
     validations:

@@ -47,15 +47,15 @@ mod common;
 
 use std::collections::HashSet;
 
-use aws_advanced_rust_driver_wrapper_core::HostSpec;
+use aws_advanced_rust_wrapper_core::HostSpec;
+use aws_advanced_rust_wrapper_sqlx_postgres::AwsPgConnection;
+use aws_advanced_rust_wrapper_tokio_postgres::{App, AwsGenericClient, connect};
 use aws_rust_integration_tests::aurora_util::AuroraTestUtility;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentInfo, WrapperOpts,
     instance_id_sql, require_deployment_any, rustls_config, sqlx_pg_url_with_opts,
     tokio_conn_str_with_opts,
 };
-use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::{App, AwsGenericClient, connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 const PLUGIN: &str = "initial_connection";

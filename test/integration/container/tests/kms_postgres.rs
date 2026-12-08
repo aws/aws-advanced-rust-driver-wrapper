@@ -30,24 +30,24 @@ mod common;
 
 use std::sync::Arc;
 
-use aws_advanced_rust_driver_wrapper_core::encryption::{
+use aws_advanced_rust_wrapper_core::encryption::{
     DataKeyCache, EncryptionAlgorithm, KeyManager, KeyMetadata, KeyStorage, KeyStorageError,
     MetadataError, Row as MetadataQueryRow, SchemaQueryExecutor, SdkKmsClient,
     WrapperSchemaExecutor, columns_using_key, initialize_encryption_for_column,
     remove_encryption_for_column, rotate_data_key,
 };
-use aws_advanced_rust_driver_wrapper_core::{
+use aws_advanced_rust_wrapper_core::{
     EncryptionConfig, Properties, SchemaName, install_column_trigger, install_enforcement_function,
+};
+use aws_advanced_rust_wrapper_tokio_postgres::{
+    App, AwsGenericClient, Error, Row, ToAwsStatement, TokioDriverDialect, TokioPgClientWrapper,
+    connect,
 };
 use aws_rust_integration_tests::{
     Target, TestDriver, TestEnvironmentFeatures, TestEnvironmentInfo, require_driver,
     require_feature, rustls_config,
 };
 use aws_sdk_kms::types::DataKeySpec;
-use aws_tokio_postgres::{
-    App, AwsGenericClient, Error, Row, ToAwsStatement, TokioDriverDialect, TokioPgClientWrapper,
-    connect,
-};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rand::Rng;
@@ -1125,8 +1125,8 @@ async fn kms_legacy_plaintext() {
         assert!(
             matches!(
                 err,
-                aws_tokio_postgres::RowError::Encryption(
-                    aws_advanced_rust_driver_wrapper_core::EncryptionError::HmacVerificationFailed
+                aws_advanced_rust_wrapper_tokio_postgres::RowError::Encryption(
+                    aws_advanced_rust_wrapper_core::EncryptionError::HmacVerificationFailed
                 )
             ),
             "default mode surfaces an integrity failure, got {err:?}"
@@ -1839,7 +1839,7 @@ async fn kms_simple_query_guard() {
         matches!(
             err,
             Error::Encryption(
-                aws_advanced_rust_driver_wrapper_core::EncryptionError::ResultNotDescribable
+                aws_advanced_rust_wrapper_core::EncryptionError::ResultNotDescribable
             )
         ),
         "expected ResultNotDescribable, got {err:?}"
@@ -2492,8 +2492,8 @@ async fn kms_unverifiable_value_without_trigger() {
         assert!(
             matches!(
                 err,
-                aws_tokio_postgres::RowError::Encryption(
-                    aws_advanced_rust_driver_wrapper_core::EncryptionError::HmacVerificationFailed
+                aws_advanced_rust_wrapper_tokio_postgres::RowError::Encryption(
+                    aws_advanced_rust_wrapper_core::EncryptionError::HmacVerificationFailed
                 )
             ),
             "default mode surfaces an HMAC failure, got {err:?}"

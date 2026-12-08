@@ -25,7 +25,7 @@
 use std::io::BufReader;
 use std::sync::Arc;
 
-use aws_advanced_rust_driver_wrapper_core::connection_props::encode_userinfo;
+use aws_advanced_rust_wrapper_core::connection_props::encode_userinfo;
 use rustls::crypto::ring;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
@@ -1709,7 +1709,7 @@ pub fn rds_proxy_shaped_target(info: &TestEnvironmentInfo) -> Result<Target, Box
 /// Writes a single process-global slot, so it suits a dedicated test binary
 /// rather than one mixed with tests asserting on un-stripped hosts.
 pub fn install_proxied_host_hook() {
-    aws_advanced_rust_driver_wrapper_core::rds_utils::set_prepare_host_func(|host| {
+    aws_advanced_rust_wrapper_core::rds_utils::set_prepare_host_func(|host| {
         host.strip_suffix(".proxied").map(str::to_string)
     });
 }
@@ -1926,9 +1926,9 @@ pub enum FailoverKind {
 
 /// Map a typed [`FailoverError`] to its kind.
 fn failover_error_kind(
-    err: &aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError,
+    err: &aws_advanced_rust_wrapper_core::failover_error::FailoverError,
 ) -> FailoverKind {
-    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
     match err {
         FailoverError::Success { .. } => FailoverKind::Success,
         FailoverError::TransactionStateUnknown { .. } => FailoverKind::TransactionStateUnknown,
@@ -1939,8 +1939,8 @@ fn failover_error_kind(
 
 /// Classify an `Error`, which is what the tokio-postgres path returns
 /// directly from its public API.
-pub fn classify_wrapper_error(err: &aws_advanced_rust_driver_wrapper_core::Error) -> FailoverKind {
-    use aws_advanced_rust_driver_wrapper_core::Error;
+pub fn classify_wrapper_error(err: &aws_advanced_rust_wrapper_core::Error) -> FailoverKind {
+    use aws_advanced_rust_wrapper_core::Error;
     match err {
         Error::Failover(fo) => failover_error_kind(fo),
         _ => FailoverKind::NotFailover,
@@ -1953,7 +1953,7 @@ pub fn classify_wrapper_error(err: &aws_advanced_rust_driver_wrapper_core::Error
 /// Falls back to matching the rendered message because MySQL still flattens to
 /// `Error::Protocol(<display>)`; drop the fallback once it stops.
 pub fn classify_sqlx_error(err: &sqlx::Error) -> FailoverKind {
-    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
 
     if let Some(fo) = std::error::Error::source(err).and_then(|s| s.downcast_ref::<FailoverError>())
     {
@@ -2584,8 +2584,8 @@ mod tests {
     // `classify_sqlx_error` matches substrings of `FailoverError`'s `#[error]`
     // renderings, a coupling the compiler cannot enforce.
 
-    use aws_advanced_rust_driver_wrapper_core::Error;
-    use aws_advanced_rust_driver_wrapper_core::failover_error::FailoverError;
+    use aws_advanced_rust_wrapper_core::Error;
+    use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
 
     fn success_error() -> FailoverError {
         FailoverError::Success {
@@ -2835,7 +2835,7 @@ mod tests {
     /// in sync with `RDS_PROXY_SHAPED_ALIAS_PREFIX` on the Java host side.
     #[test]
     fn rds_proxy_shaped_host_is_classified_as_a_proxy_endpoint() {
-        use aws_advanced_rust_driver_wrapper_core::rds_utils;
+        use aws_advanced_rust_wrapper_core::rds_utils;
 
         let info: TestEnvironmentInfo = serde_json::from_str(aurora_pg_json()).unwrap();
         let target = rds_proxy_shaped_target(&info).unwrap();

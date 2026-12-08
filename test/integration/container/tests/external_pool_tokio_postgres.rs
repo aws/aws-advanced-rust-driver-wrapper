@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Live external-pool integration tests for `deadpool-aws-postgres`.
+//! Live external-pool integration tests for `aws-advanced-rust-wrapper-deadpool-tokio-postgres`.
 //!
 //! Recycle tests compare `pg_backend_pid()` across checkouts, because a failed
 //! recycle silently replaces the connection with a new one that still answers
@@ -23,13 +23,13 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_advanced_rust_wrapper_deadpool_tokio_postgres::{AwsPostgresPool, AwsPostgresPoolConfig};
+use aws_advanced_rust_wrapper_tokio_postgres::{App, AwsClient, AwsGenericClient};
 use aws_rust_integration_tests::{
     Target, TestDriver, TestEnvironmentInfo, instance_id_sql, require_driver, rustls_config,
     tokio_conn_str,
 };
-use aws_tokio_postgres::{App, AwsClient, AwsGenericClient};
 use deadpool::managed::{PoolError, TimeoutType, Timeouts};
-use deadpool_aws_postgres::{AwsPostgresPool, AwsPostgresPoolConfig};
 use rstest::rstest;
 use sqlx::{Connection, Executor, PgConnection};
 use tokio_postgres_rustls::MakeRustlsConnect;

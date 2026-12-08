@@ -33,14 +33,14 @@ mod common;
 
 use std::time::Duration;
 
+use aws_advanced_rust_wrapper_sqlx_mysql::AwsMySqlConnection;
+use aws_advanced_rust_wrapper_sqlx_postgres::{App, AwsPgConnection};
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestDriver, TestEnvironmentFeatures,
     TestEnvironmentInfo, install_proxied_host_hook, instance_id_sql, proxied_host_pattern,
     proxied_tls_connector, require_driver, require_feature, sqlx_mysql_url, sqlx_pg_url,
     toxiproxy::ProxyRegistry,
 };
-use aws_sqlx_mysql::AwsMySqlConnection;
-use aws_sqlx_postgres::{App, AwsPgConnection};
 
 /// How long to wait for the poisoned query before concluding connectivity is
 /// down. Generous enough to avoid flakiness, short enough to keep the test fast.
@@ -277,7 +277,7 @@ async fn sqlx_probe(
             decode_liveness_column_0(&row)
         }
         DatabaseEngine::Mysql => {
-            let app = aws_sqlx_mysql::App::new();
+            let app = aws_advanced_rust_wrapper_sqlx_mysql::App::new();
             let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(target)).await?;
             let row = sqlx::query(sql).fetch_one(&mut conn).await?;
             decode_liveness_column_0(&row)
@@ -497,10 +497,10 @@ async fn tokio_postgres_proxied_connectivity() {
         target.host, target.port, target.user, target.password, target.dbname, host_pattern
     );
 
-    use aws_tokio_postgres::AwsGenericClient;
+    use aws_advanced_rust_wrapper_tokio_postgres::AwsGenericClient;
     let tls = proxied_tls_connector().expect("build proxied TLS connector");
-    let app = aws_tokio_postgres::App::new();
-    let mut client = aws_tokio_postgres::connect(&app, &conn_str, tls)
+    let app = aws_advanced_rust_wrapper_tokio_postgres::App::new();
+    let mut client = aws_advanced_rust_wrapper_tokio_postgres::connect(&app, &conn_str, tls)
         .await
         .unwrap_or_else(|e| panic!("tokio-postgres connect through proxy: {e}"));
 

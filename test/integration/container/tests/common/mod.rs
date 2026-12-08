@@ -32,15 +32,19 @@ pub mod failover_suite;
 use std::sync::Once;
 use std::time::Duration;
 
+use aws_advanced_rust_wrapper_sqlx_mysql::{
+    App as MysqlApp, AwsMySqlConnection, SqlxMySqlDriverDialect,
+};
+use aws_advanced_rust_wrapper_sqlx_postgres::{App as PgApp, AwsPgConnection, SqlxPgDriverDialect};
+use aws_advanced_rust_wrapper_tokio_postgres::{
+    App as TokioApp, AwsClient, AwsGenericClient, Error, TokioDriverDialect,
+};
 use aws_rust_integration_tests::aurora_util::{AuroraTestUtility, GlobalAuroraTestUtility};
 use aws_rust_integration_tests::{
     FailoverKind, GdbFailoverMode, GdbRegion, Target, TestDriver, TestEnvironmentInfo,
     classify_sqlx_error, classify_wrapper_error, describe_error, proxied_tls_connector,
     rustls_config, unverified_hostname_tls_connector,
 };
-use aws_sqlx_mysql::{App as MysqlApp, AwsMySqlConnection, SqlxMySqlDriverDialect};
-use aws_sqlx_postgres::{App as PgApp, AwsPgConnection, SqlxPgDriverDialect};
-use aws_tokio_postgres::{App as TokioApp, AwsClient, AwsGenericClient, Error, TokioDriverDialect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 static INIT_LOGGER: Once = Once::new();
@@ -76,7 +80,7 @@ pub fn init_logging() {
 /// `require_feature` — those early-return without panicking.
 pub fn env_info() -> TestEnvironmentInfo {
     init_logging();
-    aws_advanced_rust_driver_wrapper_core::reset_host_availability_cache();
+    aws_advanced_rust_wrapper_core::reset_host_availability_cache();
     TestEnvironmentInfo::from_env().unwrap_or_else(|e| {
         panic!(
             "TEST_ENV_INFO_JSON is absent or failed to parse — \
@@ -285,10 +289,12 @@ where
                 .await
                 .map(TestConn::SqlxMysql)
                 .map_err(TestError::Sqlx),
-            TestApp::TokioPg(app, tls) => aws_tokio_postgres::connect(app, conn_str, tls.clone())
-                .await
-                .map(TestConn::TokioPg)
-                .map_err(TestError::Plugin),
+            TestApp::TokioPg(app, tls) => {
+                aws_advanced_rust_wrapper_tokio_postgres::connect(app, conn_str, tls.clone())
+                    .await
+                    .map(TestConn::TokioPg)
+                    .map_err(TestError::Plugin)
+            }
         }
     }
 }

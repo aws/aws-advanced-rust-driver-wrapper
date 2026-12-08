@@ -15,7 +15,7 @@
 //! AWS Secrets Manager integration tests, parametrized over every wrapper driver.
 //!
 //! AWS Secrets Manager integration tests for all three Rust drivers
-//! (`aws-tokio-postgres`, `aws-sqlx-postgres`, `aws-sqlx-mysql`). The Rust wrapper
+//! (`aws-advanced-rust-wrapper-tokio-postgres`, `aws-advanced-rust-wrapper-sqlx-postgres`, `aws-advanced-rust-wrapper-sqlx-mysql`). The Rust wrapper
 //! exposes a single Secrets Manager plugin (registered under`aws_secrets_manager`), which
 //! carries stale-while-revalidate behavior.
 //!
@@ -28,8 +28,8 @@
 //! Rather than hardcoding a driver per file, each test loops over
 //! [`allowed_drivers`], which the host narrows to the drivers compatible with the
 //! provisioned engine and not disabled by a `SKIP_*_DRIVER_TESTS` feature. A MySQL
-//! environment therefore runs only `aws-sqlx-mysql`; a Postgres environment runs
-//! `aws-tokio-postgres` and/or `aws-sqlx-postgres`.
+//! environment therefore runs only `aws-advanced-rust-wrapper-sqlx-mysql`; a Postgres environment runs
+//! `aws-advanced-rust-wrapper-tokio-postgres` and/or `aws-advanced-rust-wrapper-sqlx-postgres`.
 //!
 //! Requires the `SECRETS_MANAGER` and `IAM` features. IAM is required because  requires
 //! it: it is only enabled for real RDS/Aurora, which guarantees valid AWS credentials
@@ -38,15 +38,15 @@
 
 mod common;
 
-use aws_advanced_rust_driver_wrapper_core::App;
+use aws_advanced_rust_wrapper_core::App;
+use aws_advanced_rust_wrapper_sqlx_mysql::AwsMySqlConnection;
+use aws_advanced_rust_wrapper_sqlx_postgres::AwsPgConnection;
+use aws_advanced_rust_wrapper_tokio_postgres::{AwsGenericClient, connect as tokio_connect};
 use aws_rust_integration_tests::{
     AwsSecretsManagerProps, BoxError, SecretFixture, Target, TestDriver, TestEnvironmentInfo,
     allowed_drivers, assert_secrets_manager_plugin_present, rustls_config, secrets_manager_enabled,
     secrets_manager_region,
 };
-use aws_sqlx_mysql::AwsMySqlConnection;
-use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::{AwsGenericClient, connect as tokio_connect};
 use sqlx::Row;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -86,9 +86,11 @@ async fn create_db_secret(info: &TestEnvironmentInfo, target: &Target) -> Secret
 /// status provider across connections. The cache case (Case 2) deliberately shares
 /// one `SmApp` across its two connections to exercise the shared credential cache.
 enum SmApp {
-    TokioPostgres(App<aws_tokio_postgres::TokioDriverDialect<MakeRustlsConnect>>),
-    SqlxPostgres(App<aws_sqlx_postgres::SqlxPgDriverDialect>),
-    SqlxMysql(App<aws_sqlx_mysql::SqlxMySqlDriverDialect>),
+    TokioPostgres(
+        App<aws_advanced_rust_wrapper_tokio_postgres::TokioDriverDialect<MakeRustlsConnect>>,
+    ),
+    SqlxPostgres(App<aws_advanced_rust_wrapper_sqlx_postgres::SqlxPgDriverDialect>),
+    SqlxMysql(App<aws_advanced_rust_wrapper_sqlx_mysql::SqlxMySqlDriverDialect>),
 }
 
 impl SmApp {
@@ -103,7 +105,7 @@ impl SmApp {
 
 /// Opaque client wrapper — holds the connected client for any supported driver.
 enum SmClient {
-    TokioPostgres(aws_tokio_postgres::AwsClient<MakeRustlsConnect>),
+    TokioPostgres(aws_advanced_rust_wrapper_tokio_postgres::AwsClient<MakeRustlsConnect>),
     SqlxPostgres(AwsPgConnection),
     SqlxMysql(AwsMySqlConnection),
 }

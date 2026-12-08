@@ -45,9 +45,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use aws_advanced_rust_driver_wrapper_core::core_services_container::CoreServicesContainer;
-use aws_advanced_rust_driver_wrapper_core::monitoring::blue_green::BlueGreenPhase;
-use aws_advanced_rust_driver_wrapper_core::plugins::blue_green_plugin::BGD_ID;
+use aws_advanced_rust_wrapper_core::core_services_container::CoreServicesContainer;
+use aws_advanced_rust_wrapper_core::monitoring::blue_green::BlueGreenPhase;
+use aws_advanced_rust_wrapper_core::plugins::blue_green_plugin::BGD_ID;
+use aws_advanced_rust_wrapper_sqlx_mysql::AwsMySqlConnection;
+use aws_advanced_rust_wrapper_sqlx_postgres::{App, AwsPgConnection};
+use aws_advanced_rust_wrapper_tokio_postgres::AwsGenericClient;
 use aws_rust_integration_tests::aurora_util::build_rds_client;
 use aws_rust_integration_tests::{
     BgAuth, BgAuthMode, DatabaseEngine, DatabaseEngineDeployment, RDS_CA_BUNDLE, Target,
@@ -55,9 +58,6 @@ use aws_rust_integration_tests::{
     iam_username, require_deployment_any, require_feature, tokio_conn_str,
 };
 use aws_sdk_rds::Client as RdsClient;
-use aws_sqlx_mysql::AwsMySqlConnection;
-use aws_sqlx_postgres::{App, AwsPgConnection};
-use aws_tokio_postgres::AwsGenericClient;
 use tokio::net::lookup_host;
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
@@ -1697,10 +1697,14 @@ fn make_tls_connector() -> postgres_native_tls::MakeTlsConnector {
 /// constructing one per connection gives each its own provider and monitor pair.
 enum BgApp {
     TokioPostgres(
-        App<aws_tokio_postgres::TokioDriverDialect<postgres_native_tls::MakeTlsConnector>>,
+        App<
+            aws_advanced_rust_wrapper_tokio_postgres::TokioDriverDialect<
+                postgres_native_tls::MakeTlsConnector,
+            >,
+        >,
     ),
-    SqlxPostgres(App<aws_sqlx_postgres::SqlxPgDriverDialect>),
-    SqlxMysql(App<aws_sqlx_mysql::SqlxMySqlDriverDialect>),
+    SqlxPostgres(App<aws_advanced_rust_wrapper_sqlx_postgres::SqlxPgDriverDialect>),
+    SqlxMysql(App<aws_advanced_rust_wrapper_sqlx_mysql::SqlxMySqlDriverDialect>),
 }
 
 impl BgApp {
@@ -1723,7 +1727,9 @@ impl BgApp {
 
 /// Opaque client wrapper — holds the connected client for any supported driver.
 enum BgClient {
-    TokioPostgres(aws_tokio_postgres::AwsClient<postgres_native_tls::MakeTlsConnector>),
+    TokioPostgres(
+        aws_advanced_rust_wrapper_tokio_postgres::AwsClient<postgres_native_tls::MakeTlsConnector>,
+    ),
     SqlxPostgres(AwsPgConnection),
     SqlxMysql(AwsMySqlConnection),
 }
@@ -1736,7 +1742,8 @@ async fn bg_connect(
     match app {
         BgApp::TokioPostgres(app) => {
             let tls = make_tls_connector();
-            let client = aws_tokio_postgres::connect(app, conn_str, tls).await?;
+            let client =
+                aws_advanced_rust_wrapper_tokio_postgres::connect(app, conn_str, tls).await?;
             Ok(BgClient::TokioPostgres(client))
         }
         BgApp::SqlxPostgres(app) => {
