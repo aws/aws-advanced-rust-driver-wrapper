@@ -64,7 +64,7 @@ const CREDENTIALS_REFRESH_MARGIN: Duration = Duration::from_secs(300);
 /// in `open_internal`, then reused for token generation and any retry, so they
 /// are stored as owned values rather than borrowed slices.
 struct IamTokenContext {
-    /// Host used to generate the token (may be overridden by `iamHost`).
+    /// Host used to generate the token (may be overridden by `iam_host`).
     host: String,
     /// Port used to generate the token.
     port: u16,
@@ -200,7 +200,7 @@ impl IamAuthPlugin {
         let region = if let Some(region) = iam_auth_utils::get_iam_region_property(&props) {
             region.to_string()
         } else if rds_utils::identify_rds_type(&host) == RdsUrlType::RdsGlobalWriterCluster {
-            // The lookup credentials are requested for the `iamHost` host, the host
+            // The lookup credentials are requested for the `iam_host` host, the host
             // the token is for. Signing below requests them for the connection host.
             let (region, _) = gdb_region::get_global_writer_region(&host, lookup, || async {
                 if host == host_spec.host {
@@ -317,7 +317,7 @@ impl IamAuthPlugin {
             );
         }
         let expiration_duration = Duration::from_secs(iam_expiration_secs as u64);
-        // Absolute time at which the token expires: now + iamExpiration seconds.
+        // Absolute time at which the token expires: now + iam_expiration seconds.
         let expiration = Timestamp::now()
             .checked_add(Span::new().seconds(iam_expiration_secs))
             .unwrap_or_else(|_| Timestamp::now());
@@ -369,13 +369,13 @@ impl IamAuthPlugin {
     }
 
     /// Resolve the host to use for IAM token generation.
-    /// Priority: iamHost property > host_spec host.
+    /// Priority: iam_host property > host_spec host.
     fn resolve_host(&self, host_spec: &HostSpec, props: &Properties) -> String {
         iam_auth_utils::get_iam_host(IAM_HOST.get_string(props), host_spec)
     }
 
     /// Resolve the port to use for token generation.
-    /// Priority: iamDefaultPort property > host_spec port > dialect default port.
+    /// Priority: iam_default_port property > host_spec port > dialect default port.
     fn resolve_port(
         &self,
         host_spec: &HostSpec,
@@ -409,7 +409,7 @@ impl IamAuthPlugin {
 
         // Fall back to the default credential chain (environment variables,
         // profile, STS web identity, ECS/EKS container role, IMDS), honoring an
-        // explicit profile (`awsProfile`) if one is configured.
+        // explicit profile (`aws_profile`) if one is configured.
         DefaultAwsCredentialsHandler
             .get_aws_credentials_provider(host_spec, props)
             .await
@@ -424,7 +424,7 @@ impl IamAuthPlugin {
 
     /// The credentials that sign the token and form its cache key.
     ///
-    /// The default chain does not cache, so its credentials are reused per `awsProfile` in the
+    /// The default chain does not cache, so its credentials are reused per `aws_profile` in the
     /// `App` until shortly before they expire or a login fails, and `refresh` resolves them
     /// again. Resolving the chain on every connect would call IMDS or STS each time and change
     /// the cache key of temporary credentials. A custom handler's credentials are never reused,
@@ -712,7 +712,7 @@ mod tests {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
-        props.set("iamDefaultPort", "5432");
+        props.set("iam_default_port", "5432");
         assert_eq!(
             plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
             5432
@@ -736,7 +736,7 @@ mod tests {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
-        props.set("iamDefaultPort", "-1"); // Invalid port
+        props.set("iam_default_port", "-1"); // Invalid port
         assert_eq!(
             plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
             TEST_DIALECT_DEFAULT_PORT
@@ -748,7 +748,7 @@ mod tests {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
-        props.set("iamDefaultPort", "0"); // Zero is not > 0
+        props.set("iam_default_port", "0"); // Zero is not > 0
         assert_eq!(
             plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
             TEST_DIALECT_DEFAULT_PORT
@@ -760,7 +760,7 @@ mod tests {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", NO_PORT);
         let mut props = Properties::new();
-        props.set("iamDefaultPort", "70000"); // > u16::MAX
+        props.set("iam_default_port", "70000"); // > u16::MAX
         assert_eq!(
             plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
             TEST_DIALECT_DEFAULT_PORT
@@ -772,8 +772,8 @@ mod tests {
         let plugin = make_plugin();
         let host_spec = make_host_spec("mydb.cluster-abc.us-east-1.rds.amazonaws.com", 3306);
         let mut props = Properties::new();
-        props.set("iamDefaultPort", "5432");
-        // iamDefaultPort takes priority over the host_spec port when both are set.
+        props.set("iam_default_port", "5432");
+        // iam_default_port takes priority over the host_spec port when both are set.
         assert_eq!(
             plugin.resolve_port(&host_spec, &props, TEST_DIALECT_DEFAULT_PORT),
             5432
@@ -823,7 +823,7 @@ mod tests {
     fn get_token_property_name_uses_custom_property() {
         let plugin = make_plugin();
         let mut props = Properties::new();
-        props.set("iamAccessTokenPropertyName", "authToken");
+        props.set("iam_access_token_property_name", "authToken");
         assert_eq!(plugin.get_token_property_name(&props), "authToken");
     }
 
@@ -947,7 +947,7 @@ mod tests {
     }
 
     /// `CacheMap::put` adds the TTL to `Instant::now()` unchecked, so an unbounded
-    /// `iamExpiration` panics rather than erroring. Asserting only `is_ok()` is
+    /// `iam_expiration` panics rather than erroring. Asserting only `is_ok()` is
     /// enough to make the clamp load-bearing: without it these values panic.
     #[rstest]
     #[case::huge("999999999999")]
@@ -961,8 +961,8 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "clamped_user");
-        props.set("iamRegion", "us-east-1");
-        props.set("iamExpiration", expiration);
+        props.set("iam_region", "us-east-1");
+        props.set("iam_expiration", expiration);
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -1005,7 +1005,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "generates_and_caches_user");
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     #[cfg(feature = "gdb-auth")]
-    /// The lookup credentials are requested for the `iamHost` host and the signing
+    /// The lookup credentials are requested for the `iam_host` host and the signing
     /// credentials for the connection host.
     #[rstest]
     #[tokio::test]
@@ -1142,7 +1142,7 @@ mod tests {
         const CONNECTION_HOST: &str = "10.0.0.1";
         let mut props = Properties::new();
         props.set("user", "global_user");
-        props.set("iamHost", GLOBAL_HOST);
+        props.set("iam_host", GLOBAL_HOST);
         let lookup = FakeLookup::writer_in("eu-west-2");
 
         let (result, hosts) = open_with_lookup(
@@ -1158,14 +1158,14 @@ mod tests {
     }
 
     #[cfg(feature = "gdb-auth")]
-    /// An empty `iamRegion` is not an explicit region, so the lookup still runs.
+    /// An empty `iam_region` is not an explicit region, so the lookup still runs.
     #[rstest]
     #[tokio::test]
     async fn an_empty_iam_region_does_not_skip_the_global_lookup() {
         let core_services = Arc::new(CoreServicesContainer::new());
         let mut props = Properties::new();
         props.set("user", "global_user");
-        props.set("iamRegion", "");
+        props.set("iam_region", "");
         let lookup = FakeLookup::writer_in("eu-west-2");
 
         let (result, _) =
@@ -1187,7 +1187,7 @@ mod tests {
     async fn iam_region_skips_the_global_lookup() {
         let mut props = Properties::new();
         props.set("user", "global_user");
-        props.set("iamRegion", "us-west-2");
+        props.set("iam_region", "us-west-2");
         let lookup = FakeLookup::writer_in("eu-west-2");
 
         let (result, hosts) = open_with_lookup(
@@ -1212,7 +1212,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "cache_test_user");
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
 
         let test_provider = make_test_credentials_provider();
         let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -1291,8 +1291,8 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "custom_token_prop_user");
-        props.set("iamRegion", "us-east-1");
-        props.set("iamAccessTokenPropertyName", "authToken");
+        props.set("iam_region", "us-east-1");
+        props.set("iam_access_token_property_name", "authToken");
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -1344,7 +1344,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "retry_login_user");
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
 
         // Pre-seed the cache so the plugin uses a cached token on the first attempt.
         let cache_key = test_cache_key(
@@ -1493,7 +1493,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", user);
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
         props
     }
 
@@ -1707,7 +1707,7 @@ mod tests {
             .default_aws_credentials
             .insert(Some("other".to_string()), profile.clone());
         let mut props = reuse_props("profile_user");
-        props.set("awsProfile", "other");
+        props.set("aws_profile", "other");
 
         open_once(props, Arc::clone(&core_services), None)
             .await
@@ -1760,7 +1760,7 @@ mod tests {
             Credentials::new("AKIASTATIC", "secret", None, None, "test"),
         );
         let mut props = reuse_props("rotated_user");
-        props.set("iamExpiration", "0");
+        props.set("iam_expiration", "0");
 
         let (open_func, _) = make_failing_open_func(1, login_error);
         let _ = open_with(props, Arc::clone(&core_services), None, &open_func).await;
@@ -1821,7 +1821,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "fresh_token_user");
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
 
         let test_provider = make_test_credentials_provider();
         let handler =
@@ -1870,7 +1870,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "non_login_user");
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
 
         // Pre-seed the cache so a cached token is used on the first attempt.
         let cache_key = test_cache_key(
@@ -1936,7 +1936,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", "mydb.cluster-abc.us-east-1.rds.amazonaws.com");
         props.set("user", "expired_token_user");
-        props.set("iamRegion", "us-east-1");
+        props.set("iam_region", "us-east-1");
 
         // Pre-seed the cache with an already-expired token.
         let cache_key = test_cache_key(
@@ -2065,7 +2065,7 @@ mod tests {
     #[rstest]
     fn iam_expiration_custom_value() {
         let mut props = Properties::new();
-        props.set("iamExpiration", "600");
+        props.set("iam_expiration", "600");
         assert_eq!(IAM_EXPIRATION.get_i64(&props), Some(600));
     }
 }

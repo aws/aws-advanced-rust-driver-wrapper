@@ -228,7 +228,7 @@ impl EncryptionServices {
     }
 
     /// Bootstraps the metadata if needed, then reloads it when it is older than
-    /// `encryptionMetadataCacheExpiration`.
+    /// `encryption_metadata_cache_expiration`.
     ///
     /// Run before every statement. A fresh index costs one timestamp comparison.
     /// A stale one (the background refresh has been failing, or is disabled) is
@@ -236,7 +236,7 @@ impl EncryptionServices {
     /// statement fails rather than encrypting under keys of unknown age.
     /// Concurrent callers that find the index stale share one reload.
     ///
-    /// With `encryptionMetadataCacheEnabled` off, every statement reloads,
+    /// With `encryption_metadata_cache_enabled` off, every statement reloads,
     /// except the first, which the bootstrap has just loaded.
     pub async fn ensure_metadata_current(&self) -> Result<(), Error> {
         let Some(bootstrap) = self.bootstrap.as_ref() else {
@@ -878,7 +878,7 @@ mod tests {
         assert_eq!(bootstrap.refreshes.load(Ordering::SeqCst), 2);
     }
 
-    /// Services with `encryptionMetadataCacheEnabled=false` and the given
+    /// Services with `encryption_metadata_cache_enabled=false` and the given
     /// bootstrap.
     fn uncached_services_with_bootstrap(bootstrap: CountingBootstrap) -> EncryptionServices {
         let mut props = Properties::new();

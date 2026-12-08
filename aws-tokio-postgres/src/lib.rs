@@ -107,7 +107,7 @@ pub use tokio_postgres::{IsolationLevel, NoTls};
 /// the default configuration.
 ///
 /// To apply a registered configuration profile, use [`connect_with_profile`], or
-/// set the `wrapperProfileName` property in `conn_str`.
+/// set the `wrapper_profile_name` property in `conn_str`.
 ///
 /// ```ignore
 /// let app = aws_tokio_postgres::App::new();

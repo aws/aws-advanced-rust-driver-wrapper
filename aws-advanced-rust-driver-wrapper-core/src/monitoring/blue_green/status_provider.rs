@@ -88,42 +88,42 @@ const DEFAULT_DEPLOYMENT_REMOVED_GRACE_MS: u64 = 30_000;
 use crate::property_definition::BLUE_GREEN_MONITORING_PREFIX as MONITORING_PROPERTY_PREFIX;
 
 pub const BG_INTERVAL_BASELINE_MS: WrapperProperty = WrapperProperty::new(
-    "bgBaselineMs",
+    "bg_baseline_ms",
     Some("60000"),
     "Baseline Blue/Green Deployment status checking interval (in msec).",
 );
 
 pub const BG_INTERVAL_INCREASED_MS: WrapperProperty = WrapperProperty::new(
-    "bgIncreasedMs",
+    "bg_increased_ms",
     Some("1000"),
     "Increased Blue/Green Deployment status checking interval (in msec).",
 );
 
 pub const BG_INTERVAL_HIGH_MS: WrapperProperty = WrapperProperty::new(
-    "bgHighMs",
+    "bg_high_ms",
     Some("100"),
     "High Blue/Green Deployment status checking interval (in msec).",
 );
 
 pub const BG_SWITCHOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
-    "bgSwitchoverTimeoutMs",
+    "bg_switchover_timeout_ms",
     Some("180000"),
     "Blue/Green Deployment switchover timeout (in msec).",
 );
 pub const BG_DEPLOYMENT_REMOVED_GRACE_MS: WrapperProperty = WrapperProperty::new(
-    "bgDeploymentRemovedGraceMs",
+    "bg_deployment_removed_grace_ms",
     Some("30000"),
     "Time (in msec) that a Blue/Green Deployment must stay absent from the status \
      information reported by the blue database before the monitoring context is reset.",
 );
 
 pub const BG_DROP_BLUE_CONNECTIONS: WrapperProperty = WrapperProperty::new(
-    "bgDropBlueConnections",
+    "bg_drop_blue_connections",
     Some("true"),
     "If set to true, allows dropping all connections to blue cluster when Blue/Green switchover starts.",
 );
 
-/// Build monitoring connection properties by applying the `blue-green-monitoring-`
+/// Build monitoring connection properties by applying the `blue_green_monitoring_`
 /// prefix overrides and setting default connect and socket timeouts.
 ///
 /// Used for both the status connections and the dedicated topology provider, so the
@@ -131,7 +131,7 @@ pub const BG_DROP_BLUE_CONNECTIONS: WrapperProperty = WrapperProperty::new(
 pub(crate) fn build_monitoring_properties(props: &Properties) -> Properties {
     let mut monitoring_props = props.clone();
 
-    // Apply prefixed overrides: `blue-green-monitoring-X` overrides `X`
+    // Apply prefixed overrides: `blue_green_monitoring_X` overrides `X`
     let (overrides, prefixed_keys): (Vec<_>, Vec<_>) = props
         .iter()
         .filter(|(k, _)| k.starts_with(MONITORING_PROPERTY_PREFIX))
@@ -183,7 +183,7 @@ fn resolve_connect_timeout(monitoring_props: &Properties) -> Duration {
 }
 
 /// Resolve the per-query timeout for monitor status and topology queries from
-/// `socketTimeout`, falling back to the default when absent or unusable.
+/// `socket_timeout`, falling back to the default when absent or unusable.
 fn resolve_socket_timeout(monitoring_props: &Properties) -> Duration {
     Duration::from_millis(
         property_definition::SOCKET_TIMEOUT
@@ -288,7 +288,7 @@ struct ProviderState {
     // IN_PROGRESS.
     stale_marking_pending: AtomicBool,
 
-    // Whether the bgDropBlueConnections setting is enabled
+    // Whether the bg_drop_blue_connections setting is enabled
     drop_blue_connections_enabled: bool,
 
     core_services: Arc<CoreServicesContainer>,
@@ -449,7 +449,7 @@ impl BlueGreenStatusProvider {
         }
     }
 
-    /// Counter that advances once per switchover, provided `bgDropBlueConnections`
+    /// Counter that advances once per switchover, provided `bg_drop_blue_connections`
     /// is enabled.
     ///
     /// A connection records this value when it opens. If the counter has advanced
@@ -686,7 +686,7 @@ impl StatusProvider for PrepareStatusCallback {
         let _guard = self.inner.process_status_lock.lock().await;
 
         log::debug!(
-            "[bgdId: '{}', {:?}] Interim status: phase={:?}, tracked_hosts={}, ip_changed={}, endpoints_removed={}, topology_changed={}",
+            "[bgd_id: '{}', {:?}] Interim status: phase={:?}, tracked_hosts={}, ip_changed={}, endpoints_removed={}, topology_changed={}",
             self.inner.bgd_id,
             role,
             status.phase,
@@ -881,7 +881,7 @@ impl ProviderState {
             {
                 *rollback = true;
                 log::info!(
-                    "[bgdId: '{}'] Blue/Green rollback detected: {:?} -> {:?}",
+                    "[bgd_id: '{}'] Blue/Green rollback detected: {:?} -> {:?}",
                     self.bgd_id,
                     previous_target_phase,
                     new_phase
@@ -902,7 +902,7 @@ impl ProviderState {
 
         if old_phase != *latest {
             log::info!(
-                "[bgdId: '{}'] Blue/Green phase transition: {:?} -> {:?} (from {:?})",
+                "[bgd_id: '{}'] Blue/Green phase transition: {:?} -> {:?} (from {:?})",
                 self.bgd_id,
                 old_phase,
                 *latest,
@@ -916,7 +916,7 @@ impl ProviderState {
             BlueGreenRole::Source => {
                 if !*self.blue_dns_update_completed.lock() && status.all_start_topology_ip_changed {
                     log::debug!(
-                        "[bgdId: '{}'] Blue DNS update completed — all source IPs have changed",
+                        "[bgd_id: '{}'] Blue DNS update completed: all source IPs have changed",
                         self.bgd_id
                     );
                     *self.blue_dns_update_completed.lock() = true;
@@ -926,7 +926,7 @@ impl ProviderState {
             BlueGreenRole::Target => {
                 if !*self.green_dns_removed.lock() && status.all_start_topology_endpoints_removed {
                     log::debug!(
-                        "[bgdId: '{}'] Green DNS entries removed — all target endpoints unresolvable",
+                        "[bgd_id: '{}'] Green DNS entries removed: all target endpoints unresolvable",
                         self.bgd_id
                     );
                     *self.green_dns_removed.lock() = true;
@@ -934,7 +934,7 @@ impl ProviderState {
                 }
                 if !*self.green_topology_changed.lock() && status.all_topology_changed {
                     log::debug!(
-                        "[bgdId: '{}'] Green topology changed — all target nodes are new",
+                        "[bgd_id: '{}'] Green topology changed: all target nodes are new",
                         self.bgd_id
                     );
                     *self.green_topology_changed.lock() = true;
@@ -973,7 +973,7 @@ impl ProviderState {
             .unwrap_or_default();
 
         log::info!(
-            "[bgdId: '{}'] Publishing monitor reset event ({reason}): cluster_id={cluster_id}",
+            "[bgd_id: '{}'] Publishing monitor reset event ({reason}): cluster_id={cluster_id}",
             self.bgd_id
         );
         self.core_services
@@ -1022,7 +1022,7 @@ impl ProviderState {
 
         self.store_phase_time("Blue connections marked stale");
         log::info!(
-            "[bgdId: '{}'] Marked connections to {host_count} blue host(s) as stale (switchover epoch {epoch}). \
+            "[bgd_id: '{}'] Marked connections to {host_count} blue host(s) as stale (switchover epoch {epoch}). \
              Each will be closed the next time it is used.",
             self.bgd_id
         );
@@ -1040,7 +1040,7 @@ impl ProviderState {
         self.stale_blue_hosts.lock().clear();
         if had_hosts {
             log::info!(
-                "[bgdId: '{}'] Rollback detected — blue connections are no longer considered stale",
+                "[bgd_id: '{}'] Rollback detected: blue connections are no longer considered stale",
                 self.bgd_id
             );
         }
@@ -1229,7 +1229,7 @@ impl ProviderState {
         // not the one just published, or a count below two, means the settings below
         // are being applied to nothing.
         log::debug!(
-            "[bgdId: '{}'] update_monitors: published phase={:?}, monitors resolved={}",
+            "[bgd_id: '{}'] update_monitors: published phase={:?}, monitors resolved={}",
             self.bgd_id,
             phase,
             monitors.len()
@@ -1311,7 +1311,7 @@ impl ProviderState {
                 BlueGreenPhase::Preparation | BlueGreenPhase::Switchover | BlueGreenPhase::Post
             ) {
             log::warn!(
-                "[bgdId: '{}'] Blue/Green switchover timeout expired during routing — forcing completion",
+                "[bgd_id: '{}'] Blue/Green switchover timeout expired during routing: forcing completion",
                 self.bgd_id
             );
             let rollback = *self.rollback.lock();
@@ -1565,7 +1565,7 @@ impl ProviderState {
         match self.process_status_lock.try_lock() {
             Ok(_guard) => self.enforce_switchover_timeout_locked(),
             Err(_) => log::trace!(
-                "[bgdId: '{}'] Switchover timeout expired while a status update is in flight; \
+                "[bgd_id: '{}'] Switchover timeout expired while a status update is in flight; \
                  that update applies it",
                 self.bgd_id
             ),
@@ -1588,7 +1588,7 @@ impl ProviderState {
 
     fn force_completion_on_timeout(&self) {
         log::warn!(
-            "[bgdId: '{}'] Blue/Green switchover timeout expired — forcing completion",
+            "[bgd_id: '{}'] Blue/Green switchover timeout expired: forcing completion",
             self.bgd_id
         );
         let rollback = *self.rollback.lock();
@@ -1754,7 +1754,7 @@ impl ProviderState {
 
         if different_names {
             log::debug!(
-                "[bgdId: '{}'] Green node changed name: {connect_host} connected with IAM host {iam_host}",
+                "[bgd_id: '{}'] Green node changed name: {connect_host} connected with IAM host {iam_host}",
                 self.bgd_id
             );
 
@@ -1767,7 +1767,7 @@ impl ProviderState {
 
             if all_changed && !self.all_green_nodes_changed_name.load(Ordering::Acquire) {
                 log::info!(
-                    "[bgdId: '{}'] All green nodes have changed their names",
+                    "[bgd_id: '{}'] All green nodes have changed their names",
                     self.bgd_id
                 );
                 self.all_green_nodes_changed_name
@@ -1793,7 +1793,7 @@ impl ProviderState {
             };
 
             log::trace!(
-                "[bgdId: '{}'] Summary status: phase={}",
+                "[bgd_id: '{}'] Summary status: phase={}",
                 self.bgd_id,
                 summary_str
             );
@@ -1809,7 +1809,7 @@ impl ProviderState {
                     .collect();
                 nodes_lines.sort();
                 log::trace!(
-                    "[bgdId: '{}'] Corresponding nodes:\n{}",
+                    "[bgd_id: '{}'] Corresponding nodes:\n{}",
                     self.bgd_id,
                     nodes_lines.join("\n")
                 );
@@ -1822,7 +1822,7 @@ impl ProviderState {
                     .map(|entry| format!("   {} -> {}", entry.event, entry.timestamp))
                     .collect();
                 log::trace!(
-                    "[bgdId: '{}'] Phase times:\n{}",
+                    "[bgd_id: '{}'] Phase times:\n{}",
                     self.bgd_id,
                     times_lines.join("\n")
                 );
@@ -1838,7 +1838,7 @@ impl ProviderState {
                     })
                     .collect();
                 log::trace!(
-                    "[bgdId: '{}'] Green node certificate change tracking:\n{}",
+                    "[bgd_id: '{}'] Green node certificate change tracking:\n{}",
                     self.bgd_id,
                     cert_lines.join("\n")
                 );
@@ -1849,7 +1849,7 @@ impl ProviderState {
             let green_topo = *self.green_topology_changed.lock();
             let all_changed_name = self.all_green_nodes_changed_name.load(Ordering::Acquire);
             log::trace!(
-                "[bgdId: '{}'] Flags: latestPhase={:?}, blueDnsUpdateCompleted={}, greenDnsRemoved={}, greenTopologyChanged={}, allGreenNodesChangedName={}",
+                "[bgd_id: '{}'] Flags: latestPhase={:?}, blueDnsUpdateCompleted={}, greenDnsRemoved={}, greenTopologyChanged={}, allGreenNodesChangedName={}",
                 self.bgd_id,
                 phase,
                 blue_dns,
@@ -1859,7 +1859,7 @@ impl ProviderState {
             );
         } else if log::log_enabled!(log::Level::Debug) {
             // Brief one-liner at debug level
-            log::debug!("[bgdId: '{}'] BG status: {:?}", self.bgd_id, phase);
+            log::debug!("[bgd_id: '{}'] BG status: {:?}", self.bgd_id, phase);
         }
     }
 
@@ -1934,7 +1934,7 @@ impl ProviderState {
         let divider = "-".repeat(divider_len);
 
         log::info!(
-            "[bgdId: '{}'] Blue/Green target topology recognized\n\
+            "[bgd_id: '{}'] Blue/Green target topology recognized\n\
              {divider}\n\
              phase: {phase:?}\n\
              sourceHosts: {source_host_count}\n\
@@ -2009,7 +2009,7 @@ impl ProviderState {
 
         let mut lines = Vec::new();
         lines.push(format!(
-            "[bgdId: '{}'] Blue/Green Deployment Switchover {status_label}",
+            "[bgd_id: '{}'] Blue/Green Deployment Switchover {status_label}",
             self.bgd_id
         ));
         lines.push(divider.clone());
@@ -2057,7 +2057,7 @@ impl ProviderState {
             && self.has_active_switchover_phases.load(Ordering::Acquire)
         {
             log::info!(
-                "[bgdId: '{}'] Blue/Green switchover rolled back; resetting context",
+                "[bgd_id: '{}'] Blue/Green switchover rolled back; resetting context",
                 self.bgd_id
             );
             self.reset_context();
@@ -2113,7 +2113,7 @@ impl ProviderState {
                 None => {
                     *since = Some(Instant::now());
                     log::info!(
-                        "[bgdId: '{}'] Blue/Green deployment no longer reported; resetting in {}ms if it stays absent",
+                        "[bgd_id: '{}'] Blue/Green deployment no longer reported; resetting in {}ms if it stays absent",
                         self.bgd_id,
                         self.deployment_removed_grace.as_millis()
                     );
@@ -2125,7 +2125,7 @@ impl ProviderState {
 
         if elapsed >= self.deployment_removed_grace {
             log::info!(
-                "[bgdId: '{}'] Blue/Green deployment removed; resetting context",
+                "[bgd_id: '{}'] Blue/Green deployment removed; resetting context",
                 self.bgd_id
             );
             self.reset_context();
@@ -2196,7 +2196,7 @@ impl ProviderState {
         *self.target_monitor.lock() = None;
 
         log::info!(
-            "[bgdId: '{}'] Blue/Green context reset — ready for next deployment",
+            "[bgd_id: '{}'] Blue/Green context reset: ready for next deployment",
             self.bgd_id
         );
     }
@@ -2219,13 +2219,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::connect_default(&[], "connectTimeout", "10000")]
-    #[case::socket_default(&[], "socketTimeout", "10000")]
-    #[case::connect_explicit(&[("connectTimeout", "2000")], "connectTimeout", "2000")]
-    #[case::socket_explicit(&[("socketTimeout", "3000")], "socketTimeout", "3000")]
+    #[case::connect_default(&[], "connect_timeout", "10000")]
+    #[case::socket_default(&[], "socket_timeout", "10000")]
+    #[case::connect_explicit(&[("connect_timeout", "2000")], "connect_timeout", "2000")]
+    #[case::socket_explicit(&[("socket_timeout", "3000")], "socket_timeout", "3000")]
     #[case::socket_prefixed(
-        &[("socketTimeout", "3000"), ("blue-green-monitoring-socketTimeout", "4000")],
-        "socketTimeout",
+        &[("socket_timeout", "3000"), ("blue_green_monitoring_socket_timeout", "4000")],
+        "socket_timeout",
         "4000"
     )]
     fn test_build_monitoring_properties_timeouts(
@@ -2239,8 +2239,8 @@ mod tests {
 
     #[rstest]
     #[case::default(&[], Duration::from_secs(10))]
-    #[case::explicit(&[("socketTimeout", "2500")], Duration::from_millis(2500))]
-    #[case::zero_falls_back(&[("socketTimeout", "0")], Duration::from_secs(10))]
+    #[case::explicit(&[("socket_timeout", "2500")], Duration::from_millis(2500))]
+    #[case::zero_falls_back(&[("socket_timeout", "0")], Duration::from_secs(10))]
     fn test_resolve_socket_timeout(#[case] entries: &[(&str, &str)], #[case] expected: Duration) {
         assert_eq!(resolve_socket_timeout(&props_with(entries)), expected);
     }

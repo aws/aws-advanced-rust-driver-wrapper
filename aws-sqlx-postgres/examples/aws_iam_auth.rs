@@ -60,11 +60,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     //     std::env::var("IAM_ACCESS_TOKEN_PROPERTY_NAME").unwrap_or_else(|_| "password".to_string());
 
     let url = format!(
-        "postgres://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&sslmode=require"
+        "postgres://{user}@{host}:{port}/{dbname}?wrapper_plugins={wrapper_plugins}&iam_region={iam_region}&sslmode=require"
     );
 
     // Alternative URL using optional IAM Authentication Plugin properties
-    // let url = format!("postgres://{user}@{host}:{port}/{dbname}?wrapperPlugins={wrapper_plugins}&iamRegion={iam_region}&iamExpiration={iam_expiration}&iamAccessTokenPropertyName={iam_access_token_property_name}&sslmode=require");
+    // let url = format!("postgres://{user}@{host}:{port}/{dbname}?wrapper_plugins={wrapper_plugins}&iam_region={iam_region}&iam_expiration={iam_expiration}&iam_access_token_property_name={iam_access_token_property_name}&sslmode=require");
 
     // Open pipeline: creates ClientWrapper holding PgConnection
     let app = App::new();

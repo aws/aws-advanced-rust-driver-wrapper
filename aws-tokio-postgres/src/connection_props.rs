@@ -34,7 +34,7 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
     fn parse(&self, input: &str) -> Result<Properties, Box<dyn std::error::Error + Send + Sync>> {
         let mut props = Properties::new();
 
-        // Wrapper-owned keys (e.g. wrapperPlugins, clusterId) are not valid libpq /
+        // Wrapper-owned keys (e.g. wrapper_plugins, cluster_id) are not valid libpq /
         // URL parameters, so `tokio_postgres::Config` rejects the whole string if
         // they are present. Pre-extract them ourselves — and preserve
         // explicitly-supplied driver options — then hand a driver-only string to
@@ -88,7 +88,7 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
         }
         for (k, v) in props.iter() {
             // Skip the driver keys handled explicitly above, and skip
-            // wrapper-owned props (e.g. wrapperPlugins, clusterId) so they never
+            // wrapper-owned props (e.g. wrapper_plugins, cluster_id) so they never
             // reach tokio_postgres::connect.
             match k {
                 "host" | "port" | "user" | "password" | "database" => {}
@@ -204,7 +204,7 @@ fn extract_wrapper_props_from_url(
 /// whitespace after `=` is skipped and the value runs to the next unquoted
 /// whitespace, we must identify each parameter's boundaries semantically before
 /// classifying — a naive whitespace split would mis-handle e.g.
-/// `password= wrapperPlugins=x`, where `wrapperPlugins=x` is the password value.
+/// `password= wrapper_plugins=x`, where `wrapper_plugins=x` is the password value.
 ///
 /// Driver tokens are copied to the output verbatim (original spans); only
 /// extracted wrapper values are decoded into `props`.
@@ -344,10 +344,10 @@ mod tests {
         let url = TokioPgConnectionStringParser.build_url(&props, "db.example.com", 5432);
 
         assert!(
-            !url.contains("wrapperPlugins"),
-            "url leaked wrapperPlugins: {url}"
+            !url.contains("wrapper_plugins"),
+            "url leaked wrapper_plugins: {url}"
         );
-        assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+        assert!(!url.contains("cluster_id"), "url leaked cluster_id: {url}");
     }
 
     #[test]
@@ -371,10 +371,10 @@ mod tests {
     fn parse_url_extracts_wrapper_plugins() {
         let parser = TokioPgConnectionStringParser;
         let props = parser
-            .parse("postgres://u:p@h:5432/db?wrapperPlugins=&sslmode=require")
+            .parse("postgres://u:p@h:5432/db?wrapper_plugins=&sslmode=require")
             .expect("wrapper key in URL must not fail parsing");
         // Wrapper key captured...
-        assert_eq!(props.get("wrapperPlugins"), Some(""));
+        assert_eq!(props.get("wrapper_plugins"), Some(""));
         // ...core fields intact...
         assert_eq!(props.get("host"), Some("h"));
         assert_eq!(props.get("database"), Some("db"));
@@ -386,10 +386,12 @@ mod tests {
     fn parse_kv_extracts_wrapper_plugins() {
         let parser = TokioPgConnectionStringParser;
         let props = parser
-            .parse("host=h port=5432 user=u dbname=db wrapperPlugins=failover clusterId=my-cluster")
+            .parse(
+                "host=h port=5432 user=u dbname=db wrapper_plugins=failover cluster_id=my-cluster",
+            )
             .expect("wrapper keys in KV must not fail parsing");
-        assert_eq!(props.get("wrapperPlugins"), Some("failover"));
-        assert_eq!(props.get("clusterId"), Some("my-cluster"));
+        assert_eq!(props.get("wrapper_plugins"), Some("failover"));
+        assert_eq!(props.get("cluster_id"), Some("my-cluster"));
         assert_eq!(props.get("host"), Some("h"));
         assert_eq!(props.get("database"), Some("db"));
     }
@@ -406,18 +408,18 @@ mod tests {
         assert_eq!(props.get("application_name"), Some("myapp"));
     }
 
-    /// Regression: `password= wrapperPlugins=x` — libpq treats `wrapperPlugins=x`
+    /// Regression: `password= wrapper_plugins=x`: libpq treats `wrapper_plugins=x`
     /// as the PASSWORD value (whitespace after `=` is skipped, value runs to next
-    /// whitespace). The scanner must NOT extract `wrapperPlugins` as a wrapper key.
+    /// whitespace). The scanner must NOT extract `wrapper_plugins` as a wrapper key.
     #[rstest]
     fn parse_kv_password_swallows_next_token_not_extracted() {
         let parser = TokioPgConnectionStringParser;
         let props = parser
-            .parse("host=h user=u password= wrapperPlugins=failover")
+            .parse("host=h user=u password= wrapper_plugins=failover")
             .unwrap();
-        assert_eq!(props.get("password"), Some("wrapperPlugins=failover"));
-        // wrapperPlugins must NOT have been extracted — it was the password value.
-        assert_eq!(props.get("wrapperPlugins"), None);
+        assert_eq!(props.get("password"), Some("wrapper_plugins=failover"));
+        // wrapper_plugins must NOT have been extracted; it was the password value.
+        assert_eq!(props.get("wrapper_plugins"), None);
     }
 
     /// Regression: quoted value must not be mis-split. A wrapper key adjacent to a
@@ -426,10 +428,10 @@ mod tests {
     fn parse_kv_quoted_password_adjacent_to_wrapper_key() {
         let parser = TokioPgConnectionStringParser;
         let props = parser
-            .parse("host=h user=u password='a b c' wrapperPlugins=failover")
+            .parse("host=h user=u password='a b c' wrapper_plugins=failover")
             .unwrap();
         assert_eq!(props.get("password"), Some("a b c"));
-        assert_eq!(props.get("wrapperPlugins"), Some("failover"));
+        assert_eq!(props.get("wrapper_plugins"), Some("failover"));
     }
 
     /// Unknown NON-wrapper keys must still fail (Config rejects them) — we only
@@ -465,10 +467,13 @@ mod tests {
     fn parse_kv_extracts_newly_classified_wrapper_props() {
         let parser = TokioPgConnectionStringParser;
         let props = parser
-            .parse("host=h user=u roundRobinDefaultWeight=3 hostAvailabilityStrategyMaxRetries=7")
+            .parse("host=h user=u round_robin_default_weight=3 host_availability_strategy_max_retries=7")
             .unwrap();
-        assert_eq!(props.get("roundRobinDefaultWeight"), Some("3"));
-        assert_eq!(props.get("hostAvailabilityStrategyMaxRetries"), Some("7"));
+        assert_eq!(props.get("round_robin_default_weight"), Some("3"));
+        assert_eq!(
+            props.get("host_availability_strategy_max_retries"),
+            Some("7")
+        );
     }
 
     /// `build_url` takes `host` separately so the wrapper can redirect a connection —

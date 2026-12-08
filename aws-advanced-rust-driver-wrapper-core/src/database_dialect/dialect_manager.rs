@@ -52,7 +52,7 @@ pub struct DialectInfo {
 /// Phase 1: Resolve the initial dialect without a live connection.
 ///
 /// Priority order:
-/// 1. User-specified dialect override via `wrapperDialect` property
+/// 1. User-specified dialect override via `wrapper_dialect` property
 /// 2. Endpoint cache lookup
 /// 3. Guess from host URL pattern
 pub fn get_dialect(
@@ -157,7 +157,7 @@ mod tests {
 
     #[rstest]
     #[case::pg("pg", DatabaseDialect::Pg(PgDialect))]
-    #[case::aurora_pg("aurora-pg", DatabaseDialect::AuroraPg(AuroraPgDialect))]
+    #[case::aurora_pg("aurora_pg", DatabaseDialect::AuroraPg(AuroraPgDialect))]
     fn test_user_specified_dialect_is_confirmed(
         #[case] code: &str,
         #[case] expected: DatabaseDialect,
@@ -178,7 +178,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Configuration(_))));
     }
 
-    /// An explicitly empty `wrapperDialect=` falls through to detection instead of
+    /// An explicitly empty `wrapper_dialect=` falls through to detection instead of
     /// erroring.
     #[test]
     fn test_explicitly_empty_dialect_falls_through_to_detection() {

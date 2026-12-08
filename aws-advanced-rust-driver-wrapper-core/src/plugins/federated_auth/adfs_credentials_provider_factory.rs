@@ -186,7 +186,7 @@ fn post_action_failed(summary: &ResponseSummary) -> String {
     )
 }
 
-/// Reject an `idpEndpoint` port that disagrees with an explicitly set `idpPort`.
+/// Reject an `idp_endpoint` port that disagrees with an explicitly set `idp_port`.
 fn check_port(props: &Properties) -> Result<(), Error> {
     let endpoint = IDP_ENDPOINT.get_string(props).unwrap_or_default();
     if let (Some(endpoint_port), Some(idp_port)) = (
@@ -195,7 +195,7 @@ fn check_port(props: &Properties) -> Result<(), Error> {
     ) && idp_port.trim() != endpoint_port.to_string()
     {
         return Err(Error::configuration(format!(
-            "The 'idpEndpoint' property '{endpoint}' has port {endpoint_port}, but 'idpPort' is \
+            "The 'idp_endpoint' property '{endpoint}' has port {endpoint_port}, but 'idp_port' is \
              '{idp_port}'. Set the port in only one of them."
         )));
     }
@@ -204,7 +204,7 @@ fn check_port(props: &Properties) -> Result<(), Error> {
 
 /// The scheme, host and port the ADFS URLs are built on.
 ///
-/// A port written in `idpEndpoint` is used as is; `idpPort` is appended only when the
+/// A port written in `idp_endpoint` is used as is; `idp_port` is appended only when the
 /// endpoint has none, so the port is never written twice.
 fn adfs_base_url(props: &Properties) -> String {
     let endpoint = IDP_ENDPOINT.get_string(props).unwrap_or_default();
@@ -333,10 +333,10 @@ mod tests {
 
     fn props() -> Properties {
         let mut props = Properties::new();
-        props.set("idpEndpoint", "ec2amaz-ab3cdef.example.com");
-        props.set("idpPort", "443");
-        props.set("idpUsername", "someFederatedUsername@example.com");
-        props.set("idpPassword", "someRandomPassword");
+        props.set("idp_endpoint", "ec2amaz-ab3cdef.example.com");
+        props.set("idp_port", "443");
+        props.set("idp_username", "someFederatedUsername@example.com");
+        props.set("idp_password", "someRandomPassword");
         props
     }
 
@@ -451,7 +451,7 @@ mod tests {
     #[rstest]
     fn sign_in_page_url_is_built_from_the_properties() {
         let mut props = props();
-        props.set("rpIdentifier", "urn:amazon:webservices");
+        props.set("rp_identifier", "urn:amazon:webservices");
         assert_eq!(
             sign_in_page_url(&props),
             "https://ec2amaz-ab3cdef.example.com:443/adfs/ls/IdpInitiatedSignOn.aspx\
@@ -470,8 +470,8 @@ mod tests {
     #[rstest]
     fn both_urls_keep_a_scheme_in_the_endpoint() {
         let mut props = props();
-        props.set("idpEndpoint", "http://adfs.example.com");
-        props.set("idpRequireHttps", "false");
+        props.set("idp_endpoint", "http://adfs.example.com");
+        props.set("idp_require_https", "false");
         assert!(sign_in_page_url(&props).starts_with("http://adfs.example.com:443/adfs/ls/"));
         assert_eq!(
             form_action_url(&props, "/adfs/ls/?id=1"),
@@ -482,7 +482,7 @@ mod tests {
     #[rstest]
     fn both_urls_are_built_over_http_when_the_requirement_is_off() {
         let mut props = props();
-        props.set("idpRequireHttps", "false");
+        props.set("idp_require_https", "false");
         assert!(sign_in_page_url(&props).starts_with("http://ec2amaz-ab3cdef.example.com:443/"));
         assert!(
             form_action_url(&props, "/adfs/ls/?id=1")
@@ -495,8 +495,8 @@ mod tests {
     #[case::with_scheme("https://adfs.example.com:8443/")]
     fn a_port_in_the_endpoint_is_not_written_twice(#[case] endpoint: &str) {
         let mut props = props();
-        props.set("idpEndpoint", endpoint);
-        props.remove("idpPort");
+        props.set("idp_endpoint", endpoint);
+        props.remove("idp_port");
         assert!(
             sign_in_page_url(&props).starts_with("https://adfs.example.com:8443/adfs/ls/"),
             "{}",
@@ -512,7 +512,7 @@ mod tests {
     #[rstest]
     fn an_endpoint_port_matching_idp_port_is_accepted() {
         let mut props = props();
-        props.set("idpEndpoint", "adfs.example.com:443");
+        props.set("idp_endpoint", "adfs.example.com:443");
         assert!(check_port(&props).is_ok());
         assert!(sign_in_page_url(&props).starts_with("https://adfs.example.com:443/adfs/ls/"));
     }
@@ -520,10 +520,10 @@ mod tests {
     #[rstest]
     fn an_endpoint_port_conflicting_with_idp_port_names_both() {
         let mut props = props();
-        props.set("idpEndpoint", "adfs.example.com:8443");
+        props.set("idp_endpoint", "adfs.example.com:8443");
         let err = check_port(&props).unwrap_err().to_string();
         assert!(
-            err.contains("'idpEndpoint'") && err.contains("'idpPort'"),
+            err.contains("'idp_endpoint'") && err.contains("'idp_port'"),
             "{err}"
         );
     }

@@ -186,7 +186,7 @@ pub struct TestDatabaseInfo {
     pub cluster_read_only_endpoint_port: u16,
     /// Shared DNS suffix for instance endpoints (e.g.
     /// `xyz.us-east-2.rds.amazonaws.com`). Combined with a `?` placeholder to
-    /// build the `clusterInstanceHostPattern`. `None` when the host did not set
+    /// build the `cluster_instance_host_pattern`. `None` when the host did not set
     /// it (e.g. Docker).
     #[serde(default)]
     pub instance_endpoint_suffix: Option<String>,
@@ -576,7 +576,7 @@ fn gdb_database_info(
     }
 }
 
-/// Build the `globalClusterInstanceHostPatterns` value from the environment's
+/// Build the `global_cluster_instance_host_patterns` value from the environment's
 /// real endpoints: one bracketed template per region, with its port.
 ///
 /// For example
@@ -714,19 +714,19 @@ pub fn tokio_conn_str(target: &Target) -> String {
 }
 
 /// `postgres://` URL for the sqlx-postgres wrapper, with plugins disabled via
-/// an empty `wrapperPlugins=` (see the module note above).
+/// an empty `wrapper_plugins=` (see the module note above).
 pub fn sqlx_pg_url(target: &Target) -> String {
     format!(
-        "postgres://{}:{}@{}:{}/{}?sslmode=require&wrapperPlugins=",
+        "postgres://{}:{}@{}:{}/{}?sslmode=require&wrapper_plugins=",
         target.user, target.password, target.host, target.port, target.dbname
     )
 }
 
 /// `mysql://` URL for the sqlx-mysql wrapper, with plugins disabled via an empty
-/// `wrapperPlugins=`.
+/// `wrapper_plugins=`.
 pub fn sqlx_mysql_url(target: &Target) -> String {
     format!(
-        "mysql://{}:{}@{}:{}/{}?wrapperPlugins=",
+        "mysql://{}:{}@{}:{}/{}?wrapper_plugins=",
         target.user, target.password, target.host, target.port, target.dbname
     )
 }
@@ -773,11 +773,11 @@ impl AwsIamProps {
     /// The wrapper-owned properties every IAM case adds.
     fn wrapper_props(&self) -> Vec<(&'static str, &str)> {
         let mut props = vec![
-            ("wrapperPlugins", "iam"),
-            ("iamRegion", self.iam_region.as_str()),
+            ("wrapper_plugins", "iam"),
+            ("iam_region", self.iam_region.as_str()),
         ];
         if let Some(iam_host) = &self.iam_host {
-            props.push(("iamHost", iam_host.as_str()));
+            props.push(("iam_host", iam_host.as_str()));
         }
         props
     }
@@ -813,13 +813,13 @@ impl AwsIamProps {
         )
     }
 
-    /// `mysql://` URL for the sqlx-mysql wrapper. `allowsCleartextPassword` is
+    /// `mysql://` URL for the sqlx-mysql wrapper. `allows_cleartext_password` is
     /// required: the IAM token travels in the password field and RDS answers with an
     /// auth switch to `mysql_clear_password`, which sqlx refuses otherwise.
     /// `ssl-mode=required` is explicit because that password is sent in the clear.
     pub fn sqlx_mysql_url(&self, target: &Target) -> String {
         format!(
-            "mysql://{}:{}@{}:{}/{}?ssl-mode=required&allowsCleartextPassword=true&{}",
+            "mysql://{}:{}@{}:{}/{}?ssl-mode=required&allows_cleartext_password=true&{}",
             encode_userinfo(&self.user),
             encode_userinfo(&self.password),
             target.host,
@@ -914,16 +914,16 @@ fn assert_iam_plugin_present(described: &str) {
 
 // ===== Wrapper-enabled connection builders =====
 //
-// The plain builders above force `wrapperPlugins=` (no plugins); these enable a
+// The plain builders above force `wrapper_plugins=` (no plugins); these enable a
 // chosen plugin chain plus optional extra wrapper properties.
 
 /// A wrapper plugin chain plus extra wrapper properties to apply to a connection.
 #[derive(Debug, Clone, Default)]
 pub struct WrapperOpts {
-    /// Value for `wrapperPlugins` (e.g. `"initialConnection"`). Empty = no plugins.
+    /// Value for `wrapper_plugins` (e.g. `"initial_connection"`). Empty = no plugins.
     pub plugins: String,
     /// Extra wrapper properties as `(key, value)` pairs (e.g.
-    /// `("endpointSubstitutionRole", "none")`).
+    /// `("endpoint_substitution_role", "none")`).
     pub extra: Vec<(String, String)>,
 }
 
@@ -943,9 +943,9 @@ impl WrapperOpts {
     }
 
     /// Render as `&`-joined `key=value` query params, always leading with
-    /// `wrapperPlugins`. The result never starts with `&`.
+    /// `wrapper_plugins`. The result never starts with `&`.
     fn query_params(&self) -> String {
-        let mut params = format!("wrapperPlugins={}", self.plugins);
+        let mut params = format!("wrapper_plugins={}", self.plugins);
         for (k, v) in &self.extra {
             params.push('&');
             params.push_str(k);
@@ -961,7 +961,7 @@ impl WrapperOpts {
 /// by the caller via `rustls_config()`.
 pub fn tokio_conn_str_with_opts(target: &Target, opts: &WrapperOpts) -> String {
     let mut s = format!(
-        "host={} port={} user={} password={} dbname={} sslmode=require wrapperPlugins={}",
+        "host={} port={} user={} password={} dbname={} sslmode=require wrapper_plugins={}",
         target.host, target.port, target.user, target.password, target.dbname, opts.plugins
     );
     for (k, v) in &opts.extra {
@@ -1003,22 +1003,22 @@ pub fn sqlx_mysql_url_with_opts(target: &Target, opts: &WrapperOpts) -> String {
 
 // ===== AWS Secrets Manager authentication =====
 
-/// The `awsSecretsManager` plugin fetches the database credentials from an AWS
+/// The `aws_secrets_manager` plugin fetches the database credentials from an AWS
 /// Secrets Manager secret and injects them as the connection user/password.
 /// Tests create the secret in-test (see [`SecretFixture`]) and connect with no
 /// user/password, so only the fetched credentials can authenticate.
 #[derive(Debug, Clone)]
 pub struct AwsSecretsManagerProps {
-    /// The secret name or ARN (`secretsManagerSecretId`).
+    /// The secret name or ARN (`secrets_manager_secret_id`).
     pub secret_id: String,
-    /// The region (`secretsManagerRegion`). `None` lets the plugin resolve it
+    /// The region (`secrets_manager_region`). `None` lets the plugin resolve it
     /// from the secret ARN, or fall back to its own default.
     pub region: Option<String>,
-    /// Optional custom Secrets Manager endpoint (`secretsManagerEndpoint`).
+    /// Optional custom Secrets Manager endpoint (`secrets_manager_endpoint`).
     pub endpoint: Option<String>,
-    /// Optional JSON key holding the username (`secretsManagerSecretUsernameProperty`).
+    /// Optional JSON key holding the username (`secrets_manager_secret_username_property`).
     pub username_key: Option<String>,
-    /// Optional JSON key holding the password (`secretsManagerSecretPasswordProperty`).
+    /// Optional JSON key holding the password (`secrets_manager_secret_password_property`).
     pub password_key: Option<String>,
 }
 
@@ -1049,23 +1049,23 @@ impl AwsSecretsManagerProps {
     /// The wrapper-owned properties every Secrets Manager case adds. Credentials
     /// are injected by the plugin, so no user/password appears here.
     fn wrapper_props(&self) -> Vec<(&'static str, &str)> {
-        let mut props = vec![("wrapperPlugins", "awsSecretsManager")];
-        props.push(("secretsManagerSecretId", self.secret_id.as_str()));
+        let mut props = vec![("wrapper_plugins", "aws_secrets_manager")];
+        props.push(("secrets_manager_secret_id", self.secret_id.as_str()));
         if let Some(region) = &self.region {
-            props.push(("secretsManagerRegion", region.as_str()));
+            props.push(("secrets_manager_region", region.as_str()));
         }
         if let Some(endpoint) = &self.endpoint {
-            props.push(("secretsManagerEndpoint", endpoint.as_str()));
+            props.push(("secrets_manager_endpoint", endpoint.as_str()));
         }
         if let Some(username_key) = &self.username_key {
             props.push((
-                "secretsManagerSecretUsernameProperty",
+                "secrets_manager_secret_username_property",
                 username_key.as_str(),
             ));
         }
         if let Some(password_key) = &self.password_key {
             props.push((
-                "secretsManagerSecretPasswordProperty",
+                "secrets_manager_secret_password_property",
                 password_key.as_str(),
             ));
         }
@@ -1110,7 +1110,7 @@ impl AwsSecretsManagerProps {
     }
 
     /// `mysql://` URL for the sqlx-mysql wrapper. No userinfo (the plugin injects
-    /// the fetched credentials) and no `allowsCleartextPassword`: unlike IAM,
+    /// the fetched credentials) and no `allows_cleartext_password`: unlike IAM,
     /// Secrets Manager supplies a real password, so this authenticates normally.
     /// `ssl-mode=required` keeps the credential exchange encrypted.
     pub fn sqlx_mysql_url(&self, target: &Target) -> String {
@@ -1212,12 +1212,12 @@ impl SecretFixture {
         Self::create_with_body(region, &body).await
     }
 
-    /// The secret's name (usable as `secretsManagerSecretId`).
+    /// The secret's name (usable as `secrets_manager_secret_id`).
     pub fn secret_id(&self) -> &str {
         &self.secret_id
     }
 
-    /// The secret's ARN (usable as `secretsManagerSecretId`; the region is
+    /// The secret's ARN (usable as `secrets_manager_secret_id`; the region is
     /// parsed from it when no explicit region is supplied).
     pub fn arn(&self) -> &str {
         &self.arn
@@ -1468,9 +1468,9 @@ pub enum BgAuth<'a> {
 impl BgAuth<'_> {
     fn plugins(&self) -> &'static str {
         match self {
-            BgAuth::Password => "initialConnection,failover,bg",
-            BgAuth::Iam { .. } => "initialConnection,failover,bg,iam",
-            BgAuth::SecretsManager { .. } => "initialConnection,failover,bg,awsSecretsManager",
+            BgAuth::Password => "initial_connection,failover,bg",
+            BgAuth::Iam { .. } => "initial_connection,failover,bg,iam",
+            BgAuth::SecretsManager { .. } => "initial_connection,failover,bg,aws_secrets_manager",
         }
     }
 
@@ -1490,9 +1490,9 @@ impl BgAuth<'_> {
     fn auth_query(&self) -> String {
         match self {
             BgAuth::Password => String::new(),
-            BgAuth::Iam { region, .. } => format!("&iamRegion={region}"),
+            BgAuth::Iam { region, .. } => format!("&iam_region={region}"),
             BgAuth::SecretsManager { secret_id, region } => {
-                format!("&secretsManagerSecretId={secret_id}&secretsManagerRegion={region}")
+                format!("&secrets_manager_secret_id={secret_id}&secrets_manager_region={region}")
             }
         }
     }
@@ -1502,7 +1502,7 @@ impl BgAuth<'_> {
     fn mysql_tls_opts(&self) -> &'static str {
         match self {
             BgAuth::Password => "",
-            BgAuth::Iam { .. } => "ssl-mode=required&allowsCleartextPassword=true&",
+            BgAuth::Iam { .. } => "ssl-mode=required&allows_cleartext_password=true&",
             BgAuth::SecretsManager { .. } => "ssl-mode=required&",
         }
     }
@@ -1512,18 +1512,18 @@ impl BgAuth<'_> {
 /// given authentication mode.
 ///
 /// Both Postgres drivers take the `postgres://` form: the wrapper parses
-/// `wrapperPlugins` only out of URL query parameters.
+/// `wrapper_plugins` only out of URL query parameters.
 pub fn bg_conn_str_with_auth(driver: TestDriver, target: &Target, auth: BgAuth<'_>) -> String {
     let userinfo = auth.userinfo(target);
     let plugins = auth.plugins();
     let auth_query = auth.auth_query();
     match driver {
         TestDriver::TokioPostgres | TestDriver::SqlxPostgres => format!(
-            "postgres://{userinfo}{}:{}/{}?sslmode=require&wrapperPlugins={plugins}{auth_query}",
+            "postgres://{userinfo}{}:{}/{}?sslmode=require&wrapper_plugins={plugins}{auth_query}",
             target.host, target.port, target.dbname
         ),
         TestDriver::SqlxMysql => format!(
-            "mysql://{userinfo}{}:{}/{}?{}wrapperPlugins={plugins}{auth_query}",
+            "mysql://{userinfo}{}:{}/{}?{}wrapper_plugins={plugins}{auth_query}",
             target.host,
             target.port,
             target.dbname,
@@ -1577,7 +1577,7 @@ pub fn bg_secrets_manager_enabled(info: &TestEnvironmentInfo) -> bool {
 
 // ===== Failover test helpers =====
 
-/// Build the `clusterInstanceHostPattern` for the proxied topology:
+/// Build the `cluster_instance_host_pattern` for the proxied topology:
 /// `?.<proxied-instance-suffix>:<proxied-instance-port>`. The wrapper
 /// substitutes each discovered instance id for `?`, so topology resolves to the
 /// Toxiproxy endpoints. Requires `NETWORK_OUTAGES_ENABLED`.
@@ -1596,17 +1596,17 @@ pub fn proxied_host_pattern(info: &TestEnvironmentInfo) -> Result<String, BoxErr
 }
 
 /// Percent-encode the reserved characters (`?` and `:`) that appear in a
-/// `clusterInstanceHostPattern` value so it survives URL query parsing. The
+/// `cluster_instance_host_pattern` value so it survives URL query parsing. The
 /// wrapper percent-decodes query values, recovering the original pattern.
 fn encode_query_value(value: &str) -> String {
     value.replace('?', "%3F").replace(':', "%3A")
 }
 
 /// Connection URL for a failover test: the failover plugin named by `plugins`,
-/// a proxied `clusterInstanceHostPattern`, and any `extra` wrapper properties
+/// a proxied `cluster_instance_host_pattern`, and any `extra` wrapper properties
 /// appended as query parameters.
 ///
-/// `plugins` is the `wrapperPlugins` value rather than a fixed `failover`, so
+/// `plugins` is the `wrapper_plugins` value rather than a fixed `failover`, so
 /// the same suite can drive either failover plugin; their mode properties differ
 /// and belong in `extra`.
 pub fn failover_conn_str(
@@ -1620,7 +1620,7 @@ pub fn failover_conn_str(
 }
 
 /// Connection string for `driver` with the `plugins` chain, an optional
-/// `clusterInstanceHostPattern`, and any `extra` wrapper properties.
+/// `cluster_instance_host_pattern`, and any `extra` wrapper properties.
 ///
 /// Pass the proxied host pattern when the test cuts connectivity, so the hosts
 /// read from the topology resolve to the Toxiproxy endpoints.
@@ -1631,9 +1631,9 @@ pub fn plugin_conn_str(
     host_pattern: Option<&str>,
     extra: &[(&str, &str)],
 ) -> String {
-    let mut props: Vec<(&str, &str)> = vec![("wrapperPlugins", plugins)];
+    let mut props: Vec<(&str, &str)> = vec![("wrapper_plugins", plugins)];
     if let Some(pattern) = host_pattern {
-        props.push(("clusterInstanceHostPattern", pattern));
+        props.push(("cluster_instance_host_pattern", pattern));
     }
     props.extend_from_slice(extra);
 
@@ -1719,13 +1719,13 @@ pub fn install_proxied_host_hook() {
 /// The dialect code that selects the global Aurora provider for this engine.
 pub fn global_dialect_code(engine: DatabaseEngine) -> &'static str {
     match engine {
-        DatabaseEngine::Pg => "global-aurora-pg",
-        DatabaseEngine::Mysql => "global-aurora-mysql",
+        DatabaseEngine::Pg => "global_aurora_pg",
+        DatabaseEngine::Mysql => "global_aurora_mysql",
     }
 }
 
 /// Percent-encode the characters that are reserved in a URL query value but
-/// appear in a `globalClusterInstanceHostPatterns` value.
+/// appear in a `global_cluster_instance_host_patterns` value.
 ///
 /// Beyond the `?` and `:` that [`encode_query_value`] handles, a global pattern
 /// list carries `[`, `]` and `,`.
@@ -1745,12 +1745,12 @@ fn encode_gdb_patterns(value: &str) -> String {
 
 /// Which region the application treats as home. Governs which of the two mode
 /// properties applies.
-pub const FAILOVER_HOME_REGION: &str = "failoverHomeRegion";
+pub const FAILOVER_HOME_REGION: &str = "failover_home_region";
 /// The mode that applies while the home region holds the writer.
-pub const ACTIVE_HOME_FAILOVER_MODE: &str = "activeHomeFailoverMode";
+pub const ACTIVE_HOME_FAILOVER_MODE: &str = "active_home_failover_mode";
 /// The mode that applies while the writer is somewhere else — the steady state
 /// for an application deployed in a reader-only region.
-pub const INACTIVE_HOME_FAILOVER_MODE: &str = "inactiveHomeFailoverMode";
+pub const INACTIVE_HOME_FAILOVER_MODE: &str = "inactive_home_failover_mode";
 
 /// Which hosts the GDB failover plugin may reconnect to, by region and role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1779,13 +1779,13 @@ impl GdbFailoverMode {
     /// The property value for this mode.
     pub fn as_str(self) -> &'static str {
         match self {
-            GdbFailoverMode::StrictWriter => "strict-writer",
-            GdbFailoverMode::StrictHomeReader => "strict-home-reader",
-            GdbFailoverMode::StrictOutOfHomeReader => "strict-out-of-home-reader",
-            GdbFailoverMode::StrictAnyReader => "strict-any-reader",
-            GdbFailoverMode::HomeReaderOrWriter => "home-reader-or-writer",
-            GdbFailoverMode::OutOfHomeReaderOrWriter => "out-of-home-reader-or-writer",
-            GdbFailoverMode::AnyReaderOrWriter => "any-reader-or-writer",
+            GdbFailoverMode::StrictWriter => "strict_writer",
+            GdbFailoverMode::StrictHomeReader => "strict_home_reader",
+            GdbFailoverMode::StrictOutOfHomeReader => "strict_out_of_home_reader",
+            GdbFailoverMode::StrictAnyReader => "strict_any_reader",
+            GdbFailoverMode::HomeReaderOrWriter => "home_reader_or_writer",
+            GdbFailoverMode::OutOfHomeReaderOrWriter => "out_of_home_reader_or_writer",
+            GdbFailoverMode::AnyReaderOrWriter => "any_reader_or_writer",
         }
     }
 
@@ -1793,10 +1793,10 @@ impl GdbFailoverMode {
     ///
     /// Takes `writer_region` as well as `home` because the writer is not always
     /// in the home region; a table keyed on `home` alone could not express
-    /// `strict-writer`.
+    /// `strict_writer`.
     ///
     /// A set, not a single value: a non-strict mode permits several landings.
-    /// `any-reader-or-writer` lists a writer in both regions even though only
+    /// `any_reader_or_writer` lists a writer in both regions even though only
     /// one exists — these are permitted landings, not a prediction.
     pub fn allowed(
         self,
@@ -1826,7 +1826,7 @@ impl GdbFailoverMode {
 
 /// How long a global-database connection waits for the first topology fetch.
 ///
-/// Read only by the `initialConnection` plugin; set unconditionally because it
+/// Read only by the `initial_connection` plugin; set unconditionally because it
 /// is harmless when the chain omits it.
 ///
 /// Guarantees the first fetch finished, not that both regions were discovered.
@@ -1834,14 +1834,14 @@ const GDB_INITIAL_TOPOLOGY_WAIT_MS: &str = "10000";
 
 /// Build a connection string for a global database test.
 ///
-/// Pins `wrapperDialect` so a region-filtering test cannot fail because dialect
+/// Pins `wrapper_dialect` so a region-filtering test cannot fail because dialect
 /// detection did not fire; detection has its own test.
 ///
-/// Uses a fresh `clusterId` per call so no two connections share a topology cache
+/// Uses a fresh `cluster_id` per call so no two connections share a topology cache
 /// or monitor — the monitor is keyed by cluster id and ignores injected settings
 /// once one exists, and nothing here can reset it between tests.
 ///
-/// `patterns` is `globalClusterInstanceHostPatterns`; `None` omits it, which must fail.
+/// `patterns` is `global_cluster_instance_host_patterns`; `None` omits it, which must fail.
 pub fn gdb_conn_str(
     driver: TestDriver,
     target: &Target,
@@ -1862,15 +1862,15 @@ pub fn gdb_conn_str(
             format!("dbname={}", encode_libpq_value(&target.dbname)),
             "sslmode=require".to_string(),
             // Encoded: an empty plugin list must reach the driver as `''`, since
-            // a bare `wrapperPlugins=` swallows the next token as its value.
-            format!("wrapperPlugins={}", encode_libpq_value(plugins)),
-            format!("wrapperDialect={dialect}"),
-            format!("clusterId=gdb-{}", uuid::Uuid::new_v4()),
-            format!("waitForInitialTopologyMs={GDB_INITIAL_TOPOLOGY_WAIT_MS}"),
+            // a bare `wrapper_plugins=` swallows the next token as its value.
+            format!("wrapper_plugins={}", encode_libpq_value(plugins)),
+            format!("wrapper_dialect={dialect}"),
+            format!("cluster_id=gdb-{}", uuid::Uuid::new_v4()),
+            format!("wait_for_initial_topology_ms={GDB_INITIAL_TOPOLOGY_WAIT_MS}"),
         ];
         if let Some(patterns) = patterns {
             parts.push(format!(
-                "globalClusterInstanceHostPatterns={}",
+                "global_cluster_instance_host_patterns={}",
                 encode_libpq_value(patterns)
             ));
         }
@@ -1881,13 +1881,13 @@ pub fn gdb_conn_str(
     }
 
     let mut query = format!(
-        "wrapperPlugins={plugins}&wrapperDialect={dialect}&clusterId=gdb-{}\
-         &waitForInitialTopologyMs={GDB_INITIAL_TOPOLOGY_WAIT_MS}",
+        "wrapper_plugins={plugins}&wrapper_dialect={dialect}&cluster_id=gdb-{}\
+         &wait_for_initial_topology_ms={GDB_INITIAL_TOPOLOGY_WAIT_MS}",
         uuid::Uuid::new_v4()
     );
     if let Some(patterns) = patterns {
         query.push_str(&format!(
-            "&globalClusterInstanceHostPatterns={}",
+            "&global_cluster_instance_host_patterns={}",
             encode_gdb_patterns(patterns)
         ));
     }
@@ -2175,12 +2175,12 @@ mod tests {
             password: "p".into(),
             dbname: "d".into(),
         };
-        // sqlx disables plugins via the wrapper's own key `wrapperPlugins=`
+        // sqlx disables plugins via the wrapper's own key `wrapper_plugins=`
         // (empty = no plugins).
-        assert!(sqlx_pg_url(&target).contains("wrapperPlugins="));
+        assert!(sqlx_pg_url(&target).contains("wrapper_plugins="));
         assert!(!sqlx_pg_url(&target).contains("plugins=none"));
-        assert!(sqlx_mysql_url(&target).contains("wrapperPlugins="));
-        assert!(!tokio_conn_str(&target).contains("wrapperPlugins"));
+        assert!(sqlx_mysql_url(&target).contains("wrapper_plugins="));
+        assert!(!tokio_conn_str(&target).contains("wrapper_plugins"));
         assert!(tokio_conn_str(&target).contains("sslmode=require"));
     }
 
@@ -2229,21 +2229,21 @@ mod tests {
             props.sqlx_pg_url(&target),
             props.sqlx_mysql_url(&target),
         ] {
-            assert!(conn_str.contains("wrapperPlugins=iam"), "{conn_str}");
-            assert!(conn_str.contains("iamRegion=us-east-2"), "{conn_str}");
-            assert!(!conn_str.contains("iamHost"), "{conn_str}");
+            assert!(conn_str.contains("wrapper_plugins=iam"), "{conn_str}");
+            assert!(conn_str.contains("iam_region=us-east-2"), "{conn_str}");
+            assert!(!conn_str.contains("iam_host"), "{conn_str}");
         }
         // The MySQL path needs both, or the token is refused or sent unencrypted.
         assert!(
             props
                 .sqlx_mysql_url(&target)
-                .contains("allowsCleartextPassword=true")
+                .contains("allows_cleartext_password=true")
         );
         assert!(props.sqlx_mysql_url(&target).contains("ssl-mode=required"));
     }
 
     /// The IP-address case connects to an address while the token must be signed for
-    /// the hostname, so `iamHost` has to reach every driver's string.
+    /// the hostname, so `iam_host` has to reach every driver's string.
     #[test]
     fn iam_host_override_is_rendered_for_every_driver() {
         let mut props = iam_props("anypassword");
@@ -2256,17 +2256,17 @@ mod tests {
         assert!(
             props
                 .tokio_conn_str(&target)
-                .contains("iamHost=instance-1.xyz.us-east-2.rds.amazonaws.com")
+                .contains("iam_host=instance-1.xyz.us-east-2.rds.amazonaws.com")
         );
         assert!(
             props
                 .sqlx_pg_url(&target)
-                .contains("iamHost=instance-1.xyz.us-east-2.rds.amazonaws.com")
+                .contains("iam_host=instance-1.xyz.us-east-2.rds.amazonaws.com")
         );
         assert!(
             props
                 .sqlx_mysql_url(&target)
-                .contains("iamHost=instance-1.xyz.us-east-2.rds.amazonaws.com")
+                .contains("iam_host=instance-1.xyz.us-east-2.rds.amazonaws.com")
         );
     }
 
@@ -2297,23 +2297,23 @@ mod tests {
             password: "p".into(),
             dbname: "d".into(),
         };
-        let opts = WrapperOpts::with_plugins("initialConnection")
-            .prop("endpointSubstitutionRole", "none")
-            .prop("initialConnectionHostSelectorStrategy", "roundRobin");
+        let opts = WrapperOpts::with_plugins("initial_connection")
+            .prop("endpoint_substitution_role", "none")
+            .prop("initial_connection_host_selector_strategy", "round_robin");
 
         let pg = sqlx_pg_url_with_opts(&target, &opts);
-        assert!(pg.contains("wrapperPlugins=initialConnection"));
-        assert!(pg.contains("endpointSubstitutionRole=none"));
-        assert!(pg.contains("initialConnectionHostSelectorStrategy=roundRobin"));
+        assert!(pg.contains("wrapper_plugins=initial_connection"));
+        assert!(pg.contains("endpoint_substitution_role=none"));
+        assert!(pg.contains("initial_connection_host_selector_strategy=round_robin"));
         assert!(pg.contains("sslmode=require"));
 
         let mysql = sqlx_mysql_url_with_opts(&target, &opts);
-        assert!(mysql.contains("wrapperPlugins=initialConnection"));
-        assert!(mysql.contains("endpointSubstitutionRole=none"));
+        assert!(mysql.contains("wrapper_plugins=initial_connection"));
+        assert!(mysql.contains("endpoint_substitution_role=none"));
 
         let tokio = tokio_conn_str_with_opts(&target, &opts);
-        assert!(tokio.contains("wrapperPlugins=initialConnection"));
-        assert!(tokio.contains("endpointSubstitutionRole=none"));
+        assert!(tokio.contains("wrapper_plugins=initial_connection"));
+        assert!(tokio.contains("endpoint_substitution_role=none"));
         assert!(tokio.contains("sslmode=require"));
         // Space-separated (libpq), not &-separated.
         assert!(!tokio.contains('&'));
@@ -2328,10 +2328,10 @@ mod tests {
             password: "p".into(),
             dbname: "d".into(),
         };
-        let opts = WrapperOpts::with_plugins("initialConnection");
+        let opts = WrapperOpts::with_plugins("initial_connection");
         // No extra props -> query ends right after the plugins value.
         assert!(
-            sqlx_pg_url_with_opts(&target, &opts).ends_with("wrapperPlugins=initialConnection")
+            sqlx_pg_url_with_opts(&target, &opts).ends_with("wrapper_plugins=initial_connection")
         );
     }
 
@@ -2416,15 +2416,15 @@ mod tests {
             props.sqlx_mysql_url(&target),
         ] {
             assert!(
-                conn_str.contains("wrapperPlugins=awsSecretsManager"),
+                conn_str.contains("wrapper_plugins=aws_secrets_manager"),
                 "{conn_str}"
             );
             assert!(
-                conn_str.contains("secretsManagerSecretId=my-secret"),
+                conn_str.contains("secrets_manager_secret_id=my-secret"),
                 "{conn_str}"
             );
             assert!(
-                conn_str.contains("secretsManagerRegion=us-east-2"),
+                conn_str.contains("secrets_manager_region=us-east-2"),
                 "{conn_str}"
             );
         }
@@ -2454,7 +2454,7 @@ mod tests {
         let props = sm_props("my-secret");
         let url = props.sqlx_mysql_url(&iam_target());
         assert!(url.contains("ssl-mode=required"), "{url}");
-        assert!(!url.contains("allowsCleartextPassword"), "{url}");
+        assert!(!url.contains("allows_cleartext_password"), "{url}");
     }
 
     /// The ARN form omits the region so the plugin resolves it from the ARN; the
@@ -2465,10 +2465,10 @@ mod tests {
         let props = AwsSecretsManagerProps::with_arn(arn);
         let url = props.sqlx_pg_url(&iam_target());
         assert!(
-            url.contains(&format!("secretsManagerSecretId={arn}")),
+            url.contains(&format!("secrets_manager_secret_id={arn}")),
             "{url}"
         );
-        assert!(!url.contains("secretsManagerRegion="), "{url}");
+        assert!(!url.contains("secrets_manager_region="), "{url}");
     }
 
     /// Optional endpoint and custom JSON key overrides reach the driver string.
@@ -2483,15 +2483,15 @@ mod tests {
         };
         let url = props.sqlx_pg_url(&iam_target());
         assert!(
-            url.contains("secretsManagerEndpoint=https://secrets.example.com"),
+            url.contains("secrets_manager_endpoint=https://secrets.example.com"),
             "{url}"
         );
         assert!(
-            url.contains("secretsManagerSecretUsernameProperty=db_user"),
+            url.contains("secrets_manager_secret_username_property=db_user"),
             "{url}"
         );
         assert!(
-            url.contains("secretsManagerSecretPasswordProperty=db_pass"),
+            url.contains("secrets_manager_secret_password_property=db_pass"),
             "{url}"
         );
     }
@@ -2514,10 +2514,10 @@ mod tests {
         let url = bg_conn_str_with_auth(TestDriver::SqlxMysql, &bg_target(), BgAuth::Password);
         assert!(url.contains("admin:p%40ss%2Fword@"), "{url}");
         assert!(
-            url.contains("wrapperPlugins=initialConnection,failover,bg"),
+            url.contains("wrapper_plugins=initial_connection,failover,bg"),
             "{url}"
         );
-        assert!(!url.contains("allowsCleartextPassword"), "{url}");
+        assert!(!url.contains("allows_cleartext_password"), "{url}");
     }
 
     /// The token travels in the password field, so MySQL needs cleartext auth over
@@ -2535,14 +2535,14 @@ mod tests {
         assert!(url.contains("jane_doe@"), "{url}");
         assert!(!url.contains("p%40ss"), "{url}");
         assert!(
-            url.contains("ssl-mode=required&allowsCleartextPassword=true"),
+            url.contains("ssl-mode=required&allows_cleartext_password=true"),
             "{url}"
         );
         assert!(
-            url.contains("wrapperPlugins=initialConnection,failover,bg,iam"),
+            url.contains("wrapper_plugins=initial_connection,failover,bg,iam"),
             "{url}"
         );
-        assert!(url.contains("&iamRegion=us-east-2"), "{url}");
+        assert!(url.contains("&iam_region=us-east-2"), "{url}");
     }
 
     /// Both credentials come from the secret, so no userinfo may appear; and unlike
@@ -2559,13 +2559,16 @@ mod tests {
         );
         assert_eq!(url.matches('@').count(), 0, "{url}");
         assert!(url.contains("ssl-mode=required"), "{url}");
-        assert!(!url.contains("allowsCleartextPassword"), "{url}");
+        assert!(!url.contains("allows_cleartext_password"), "{url}");
         assert!(
-            url.contains("wrapperPlugins=initialConnection,failover,bg,awsSecretsManager"),
+            url.contains("wrapper_plugins=initial_connection,failover,bg,aws_secrets_manager"),
             "{url}"
         );
-        assert!(url.contains("&secretsManagerSecretId=my-secret"), "{url}");
-        assert!(url.contains("&secretsManagerRegion=us-east-2"), "{url}");
+        assert!(
+            url.contains("&secrets_manager_secret_id=my-secret"),
+            "{url}"
+        );
+        assert!(url.contains("&secrets_manager_region=us-east-2"), "{url}");
     }
 
     #[test]
@@ -2725,7 +2728,7 @@ mod tests {
     }
 
     /// Unencoded, these reserved characters truncate the
-    /// `clusterInstanceHostPattern` and topology resolves to the real endpoints.
+    /// `cluster_instance_host_pattern` and topology resolves to the real endpoints.
     #[test]
     fn encode_query_value_escapes_the_pattern_metacharacters() {
         assert_eq!(
@@ -2750,18 +2753,18 @@ mod tests {
     #[test]
     fn failover_conn_str_percent_encodes_the_pattern_on_the_url_paths() {
         let target = failover_target();
-        let extra = [("failoverMode", "strict-reader")];
+        let extra = [("failover_mode", "strict_reader")];
 
         for driver in [TestDriver::SqlxPostgres, TestDriver::SqlxMysql] {
             let url = failover_conn_str(driver, &target, TEST_PATTERN, "failover", &extra);
             assert!(
                 url.contains(
-                    "clusterInstanceHostPattern=%3F.xyz.us-east-2.rds.amazonaws.com.proxied%3A8666"
+                    "cluster_instance_host_pattern=%3F.xyz.us-east-2.rds.amazonaws.com.proxied%3A8666"
                 ),
                 "{driver:?} did not percent-encode the pattern: {url}"
             );
-            assert!(url.contains("wrapperPlugins=failover"), "{url}");
-            assert!(url.contains("failoverMode=strict-reader"), "{url}");
+            assert!(url.contains("wrapper_plugins=failover"), "{url}");
+            assert!(url.contains("failover_mode=strict_reader"), "{url}");
         }
 
         assert!(
@@ -2796,9 +2799,12 @@ mod tests {
             TestDriver::SqlxPostgres,
             TestDriver::SqlxMysql,
         ] {
-            let s = failover_conn_str(driver, &target, TEST_PATTERN, "gdbFailover", &[]);
-            assert!(s.contains("wrapperPlugins=gdbFailover"), "{driver:?}: {s}");
-            assert!(!s.contains("wrapperPlugins=failover&"), "{driver:?}: {s}");
+            let s = failover_conn_str(driver, &target, TEST_PATTERN, "gdb_failover", &[]);
+            assert!(
+                s.contains("wrapper_plugins=gdb_failover"),
+                "{driver:?}: {s}"
+            );
+            assert!(!s.contains("wrapper_plugins=failover&"), "{driver:?}: {s}");
         }
     }
 
@@ -2811,15 +2817,15 @@ mod tests {
             &failover_target(),
             TEST_PATTERN,
             "failover",
-            &[("failoverTimeoutMs", "1000")],
+            &[("failover_timeout_ms", "1000")],
         );
         assert!(
-            conn_str.contains(&format!("clusterInstanceHostPattern={TEST_PATTERN}")),
+            conn_str.contains(&format!("cluster_instance_host_pattern={TEST_PATTERN}")),
             "{conn_str}"
         );
         assert!(!conn_str.contains("%3F"), "{conn_str}");
-        assert!(conn_str.contains("wrapperPlugins=failover"), "{conn_str}");
-        assert!(conn_str.contains("failoverTimeoutMs=1000"), "{conn_str}");
+        assert!(conn_str.contains("wrapper_plugins=failover"), "{conn_str}");
+        assert!(conn_str.contains("failover_timeout_ms=1000"), "{conn_str}");
         assert!(conn_str.contains("sslmode=require"), "{conn_str}");
     }
 
@@ -3106,8 +3112,8 @@ mod tests {
             "",
             &[],
         );
-        assert!(first.contains("clusterId=gdb-"), "{first}");
-        assert!(second.contains("clusterId=gdb-"), "{second}");
+        assert!(first.contains("cluster_id=gdb-"), "{first}");
+        assert!(second.contains("cluster_id=gdb-"), "{second}");
         assert_ne!(first, second, "two connections must not share a cluster id");
     }
 
@@ -3124,14 +3130,14 @@ mod tests {
                 &target,
                 DatabaseEngine::Pg,
                 Some("[us-east-2]?.a:5432"),
-                "initialConnection,failover",
+                "initial_connection,failover",
                 &[],
             );
             assert!(
-                s.contains("waitForInitialTopologyMs=10000"),
+                s.contains("wait_for_initial_topology_ms=10000"),
                 "{driver:?}: {s}"
             );
-            assert!(s.contains("clusterId=gdb-"), "{driver:?}: {s}");
+            assert!(s.contains("cluster_id=gdb-"), "{driver:?}: {s}");
         }
     }
 
@@ -3147,13 +3153,13 @@ mod tests {
             "",
             &[],
         );
-        assert!(!s.contains("globalClusterInstanceHostPatterns"), "{s}");
+        assert!(!s.contains("global_cluster_instance_host_patterns"), "{s}");
     }
 
     /// On the libpq path an empty plugin list must be quoted, not sent bare.
     ///
-    /// That parser reads the next token as the value, so `wrapperPlugins= ` takes
-    /// `wrapperDialect=...` as its value. Dropping the key is not equivalent:
+    /// That parser reads the next token as the value, so `wrapper_plugins= ` takes
+    /// `wrapper_dialect=...` as its value. Dropping the key is not equivalent:
     /// absent selects `DEFAULT_PLUGINS`, empty selects none.
     #[test]
     fn gdb_conn_str_quotes_an_empty_plugin_list_on_the_libpq_path() {
@@ -3165,8 +3171,11 @@ mod tests {
             "",
             &[],
         );
-        assert!(libpq.contains("wrapperPlugins=''"), "{libpq}");
-        assert!(libpq.contains("wrapperDialect=global-aurora-pg"), "{libpq}");
+        assert!(libpq.contains("wrapper_plugins=''"), "{libpq}");
+        assert!(
+            libpq.contains("wrapper_dialect=global_aurora_pg"),
+            "{libpq}"
+        );
 
         // A non-empty list needs no quoting and reaches the driver verbatim.
         let with_plugins = gdb_conn_str(
@@ -3174,11 +3183,11 @@ mod tests {
             &gdb_target(),
             DatabaseEngine::Pg,
             None,
-            "gdbFailover",
+            "gdb_failover",
             &[],
         );
         assert!(
-            with_plugins.contains("wrapperPlugins=gdbFailover"),
+            with_plugins.contains("wrapper_plugins=gdb_failover"),
             "{with_plugins}"
         );
     }
@@ -3319,16 +3328,16 @@ mod tests {
     #[test]
     fn mode_property_values_are_kebab_case() {
         use GdbFailoverMode::*;
-        assert_eq!(StrictWriter.as_str(), "strict-writer");
-        assert_eq!(StrictHomeReader.as_str(), "strict-home-reader");
-        assert_eq!(StrictOutOfHomeReader.as_str(), "strict-out-of-home-reader");
-        assert_eq!(StrictAnyReader.as_str(), "strict-any-reader");
-        assert_eq!(HomeReaderOrWriter.as_str(), "home-reader-or-writer");
+        assert_eq!(StrictWriter.as_str(), "strict_writer");
+        assert_eq!(StrictHomeReader.as_str(), "strict_home_reader");
+        assert_eq!(StrictOutOfHomeReader.as_str(), "strict_out_of_home_reader");
+        assert_eq!(StrictAnyReader.as_str(), "strict_any_reader");
+        assert_eq!(HomeReaderOrWriter.as_str(), "home_reader_or_writer");
         assert_eq!(
             OutOfHomeReaderOrWriter.as_str(),
-            "out-of-home-reader-or-writer"
+            "out_of_home_reader_or_writer"
         );
-        assert_eq!(AnyReaderOrWriter.as_str(), "any-reader-or-writer");
+        assert_eq!(AnyReaderOrWriter.as_str(), "any_reader_or_writer");
 
         let spellings: std::collections::HashSet<&str> =
             GdbFailoverMode::ALL.iter().map(|m| m.as_str()).collect();

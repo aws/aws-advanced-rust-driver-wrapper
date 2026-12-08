@@ -14,7 +14,7 @@
 
 //! Read/write splitting plugins — route reads to readers and writes to the writer.
 //!
-//! The plugin is `autoReadWriteSplitting` ([`AutoReadWriteSplittingPlugin`]): SQL-routed,
+//! The plugin is `auto_read_write_splitting` ([`AutoReadWriteSplittingPlugin`]): SQL-routed,
 //! topology-aware splitting with a sticky reader. It is built around an orchestration
 //! engine (`RwSplitEngine`) that delegates its decisions to a
 //! bundle of injected helpers (`RwSplitHelpers`).
@@ -28,7 +28,7 @@
 //! - **SQL routing** — the routing decision for a call (`SqlRoutingSignal::resolve`).
 //!   Routing is SQL-driven only: the driver wrappers expose no call to mark a
 //!   connection read-only, so applications declare read-only in SQL, which the SQL
-//!   signal routes and `assumeWriteTransaction` honors.
+//!   signal routes and `assume_write_transaction` honors.
 //! - **Reader/writer resolution** — `ReaderResolverSeam::resolve_reader_host` and
 //!   `WriterResolverSeam::resolve_writer_host`.
 //! - **Connection switch** — engine `perform_switch`, `SwitchGate`,
@@ -54,12 +54,12 @@ pub use auto_rw_plugin::AutoReadWriteSplittingPlugin;
 
 /// The host-selection strategy used to pick a reader when routing a read.
 ///
-/// Distinct from `initialConnectionHostSelectorStrategy`
+/// Distinct from `initial_connection_host_selector_strategy`
 /// ([`INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY`](crate::plugins::initial_connection_plugin::INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY)):
 /// that one picks the host for the one-time initial connection, while this one picks a
 /// reader on every read-routing switch. They are separate knobs on purpose.
 pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
-    "readerHostSelectorStrategy",
+    "reader_host_selector_strategy",
     Some(crate::host_selector::STRATEGY_RANDOM),
     "The strategy used to select a reader host when routing a read-only query.",
 );
@@ -69,7 +69,7 @@ pub const READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
 /// The read/write splitting plugin owns this verification itself rather than relying
 /// on the initial-connection plugin. Defaults to `true`.
 pub const VERIFY_INITIAL_CONNECTION_ROLE: WrapperProperty = WrapperProperty::with_choices(
-    "verifyInitialConnectionRole",
+    "verify_initial_connection_role",
     Some("true"),
     "Whether to verify the role of the initial connection by querying the database.",
     &["true", "false"],
@@ -82,7 +82,7 @@ pub const VERIFY_INITIAL_CONNECTION_ROLE: WrapperProperty = WrapperProperty::wit
 /// on. A session declared read-only is exempt. Disabled by default: it gives up read
 /// offloading for transactional reads.
 pub const ASSUME_WRITE_TRANSACTION: WrapperProperty = WrapperProperty::with_choices(
-    "assumeWriteTransaction",
+    "assume_write_transaction",
     Some("false"),
     "Treat a transaction that was not declared read-only as read-write, routing its \
      reads to the writer.",
@@ -97,7 +97,7 @@ pub const ASSUME_WRITE_TRANSACTION: WrapperProperty = WrapperProperty::with_choi
 /// how long a parked connection is held, which also bounds how long a pooled connection
 /// stays checked out while parked.
 pub const CACHED_READER_KEEP_ALIVE_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
-    "cachedReaderKeepAliveTimeoutMs",
+    "cached_reader_keep_alive_timeout_ms",
     Some("0"),
     "How long (ms) a cached reader connection is kept for reuse; 0 means indefinitely.",
 );

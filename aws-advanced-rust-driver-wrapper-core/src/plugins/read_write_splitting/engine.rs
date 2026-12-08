@@ -87,7 +87,7 @@ pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
 /// its own seam bundle from the connection's properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RwSplitVariant {
-    /// SQL-routed, topology-aware (`autoReadWriteSplitting`).
+    /// SQL-routed, topology-aware (`auto_read_write_splitting`).
     Auto,
 }
 
@@ -316,7 +316,7 @@ impl RwSplitEngine {
     }
 
     /// Resolve the role the current call should run against, from the method being run,
-    /// the parsed SQL analysis (`ctx.sql_context()`, produced by the `sqlParser`
+    /// the parsed SQL analysis (`ctx.sql_context()`, produced by the `sql_parser`
     /// plugin), and the session of the connection the call runs on, by delegating to the
     /// configured routing-signal seam.
     ///
@@ -939,7 +939,7 @@ mod tests {
         );
     }
 
-    /// `assumeWriteTransaction` is off by default, and the bundle honors it when set: a
+    /// `assume_write_transaction` is off by default, and the bundle honors it when set: a
     /// plain read inside a transaction goes to a reader by default and to the writer
     /// when the setting is on.
     #[test]
@@ -1002,7 +1002,7 @@ mod tests {
             helpers.reader_resolver,
             ReaderResolverSeam::Topology(TopologyReaderResolver::new(STRATEGY_RANDOM))
         );
-        // Verification defaults to on (verifyInitialConnectionRole default "true").
+        // Verification defaults to on (verify_initial_connection_role default "true").
         assert_eq!(
             helpers.initial_connection_handler,
             InitialConnectionHandlerSeam::VerifyRole(VerifyRoleOnConnect::new(
@@ -1015,7 +1015,7 @@ mod tests {
     #[test]
     fn auto_reads_reader_strategy_from_props() {
         let mut props = Properties::new();
-        props.set("readerHostSelectorStrategy", STRATEGY_ROUND_ROBIN);
+        props.set("reader_host_selector_strategy", STRATEGY_ROUND_ROBIN);
         let helpers = RwSplitVariant::Auto.build_helpers(&props);
         // Both the reader resolver and the initial-connection handler get the strategy.
         assert_eq!(
@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     fn auto_respects_verify_initial_connection_role_false() {
         let mut props = Properties::new();
-        props.set("verifyInitialConnectionRole", "false");
+        props.set("verify_initial_connection_role", "false");
         let helpers = RwSplitVariant::Auto.build_helpers(&props);
         assert_eq!(
             helpers.initial_connection_handler,

@@ -980,7 +980,7 @@ async fn open_any_connection_and_update_topology(
     if rds_utils::is_region_known_inaccessible(&topo_ctx.initial_host_spec.host, accessible_regions)
     {
         shared.record_fatal_error(format!(
-            "Host '{}' is in a region that 'gdbAccessibleRegions' does not list. Topology \
+            "Host '{}' is in a region that 'gdb_accessible_regions' does not list. Topology \
              cannot be discovered through a host the application cannot reach.",
             topo_ctx.initial_host_spec.host
         ));
@@ -1801,7 +1801,7 @@ async fn connect_with_timeout(
     props: &Properties,
 ) -> Result<Box<dyn MonitoringConnection>, Error> {
     let timeout_ms = props
-        .get("connectTimeout")
+        .get("connect_timeout")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(5000);
 
@@ -1816,7 +1816,7 @@ async fn connect_with_timeout(
     }
 }
 
-/// Builds monitoring-specific properties by stripping `topology-monitoring-` prefixed
+/// Builds monitoring-specific properties by stripping `topology_monitoring_` prefixed
 /// overrides and applying default 5s connect and socket timeouts.
 fn build_monitoring_properties(props: &Properties) -> Properties {
     let mut monitoring_props = props.clone();
@@ -2069,8 +2069,8 @@ mod tests {
     // ─── build_monitoring_properties tests ──────────────────────────────────────
 
     #[rstest::rstest]
-    #[case::connect("connectTimeout")]
-    #[case::socket("socketTimeout")]
+    #[case::connect("connect_timeout")]
+    #[case::socket("socket_timeout")]
     fn build_monitoring_properties_adds_default_timeout(#[case] key: &str) {
         let props = Properties::new();
         let monitoring = build_monitoring_properties(&props);
@@ -2078,8 +2078,8 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::connect("connectTimeout")]
-    #[case::socket("socketTimeout")]
+    #[case::connect("connect_timeout")]
+    #[case::socket("socket_timeout")]
     fn build_monitoring_properties_preserves_explicit_timeout(#[case] key: &str) {
         let mut props = Properties::new();
         props.set(key, "10000");
@@ -2090,22 +2090,22 @@ mod tests {
     #[test]
     fn build_monitoring_properties_prefixed_socket_timeout_wins() {
         let mut props = Properties::new();
-        props.set("socketTimeout", "60000");
-        props.set("topology-monitoring-socketTimeout", "2000");
+        props.set("socket_timeout", "60000");
+        props.set("topology_monitoring_socket_timeout", "2000");
         let monitoring = build_monitoring_properties(&props);
-        assert_eq!(monitoring.get("socketTimeout"), Some("2000"));
+        assert_eq!(monitoring.get("socket_timeout"), Some("2000"));
     }
 
     #[test]
     fn build_monitoring_properties_strips_prefix_and_applies_override() {
         let mut props = Properties::new();
-        props.set("connectTimeout", "3000");
-        props.set("topology-monitoring-connectTimeout", "8000");
+        props.set("connect_timeout", "3000");
+        props.set("topology_monitoring_connect_timeout", "8000");
         let monitoring = build_monitoring_properties(&props);
-        assert_eq!(monitoring.get("connectTimeout"), Some("8000"));
+        assert_eq!(monitoring.get("connect_timeout"), Some("8000"));
         assert!(
             monitoring
-                .get("topology-monitoring-connectTimeout")
+                .get("topology_monitoring_connect_timeout")
                 .is_none()
         );
     }
@@ -2114,13 +2114,13 @@ mod tests {
     fn build_monitoring_properties_applies_multiple_overrides() {
         let mut props = Properties::new();
         props.set("host", "original.host");
-        props.set("topology-monitoring-host", "monitoring.host");
-        props.set("topology-monitoring-port", "9999");
+        props.set("topology_monitoring_host", "monitoring.host");
+        props.set("topology_monitoring_port", "9999");
         let monitoring = build_monitoring_properties(&props);
         assert_eq!(monitoring.get("host"), Some("monitoring.host"));
         assert_eq!(monitoring.get("port"), Some("9999"));
-        assert!(monitoring.get("topology-monitoring-host").is_none());
-        assert!(monitoring.get("topology-monitoring-port").is_none());
+        assert!(monitoring.get("topology_monitoring_host").is_none());
+        assert!(monitoring.get("topology_monitoring_port").is_none());
     }
 
     #[test]
@@ -2905,7 +2905,7 @@ mod tests {
         });
 
         let mut props = Properties::new();
-        props.set("connectTimeout", "50");
+        props.set("connect_timeout", "50");
 
         let start = Instant::now();
         let result = connect_with_timeout(&slow_connect, test_host_spec(), &props).await;
@@ -2918,7 +2918,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_with_timeout_uses_default_5s_when_no_prop() {
-        // Verify that without a connectTimeout property, the function uses the
+        // Verify that without a connect_timeout property, the function uses the
         // 5000ms default. We use a 100ms sleep connect_fn so that if the timeout
         // were incorrectly set to 0 or very small, it would fail.
         let connect: MonitoringConnectFn = Arc::new(|_host, _props| {

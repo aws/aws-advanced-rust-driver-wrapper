@@ -74,10 +74,10 @@ impl ConnectionStringParser for SqlxMySqlConnectionStringParser {
             .get_string(props)
             .unwrap_or("mysql");
         // Forward only real driver parameters. Drop the driver keys handled
-        // explicitly above, and drop wrapper-owned props (e.g. wrapperPlugins,
-        // clusterId) so they never reach the underlying MySQL connection.
+        // explicitly above, and drop wrapper-owned props (e.g. wrapper_plugins,
+        // cluster_id) so they never reach the underlying MySQL connection.
         //
-        // `allowsCleartextPassword` is wrapper owned, but we need to pass it to driver dialect's
+        // `allows_cleartext_password` is wrapper owned, but we need to pass it to driver dialect's
         // `create_client_wrapper` method so we could call the correct target driver connect method.
         // sqlx's own MySQL parser ignores query keys it does not know
         // (`sqlx-mysql/src/options/parse.rs`), so passing it to through is fine.
@@ -123,10 +123,10 @@ mod tests {
         let url = SqlxMySqlConnectionStringParser.build_url(&props, "db.example.com", 3306);
 
         assert!(
-            !url.contains("wrapperPlugins"),
-            "url leaked wrapperPlugins: {url}"
+            !url.contains("wrapper_plugins"),
+            "url leaked wrapper_plugins: {url}"
         );
-        assert!(!url.contains("clusterId"), "url leaked clusterId: {url}");
+        assert!(!url.contains("cluster_id"), "url leaked cluster_id: {url}");
     }
 
     /// The MySQL + IAM path end to end at the parser level, including the
@@ -138,7 +138,7 @@ mod tests {
     fn cleartext_flag_survives_the_build_and_reparse_round_trip() {
         let parser = SqlxMySqlConnectionStringParser;
         let props = parser
-            .parse("mysql://dbadmin@db.example.com:3306/mydb?allowsCleartextPassword=true")
+            .parse("mysql://dbadmin@db.example.com:3306/mydb?allows_cleartext_password=true")
             .unwrap();
         assert!(property_definition::ALLOWS_CLEARTEXT_PASSWORD.get_bool(&props));
 
@@ -165,7 +165,7 @@ mod tests {
         property_definition::ALLOWS_CLEARTEXT_PASSWORD.set(&mut props, "true");
 
         let url = SqlxMySqlConnectionStringParser.build_url(&props, "db.example.com", 3306);
-        assert!(url.contains("allowsCleartextPassword=true"), "url: {url}");
+        assert!(url.contains("allows_cleartext_password=true"), "url: {url}");
 
         let options = sqlx::mysql::MySqlConnectOptions::from_str(&url)
             .unwrap_or_else(|e| panic!("sqlx rejected build_url output: {url}: {e}"));

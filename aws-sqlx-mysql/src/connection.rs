@@ -86,7 +86,7 @@ pub struct AwsMySqlConnection {
 
 impl AwsMySqlConnection {
     /// Open a connection using the shared `App` for cluster-scoped services,
-    /// applying the profile named by `wrapperProfileName` in the URL, if any.
+    /// applying the profile named by `wrapper_profile_name` in the URL, if any.
     /// An unregistered profile name is a configuration error.
     ///
     /// The `App` reference must outlive the returned future.

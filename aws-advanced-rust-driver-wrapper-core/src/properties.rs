@@ -34,10 +34,10 @@ pub struct Properties {
 /// Property names whose values must never be rendered: a credential, or an
 /// identifier that locates one.
 ///
-/// Matched whole-key, not by substring: `iamTokenExpiration` and
-/// `iamAccessTokenPropertyName` both contain "token" but are not secrets, and
+/// Matched whole-key, not by substring: `iam_token_expiration` and
+/// `iam_access_token_property_name` both contain "token" but are not secrets, and
 /// masking the latter would hide where the auth token was routed.
-pub const MASKED_PROPERTIES: &[&str] = &["password", "idpPassword", "secretsManagerSecretId"];
+pub const MASKED_PROPERTIES: &[&str] = &["password", "idp_password", "secrets_manager_secret_id"];
 
 impl fmt::Debug for Properties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -281,8 +281,8 @@ mod tests {
     #[rstest]
     fn debug_does_not_mask_token_named_non_secrets() {
         let mut props = Properties::new();
-        props.set("iamTokenExpiration", "870");
-        props.set("iamAccessTokenPropertyName", "authToken");
+        props.set("iam_token_expiration", "870");
+        props.set("iam_access_token_property_name", "authToken");
 
         let debug = format!("{:?}", props);
         assert!(debug.contains("870"));
@@ -322,39 +322,39 @@ mod tests {
 
     #[fixture]
     fn wrapper_prop() -> WrapperProperty {
-        WrapperProperty::new("testProp", Some("default"), "A test")
+        WrapperProperty::new("test_prop", Some("default"), "A test")
     }
 
     #[fixture]
     fn wrapper_prop_no_default() -> WrapperProperty {
-        WrapperProperty::new("testPropNoDefault", None, "No default")
+        WrapperProperty::new("test_prop_no_default", None, "No default")
     }
 
     #[fixture]
     fn bool_wrapper_prop() -> WrapperProperty {
-        WrapperProperty::new("boolProp", Some("true"), "A bool property")
+        WrapperProperty::new("bool_prop", Some("true"), "A bool property")
     }
 
     #[fixture]
     fn int_wrapper_prop() -> WrapperProperty {
-        WrapperProperty::new("intProp", Some("42"), "An int property")
+        WrapperProperty::new("int_prop", Some("42"), "An int property")
     }
 
     #[fixture]
     fn required_wrapper_prop() -> WrapperProperty {
-        WrapperProperty::required("requiredProp", None, "A required prop")
+        WrapperProperty::required("required_prop", None, "A required prop")
     }
 
     #[fixture]
     fn wrapper_prop_with_choices() -> WrapperProperty {
-        WrapperProperty::with_choices("choiceProp", Some("a"), "Pick one", &["a", "b", "c"])
+        WrapperProperty::with_choices("choice_prop", Some("a"), "Pick one", &["a", "b", "c"])
     }
     // -- get_string --
 
     #[rstest]
     fn get_string_returns_value_from_props() {
         let mut props = Properties::new();
-        props.set("testProp", "override");
+        props.set("test_prop", "override");
         assert_eq!(wrapper_prop().get_string(&props), Some("override"));
     }
 
@@ -381,7 +381,7 @@ mod tests {
     #[case::empty("", false)]
     fn get_bool_parses_correctly(#[case] value: &str, #[case] expected: bool) {
         let mut props = Properties::new();
-        props.set("boolProp", value);
+        props.set("bool_prop", value);
         assert_eq!(bool_wrapper_prop().get_bool(&props), expected);
     }
 
@@ -402,7 +402,7 @@ mod tests {
     #[rstest]
     fn get_i64_parses_value_from_props() {
         let mut props = Properties::new();
-        props.set("intProp", "99");
+        props.set("int_prop", "99");
         assert_eq!(int_wrapper_prop().get_i64(&props), Some(99));
     }
 
@@ -415,7 +415,7 @@ mod tests {
     #[rstest]
     fn get_i64_returns_none_for_non_numeric() {
         let mut props = Properties::new();
-        props.set("intProp", "not_a_number");
+        props.set("int_prop", "not_a_number");
         assert_eq!(int_wrapper_prop().get_i64(&props), None);
     }
 
@@ -428,14 +428,14 @@ mod tests {
     #[rstest]
     fn get_i64_handles_negative_values() {
         let mut props = Properties::new();
-        props.set("intProp", "-100");
+        props.set("int_prop", "-100");
         assert_eq!(int_wrapper_prop().get_i64(&props), Some(-100));
     }
 
     #[rstest]
     fn get_i64_returns_none_for_overflow() {
         let mut props = Properties::new();
-        props.set("intProp", "99999999999999999999999");
+        props.set("int_prop", "99999999999999999999999");
         assert_eq!(int_wrapper_prop().get_i64(&props), None);
     }
 
@@ -449,7 +449,7 @@ mod tests {
     #[case::overflow("99999999999999999999999", 42)]
     fn get_positive_ms_falls_back_on_unusable_values(#[case] value: &str, #[case] expected: u64) {
         let mut props = Properties::new();
-        props.set("intProp", value);
+        props.set("int_prop", value);
         assert_eq!(int_wrapper_prop().get_positive_ms(&props, 42), expected);
     }
 

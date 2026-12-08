@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `autoReadWriteSplitting` plugin integration tests.
+//! `auto_read_write_splitting` plugin integration tests.
 //!
 //! The plugin picks the instance from the SQL: a plain read goes to a reader,
 //! anything else goes to the writer, and a `/*@reader*/`, `/*@writer*/` or
@@ -44,8 +44,8 @@ use common::{
 type RwApp = TestApp<ProxiedTls>;
 type RwConn = TestConn<ProxiedTls>;
 
-const PLUGINS: &str = "sqlParser,autoReadWriteSplitting";
-const PLUGINS_WITH_FAILOVER: &str = "sqlParser,autoReadWriteSplitting,failover";
+const PLUGINS: &str = "sql_parser,auto_read_write_splitting";
+const PLUGINS_WITH_FAILOVER: &str = "sql_parser,auto_read_write_splitting,failover";
 
 /// A write both engines accept. The primary key is required because RDS
 /// multi-az clusters enforce `sql_require_primary_key`.

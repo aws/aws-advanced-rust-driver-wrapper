@@ -50,8 +50,8 @@ use crate::plugins::connection_plugin::{
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
 use crate::storage::CacheMap;
 
-/// Plugin code used in `wrapperPlugins` to enable the SQL parser.
-pub const SQL_PARSER_PLUGIN_CODE: &str = "sqlParser";
+/// Plugin code used in `wrapper_plugins` to enable the SQL parser.
+pub const SQL_PARSER_PLUGIN_CODE: &str = "sql_parser";
 
 /// How long a parsed result stays cached. SQL text is part of the cache key, so
 /// a TTL bounds growth under high query-text cardinality (`CacheMap` also evicts
@@ -128,7 +128,7 @@ impl SqlParserPlugin {
 
     /// Analyze `sql` into a `SqlContext` under `mode`, reusing a cached result
     /// when present. The mode is part of the cache key, so a connection that
-    /// changes `encryptionWriteMapping` is served a fresh analysis.
+    /// changes `encryption_write_mapping` is served a fresh analysis.
     fn analyze_with_mode(
         &self,
         sql: &str,
@@ -275,9 +275,9 @@ impl ConnectionPlugin for SqlParserPlugin {
         if let Some(sql) = ctx.sql {
             // Resolve the write-mapping mode from this connection's properties,
             // falling back to the plugin's configured default. The property
-            // (encryptionWriteMapping) is owned by the encryption config but
+            // (encryption_write_mapping) is owned by the encryption config but
             // consumed here, where the analysis is produced.
-            let mode = if ctx.props().get("encryptionWriteMapping").is_some() {
+            let mode = if ctx.props().get("encryption_write_mapping").is_some() {
                 WriteMappingMode::from_props(&ctx.props())
             } else {
                 self.write_mapping
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn plugin_code_is_sql_parser() {
-        assert_eq!(SQL_PARSER_PLUGIN_CODE, "sqlParser");
+        assert_eq!(SQL_PARSER_PLUGIN_CODE, "sql_parser");
     }
 
     #[test]

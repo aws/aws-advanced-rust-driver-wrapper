@@ -1,4 +1,4 @@
-﻿// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License").
 // You may not use this file except in compliance with the License.
@@ -118,7 +118,7 @@ pub(crate) struct MonitorState {
     pub(crate) connection_timeout: Duration,
     pub(crate) props: Properties,
     pub(crate) bgd_id: String,
-    /// Precomputed "bgdId: '<id>', <role>" prefix for log messages.
+    /// Precomputed "bgd_id: '<id>', <role>" prefix for log messages.
     pub(crate) log_tag: String,
     pub(crate) monitoring_connect_fn: MonitoringConnectFn,
     pub(crate) core_services: Arc<CoreServicesContainer>,
@@ -540,7 +540,7 @@ fn get_or_create_topology_provider(state: &MonitorState) -> Option<Arc<RdsHostLi
         BlueGreenRole::Target => "TARGET",
     };
     let unique_cluster_id = format!("{}::{}::bg-topology", state.bgd_id, role_str);
-    provider_props.set("clusterId", unique_cluster_id);
+    provider_props.set("cluster_id", unique_cluster_id);
 
     let dialect_confirmed = Arc::new(AtomicBool::new(true));
     match RdsHostListProvider::new(
@@ -850,7 +850,7 @@ pub struct BlueGreenStatusMonitor {
 
 impl BlueGreenStatusMonitor {
     pub fn new(config: BlueGreenMonitorConfig) -> Result<Self, BlueGreenMonitorError> {
-        let log_tag = format!("bgdId: '{}', {:?}", config.bgd_id, config.role);
+        let log_tag = format!("bgd_id: '{}', {:?}", config.bgd_id, config.role);
 
         let state = MonitorState {
             cancel_token: Mutex::new(CancellationToken::new()),

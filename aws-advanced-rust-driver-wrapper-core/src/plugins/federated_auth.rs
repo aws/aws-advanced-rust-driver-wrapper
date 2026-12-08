@@ -15,7 +15,7 @@
 //! SAML federated authentication plugins.
 //!
 //! Each plugin has its own Cargo feature, both off by default: `federated-auth`
-//! for the `federatedAuth` plugin and `okta` for the `okta` plugin. Without them
+//! for the `federated_auth` plugin and `okta` for the `okta` plugin. Without them
 //! neither the plugins nor the HTTP and STS dependencies they need are compiled;
 //! the plugin codes still resolve, and report which feature to enable.
 //!

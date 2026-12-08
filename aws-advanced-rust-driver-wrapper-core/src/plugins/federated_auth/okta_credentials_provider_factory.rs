@@ -301,22 +301,22 @@ mod tests {
     #[rstest]
     fn saml_url_is_built_from_the_endpoint_and_app() {
         let mut props = Properties::new();
-        props.set("idpEndpoint", "example.okta.com");
-        props.set("appId", "0oa1b2c3d4");
+        props.set("idp_endpoint", "example.okta.com");
+        props.set("app_id", "0oa1b2c3d4");
         assert_eq!(
             saml_url(&props),
             "https://example.okta.com/app/amazon_aws/0oa1b2c3d4/sso/saml"
         );
     }
 
-    /// Okta reads `idpRequireHttps` the same way ADFS does, so both request URLs it
+    /// Okta reads `idp_require_https` the same way ADFS does, so both request URLs it
     /// builds — the SAML one here and the authn one in `get_session_token` — follow it.
     #[rstest]
     fn saml_url_is_built_over_http_when_the_requirement_is_off() {
         let mut props = Properties::new();
-        props.set("idpEndpoint", "example.okta.com");
-        props.set("appId", "0oa1b2c3d4");
-        props.set("idpRequireHttps", "false");
+        props.set("idp_endpoint", "example.okta.com");
+        props.set("app_id", "0oa1b2c3d4");
+        props.set("idp_require_https", "false");
         assert_eq!(
             saml_url(&props),
             "http://example.okta.com/app/amazon_aws/0oa1b2c3d4/sso/saml"
@@ -326,8 +326,8 @@ mod tests {
     #[rstest]
     fn saml_url_keeps_a_scheme_in_the_endpoint() {
         let mut props = Properties::new();
-        props.set("idpEndpoint", "https://example.okta.com");
-        props.set("appId", "0oa1b2c3d4");
+        props.set("idp_endpoint", "https://example.okta.com");
+        props.set("app_id", "0oa1b2c3d4");
         assert_eq!(
             saml_url(&props),
             "https://example.okta.com/app/amazon_aws/0oa1b2c3d4/sso/saml"
@@ -403,9 +403,9 @@ mod tests {
     async fn a_missing_app_id_fails_before_any_request(#[case] app_id: Option<&str>) {
         let mut props = Properties::new();
         // Unresolvable, so reaching the network would fail with a different error.
-        props.set("idpEndpoint", "okta.invalid");
+        props.set("idp_endpoint", "okta.invalid");
         if let Some(app_id) = app_id {
-            props.set("appId", app_id);
+            props.set("app_id", app_id);
         }
         let err = OktaCredentialsProviderFactory
             .get_saml_assertion(&props)
@@ -413,7 +413,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("'appId' property is required by the okta plugin"),
+            err.contains("'app_id' property is required by the okta plugin"),
             "message: {err}"
         );
     }

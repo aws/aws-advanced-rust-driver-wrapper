@@ -23,9 +23,9 @@ pub enum FailoverMode {
 
 pub fn name_to_value(name: &str) -> Option<FailoverMode> {
     match name {
-        "strict-writer" => Some(FailoverMode::StrictWriter),
-        "strict-reader" => Some(FailoverMode::StrictReader),
-        "reader-or-writer" => Some(FailoverMode::ReaderOrWriter),
+        "strict_writer" => Some(FailoverMode::StrictWriter),
+        "strict_reader" => Some(FailoverMode::StrictReader),
+        "reader_or_writer" => Some(FailoverMode::ReaderOrWriter),
         _ => None,
     }
 }

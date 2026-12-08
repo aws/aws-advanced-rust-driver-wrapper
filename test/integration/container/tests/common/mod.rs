@@ -88,9 +88,9 @@ pub fn env_info() -> TestEnvironmentInfo {
 
 // ===== Cluster helpers =====
 
-/// Outer guard for a failover query. Must exceed the `failoverTimeoutMs` in
+/// Outer guard for a failover query. Must exceed the `failover_timeout_ms` in
 /// effect (300s by default) so the plugin's own outcome surfaces instead of a
-/// guard timeout. Tests wanting a fast failure shorten `failoverTimeoutMs`.
+/// guard timeout. Tests wanting a fast failure shorten `failover_timeout_ms`.
 pub const FAILOVER_QUERY_TIMEOUT: Duration = Duration::from_secs(310);
 
 /// How long to wait for every instance to be healthy before a test begins.

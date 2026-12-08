@@ -36,9 +36,9 @@ pub use weighted_random::{WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS, WeightedRandomSelec
 use traits::Strategy;
 
 pub const STRATEGY_RANDOM: &str = "random";
-pub const STRATEGY_ROUND_ROBIN: &str = "roundRobin";
-pub const STRATEGY_WEIGHTED_RANDOM: &str = "weightedRandom";
-pub const STRATEGY_HIGHEST_WEIGHT: &str = "highestWeight";
+pub const STRATEGY_ROUND_ROBIN: &str = "round_robin";
+pub const STRATEGY_WEIGHTED_RANDOM: &str = "weighted_random";
+pub const STRATEGY_HIGHEST_WEIGHT: &str = "highest_weight";
 
 macro_rules! delegate {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::round_robin("roundRobin")]
+    #[case::round_robin("round_robin")]
     fn from_strategy_name_round_robin(#[case] input: &str) {
         assert!(matches!(
             HostSelector::from_strategy_name(input),
@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::weighted_random("weightedRandom")]
+    #[case::weighted_random("weighted_random")]
     fn from_strategy_name_weighted_random(#[case] input: &str) {
         assert!(matches!(
             HostSelector::from_strategy_name(input),
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::highest_weight("highestWeight")]
+    #[case::highest_weight("highest_weight")]
     fn from_strategy_name_highest_weight(#[case] input: &str) {
         assert!(matches!(
             HostSelector::from_strategy_name(input),

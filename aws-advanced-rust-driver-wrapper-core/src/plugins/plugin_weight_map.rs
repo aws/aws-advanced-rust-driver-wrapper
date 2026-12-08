@@ -16,7 +16,7 @@
 //!
 //! The [`PluginWeightMap`] maps plugin codes to integer weights used by
 //! [`ConnectionPluginChainBuilder`](super::connection_plugin_chain_builder::ConnectionPluginChainBuilder)
-//! when `autoSortWrapperPluginOrder` is enabled. Lower weight values indicate
+//! when `auto_sort_wrapper_plugin_order` is enabled. Lower weight values indicate
 //! earlier positions in the plugin chain.
 
 use crate::plugins::connection_plugin::ConnectionPlugin;
@@ -37,15 +37,15 @@ use std::collections::HashMap;
 /// | Plugin Code          | Weight |
 /// |----------------------|--------|
 /// | `bg`                 | 200    |
-/// | `initialConnection`  | 500    |
+/// | `initial_connection`  | 500    |
 /// | `failover`           | 900    |
-/// | `gdbFailover`        | 1000   |
-/// | `sqlParser`          | 1050   |
-/// | `kmsEncryption`      | 1100   |
-/// | `autoReadWriteSplitting` | 1150 |
+/// | `gdb_failover`        | 1000   |
+/// | `sql_parser`          | 1050   |
+/// | `kms_encryption`      | 1100   |
+/// | `auto_read_write_splitting` | 1150 |
 /// | `iam`                | 1800   |
-/// | `awsSecretsManager`  | 1900   |
-/// | `federatedAuth`      | 2000   |
+/// | `aws_secrets_manager`  | 1900   |
+/// | `federated_auth`      | 2000   |
 /// | `okta`               | 2000   |
 pub struct PluginWeightMap {
     weights: HashMap<&'static str, i32>,
@@ -56,13 +56,13 @@ impl PluginWeightMap {
     ///
     /// Default weights; a lower weight places the plugin earlier in the chain:
     /// - `bg` → 200 (blue/green deployment routing, ahead of host selection)
-    /// - `initialConnection` → 500 (Aurora initial connection strategy)
+    /// - `initial_connection` → 500 (Aurora initial connection strategy)
     /// - `failover` → 900 (enhanced failover)
-    /// - `gdbFailover` → 1000 (global database failover, replaces `failover`)
-    /// - `sqlParser` → 1050 (SQL statement parsing)
+    /// - `gdb_failover` → 1000 (global database failover, replaces `failover`)
+    /// - `sql_parser` → 1050 (SQL statement parsing)
     /// - `iam` → 1800 (IAM authentication)
-    /// - `awsSecretsManager` → 1900 (AWS Secrets Manager credentials)
-    /// - `federatedAuth` → 2000 (ADFS)
+    /// - `aws_secrets_manager` → 1900 (AWS Secrets Manager credentials)
+    /// - `federated_auth` → 2000 (ADFS)
     /// - `okta` → 2000 (Okta)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
@@ -106,7 +106,7 @@ mod tests {
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
     #[case::sql_parser(SQL_PARSER_PLUGIN_CODE, Some(1050))]
     #[case::auto_read_write_splitting(AUTO_READ_WRITE_SPLITTING_CODE, Some(1150))]
-    #[case::federated_auth("federatedAuth", Some(2000))]
+    #[case::federated_auth("federated_auth", Some(2000))]
     #[case::okta("okta", Some(2000))]
     #[case::nonexistent("nonexistent", None)]
     #[case::empty("", None)]
@@ -120,7 +120,7 @@ mod tests {
     fn test_weight_lookup_kms_is_above_sql_parser() {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(KMS_ENCRYPTION_PLUGIN_CODE), Some(1100));
-        // The KMS weight must exceed sqlParser so auto-sort places the parser first.
+        // The KMS weight must exceed sql_parser so auto-sort places the parser first.
         assert!(map.get(KMS_ENCRYPTION_PLUGIN_CODE) > map.get(SQL_PARSER_PLUGIN_CODE));
     }
 

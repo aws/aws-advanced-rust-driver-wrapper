@@ -35,32 +35,32 @@ use crate::{
 };
 
 pub const FAILOVER_TIMEOUT_MS: WrapperProperty = WrapperProperty::new(
-    "failoverTimeoutMs",
+    "failover_timeout_ms",
     Some("300000"),
     "Maximum allowed time for the failover process.",
 );
 
 pub const FAILOVER_MODE: WrapperProperty = WrapperProperty::new(
-    "failoverMode",
+    "failover_mode",
     None,
     "Set node role to follow during failover.",
 );
 
 pub const FAILOVER_READER_HOST_SELECTOR_STRATEGY: WrapperProperty = WrapperProperty::new(
-    "failoverReaderHostSelectorStrategy",
+    "failover_reader_host_selector_strategy",
     Some("random"),
     "The strategy that should be used to select a new reader host while opening a new connection.",
 );
 
 pub const ENABLE_CONNECT_FAILOVER: WrapperProperty = WrapperProperty::with_choices(
-    "enableConnectFailover",
+    "enable_connect_failover",
     Some("false"),
     "Enable/disable cluster-aware failover if the initial connection to the database fails due to a network exception. Note that this may result in a connection to a different instance in the cluster than was specified by the URL.",
     &["true", "false"],
 );
 
 pub const SKIP_FAILOVER_ON_INTERRUPTED_THREAD: WrapperProperty = WrapperProperty::with_choices(
-    "skipFailoverOnInterruptedThread",
+    "skip_failover_on_interrupted_thread",
     Some("false"),
     "Enable to skip failover if the current thread is interrupted.",
     &["true", "false"],
@@ -236,10 +236,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::strict_writer("strict-writer", FailoverMode::StrictWriter)]
-    #[case::strict_reader("strict-reader", FailoverMode::StrictReader)]
-    #[case::reader_or_writer("reader-or-writer", FailoverMode::ReaderOrWriter)]
-    #[case::mixed_case("Strict-Reader", FailoverMode::StrictReader)]
+    #[case::strict_writer("strict_writer", FailoverMode::StrictWriter)]
+    #[case::strict_reader("strict_reader", FailoverMode::StrictReader)]
+    #[case::reader_or_writer("reader_or_writer", FailoverMode::ReaderOrWriter)]
+    #[case::mixed_case("Strict_Reader", FailoverMode::StrictReader)]
     fn an_explicit_mode_overrides_the_endpoint(
         #[case] value: &str,
         #[case] expected: FailoverMode,
@@ -272,7 +272,7 @@ mod tests {
         // A later call with a conflicting property must not re-resolve: the
         // endpoint type is fixed for the life of the connection.
         let mut later = env.props.clone();
-        later.set(FAILOVER_MODE.name, "strict-writer");
+        later.set(FAILOVER_MODE.name, "strict_writer");
         plugin
             .core
             .init(&plugin.scope, &env.holder, &later)
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[rstest]
-    // A read-only error means the writer was demoted, so a strict-writer
+    // A read-only error means the writer was demoted, so a strict_writer
     // connection has to move. A reader-tolerant mode is already where it wants
     // to be and stays put.
     #[case::strict_writer(WRITER_CLUSTER, true)]
@@ -582,7 +582,7 @@ mod tests {
     }
 
     /// A terminal execute step that fails with `error` after closing its
-    /// connection, as a call cut off by `socketTimeout` does.
+    /// connection, as a call cut off by `socket_timeout` does.
     fn closing_terminal<'a>(error: Error) -> ExecuteFunc<'a, ScriptedDialect> {
         Box::new(move |wrapper: MockWrapper| {
             Box::pin(async move {
@@ -599,7 +599,7 @@ mod tests {
         let provider = StagedProvider::expiring();
         let env = PluginEnv::new(WRITER_CLUSTER, [false])
             .topology(two_host_topology())
-            .prop("failoverTimeoutMs", "1000")
+            .prop("failover_timeout_ms", "1000")
             .provider(provider.clone())
             .connected(INSTANCE_1, HostRole::Writer, false)
             .await;
@@ -943,6 +943,6 @@ mod tests {
 
         let error = result.expect_err("expected the timeout to be rejected");
         assert!(matches!(error, Error::Configuration(_)), "{error:?}");
-        assert!(error.to_string().contains("failoverTimeoutMs"), "{error}");
+        assert!(error.to_string().contains("failover_timeout_ms"), "{error}");
     }
 }

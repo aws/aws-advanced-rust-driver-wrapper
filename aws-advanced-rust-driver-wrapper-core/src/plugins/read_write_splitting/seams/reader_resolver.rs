@@ -15,7 +15,7 @@
 //! Reader resolver seam — selects a reader host. The engine opens the connection.
 //!
 //! The `auto` variant uses [`TopologyReaderResolver`], which selects a reader from the
-//! topology using the configured `readerHostSelectorStrategy`.
+//! topology using the configured `reader_host_selector_strategy`.
 
 use crate::connection_props::ConnectionStringParser;
 use crate::driver_dialect::DriverDialect;
@@ -104,7 +104,7 @@ impl ReaderResolverSeam {
 
 /// Topology-based reader resolver used by the `auto` variant.
 ///
-/// Holds the host-selection strategy name read from `readerHostSelectorStrategy`.
+/// Holds the host-selection strategy name read from `reader_host_selector_strategy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopologyReaderResolver {
     reader_strategy: String,

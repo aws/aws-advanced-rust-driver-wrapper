@@ -34,21 +34,21 @@ use sqlx::Row;
 /// Replace the endpoint and every placeholder below with your own values.
 ///
 /// Credentials live in the query string here, which is form-decoded: percent-encode
-/// any `&`, `#`, `=` or `+` in a real `idpPassword`, or it will be truncated or
-/// mangled (`+` decodes to a space). `%40` for the `@` in `idpUsername` is shown for
+/// any `&`, `#`, `=` or `+` in a real `idp_password`, or it will be truncated or
+/// mangled (`+` decodes to a space). `%40` for the `@` in `idp_username` is shown for
 /// the same reason, though `@` itself is legal in a query.
 const CONNECTION_URL: &str = concat!(
     "mysql://db-identifier.cluster-XYZ.us-east-2.rds.amazonaws.com:3306/mysql",
-    "?wrapperPlugins=okta",
-    "&idpEndpoint=123456789.okta.com",
-    "&appId=abc12345678",
-    "&iamRoleArn=arn:aws:iam::123456789012:role/OktaAccessRole",
-    "&iamIdpArn=arn:aws:iam::123456789012:saml-provider/OktaSAMLIdp",
-    "&iamRegion=us-east-2",
-    "&idpUsername=user%40example.com",
-    "&idpPassword=somePassword",
-    "&dbUser=someIamUser",
-    "&allowsCleartextPassword=true",
+    "?wrapper_plugins=okta",
+    "&idp_endpoint=123456789.okta.com",
+    "&app_id=abc12345678",
+    "&iam_role_arn=arn:aws:iam::123456789012:role/OktaAccessRole",
+    "&iam_idp_arn=arn:aws:iam::123456789012:saml-provider/OktaSAMLIdp",
+    "&iam_region=us-east-2",
+    "&idp_username=user%40example.com",
+    "&idp_password=somePassword",
+    "&db_user=someIamUser",
+    "&allows_cleartext_password=true",
 );
 
 /// The instance serving this connection, and whether it is the writer.

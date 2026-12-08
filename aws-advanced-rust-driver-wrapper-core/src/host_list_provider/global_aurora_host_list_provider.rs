@@ -16,7 +16,7 @@
 //!
 //! Builds on [`RdsHostListProvider`] — caching, refresh rates, monitor lifecycle, and the
 //! `HostListProvider` contract are all its behavior. What this provider adds is region
-//! awareness: it resolves `globalClusterInstanceHostPatterns` into a region-to-template map
+//! awareness: it resolves `global_cluster_instance_host_patterns` into a region-to-template map
 //! and installs a topology-utils factory on the inner provider, so the shared topology
 //! monitor reads the four-column cross-region view and builds each host's endpoint from its
 //! own region's DNS template.
@@ -63,8 +63,8 @@ impl GlobalAuroraHostListProvider {
     ///
     /// # Errors
     ///
-    /// Fails when `globalClusterInstanceHostPatterns` is missing or malformed, when the
-    /// dialect is not a Global Aurora dialect, or when `gdbAccessibleRegions` is paired
+    /// Fails when `global_cluster_instance_host_patterns` is missing or malformed, when the
+    /// dialect is not a Global Aurora dialect, or when `gdb_accessible_regions` is paired
     /// with patterns whose endpoints hide their region. All are configuration errors that
     /// would otherwise surface later as unreachable instance endpoints.
     pub fn new(
@@ -80,7 +80,7 @@ impl GlobalAuroraHostListProvider {
         let global_topology_info = dialect.global_topology_info().ok_or_else(|| {
             Error::configuration(format!(
                 "Dialect '{}' does not support Aurora Global Database topology. \
-                 Set 'wrapperDialect' to 'global-aurora-pg' or 'global-aurora-mysql'.",
+                 Set 'wrapper_dialect' to 'global_aurora_pg' or 'global_aurora_mysql'.",
                 dialect.code()
             ))
         })?;
@@ -147,7 +147,7 @@ impl GlobalAuroraHostListProvider {
         {
             log::warn!(
                 "[GlobalAuroraHostListProvider] all {total} known host(s) are in regions that \
-                 'gdbAccessibleRegions' does not list, leaving no host to select; check that \
+                 'gdb_accessible_regions' does not list, leaving no host to select; check that \
                  it names a region this global cluster actually spans"
             );
         }
@@ -295,9 +295,9 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", GLOBAL_HOST);
         props.set("port", "5432");
-        props.set("clusterId", unique_cluster_id());
+        props.set("cluster_id", unique_cluster_id());
         if let Some(patterns) = patterns {
-            props.set("globalClusterInstanceHostPatterns", patterns);
+            props.set("global_cluster_instance_host_patterns", patterns);
         }
         props
     }
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn cluster_id_comes_from_the_inner_provider() {
         let props = props_with(Some(PATTERNS));
-        let expected = props.get("clusterId").unwrap().to_string();
+        let expected = props.get("cluster_id").unwrap().to_string();
 
         let provider = GlobalAuroraHostListProvider::new(
             props,
@@ -406,7 +406,7 @@ mod tests {
     fn provider_with_regions(regions: Option<&str>) -> GlobalAuroraHostListProvider {
         let mut props = props_with(Some(PATTERNS));
         if let Some(regions) = regions {
-            props.set("gdbAccessibleRegions", regions);
+            props.set("gdb_accessible_regions", regions);
         }
         GlobalAuroraHostListProvider::new(
             props,
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn a_region_restriction_with_an_unreadable_template_is_rejected() {
         let mut props = props_with(Some("[us-east-1]?.custom-host.example.com"));
-        props.set("gdbAccessibleRegions", "us-east-1");
+        props.set("gdb_accessible_regions", "us-east-1");
 
         let result = GlobalAuroraHostListProvider::new(
             props,
@@ -489,8 +489,8 @@ mod tests {
         );
 
         let message = result.err().expect("construction fails").to_string();
-        assert!(message.contains("gdbAccessibleRegions"));
-        assert!(message.contains("globalClusterInstanceHostPatterns"));
+        assert!(message.contains("gdb_accessible_regions"));
+        assert!(message.contains("global_cluster_instance_host_patterns"));
         assert!(message.contains("?.custom-host.example.com"));
     }
 
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn a_readable_template_alongside_a_region_restriction_is_accepted() {
         let mut props = props_with(Some(PATTERNS));
-        props.set("gdbAccessibleRegions", "us-east-1,eu-west-1");
+        props.set("gdb_accessible_regions", "us-east-1,eu-west-1");
 
         let result = GlobalAuroraHostListProvider::new(
             props,

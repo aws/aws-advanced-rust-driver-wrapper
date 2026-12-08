@@ -141,7 +141,7 @@ where
 /// # Errors
 ///
 /// Fails when the provider cannot be built from the given properties. A Global Aurora
-/// provider requires `globalClusterInstanceHostPatterns`, so a missing or malformed value
+/// provider requires `global_cluster_instance_host_patterns`, so a missing or malformed value
 /// surfaces here as a connection error rather than a panic.
 pub fn create_host_list_provider(
     dialect: DatabaseDialect,
@@ -233,7 +233,7 @@ mod tests {
         let mut props = Properties::new();
         props.set("host", host);
         props.set("port", "5432");
-        props.set("clusterId", unique_cluster_id());
+        props.set("cluster_id", unique_cluster_id());
         for (key, value) in extra {
             props.set(*key, *value);
         }
@@ -259,9 +259,9 @@ mod tests {
     fn a_global_dialect_builds_the_global_aurora_provider() {
         let props = props_for(
             GLOBAL_HOST,
-            &[("globalClusterInstanceHostPatterns", PATTERNS)],
+            &[("global_cluster_instance_host_patterns", PATTERNS)],
         );
-        let expected = props.get("clusterId").unwrap().to_string();
+        let expected = props.get("cluster_id").unwrap().to_string();
 
         let provider = build(
             DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect),
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn an_aurora_dialect_builds_the_rds_provider() {
         let props = props_for(CLUSTER_HOST, &[]);
-        let expected = props.get("clusterId").unwrap().to_string();
+        let expected = props.get("cluster_id").unwrap().to_string();
 
         let provider = build(DatabaseDialect::AuroraPg(AuroraPgDialect), &props).unwrap();
 
@@ -317,13 +317,13 @@ mod tests {
     #[tokio::test]
     async fn monitoring_connections_bypass_the_initial_connection_strategy() {
         let mut props = Properties::new();
-        props.set("wrapperPlugins", "initialConnection");
+        props.set("wrapper_plugins", "initial_connection");
 
         let connect_fn = build_monitoring_connect_fn(
             Arc::new(ScriptedDialect::with_roles([])),
             Arc::new(MockParser),
             format!("mock://{WRITER_CLUSTER}:5432"),
-            DatabaseDialect::from_code("aurora-pg").unwrap(),
+            DatabaseDialect::from_code("aurora_pg").unwrap(),
             None,
             Arc::new(CoreServicesContainer::new()),
             #[cfg(feature = "iam")]

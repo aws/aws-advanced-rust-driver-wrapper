@@ -21,40 +21,40 @@ pub(crate) const DEFAULT_HTTP_TIMEOUT_MILLIS: &str = "60000";
 pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: u64 = 60_000;
 
 pub const IDP_ENDPOINT: WrapperProperty = WrapperProperty::new(
-    "idpEndpoint",
+    "idp_endpoint",
     None,
     "The hosting URL of the Identity Provider",
 );
 
 pub const IDP_USERNAME: WrapperProperty =
-    WrapperProperty::new("idpUsername", None, "The federated user name");
+    WrapperProperty::new("idp_username", None, "The federated user name");
 
 pub const IDP_PASSWORD: WrapperProperty =
-    WrapperProperty::new("idpPassword", None, "The federated user password");
+    WrapperProperty::new("idp_password", None, "The federated user password");
 
 pub const IAM_ROLE_ARN: WrapperProperty = WrapperProperty::new(
-    "iamRoleArn",
+    "iam_role_arn",
     None,
     "The ARN of the IAM Role that is to be assumed",
 );
 
 pub const IAM_IDP_ARN: WrapperProperty =
-    WrapperProperty::new("iamIdpArn", None, "The ARN of the Identity Provider");
+    WrapperProperty::new("iam_idp_arn", None, "The ARN of the Identity Provider");
 
 pub const IAM_TOKEN_EXPIRATION: WrapperProperty = WrapperProperty::new(
-    "iamTokenExpiration",
+    "iam_token_expiration",
     Some("870"),
     "IAM token cache expiration in seconds, capped at 86400",
 );
 
 pub const DB_USER: WrapperProperty = WrapperProperty::new(
-    "dbUser",
+    "db_user",
     None,
     "The database user used to access the database",
 );
 
 pub const HTTP_CLIENT_SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "httpClientSocketTimeout",
+    "http_client_socket_timeout",
     Some(DEFAULT_HTTP_TIMEOUT_MILLIS),
     "Per-read timeout in milliseconds for requests to the Identity Provider, capped at \
      600000, defaulting to 60000 if not a positive number. Also bounds the whole \
@@ -62,21 +62,21 @@ pub const HTTP_CLIENT_SOCKET_TIMEOUT: WrapperProperty = WrapperProperty::new(
 );
 
 pub const HTTP_CLIENT_CONNECT_TIMEOUT: WrapperProperty = WrapperProperty::new(
-    "httpClientConnectTimeout",
+    "http_client_connect_timeout",
     Some(DEFAULT_HTTP_TIMEOUT_MILLIS),
     "Connect timeout in milliseconds for requests to the Identity Provider, capped at \
      600000, defaulting to 60000 if not a positive number",
 );
 
 pub const SSL_INSECURE: WrapperProperty = WrapperProperty::with_choices(
-    "sslInsecure",
+    "ssl_insecure",
     Some("false"),
     "Whether to skip verification of the Identity Provider's certificate",
     &["true", "false"],
 );
 
 pub const IDP_REQUIRE_HTTPS: WrapperProperty = WrapperProperty::with_choices(
-    "idpRequireHttps",
+    "idp_require_https",
     Some("true"),
     "Whether requests to the Identity Provider must use HTTPS. Set to false only to \
      reach an Identity Provider that serves plain HTTP, not recommended in an prod environment.",
@@ -84,26 +84,26 @@ pub const IDP_REQUIRE_HTTPS: WrapperProperty = WrapperProperty::with_choices(
 );
 
 pub const IDP_ALLOWED_REDIRECT_HOSTS: WrapperProperty = WrapperProperty::new(
-    "idpAllowedRedirectHosts",
+    "idp_allowed_redirect_hosts",
     None,
     "Comma separated list of additional hosts a redirect from the Identity Provider may \
      target. Matched exactly; wildcards are rejected",
 );
 
 pub const IDP_PORT: WrapperProperty = WrapperProperty::new(
-    "idpPort",
+    "idp_port",
     Some("443"),
     "The hosting port of the Identity Provider",
 );
 
 pub const RELAYING_PARTY_ID: WrapperProperty = WrapperProperty::new(
-    "rpIdentifier",
+    "rp_identifier",
     Some("urn:amazon:webservices"),
     "The relying party identifier",
 );
 
 pub const APP_ID: WrapperProperty = WrapperProperty::new(
-    "appId",
+    "app_id",
     None,
     "The ID of the AWS application configured on Okta",
 );

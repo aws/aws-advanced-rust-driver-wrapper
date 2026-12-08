@@ -76,7 +76,7 @@ pub type OpenFunc<'a, D> = dyn Fn(
 /// Result of an execute step: the wrapper handed back alongside the call's result.
 ///
 /// The wrapper is `None` only when the call was abandoned (for example by
-/// `socketTimeout`) and its connection was closed; otherwise it is always
+/// `socket_timeout`) and its connection was closed; otherwise it is always
 /// returned, even on error.
 pub type ExecuteOutput<D> = (
     Option<<D as DriverDialect>::Wrapper>,
@@ -151,7 +151,7 @@ pub enum ConnectionPlugin {
     DefaultConnectionPlugin(DefaultConnectionPlugin),
     FailoverPlugin(FailoverPlugin),
     GdbFailoverPlugin(GdbFailoverPlugin),
-    /// Both SAML codes — `federatedAuth` and `okta` — resolve to this one plugin;
+    /// Both SAML codes (`federated_auth` and `okta`) resolve to this one plugin;
     /// the Identity Provider is a field on it.
     #[cfg(any(feature = "federated-auth", feature = "okta"))]
     SamlAuthPlugin(SamlAuthPlugin),
@@ -217,19 +217,19 @@ pub enum PluginType {
 impl ConnectionPlugin {
     /// Canonical plugin codes. These are the single source of truth for the
     /// string codes, shared by the registry, weight map, and `plugin_code()`.
-    pub const INITIAL_CONNECTION_CODE: &'static str = "initialConnection";
+    pub const INITIAL_CONNECTION_CODE: &'static str = "initial_connection";
     pub const FAILOVER_CODE: &'static str = "failover";
-    pub const GDB_FAILOVER_CODE: &'static str = "gdbFailover";
+    pub const GDB_FAILOVER_CODE: &'static str = "gdb_failover";
     pub const BLUE_GREEN_CODE: &'static str = "bg";
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
     #[cfg(feature = "aws-secrets-manager")]
-    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "awsSecretsManager";
+    pub const AWS_SECRETS_MANAGER_CODE: &'static str = "aws_secrets_manager";
     // Ungated, unlike the codes above: the registry registers both SAML codes even
     // when their feature is off, so the error can name the feature to enable rather
     // than reporting the code as unknown. The weight map keeps them for the same
     // reason.
-    pub const FEDERATED_AUTH_CODE: &'static str = "federatedAuth";
+    pub const FEDERATED_AUTH_CODE: &'static str = "federated_auth";
     pub const OKTA_CODE: &'static str = "okta";
 
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.

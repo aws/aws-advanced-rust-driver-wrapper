@@ -35,13 +35,13 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 /// Replace the endpoint and every placeholder below with your own values.
 ///
 /// This is the libpq `key=value` form, whose values are whitespace-delimited:
-/// single-quote a real `idpPassword` that contains a space, and backslash-escape any
+/// single-quote a real `idp_password` that contains a space, and backslash-escape any
 /// `'` or `\` inside it. No percent-encoding here — unlike the URL form, this one is
 /// not decoded.
 const CONNECTION_STRING: &str = concat!(
     "host=db-identifier.cluster-XYZ.us-east-2.rds.amazonaws.com port=5432 dbname=postgres ",
     "sslmode=require ",
-    "wrapperPlugins=okta idpEndpoint=123456789.okta.com appId=abc12345678 iamRoleArn=arn:aws:iam::123456789012:role/OktaAccessRole iamIdpArn=arn:aws:iam::123456789012:saml-provider/OktaSAMLIdp iamRegion=us-east-2 idpUsername=user@example.com idpPassword=somePassword dbUser=someIamUser",
+    "wrapper_plugins=okta idp_endpoint=123456789.okta.com app_id=abc12345678 iam_role_arn=arn:aws:iam::123456789012:role/OktaAccessRole iam_idp_arn=arn:aws:iam::123456789012:saml-provider/OktaSAMLIdp iam_region=us-east-2 idp_username=user@example.com idp_password=somePassword db_user=someIamUser",
 );
 
 /// The instance serving this connection, and whether it is the writer.
