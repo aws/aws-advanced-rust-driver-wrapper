@@ -52,7 +52,7 @@ use crate::{
 /// Default implementations pass through to the next callable.
 /// All services are available through `ctx: &PipelineContext`.
 #[async_trait]
-pub trait ConnectionPlugin: Send + Sync {
+pub(crate) trait ConnectionPlugin: Send + Sync {
     /// Method names this plugin subscribes to. Use `"*"` to subscribe to all methods.
     fn subscribed_methods(&self) -> &HashSet<&'static str>;
 

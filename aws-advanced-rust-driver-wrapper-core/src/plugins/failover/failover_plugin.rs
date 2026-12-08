@@ -151,11 +151,11 @@ impl ConnectionPlugin for FailoverPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AnyResult;
     use crate::HostRole;
     use crate::client_wrapper::{ClientWrapper, TransactionState};
     use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
     use crate::failover_error::FailoverError;
+    use crate::plugins::connection_plugin::AnyResult;
     use crate::plugins::failover::failover_mode::FailoverMode;
     use crate::tests::mock::{MockWrapper, ScriptedDialect};
     use crate::tests::plugin_env::{

@@ -84,9 +84,7 @@ pub use authentication::{
     SharedCredentialsProvider,
 };
 pub use client_wrapper::{AbandonSignal, ClientWrapper, SessionStateMutable, TransactionState};
-pub use connection_plugin_service::{
-    PartialPluginService, PluginServiceHolder, PluginServiceTrait,
-};
+pub use connection_plugin_service::{PartialPluginService, PluginServiceHolder};
 pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::CoreServicesContainer;
@@ -134,14 +132,15 @@ pub use parser::{
     has_lock_clause, parse_routing_hint,
 };
 pub use pipeline_context::PipelineContext;
+pub(crate) use plugins::ConnectionPlugin;
 #[cfg(feature = "kms")]
 pub use plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use plugins::{
-    AnyResult, ConnectionPlugin, DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE,
-    INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,
-    OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS, PluginChain,
-    PluginService, SQL_PARSER_PLUGIN_CODE, SqlParserPlugin, VERIFY_OPENED_CONNECTION_ROLE,
-    WAIT_FOR_INITIAL_TOPOLOGY_MS, build_plugin_chain, run_execute, run_execute_closing, run_open,
+    DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY,
+    InitialConnectionPlugin, OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
+    PluginChain, PluginService, SQL_PARSER_PLUGIN_CODE, SqlParserPlugin,
+    VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS, build_plugin_chain, run_execute,
+    run_execute_closing,
 };
 pub use pooled_conn::PooledConn;
 pub use profile::{ConfigurationProfile, DriverConfigurationProfiles};

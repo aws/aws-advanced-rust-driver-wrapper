@@ -15,9 +15,9 @@
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
 pub mod blue_green_plugin;
-pub mod connection_plugin;
-pub mod connection_plugin_chain_builder;
-pub mod connection_plugin_trait;
+pub(crate) mod connection_plugin;
+pub(crate) mod connection_plugin_chain_builder;
+pub(crate) mod connection_plugin_trait;
 pub mod default_connection_plugin;
 pub mod failover;
 pub mod federated_auth;
@@ -26,8 +26,8 @@ pub mod iam;
 pub mod initial_connection_plugin;
 #[cfg(feature = "kms")]
 pub mod kms_encryption_plugin;
-pub mod plugin_registry;
-pub mod plugin_weight_map;
+pub(crate) mod plugin_registry;
+pub(crate) mod plugin_weight_map;
 pub mod read_write_splitting;
 pub mod secrets_manager;
 pub mod sql_parser_plugin;
@@ -36,10 +36,9 @@ pub mod token_info;
 
 pub use crate::connection_plugin_service::PluginService;
 pub use crate::plugin_manager::{
-    PluginChain, accepts_strategy, build_plugin_chain, get_host_spec_by_strategy_from_hosts,
-    run_execute, run_execute_closing, run_open,
+    PluginChain, build_plugin_chain, run_execute, run_execute_closing,
 };
-pub use connection_plugin::{AnyResult, ConnectionPlugin, ExecuteFunc, ExecuteOutput, OpenFunc};
+pub(crate) use connection_plugin::{ConnectionPlugin, ExecuteFunc, ExecuteOutput, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
 pub use initial_connection_plugin::{
     ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY, InitialConnectionPlugin,

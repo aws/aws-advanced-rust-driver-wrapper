@@ -67,7 +67,8 @@ impl<D, S: State> Builder<D, S> {
         self
     }
 
-    pub fn plugin_factories(mut self, plugin_factories: Vec<PluginFactory>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn plugin_factories(mut self, plugin_factories: Vec<PluginFactory>) -> Self {
         self.profile_state.plugin_factories = Some(plugin_factories);
         self
     }
