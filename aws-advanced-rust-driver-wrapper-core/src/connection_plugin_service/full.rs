@@ -18,7 +18,7 @@
 //! the plugin chain borrows &self while plugins can call back into state methods.
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
-use crate::client_wrapper::{ClientWrapper, TransactionState};
+use crate::client_wrapper::{AbandonSignal, ClientWrapper, TransactionState};
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
@@ -48,6 +48,7 @@ use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::mem::DropGuard;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -106,6 +107,10 @@ pub struct PipelineState<D: DriverDialect> {
     /// returns, and the reason is reported for every call afterwards, until a new
     /// connection is installed.
     pub(crate) dispose_reason: Option<String>,
+    /// Abandon signal of the wrapper an in-flight call is carrying. Updated when
+    /// a plugin switches connections mid-call, so a cancelled call abandons the
+    /// connection it actually holds.
+    pub(crate) in_flight_signal: Option<AbandonSignal>,
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -198,6 +203,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 is_dialect_confirmed: is_confirmed,
                 can_update_dialect: can_update,
                 dispose_reason: None,
+                in_flight_signal: None,
             }),
             original_url,
             host_url,
@@ -273,13 +279,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         F: FnOnce(&mut D::Wrapper) -> R,
     {
         let wrapper = self.take_client_wrapper()?;
-        let mut guard = WrapperGuard {
-            service: self,
-            wrapper: Some(wrapper),
-        };
-        let result = f(guard.wrapper.as_mut().unwrap());
-        // Explicitly restore before guard drops (guard.drop is a no-op if already taken).
-        self.set_client_wrapper(guard.wrapper.take().unwrap());
+        let mut guard = DropGuard::new(wrapper, |wrapper| self.set_client_wrapper(wrapper));
+        let result = f(&mut *guard);
+        self.set_client_wrapper(DropGuard::dismiss(guard));
         Some(result)
     }
 
@@ -290,16 +292,30 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// call, the wrapper is dropped rather than restored, which closes the
     /// underlying connection. A closure that returns no wrapper (the call was
     /// abandoned and its connection closed) leaves nothing to restore.
+    ///
+    /// If the caller drops this future before it completes (a timeout, `select!`,
+    /// or an aborted task), the in-flight wrapper is abandoned and dropped, and
+    /// [`CANCELLED_CALL_REASON`] is recorded so later calls report why the
+    /// connection is gone. A panic in the call is a bug and is left to surface
+    /// on its own: nothing is recorded.
     pub async fn with_client_wrapper_async<F, Fut, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce(D::Wrapper) -> Fut,
         Fut: Future<Output = (Option<D::Wrapper>, R)>,
     {
         let wrapper = self.take_client_wrapper()?;
+        self.state.lock().unwrap().in_flight_signal = wrapper.abandon_signal();
+        let mut call = std::pin::pin!(f(wrapper));
+        // Runs only if the call never finished. Declared after `call` so that on
+        // cancellation it drops first, and the abandon signal is set before the
+        // wrapper inside `call` is dropped.
+        let guard = DropGuard::new(self, Self::record_lost_call);
         // The closure hands back whichever connection the call ended on. A plugin
         // that switched connections mid-call (e.g. failover) replaced the wrapper
         // in place, so this is the new connection and is the one to keep.
-        let (wrapper, result) = f(wrapper).await;
+        let (wrapper, result) = call.as_mut().await;
+        DropGuard::dismiss(guard);
+        self.state.lock().unwrap().in_flight_signal = None;
         let Some(wrapper) = wrapper else {
             log::debug!("PluginService::with_client_wrapper_async(): the call closed its wrapper");
             return Some(result);
@@ -433,10 +449,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // Swap the new connection into the pipeline and keep the old one here.
         new_wrapper.set_transaction_state(TransactionState::None);
+        let new_signal = new_wrapper.abandon_signal();
         let old_wrapper = current.replace(new_wrapper);
         {
             let mut state = self.state.lock().unwrap();
             state.current_host = Some(new_host);
+            // The in-flight call now carries the new connection, so cancelling it
+            // must abandon this one.
+            state.in_flight_signal = new_signal;
             // The disposal verdict belongs to the connection being swapped out,
             // not to the one replacing it.
             state.dispose_reason = None;
@@ -708,17 +728,37 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     }
 }
 
-/// Drop guard that restores the wrapper to PluginService if it hasn't been
-/// taken back yet (e.g. due to a panic in the closure).
-struct WrapperGuard<'a, D: DriverDialect + 'static> {
-    service: &'a PluginService<D>,
-    wrapper: Option<D::Wrapper>,
-}
+/// Dispose reason recorded when a caller cancels an in-flight call.
+pub const CANCELLED_CALL_REASON: &str = "the previous call on this connection was cancelled before it completed; \
+     the connection was closed. Open a new connection.";
 
-impl<D: DriverDialect + 'static> Drop for WrapperGuard<'_, D> {
-    fn drop(&mut self) {
-        if let Some(wrapper) = self.wrapper.take() {
-            self.service.set_client_wrapper(wrapper);
+impl<D: DriverDialect + 'static> PluginService<D> {
+    /// Called when [`with_client_wrapper_async`](Self::with_client_wrapper_async)
+    /// is dropped before its call finished, so the wrapper the call owned is lost
+    /// along with it. This runs before the wrapper drops, so it abandons the
+    /// connection first.
+    // TODO: pass the chain a lease that puts the wrapper back into the service when
+    // dropped, so a cancelled call keeps its connection instead of closing it. This
+    // would then only cover wrappers the lease cannot restore.
+    fn record_lost_call(&self) {
+        // A panic is a bug; leave it to surface on its own.
+        if std::thread::panicking() {
+            return;
+        }
+        let reason = CANCELLED_CALL_REASON;
+        let mut state = self.state.lock().unwrap();
+        // The call stopped mid-request, so the connection it carries must be
+        // closed rather than returned to a pool or kept alive.
+        if let Some(signal) = state.in_flight_signal.take() {
+            signal.abandon();
+        }
+        // A connection switched in mid-call (e.g. by failover) replaces the wrapper
+        // the call carries, so it is lost here too. Only a connection stored in the
+        // service during the call survives, and recording a reason would then
+        // dispose of it on the next call.
+        if state.client_wrapper.is_none() && state.dispose_reason.is_none() {
+            log::warn!("PluginService: {reason}");
+            state.dispose_reason = Some(reason.to_string());
         }
     }
 }
