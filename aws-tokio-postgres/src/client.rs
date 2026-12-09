@@ -8,8 +8,8 @@ use crate::generic_client::AwsGenericClient;
 use crate::query_executor::pg_wrapper_error;
 use crate::row::{EncryptionHandle, Row};
 use crate::statement::{
-    AwsStatement, ToAwsStatement, ToAwsStatementType, effective_execute_sql, effective_prepare_sql,
-    prepared_statement, seed_prepared_analysis,
+    AwsStatement, ToAwsStatement, ToAwsStatementType, current_handle, effective_execute_sql,
+    effective_prepare_sql, prepared_statement, seed_prepared_analysis, statement_rebinder,
 };
 use crate::transaction::AwsTransaction;
 use crate::transaction_builder::AwsTransactionBuilder;
@@ -328,6 +328,8 @@ where
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
+        // Let read/write splitting prepare the statement again after a switch.
+        ctx = ctx.with_statement_rebinder(statement_rebinder(statement));
         let ctx_ref = &ctx;
         run_execute(
             self.container.plugins(),
@@ -342,9 +344,12 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().execute(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. Runs the
+                    // statement's current handle (prepared again after a read/write switch).
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().execute(s, &bound.as_refs()).await
+                        w.inner_mut()
+                            .execute(&current_handle(statement, s), &bound.as_refs())
+                            .await
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -377,6 +382,8 @@ where
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
+        // Let read/write splitting prepare the statement again after a switch.
+        ctx = ctx.with_statement_rebinder(statement_rebinder(statement));
         let ctx_ref = &ctx;
         let rows = run_execute(
             self.container.plugins(),
@@ -391,9 +398,12 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().query(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. Runs the
+                    // statement's current handle (prepared again after a read/write switch).
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().query(s, &bound.as_refs()).await
+                        w.inner_mut()
+                            .query(&current_handle(statement, s), &bound.as_refs())
+                            .await
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -428,6 +438,8 @@ where
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
+        // Let read/write splitting prepare the statement again after a switch.
+        ctx = ctx.with_statement_rebinder(statement_rebinder(statement));
         let ctx_ref = &ctx;
         let row = run_execute(
             self.container.plugins(),
@@ -442,9 +454,12 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().query_one(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. Runs the
+                    // statement's current handle (prepared again after a read/write switch).
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().query_one(s, &bound.as_refs()).await
+                        w.inner_mut()
+                            .query_one(&current_handle(statement, s), &bound.as_refs())
+                            .await
                     }
                 }
                 .map_err(pg_wrapper_error);
@@ -483,6 +498,8 @@ where
         }
         // A statement prepared through the wrapper already knows its mapping.
         seed_prepared_analysis(&ctx, statement);
+        // Let read/write splitting prepare the statement again after a switch.
+        ctx = ctx.with_statement_rebinder(statement_rebinder(statement));
         let ctx_ref = &ctx;
         let row = run_execute(
             self.container.plugins(),
@@ -497,9 +514,12 @@ where
                         let effective = effective_execute_sql(&analysis, s);
                         w.inner_mut().query_opt(effective, &bound.as_refs()).await
                     }
-                    // Prepared: the SQL was fixed at prepare; only bind parameters.
+                    // Prepared: the SQL was fixed at prepare; only bind parameters. Runs the
+                    // statement's current handle (prepared again after a read/write switch).
                     ToAwsStatementType::Statement(s) => {
-                        w.inner_mut().query_opt(s, &bound.as_refs()).await
+                        w.inner_mut()
+                            .query_opt(&current_handle(statement, s), &bound.as_refs())
+                            .await
                     }
                 }
                 .map_err(pg_wrapper_error);
