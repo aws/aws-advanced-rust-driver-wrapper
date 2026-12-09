@@ -28,6 +28,9 @@ body:
         - aws-advanced-rust-wrapper-sqlx-mysql
         - aws-advanced-rust-wrapper-tokio-postgres
         - aws-advanced-rust-wrapper-deadpool-internal-pooling
+        - aws-advanced-rust-wrapper-deadpool-sqlx-postgres
+        - aws-advanced-rust-wrapper-deadpool-sqlx-mysql
+        - aws-advanced-rust-wrapper-deadpool-tokio-postgres
         - aws-advanced-rust-wrapper-core
         - Not sure
     validations:
@@ -45,7 +48,7 @@ body:
     attributes:
       label: Which Cargo features are enabled?
       description: |
-        For example `iam`, `aws-secrets-manager`, `federated-auth`, `okta`, `deadpool-internal-pooling`. Write `default` if you enabled none.
+        For example `iam`, `aws-secrets-manager`, `federated-auth`, `okta`, `gdb-auth`, `kms`, `deadpool-internal-pooling`. Write `default` if you enabled none.
     validations:
       required: true
   - type: textarea

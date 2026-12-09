@@ -3,16 +3,19 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 The AWS Advanced Rust Driver Wrapper sits on top of an existing Rust database driver and adds
-AWS-specific functionality to its connections: fast failover for Aurora clusters, IAM, AWS
-Secrets Manager, and SAML (ADFS and Okta) authentication, Blue/Green Deployment support, and
-connection pooling.
+AWS-specific functionality to its connections: fast failover for Aurora clusters and Aurora Global
+Databases, IAM, AWS Secrets Manager, and SAML (ADFS and Okta) authentication, Blue/Green Deployment
+support, automatic read/write splitting, KMS client-side column encryption, and connection pooling.
 
 | Crate | Wraps |
 |-------|-------|
 | [`aws-advanced-rust-wrapper-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-tokio-postgres) | [`tokio-postgres`](https://crates.io/crates/tokio-postgres) 0.7 (PostgreSQL) |
 | [`aws-advanced-rust-wrapper-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-postgres) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with PostgreSQL |
 | [`aws-advanced-rust-wrapper-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-mysql) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with MySQL |
-| [`aws-advanced-rust-wrapper-deadpool-internal-pooling`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-internal-pooling) | [`deadpool`](https://crates.io/crates/deadpool) 0.12 connection pooling for the driver crates |
+| [`aws-advanced-rust-wrapper-deadpool-internal-pooling`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-internal-pooling) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 connection pooling for the driver crates |
+| [`aws-advanced-rust-wrapper-deadpool-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-tokio-postgres) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 external pool of `tokio-postgres` wrapper clients |
+| [`aws-advanced-rust-wrapper-deadpool-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-sqlx-postgres) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 external pool of `sqlx` PostgreSQL wrapper connections |
+| [`aws-advanced-rust-wrapper-deadpool-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-sqlx-mysql) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 external pool of `sqlx` MySQL wrapper connections |
 | [`aws-advanced-rust-wrapper-core`](https://crates.io/crates/aws-advanced-rust-wrapper-core) | The plugin chain, plugins, dialects, and host list providers shared by the driver crates |
 
 ## Getting started
@@ -55,7 +58,7 @@ async fn main() -> Result<(), Error> {
 ```
 
 Plugins that call AWS services are behind Cargo features: `iam`, `aws-secrets-manager`,
-`federated-auth`, and `okta`. `gdb-auth` adds Aurora Global Database endpoint support to the
+`federated-auth`, `okta`, and `kms`. `gdb-auth` adds Aurora Global Database endpoint support to the
 authentication plugins. Pooling is behind `deadpool-internal-pooling`. Enable them on the driver
 crate, for example `aws-advanced-rust-wrapper-tokio-postgres = { version = "1.0.0", features = ["iam"] }`. Each driver crate has runnable
 examples in its `examples/` directory.
@@ -74,6 +77,7 @@ cargo build --workspace --all-features
 cargo test --workspace --all-features
 cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo fmt --all --check
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 ```
 
 Integration tests run against real Aurora and RDS databases; see `test/integration` and the

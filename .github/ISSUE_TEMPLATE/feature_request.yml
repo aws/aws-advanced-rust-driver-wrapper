@@ -28,6 +28,9 @@ body:
         - aws-advanced-rust-wrapper-sqlx-mysql
         - aws-advanced-rust-wrapper-tokio-postgres
         - aws-advanced-rust-wrapper-deadpool-internal-pooling
+        - aws-advanced-rust-wrapper-deadpool-sqlx-postgres
+        - aws-advanced-rust-wrapper-deadpool-sqlx-mysql
+        - aws-advanced-rust-wrapper-deadpool-tokio-postgres
         - aws-advanced-rust-wrapper-core
         - A new target driver crate
         - Not sure
