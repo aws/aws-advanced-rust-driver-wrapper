@@ -25,18 +25,18 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use aws_advanced_rust_driver_wrapper_core::App;
-use aws_advanced_rust_driver_wrapper_core::monitoring::blue_green::{
+use aws_advanced_rust_wrapper_core::App;
+use aws_advanced_rust_wrapper_core::monitoring::blue_green::{
     BlueGreenPhase, BlueGreenSummaryStatus,
 };
+use aws_advanced_rust_wrapper_sqlx_mysql::AwsMySqlConnection;
+use aws_advanced_rust_wrapper_sqlx_postgres::AwsPgConnection;
+use aws_advanced_rust_wrapper_tokio_postgres::{AwsGenericClient, connect as tokio_connect};
 use aws_rust_integration_tests::{
     BgAuth, BoxError, SecretFixture, Target, TestDriver, allowed_drivers, bg_conn_str_with_auth,
     bg_iam_enabled, bg_secrets_manager_enabled, iam_username, rustls_config,
     secrets_manager_region,
 };
-use aws_sqlx_mysql::AwsMySqlConnection;
-use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::{AwsGenericClient, connect as tokio_connect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// The default `bgd_id`, which no case overrides.
@@ -47,9 +47,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A driver-agnostic `App`.
 enum BgApp {
-    TokioPostgres(App<aws_tokio_postgres::TokioDriverDialect<MakeRustlsConnect>>),
-    SqlxPostgres(App<aws_sqlx_postgres::SqlxPgDriverDialect>),
-    SqlxMysql(App<aws_sqlx_mysql::SqlxMySqlDriverDialect>),
+    TokioPostgres(
+        App<aws_advanced_rust_wrapper_tokio_postgres::TokioDriverDialect<MakeRustlsConnect>>,
+    ),
+    SqlxPostgres(App<aws_advanced_rust_wrapper_sqlx_postgres::SqlxPgDriverDialect>),
+    SqlxMysql(App<aws_advanced_rust_wrapper_sqlx_mysql::SqlxMySqlDriverDialect>),
 }
 
 impl BgApp {

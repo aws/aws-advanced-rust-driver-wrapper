@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! MySQL IAM authentication integration tests (`aws-sqlx-mysql`).
+//! MySQL IAM authentication integration tests (`aws-advanced-rust-wrapper-sqlx-mysql`).
 //!
 //! Parity with the Postgres IAM suite for the one Rust MySQL driver. The Java host
 //! creates the IAM user with `IDENTIFIED WITH AWSAuthenticationPlugin`, so RDS
@@ -25,13 +25,13 @@
 
 mod common;
 
-use aws_advanced_rust_driver_wrapper_core::App;
+use aws_advanced_rust_wrapper_core::App;
+use aws_advanced_rust_wrapper_sqlx_mysql::AwsMySqlConnection;
 use aws_rust_integration_tests::{
     AwsIamProps, BoxError, DatabaseEngine, Target, TestEnvironmentInfo, assert_rejected_by_server,
     assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username, require_engine,
     require_single_region_target,
 };
-use aws_sqlx_mysql::AwsMySqlConnection;
 
 /// Placeholder password for the cases where IAM supplies the real credential.
 const ANY_PASSWORD: &str = "anypassword";
@@ -47,7 +47,7 @@ fn iam_setup(info: &TestEnvironmentInfo) -> Option<Target> {
     Some(Target::from_env_info(info).expect("resolve target"))
 }
 
-/// Open and drop an IAM connection through `aws-sqlx-mysql`.
+/// Open and drop an IAM connection through `aws-advanced-rust-wrapper-sqlx-mysql`.
 async fn connect_sqlx_mysql(props: &AwsIamProps, target: &Target) -> Result<(), BoxError> {
     let app = App::new();
     AwsMySqlConnection::connect(&app, &props.sqlx_mysql_url(target))

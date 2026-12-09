@@ -35,12 +35,12 @@
 
 mod common;
 
+use aws_advanced_rust_wrapper_sqlx_mysql::{App as MySqlApp, AwsMySqlConnection};
+use aws_advanced_rust_wrapper_sqlx_postgres::{App as PgApp, AwsPgConnection};
 use aws_rust_integration_tests::{
     DatabaseEngineDeployment, Target, TestDriver, WrapperOpts, require_deployment_any,
     require_driver, sqlx_mysql_url, sqlx_mysql_url_with_opts, sqlx_pg_url, sqlx_pg_url_with_opts,
 };
-use aws_sqlx_mysql::{App as MySqlApp, AwsMySqlConnection};
-use aws_sqlx_postgres::{App as PgApp, AwsPgConnection};
 
 /// Deployments that give the failover plugin a cluster to resolve a topology
 /// from. A single instance has no reader and no cluster endpoint, so a failover

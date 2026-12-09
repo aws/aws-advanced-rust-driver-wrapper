@@ -177,7 +177,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "aws-advanced-rust-driver-wrapper-core"
+name = "aws-advanced-rust-wrapper-core"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
@@ -216,6 +216,138 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-internal-pooling"
+version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "dashmap",
+ "deadpool",
+ "proptest",
+ "rstest",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-sqlx-mysql"
+version = "1.0.0"
+dependencies = [
+ "aws-advanced-rust-wrapper-sqlx-mysql",
+ "deadpool",
+ "dotenvy",
+ "env_logger",
+ "log",
+ "rstest",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-sqlx-postgres"
+version = "1.0.0"
+dependencies = [
+ "aws-advanced-rust-wrapper-sqlx-postgres",
+ "deadpool",
+ "dotenvy",
+ "env_logger",
+ "log",
+ "rstest",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-tokio-postgres"
+version = "1.0.0"
+dependencies = [
+ "aws-advanced-rust-wrapper-tokio-postgres",
+ "deadpool",
+ "dotenvy",
+ "env_logger",
+ "log",
+ "rstest",
+ "rustls 0.23.46",
+ "rustls-pemfile",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-sqlx-mysql"
+version = "1.0.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "aws-advanced-rust-wrapper-deadpool-internal-pooling",
+ "dotenvy",
+ "env_logger",
+ "futures-core",
+ "futures-util",
+ "jiff",
+ "log",
+ "proptest",
+ "rstest",
+ "rustls 0.23.46",
+ "sqlx",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-sqlx-postgres"
+version = "1.0.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "aws-advanced-rust-wrapper-deadpool-internal-pooling",
+ "dotenvy",
+ "env_logger",
+ "futures-core",
+ "futures-util",
+ "jiff",
+ "log",
+ "rstest",
+ "rustls 0.23.46",
+ "sqlx",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-tokio-postgres"
+version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "aws-advanced-rust-wrapper-deadpool-internal-pooling",
+ "aws-config",
+ "aws-sdk-kms",
+ "base64 0.23.1",
+ "bytes",
+ "dotenvy",
+ "env_logger",
+ "futures-util",
+ "jiff",
+ "log",
+ "proptest",
+ "rand 0.10.3",
+ "rstest",
+ "rustls 0.23.46",
+ "rustls-pemfile",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "url",
+ "webpki-roots 1.0.12",
  "zeroize",
 ]
 
@@ -266,20 +398,6 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "zeroize",
-]
-
-[[package]]
-name = "aws-deadpool"
-version = "1.0.0"
-dependencies = [
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "dashmap",
- "deadpool",
- "proptest",
- "rstest",
- "thiserror",
- "tokio",
 ]
 
 [[package]]
@@ -726,78 +844,6 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "xmlparser",
-]
-
-[[package]]
-name = "aws-sqlx-mysql"
-version = "1.0.0"
-dependencies = [
- "async-stream",
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "aws-deadpool",
- "dotenvy",
- "env_logger",
- "futures-core",
- "futures-util",
- "jiff",
- "log",
- "proptest",
- "rstest",
- "rustls 0.23.46",
- "sqlx",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "aws-sqlx-postgres"
-version = "1.0.0"
-dependencies = [
- "async-stream",
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "aws-deadpool",
- "dotenvy",
- "env_logger",
- "futures-core",
- "futures-util",
- "jiff",
- "log",
- "rstest",
- "rustls 0.23.46",
- "sqlx",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "aws-tokio-postgres"
-version = "1.0.0"
-dependencies = [
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "aws-config",
- "aws-deadpool",
- "aws-sdk-kms",
- "base64 0.23.1",
- "bytes",
- "dotenvy",
- "env_logger",
- "futures-util",
- "jiff",
- "log",
- "proptest",
- "rand 0.10.3",
- "rstest",
- "rustls 0.23.46",
- "rustls-pemfile",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "url",
- "webpki-roots 1.0.12",
- "zeroize",
 ]
 
 [[package]]
@@ -1280,52 +1326,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e98a7e119cd347f4201e1159b19831029e203e2d8b790547708e8157b4acf1e"
 dependencies = [
  "deadpool-runtime",
- "tokio",
-]
-
-[[package]]
-name = "deadpool-aws-postgres"
-version = "1.0.0"
-dependencies = [
- "aws-tokio-postgres",
- "deadpool",
- "dotenvy",
- "env_logger",
- "log",
- "rstest",
- "rustls 0.23.46",
- "rustls-pemfile",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "webpki-roots 1.0.12",
-]
-
-[[package]]
-name = "deadpool-aws-sqlx-mysql"
-version = "1.0.0"
-dependencies = [
- "aws-sqlx-mysql",
- "deadpool",
- "dotenvy",
- "env_logger",
- "log",
- "rstest",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "deadpool-aws-sqlx-postgres"
-version = "1.0.0"
-dependencies = [
- "aws-sqlx-postgres",
- "deadpool",
- "dotenvy",
- "env_logger",
- "log",
- "rstest",
- "sqlx",
  "tokio",
 ]
 

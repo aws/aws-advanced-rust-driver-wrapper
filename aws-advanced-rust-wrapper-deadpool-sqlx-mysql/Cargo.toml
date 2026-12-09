@@ -1,0 +1,49 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License").
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "aws-advanced-rust-wrapper-deadpool-sqlx-mysql"
+version = "1.0.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+description = "Deadpool-managed external connection pool for the AWS Advanced Rust Driver Wrapper sqlx-mysql connection"
+
+[features]
+default = []
+# Forward to the wrapper crate's plugin features.
+iam = ["aws-advanced-rust-wrapper-sqlx-mysql/iam"]
+aws-secrets-manager = ["aws-advanced-rust-wrapper-sqlx-mysql/aws-secrets-manager"]
+federated-auth = ["aws-advanced-rust-wrapper-sqlx-mysql/federated-auth"]
+okta = ["aws-advanced-rust-wrapper-sqlx-mysql/okta"]
+kms = ["aws-advanced-rust-wrapper-sqlx-mysql/kms"]
+
+[dependencies]
+aws-advanced-rust-wrapper-sqlx-mysql = { version = "1.0.0", path = "../aws-advanced-rust-wrapper-sqlx-mysql" }
+deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
+log = "0.4"
+# App, SqlxMySqlDriverDialect, and AwsMySqlConnection come via the aws-advanced-rust-wrapper-sqlx-mysql
+# re-exports. sqlx::Error, sqlx::query, and the sqlx::Executor trait are not
+# re-exported there, so depend on sqlx directly, version-aligned with
+# aws-advanced-rust-wrapper-sqlx-mysql ("0.8") to avoid two diverging sqlx versions.
+sqlx = { workspace = true, features = ["runtime-tokio", "mysql"] }
+
+[dev-dependencies]
+rstest = "0.29"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+# Used by the `basic_pool_mysql` example.
+dotenvy = "0.15"
+env_logger = "0.11"

@@ -177,7 +177,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "aws-advanced-rust-driver-wrapper-core"
+name = "aws-advanced-rust-wrapper-core"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
@@ -208,6 +208,83 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-sqlx-mysql"
+version = "1.0.0"
+dependencies = [
+ "aws-advanced-rust-wrapper-sqlx-mysql",
+ "deadpool",
+ "log",
+ "sqlx",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-sqlx-postgres"
+version = "1.0.0"
+dependencies = [
+ "aws-advanced-rust-wrapper-sqlx-postgres",
+ "deadpool",
+ "log",
+ "sqlx",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-deadpool-tokio-postgres"
+version = "1.0.0"
+dependencies = [
+ "aws-advanced-rust-wrapper-tokio-postgres",
+ "deadpool",
+ "log",
+ "tokio-postgres",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-sqlx-mysql"
+version = "1.0.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "futures-core",
+ "futures-util",
+ "jiff",
+ "log",
+ "sqlx",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-sqlx-postgres"
+version = "1.0.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "futures-core",
+ "futures-util",
+ "jiff",
+ "log",
+ "sqlx",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "aws-advanced-rust-wrapper-tokio-postgres"
+version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "aws-advanced-rust-wrapper-core",
+ "bytes",
+ "jiff",
+ "log",
+ "tokio",
+ "tokio-postgres",
+ "url",
  "zeroize",
 ]
 
@@ -312,19 +389,19 @@ dependencies = [
 name = "aws-rust-integration-tests"
 version = "0.1.0"
 dependencies = [
- "aws-advanced-rust-driver-wrapper-core",
+ "aws-advanced-rust-wrapper-core",
+ "aws-advanced-rust-wrapper-deadpool-sqlx-mysql",
+ "aws-advanced-rust-wrapper-deadpool-sqlx-postgres",
+ "aws-advanced-rust-wrapper-deadpool-tokio-postgres",
+ "aws-advanced-rust-wrapper-sqlx-mysql",
+ "aws-advanced-rust-wrapper-sqlx-postgres",
+ "aws-advanced-rust-wrapper-tokio-postgres",
  "aws-config",
  "aws-sdk-kms",
  "aws-sdk-rds",
  "aws-sdk-secretsmanager",
- "aws-sqlx-mysql",
- "aws-sqlx-postgres",
- "aws-tokio-postgres",
  "base64 0.22.1",
  "deadpool",
- "deadpool-aws-postgres",
- "deadpool-aws-sqlx-mysql",
- "deadpool-aws-sqlx-postgres",
  "env_logger",
  "log",
  "native-tls",
@@ -741,53 +818,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aws-sqlx-mysql"
-version = "1.0.0"
-dependencies = [
- "async-stream",
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "futures-core",
- "futures-util",
- "jiff",
- "log",
- "sqlx",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "aws-sqlx-postgres"
-version = "1.0.0"
-dependencies = [
- "async-stream",
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "futures-core",
- "futures-util",
- "jiff",
- "log",
- "sqlx",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "aws-tokio-postgres"
-version = "1.0.0"
-dependencies = [
- "async-trait",
- "aws-advanced-rust-driver-wrapper-core",
- "bytes",
- "jiff",
- "log",
- "tokio",
- "tokio-postgres",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "aws-types"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1141,36 +1171,6 @@ checksum = "3e98a7e119cd347f4201e1159b19831029e203e2d8b790547708e8157b4acf1e"
 dependencies = [
  "deadpool-runtime",
  "tokio",
-]
-
-[[package]]
-name = "deadpool-aws-postgres"
-version = "1.0.0"
-dependencies = [
- "aws-tokio-postgres",
- "deadpool",
- "log",
- "tokio-postgres",
-]
-
-[[package]]
-name = "deadpool-aws-sqlx-mysql"
-version = "1.0.0"
-dependencies = [
- "aws-sqlx-mysql",
- "deadpool",
- "log",
- "sqlx",
-]
-
-[[package]]
-name = "deadpool-aws-sqlx-postgres"
-version = "1.0.0"
-dependencies = [
- "aws-sqlx-postgres",
- "deadpool",
- "log",
- "sqlx",
 ]
 
 [[package]]

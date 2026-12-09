@@ -32,15 +32,15 @@ mod common;
 
 use std::collections::HashSet;
 
-use aws_advanced_rust_driver_wrapper_core::database_dialect::dialect::DatabaseDialectType;
-use aws_advanced_rust_driver_wrapper_core::{HostRole, HostSpec};
+use aws_advanced_rust_wrapper_core::database_dialect::dialect::DatabaseDialectType;
+use aws_advanced_rust_wrapper_core::{HostRole, HostSpec};
+use aws_advanced_rust_wrapper_sqlx_mysql::AwsMySqlConnection;
+use aws_advanced_rust_wrapper_sqlx_postgres::AwsPgConnection;
 use aws_rust_integration_tests::aurora_util::AuroraTestUtility;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestDriver, TestEnvironmentInfo,
     allowed_drivers, require_deployment_any, rustls_config, sqlx_mysql_url, sqlx_pg_url,
 };
-use aws_sqlx_mysql::AwsMySqlConnection;
-use aws_sqlx_postgres::AwsPgConnection;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Number of instances in an RDS Multi-AZ DB cluster.
@@ -80,10 +80,11 @@ async fn resolve(driver: TestDriver, target: &Target) -> Resolved {
     match driver {
         TestDriver::TokioPostgres => {
             let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
-            let app = aws_tokio_postgres::App::new();
-            let client = aws_tokio_postgres::connect(&app, &sqlx_pg_url(target), tls)
-                .await
-                .unwrap_or_else(|e| panic!("tokio-postgres connect to {}: {e}", target.host));
+            let app = aws_advanced_rust_wrapper_tokio_postgres::App::new();
+            let client =
+                aws_advanced_rust_wrapper_tokio_postgres::connect(&app, &sqlx_pg_url(target), tls)
+                    .await
+                    .unwrap_or_else(|e| panic!("tokio-postgres connect to {}: {e}", target.host));
             let service = client.container().plugin_service();
             Resolved {
                 dialect: service.dialect().dialect_type(),
@@ -92,7 +93,7 @@ async fn resolve(driver: TestDriver, target: &Target) -> Resolved {
             }
         }
         TestDriver::SqlxPostgres => {
-            let app = aws_sqlx_postgres::App::new();
+            let app = aws_advanced_rust_wrapper_sqlx_postgres::App::new();
             let conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target))
                 .await
                 .unwrap_or_else(|e| panic!("sqlx-postgres connect to {}: {e}", target.host));
@@ -104,7 +105,7 @@ async fn resolve(driver: TestDriver, target: &Target) -> Resolved {
             }
         }
         TestDriver::SqlxMysql => {
-            let app = aws_sqlx_mysql::App::new();
+            let app = aws_advanced_rust_wrapper_sqlx_mysql::App::new();
             let conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(target))
                 .await
                 .unwrap_or_else(|e| panic!("sqlx-mysql connect to {}: {e}", target.host));

@@ -15,7 +15,7 @@
 //! PostgreSQL IAM authentication integration tests.
 //!
 //! IAM authentication cases for the two Rust Postgres drivers:
-//! `aws-tokio-postgres` and `aws-sqlx-postgres`.
+//! `aws-advanced-rust-wrapper-tokio-postgres` and `aws-advanced-rust-wrapper-sqlx-postgres`.
 //!
 //! Requires the `IAM` feature, which the Java host provides by enabling IAM database
 //! authentication on the cluster and granting `rds_iam` to a dedicated user. Cells
@@ -31,14 +31,14 @@
 
 mod common;
 
-use aws_advanced_rust_driver_wrapper_core::App;
+use aws_advanced_rust_wrapper_core::App;
+use aws_advanced_rust_wrapper_sqlx_postgres::AwsPgConnection;
+use aws_advanced_rust_wrapper_tokio_postgres::connect as tokio_connect;
 use aws_rust_integration_tests::{
     AwsIamProps, BoxError, DatabaseEngine, Target, TestEnvironmentInfo, assert_rejected_by_server,
     assert_rejected_for_missing_username, host_to_ip, iam_enabled, iam_username, require_engine,
     require_single_region_target, rustls_config,
 };
-use aws_sqlx_postgres::AwsPgConnection;
-use aws_tokio_postgres::connect as tokio_connect;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Placeholder password for the cases where IAM supplies the real credential.
@@ -57,7 +57,7 @@ fn iam_setup(info: &TestEnvironmentInfo) -> Option<Target> {
     Some(Target::from_env_info(info).expect("resolve target"))
 }
 
-/// Open and drop an IAM connection through `aws-tokio-postgres`.
+/// Open and drop an IAM connection through `aws-advanced-rust-wrapper-tokio-postgres`.
 async fn connect_tokio_pg(props: &AwsIamProps, target: &Target) -> Result<(), BoxError> {
     let tls = MakeRustlsConnect::new(rustls_config().expect("build rustls config"));
     let app = App::new();
@@ -67,7 +67,7 @@ async fn connect_tokio_pg(props: &AwsIamProps, target: &Target) -> Result<(), Bo
         .map_err(Into::into)
 }
 
-/// Open and drop an IAM connection through `aws-sqlx-postgres`.
+/// Open and drop an IAM connection through `aws-advanced-rust-wrapper-sqlx-postgres`.
 async fn connect_sqlx_pg(props: &AwsIamProps, target: &Target) -> Result<(), BoxError> {
     let app = App::new();
     AwsPgConnection::connect(&app, &props.sqlx_pg_url(target))
@@ -146,7 +146,7 @@ async fn sqlx_postgres_iam_no_database_username() {
 
 /// Attempt to connect using an IP address instead of a hostname.
 ///
-/// `aws-tokio-postgres` has no counterpart: it verifies the server name against the
+/// `aws-advanced-rust-wrapper-tokio-postgres` has no counterpart: it verifies the server name against the
 /// RDS certificate, which carries no IP SAN. sqlx's `sslmode=require` encrypts
 /// without verifying the name, the same split `connectivity_proxied.rs` documents.
 #[tokio::test]

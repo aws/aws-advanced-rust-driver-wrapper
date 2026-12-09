@@ -9,34 +9,34 @@ connection pooling.
 
 | Crate | Wraps |
 |-------|-------|
-| [`aws-tokio-postgres`](https://crates.io/crates/aws-tokio-postgres) | [`tokio-postgres`](https://crates.io/crates/tokio-postgres) 0.7 (PostgreSQL) |
-| [`aws-sqlx-postgres`](https://crates.io/crates/aws-sqlx-postgres) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with PostgreSQL |
-| [`aws-sqlx-mysql`](https://crates.io/crates/aws-sqlx-mysql) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with MySQL |
-| [`aws-deadpool`](https://crates.io/crates/aws-deadpool) | [`deadpool`](https://crates.io/crates/deadpool) 0.12 connection pooling for the driver crates |
-| [`aws-advanced-rust-driver-wrapper-core`](https://crates.io/crates/aws-advanced-rust-driver-wrapper-core) | The plugin chain, plugins, dialects, and host list providers shared by the driver crates |
+| [`aws-advanced-rust-wrapper-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-tokio-postgres) | [`tokio-postgres`](https://crates.io/crates/tokio-postgres) 0.7 (PostgreSQL) |
+| [`aws-advanced-rust-wrapper-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-postgres) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with PostgreSQL |
+| [`aws-advanced-rust-wrapper-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-mysql) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with MySQL |
+| [`aws-advanced-rust-wrapper-deadpool-internal-pooling`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-internal-pooling) | [`deadpool`](https://crates.io/crates/deadpool) 0.12 connection pooling for the driver crates |
+| [`aws-advanced-rust-wrapper-core`](https://crates.io/crates/aws-advanced-rust-wrapper-core) | The plugin chain, plugins, dialects, and host list providers shared by the driver crates |
 
 ## Getting started
 
-The crates are published on [crates.io](https://crates.io/crates/aws-tokio-postgres). Add the
+The crates are published on [crates.io](https://crates.io/crates/aws-advanced-rust-wrapper-tokio-postgres). Add the
 crate for your driver:
 
 ```toml
 [dependencies]
-aws-tokio-postgres = "1.0.0"
+aws-advanced-rust-wrapper-tokio-postgres = "1.0.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 Or with Cargo:
 
 ```bash
-cargo add aws-tokio-postgres
+cargo add aws-advanced-rust-wrapper-tokio-postgres
 ```
 
 Create one `App` and open connections through it. Wrapper properties go in the connection
 string alongside the driver's own:
 
 ```rust
-use aws_tokio_postgres::{App, AwsGenericClient, Error, connect};
+use aws_advanced_rust_wrapper_tokio_postgres::{App, AwsGenericClient, Error, connect};
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -56,8 +56,8 @@ async fn main() -> Result<(), Error> {
 
 Plugins that call AWS services are behind Cargo features: `iam`, `aws-secrets-manager`,
 `federated-auth`, and `okta`. `gdb-auth` adds Aurora Global Database endpoint support to the
-authentication plugins. Pooling is behind `aws-deadpool`. Enable them on the driver
-crate, for example `aws-tokio-postgres = { version = "1.0.0", features = ["iam"] }`. Each driver crate has runnable
+authentication plugins. Pooling is behind `deadpool-internal-pooling`. Enable them on the driver
+crate, for example `aws-advanced-rust-wrapper-tokio-postgres = { version = "1.0.0", features = ["iam"] }`. Each driver crate has runnable
 examples in its `examples/` directory.
 
 ## Documentation

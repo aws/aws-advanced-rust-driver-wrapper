@@ -17,7 +17,7 @@
 //!
 //! Exercises the plugin end to end against a provisioned Aurora MySQL or
 //! Multi-AZ DB cluster
-//! through `aws-sqlx-mysql` with `wrapper_plugins=initial_connection`, asserting
+//! through `aws-advanced-rust-wrapper-sqlx-mysql` with `wrapper_plugins=initial_connection`, asserting
 //! both where the connection lands and which host the wrapper registered it
 //! against. The registered host is the instance endpoint when the plugin
 //! substituted, and the URL endpoint when it did not.
@@ -47,13 +47,13 @@ mod common;
 
 use std::collections::HashSet;
 
-use aws_advanced_rust_driver_wrapper_core::HostSpec;
+use aws_advanced_rust_wrapper_core::HostSpec;
+use aws_advanced_rust_wrapper_sqlx_mysql::{App, AwsMySqlConnection};
 use aws_rust_integration_tests::aurora_util::AuroraTestUtility;
 use aws_rust_integration_tests::{
     DatabaseEngine, DatabaseEngineDeployment, Target, TestEnvironmentInfo, WrapperOpts,
     require_deployment_any, sqlx_mysql_url_with_opts,
 };
-use aws_sqlx_mysql::{App, AwsMySqlConnection};
 use sqlx::Row;
 
 const PLUGIN: &str = "initial_connection";

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! MySQL basic connectivity integration tests (`aws-sqlx-mysql`).
+//! MySQL basic connectivity integration tests (`aws-advanced-rust-wrapper-sqlx-mysql`).
 //!
 //! Parity with the Postgres suite for the one Rust MySQL driver. Connects
 //! through the wrapper and runs the deployment-appropriate connectivity query
@@ -33,11 +33,11 @@
 
 mod common;
 
+use aws_advanced_rust_wrapper_sqlx_mysql::{App, AwsMySqlConnection};
 use aws_rust_integration_tests::{
     Target, TestDriver, instance_id_sql, require_driver, require_single_region_target,
     sqlx_mysql_url,
 };
-use aws_sqlx_mysql::{App, AwsMySqlConnection};
 
 #[tokio::test]
 async fn sqlx_mysql_connectivity() {

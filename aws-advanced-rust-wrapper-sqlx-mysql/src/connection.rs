@@ -1,0 +1,693 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Connection types for AWS RDS MySql.
+//!
+//! AwsMySqlConnection only calls the open pipeline; the dialect's `create_client_wrapper`
+//! opens the underlying connection during wrapper construction.
+
+use crate::connection_props::SqlxMySqlConnectionStringParser;
+use crate::dialect::SqlxMySqlDriverDialect;
+use crate::query_executor::sqlx_wrapper_error;
+use aws_advanced_rust_wrapper_core::App;
+use aws_advanced_rust_wrapper_core::connection_props::redact_connection_url;
+use aws_advanced_rust_wrapper_core::db_method::{self, DBMethod};
+use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
+use aws_advanced_rust_wrapper_core::{
+    ClientWrapper, Error, FullServiceContainer, TransactionState,
+    create_standard_service_container, run_execute, run_execute_closing,
+};
+use futures_core::future::BoxFuture;
+use futures_core::stream::BoxStream;
+use sqlx::mysql::{
+    MySqlConnectOptions, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager,
+    MySqlTypeInfo,
+};
+use sqlx::{
+    ConnectOptions, Connection, Describe, Either, Error as SqlxError, Executor, MySql,
+    TransactionManager,
+};
+use std::borrow::Cow;
+
+mod transaction;
+pub use transaction::AwsMySqlTransaction;
+
+/// Convert an Error back to sqlx::Error at the Executor trait boundary.
+///
+/// The plugin chain operates on `Error` (driver-agnostic) so that plugins
+/// like failover can classify errors via `ErrorInfo` without driver-specific types.
+/// However, sqlx's `Executor` trait requires `Result<T, sqlx::Error>` at the public
+/// API boundary. This function recovers the original `sqlx::Error` from the boxed
+/// source inside `DriverError` via downcast — this is safe because we know the sqlx
+/// crate is the one that boxed it in the first place (via `sqlx_wrapper_error`).
+/// A failover outcome is boxed into `SqlxError::AnyDriverError` so callers can
+/// recover the typed `FailoverError` with [`as_failover_error`] instead of
+/// matching on the formatted message. Other non-driver errors fall back to
+/// `SqlxError::Protocol`.
+pub(crate) fn wrapper_error_to_sqlx(e: Error) -> sqlx::Error {
+    match e {
+        Error::Driver(de) => match de.source.downcast::<sqlx::Error>() {
+            Ok(sqlx_err) => *sqlx_err,
+            Err(other) => SqlxError::Protocol(other.to_string()),
+        },
+        Error::Failover(fe) => SqlxError::AnyDriverError(Box::new(fe)),
+        other => SqlxError::Protocol(other.to_string()),
+    }
+}
+
+/// Recovers the typed [`FailoverError`] from a `sqlx::Error` produced by this
+/// wrapper, if the error was a failover outcome.
+///
+/// The failover plugin reports outcomes as a structured `FailoverError`; at the
+/// sqlx boundary it is carried as the `#[source]` of `SqlxError::AnyDriverError`.
+/// Without this, a consumer's only option is matching message text defined in
+/// another crate, because `SqlxError::Protocol` carries a `String` and no source.
+pub fn as_failover_error(e: &sqlx::Error) -> Option<&FailoverError> {
+    std::error::Error::source(e).and_then(|s| s.downcast_ref::<FailoverError>())
+}
+
+/// A MySql connection wrapper (AwsWrapperConnection-style).
+/// Owns a FullServiceContainer that holds the plugin manager and plugin service.
+#[derive(Debug)]
+pub struct AwsMySqlConnection {
+    container: FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser>,
+}
+
+impl AwsMySqlConnection {
+    /// Open a connection using the shared `App` for cluster-scoped services,
+    /// applying the profile named by `wrapper_profile_name` in the URL, if any.
+    /// An unregistered profile name is a configuration error.
+    ///
+    /// The `App` reference must outlive the returned future.
+    pub fn connect<'a>(
+        app: &'a App<SqlxMySqlDriverDialect>,
+        url: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, None)
+    }
+
+    /// Open a connection using the shared `App`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    ///
+    /// The `App` reference must outlive the returned future.
+    pub fn connect_with_profile<'a>(
+        app: &'a App<SqlxMySqlDriverDialect>,
+        url: &'a str,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Self::open(app, url, Some(profile_name))
+    }
+
+    fn open<'a>(
+        app: &'a App<SqlxMySqlDriverDialect>,
+        url: &'a str,
+        profile_name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Box::pin(async move {
+            log::debug!(
+                "[AwsMySqlConnection] connect() called with url={}",
+                redact_connection_url(url)
+            );
+            let parser = SqlxMySqlConnectionStringParser;
+            let configuration_profile = app
+                .resolve_profile_for(profile_name, &parser, url)
+                .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
+            let container = create_standard_service_container(
+                SqlxMySqlDriverDialect,
+                parser,
+                url,
+                app,
+                configuration_profile,
+            )
+            .await
+            .map_err(|e| sqlx::Error::Configuration(e.to_string().into()))?;
+
+            log::debug!("[AwsMySqlConnection] connect() completed successfully");
+            Ok(Self { container })
+        })
+    }
+
+    /// Open a connection from `MySqlConnectOptions`, applying the default
+    /// configuration (no named profile).
+    pub fn connect_with<'a>(
+        app: &'a App<SqlxMySqlDriverDialect>,
+        options: &'a MySqlConnectOptions,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Box::pin(async move {
+            let url = options.to_url_lossy().to_string();
+            Self::open(app, &url, None).await
+        })
+    }
+
+    /// Open a connection from `MySqlConnectOptions`, applying the registered
+    /// configuration profile `profile_name`. An unregistered profile name is a
+    /// configuration error.
+    pub fn connect_with_profile_options<'a>(
+        app: &'a App<SqlxMySqlDriverDialect>,
+        options: &'a MySqlConnectOptions,
+        profile_name: &'a str,
+    ) -> BoxFuture<'a, Result<Self, sqlx::Error>> {
+        Box::pin(async move {
+            let url = options.to_url_lossy().to_string();
+            Self::open(app, &url, Some(profile_name)).await
+        })
+    }
+
+    pub fn container(
+        &self,
+    ) -> &FullServiceContainer<SqlxMySqlDriverDialect, SqlxMySqlConnectionStringParser> {
+        &self.container
+    }
+
+    /// Whether a transaction may be open on this connection. True when the
+    /// wrapper tracks one as active, when its outcome is unknown after a
+    /// failover, or when the state cannot be read (a cancelled query dropped
+    /// the underlying connection).
+    ///
+    /// Raw-SQL tracking only inspects the first statement of each call and
+    /// only recognizes autocommit changes written as `SET autocommit = ...`.
+    /// Forms such as `SET SESSION autocommit = 0` or `SET @@autocommit = 0`
+    /// disable autocommit on the server without the wrapper noticing, so later
+    /// statements open a transaction this method does not report.
+    pub fn in_transaction(&self) -> bool {
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| w.transaction_state() != TransactionState::None)
+            .unwrap_or(true)
+    }
+
+    pub fn begin<'a>(&'a mut self) -> BoxFuture<'a, Result<AwsMySqlTransaction<'a>, SqlxError>> {
+        Box::pin(async move {
+            log::debug!("[AwsMySqlConnection] begin() called");
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::BEGIN, false, false, false, false),
+                |mut w| async move {
+                    let r = MySqlTransactionManager::begin(w.inner_mut(), None)
+                        .await
+                        .map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)?;
+
+            log::debug!("[AwsMySqlConnection] begin() completed");
+            Ok(AwsMySqlTransaction {
+                container: &self.container,
+            })
+        })
+    }
+
+    /// Begin a transaction using a caller-supplied start statement, for a
+    /// read-only or consistent-snapshot transaction.
+    ///
+    /// MySQL's `BEGIN` accepts no transaction modes, so an isolation level has
+    /// to be set beforehand with `SET TRANSACTION ISOLATION LEVEL ...` rather
+    /// than named here.
+    ///
+    /// Fails if `statement` leaves the connection without a transaction, or if a
+    /// transaction is already open.
+    ///
+    /// ```no_run
+    /// # use aws_advanced_rust_wrapper_sqlx_mysql::{App, AwsMySqlConnection, SqlxMySqlDriverDialect};
+    /// # async fn example(app: &App<SqlxMySqlDriverDialect>, url: &str) -> Result<(), sqlx::Error> {
+    /// # let mut conn = AwsMySqlConnection::connect(app, url).await?;
+    /// let mut tx = conn.begin_with("START TRANSACTION READ ONLY").await?;
+    /// # tx.rollback().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn begin_with<'a>(
+        &'a mut self,
+        statement: impl Into<Cow<'static, str>>,
+    ) -> BoxFuture<'a, Result<AwsMySqlTransaction<'a>, SqlxError>> {
+        // Converted before the future so the closure captures an owned, 'static
+        // value and needs no extra bounds on the generic.
+        let statement = statement.into();
+        Box::pin(async move {
+            log::debug!("[AwsMySqlConnection] begin_with() called");
+            let ctx = self.container.pipeline_context().with_sql(&statement);
+            let call_statement = statement.clone();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::BEGIN, false, false, false, false),
+                |mut w| async move {
+                    let r = MySqlTransactionManager::begin(w.inner_mut(), Some(call_statement))
+                        .await
+                        .map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)?;
+
+            log::debug!("[AwsMySqlConnection] begin_with() completed");
+            Ok(AwsMySqlTransaction {
+                container: &self.container,
+            })
+        })
+    }
+
+    /// Check that the connection is still usable.
+    ///
+    /// Routed through the plugin chain like any other call, so a probe that
+    /// fails on a broken connection lets failover replace it instead of only
+    /// reporting the failure.
+    pub fn ping<'a>(&'a mut self) -> BoxFuture<'a, Result<(), SqlxError>> {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::CONNECTION_PING, false, false, false, false),
+                |mut w| async move {
+                    let r = w.inner_mut().ping().await.map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)
+        })
+    }
+
+    /// Close the connection, sending the protocol quit packet so the server
+    /// releases its backend immediately.
+    ///
+    /// Dropping the connection instead is safe but only closes the socket; the
+    /// server then has to notice, which can take until a TCP keepalive expires.
+    ///
+    /// A connection supplied by a pool is returned to its pool rather than
+    /// terminated: the pool owns it and expects it back.
+    ///
+    /// Succeeds with nothing to do when there is no connection to close: never
+    /// installed, already disposed of by a plugin.
+    pub fn close(self) -> BoxFuture<'static, Result<(), SqlxError>> {
+        Box::pin(async move {
+            log::debug!("[AwsMySqlConnection] close() called");
+            let service = self.container.plugin_service();
+            // The pipeline reports an absent connection as an error, which is
+            // right for a query and wrong here: a close with nothing to close
+            // has succeeded.
+            if !service.has_client_wrapper() {
+                log::debug!("[AwsMySqlConnection] close() - no connection to close");
+                return Ok(());
+            }
+            let ctx = self.container.pipeline_context();
+            run_execute_closing(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::CONNECTION_CLOSE, false, false, false, false),
+                |w| async move {
+                    let (w, r) = w.close_connection().await;
+                    // Record the reason whenever the connection was consumed,
+                    // even if the quit packet failed: it is gone either way,
+                    // and later calls report why.
+                    if w.is_none() {
+                        service.request_dispose("connection closed by close()");
+                    }
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)
+        })
+    }
+
+    /// Drop every statement this connection has cached, closing them on the
+    /// server as well.
+    pub fn clear_cached_statements<'a>(&'a mut self) -> BoxFuture<'a, Result<(), SqlxError>> {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context();
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(
+                    db_method::CLEAR_CACHED_STATEMENTS,
+                    false,
+                    false,
+                    false,
+                    false,
+                ),
+                |mut w| async move {
+                    let r = w
+                        .inner_mut()
+                        .clear_cached_statements()
+                        .await
+                        .map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)
+        })
+    }
+
+    /// How many statements the connection currently has cached. Reports 0 when
+    /// the connection is not there to ask: none installed, or one in flight.
+    pub fn cached_statements_size(&self) -> usize {
+        self.container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| w.inner_mut().cached_statements_size())
+            .unwrap_or(0)
+    }
+
+    /// Release buffer capacity the connection grew for an earlier large query.
+    /// A no-op when the connection is not there to ask: none installed, or one
+    /// in flight.
+    pub fn shrink_buffers(&mut self) {
+        let _ = self
+            .container
+            .plugin_service()
+            .with_client_wrapper_mut(|w| w.inner_mut().shrink_buffers());
+    }
+
+    /// Whether a transaction is open on this connection.
+    ///
+    /// Reads the wrapper's tracked state, not the driver's depth counter, so a
+    /// connection replaced by a failover is not reported as still carrying the
+    /// transaction it lost. A `false` means "not open" or "no longer knowable" —
+    /// [`AwsMySqlTransaction::commit`] separates those; this does not.
+    pub fn is_in_transaction(&self) -> bool {
+        self.container.plugin_service().transaction_state() == TransactionState::Active
+    }
+}
+
+impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
+    type Database = MySql;
+
+    /// Reads every row inside one protected call, so the stream handed back is
+    /// already filled. `.fetch()` and `.execute_many()` are built on this and
+    /// therefore do not stream; see the crate-level docs on buffering.
+    fn fetch_many<'e, 'q, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, Result<Either<MySqlQueryResult, MySqlRow>, SqlxError>>
+    where
+        'q: 'e,
+        'c: 'e,
+        E: 'q + sqlx::Execute<'q, MySql>,
+    {
+        let sql_owned = query.sql().to_owned();
+        Box::pin(async_stream::stream! {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.sql.
+            // Exercised by the sqlx connectivity integration tests.
+            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
+            let collected = run_execute(
+                    self.container.plugins(),
+                    &ctx,
+                    &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
+                    |mut w| async move {
+                        use futures_util::TryStreamExt;
+                        let stream = w.inner_mut().fetch_many(query);
+                        let r = stream.try_collect::<Vec<_>>().await
+                            .map_err(sqlx_wrapper_error);
+                        (w, r)
+                    },
+                )
+                .await;
+
+            match collected {
+                Ok(vec) => {
+                    for item in vec {
+                        yield Ok(item);
+                    }
+                }
+                Err(e) => yield Err(wrapper_error_to_sqlx(e)),
+            }
+        })
+    }
+
+    fn fetch_optional<'e, 'q, E>(
+        self,
+        query: E,
+    ) -> BoxFuture<'e, Result<Option<MySqlRow>, SqlxError>>
+    where
+        'q: 'e,
+        'c: 'e,
+        E: 'q + sqlx::Execute<'q, MySql>,
+    {
+        let sql_owned = query.sql().to_owned();
+        Box::pin(async move {
+            // Contract: attach the query's SQL (raw or statement-backed, via
+            // Execute::sql()) so plugins can read it through ctx.sql.
+            // Exercised by the sqlx connectivity integration tests.
+            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
+                |mut w| async move {
+                    let r = w
+                        .inner_mut()
+                        .fetch_optional(query)
+                        .await
+                        .map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)
+        })
+    }
+
+    fn prepare_with<'e, 'q>(
+        self,
+        sql: &'q str,
+        parameters: &'e [MySqlTypeInfo],
+    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, SqlxError>>
+    where
+        'q: 'e,
+        'c: 'e,
+    {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context().with_sql(sql);
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::PREPARE, false, false, false, false),
+                |mut w| async move {
+                    // Owned so the statement outlives the borrow of `sql`. Named
+                    // through the trait because `MySqlStatement` has an inherent
+                    // `to_owned` as well.
+                    let r = w
+                        .inner_mut()
+                        .prepare_with(sql, parameters)
+                        .await
+                        .map(|s| sqlx::Statement::to_owned(&s))
+                        .map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)
+        })
+    }
+
+    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
+    where
+        'q: 'e,
+        'c: 'e,
+    {
+        Box::pin(async move {
+            let ctx = self.container.pipeline_context().with_sql(sql);
+            run_execute(
+                self.container.plugins(),
+                &ctx,
+                &DBMethod::new(db_method::DESCRIBE, false, false, false, false),
+                |mut w| async move {
+                    let r = w
+                        .inner_mut()
+                        .describe(sql)
+                        .await
+                        .map_err(sqlx_wrapper_error);
+                    (w, r)
+                },
+            )
+            .await
+            .map_err(wrapper_error_to_sqlx)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_advanced_rust_wrapper_core::errors::{DriverError, ErrorInfo};
+    use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
+    use rstest::*;
+
+    // =========================================================================
+    // wrapper_error_to_sqlx — Driver variant (downcast succeeds)
+    // =========================================================================
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_recovers_row_not_found() {
+        let original = sqlx::Error::RowNotFound;
+        let plugin_err = Error::Driver(DriverError::without_info(original));
+
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::RowNotFound));
+    }
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_recovers_configuration_error() {
+        let original = sqlx::Error::Configuration("bad config".into());
+        let plugin_err = Error::Driver(DriverError::without_info(original));
+
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::Configuration(_)));
+    }
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_recovers_pool_timed_out() {
+        let original = sqlx::Error::PoolTimedOut;
+        let plugin_err = Error::Driver(DriverError::without_info(original));
+
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::PoolTimedOut));
+    }
+
+    // =========================================================================
+    // wrapper_error_to_sqlx — Driver variant (downcast fails: non-sqlx source)
+    // =========================================================================
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_falls_back_to_protocol_for_non_sqlx_error() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broke");
+        let plugin_err = Error::Driver(DriverError::without_info(io_err));
+
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        match recovered {
+            sqlx::Error::Protocol(msg) => assert!(msg.contains("pipe broke")),
+            other => panic!("expected Protocol, got: {:?}", other),
+        }
+    }
+
+    // =========================================================================
+    // wrapper_error_to_sqlx — non-Driver variants
+    // =========================================================================
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_configuration_becomes_protocol() {
+        let plugin_err = Error::Configuration("something went wrong".into());
+
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        match recovered {
+            sqlx::Error::Protocol(msg) => assert!(msg.contains("something went wrong")),
+            other => panic!("expected Protocol, got: {:?}", other),
+        }
+    }
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_failover_is_recoverable() {
+        let plugin_err = Error::Failover(FailoverError::TransactionStateUnknown {
+            cause: "connection reset".into(),
+        });
+
+        // A failover outcome is boxed into AnyDriverError so the typed
+        // FailoverError can be recovered at the sqlx boundary.
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        let failover = as_failover_error(&recovered).expect("expected a recoverable FailoverError");
+        assert!(matches!(
+            failover,
+            FailoverError::TransactionStateUnknown { .. }
+        ));
+    }
+
+    /// The three variants must stay distinguishable without reading messages,
+    /// which is the whole point of carrying the typed error across.
+    #[rstest]
+    #[case(FailoverError::Success { cause: "x".into() })]
+    #[case(FailoverError::TransactionStateUnknown { cause: "x".into() })]
+    #[case(FailoverError::Failed { cause: "x".into() })]
+    fn wrapper_error_to_sqlx_preserves_every_failover_variant(#[case] fe: FailoverError) {
+        let expected = std::mem::discriminant(&fe);
+        let recovered = wrapper_error_to_sqlx(Error::Failover(fe));
+        let got = as_failover_error(&recovered).expect("expected a recoverable FailoverError");
+        assert_eq!(std::mem::discriminant(got), expected);
+    }
+
+    // =========================================================================
+    // wrapper_error_to_sqlx — with ErrorInfo (still recovers)
+    // =========================================================================
+
+    #[rstest]
+    fn wrapper_error_to_sqlx_with_error_info_still_downcasts() {
+        let original = sqlx::Error::PoolTimedOut;
+        let info = ErrorInfo {
+            sql_state: Some("08001".into()),
+            error_code: Some(1045),
+        };
+        let plugin_err = Error::Driver(DriverError::new(original, info));
+
+        let recovered = wrapper_error_to_sqlx(plugin_err);
+        assert!(matches!(recovered, sqlx::Error::PoolTimedOut));
+    }
+
+    // =========================================================================
+    // connect() — error paths (no real DB required)
+    // =========================================================================
+
+    #[rstest]
+    #[case::completely_invalid("not a url at all")]
+    #[case::missing_scheme("localhost:3306/mydb")]
+    #[case::empty("")]
+    #[tokio::test]
+    async fn connect_rejects_invalid_url(#[case] url: &str) {
+        let app = App::new();
+        let result = AwsMySqlConnection::connect(&app, url).await;
+        assert!(result.is_err());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn connect_fails_on_unreachable_host() {
+        // RFC 5737 TEST-NET address — guaranteed non-routable
+        let app = App::new();
+        let result = AwsMySqlConnection::connect(&app, "mysql://user:pass@192.0.2.1:3306/db").await;
+        assert!(result.is_err());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn connect_fails_on_refused_port() {
+        let app = App::new();
+        let result =
+            AwsMySqlConnection::connect(&app, "mysql://user:pass@127.0.0.1:19999/db").await;
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // connect_with() — error paths
+    // =========================================================================
+
+    #[rstest]
+    #[tokio::test]
+    async fn connect_with_fails_on_refused_port() {
+        let options = MySqlConnectOptions::new()
+            .host("127.0.0.1")
+            .port(19999)
+            .username("testuser")
+            .database("testdb");
+        let app = App::new();
+        let result = AwsMySqlConnection::connect_with(&app, &options).await;
+        assert!(result.is_err());
+    }
+}
