@@ -101,3 +101,19 @@ pub const CACHED_READER_KEEP_ALIVE_TIMEOUT_MS: WrapperProperty = WrapperProperty
     Some("0"),
     "How long (ms) a cached reader connection is kept for reuse; 0 means indefinitely.",
 );
+
+/// Whether a prepared statement is prepared again on the connection a switch moved it
+/// to.
+///
+/// A prepared statement belongs to the connection it was prepared on. When `true` (the
+/// default), after the plugin switches the connection a call runs on, the call's
+/// prepared statement is prepared again there before it runs. When `false`, it runs
+/// as it is: if it was not prepared on that connection, the server rejects it
+/// (SQLSTATE `26000`).
+pub const ALLOW_STATEMENT_RECREATION_ON_CONNECTION_SWITCH: WrapperProperty =
+    WrapperProperty::with_choices(
+        "allow_statement_recreation_on_connection_switch",
+        Some("true"),
+        "Prepare a statement again on the connection read/write splitting switched to.",
+        &["true", "false"],
+    );
