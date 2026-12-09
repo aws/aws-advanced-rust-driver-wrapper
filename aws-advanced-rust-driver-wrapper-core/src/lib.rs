@@ -131,7 +131,7 @@ pub use parser::{
     AnalysisLimitation, RoutingHint, SqlContext, StatementType, analyze_sql, classify_statements,
     has_lock_clause, parse_routing_hint,
 };
-pub use pipeline_context::PipelineContext;
+pub use pipeline_context::{PipelineContext, StatementRebinder};
 pub(crate) use plugins::ConnectionPlugin;
 #[cfg(feature = "kms")]
 pub use plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};

@@ -27,25 +27,42 @@
 //! (when available) and produces a [`ToAwsStatementType`] the wrapper runs
 //! through tokio's own API.
 //!
-//! Scope: SQL visibility only. [`AwsStatement`] stores no connection identity and
-//! performs no re-preparation. Moving execution to a different physical
-//! connection (failover / read-write splitting) invalidates the native handle;
-//! recovering from that (generation tracking + re-prepare from `sql`) is owned by
-//! that later work, which builds on the `sql` field this type retains.
+//! A native handle belongs to the connection it was prepared on. When the read/write
+//! splitting plugin switches the connection a call runs on, it asks the call's
+//! [`AwsStatement`] (through [`StatementRebinder`]) to prepare itself again on the
+//! new connection from `sql`, with the original parameter types. The new handle
+//! replaces the statement's current one, and clones share it. A bare native
+//! `Statement` carries no SQL, so it cannot be prepared again. After failover the
+//! caller is expected to prepare its statements again.
 
+use crate::client_wrapper::TokioPgClientWrapper;
+use crate::query_executor::pg_wrapper_error;
 use aws_advanced_rust_driver_wrapper_core::{
-    ConnectionStringParser, DriverDialect, PipelineContext, SqlContext,
+    ClientWrapper, ConnectionStringParser, DriverDialect, Error, PipelineContext, SqlContext,
+    StatementRebinder,
 };
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use tokio_postgres::Statement;
 
 /// A prepared statement plus the SQL that was prepared and the parameter mapping
 /// established for it.
+///
+/// Executing it through the wrapper runs its current handle. That is the handle from
+/// the original prepare until read/write splitting switches the connection and the
+/// statement is prepared again there (see [`StatementRebinder`]). Clones share the
+/// current handle.
 #[derive(Debug, Clone)]
 pub struct AwsStatement {
+    /// The handle from the original prepare, kept for [`statement`](Self::statement).
     statement: Statement,
     sql: String,
     param_mapping: Option<HashMap<u32, String>>,
+    /// The handle a call runs. The lock is held only to read or replace it, never
+    /// across an `.await`.
+    current: Arc<Mutex<Statement>>,
 }
 
 impl AwsStatement {
@@ -57,10 +74,20 @@ impl AwsStatement {
         param_mapping: Option<HashMap<u32, String>>,
     ) -> Self {
         Self {
+            current: Arc::new(Mutex::new(statement.clone())),
             statement,
             sql: sql.into(),
             param_mapping,
         }
+    }
+
+    /// The handle a call runs: the original one, or the one prepared after the last
+    /// read/write splitting switch.
+    pub(crate) fn current_handle(&self) -> Statement {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The SQL this statement was prepared from, as the server received it: any
@@ -75,10 +102,60 @@ impl AwsStatement {
         self.param_mapping.as_ref()
     }
 
-    /// The underlying native prepared statement.
+    /// The native handle from the original prepare.
+    ///
+    /// It belongs to the connection the statement was first prepared on. After read/write
+    /// splitting switches the connection, execute the `AwsStatement` itself, which runs
+    /// the handle prepared on the current connection, rather than this handle.
     pub fn statement(&self) -> &Statement {
         &self.statement
     }
+}
+
+/// Read/write splitting calls this after switching the connection a call runs on:
+/// prepare the statement again on the new connection, with the original parameter
+/// types, and make that the handle the call runs.
+impl StatementRebinder<TokioPgClientWrapper> for AwsStatement {
+    fn rebind<'a>(
+        &'a self,
+        wrapper: &'a mut TokioPgClientWrapper,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let handle = wrapper
+                .inner_mut()
+                .prepare_typed(&self.sql, self.statement.params())
+                .await
+                .map_err(pg_wrapper_error)?;
+            *self.current.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+            Ok(())
+        })
+    }
+}
+
+/// The native handle to run `statement` with: an [`AwsStatement`]'s current handle,
+/// which read/write splitting may have prepared again on the current connection, or
+/// `native` itself for anything else.
+pub(crate) fn current_handle<T>(statement: &T, native: &Statement) -> Statement
+where
+    T: ?Sized + ToAwsStatement,
+{
+    match statement.as_aws_statement() {
+        Some(prepared) => prepared.current_handle(),
+        None => native.clone(),
+    }
+}
+
+/// The rebinder to attach to a call's [`PipelineContext`]: the statement itself when it
+/// is an [`AwsStatement`], so read/write splitting can prepare it again after a switch.
+pub(crate) fn statement_rebinder<T>(
+    statement: &T,
+) -> Option<&dyn StatementRebinder<TokioPgClientWrapper>>
+where
+    T: ?Sized + ToAwsStatement,
+{
+    statement
+        .as_aws_statement()
+        .map(|prepared| prepared as &dyn StatementRebinder<TokioPgClientWrapper>)
 }
 
 /// Put the parameter mapping a prepared statement already carries onto `ctx`, so
@@ -179,6 +256,12 @@ pub trait ToAwsStatement: Sync + Send {
         None
     }
 
+    /// This value as an [`AwsStatement`], if it is one. Only such a statement can be
+    /// prepared again after read/write splitting switches the connection.
+    fn as_aws_statement(&self) -> Option<&AwsStatement> {
+        None
+    }
+
     /// The tokio-executable form used to actually run the statement.
     fn to_aws_statement(&self) -> ToAwsStatementType<'_>;
 }
@@ -216,6 +299,9 @@ impl ToAwsStatement for AwsStatement {
     }
     fn param_mapping(&self) -> Option<&HashMap<u32, String>> {
         self.param_mapping.as_ref()
+    }
+    fn as_aws_statement(&self) -> Option<&AwsStatement> {
+        Some(self)
     }
     fn to_aws_statement(&self) -> ToAwsStatementType<'_> {
         ToAwsStatementType::Statement(&self.statement)

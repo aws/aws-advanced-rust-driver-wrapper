@@ -41,6 +41,7 @@ use crate::plugins::connection_plugin::{
 };
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 
+use super::ALLOW_STATEMENT_RECREATION_ON_CONNECTION_SWITCH;
 use super::engine::{RwSplitEngine, subscribed_method_names};
 
 /// Plugin code for the automatic read/write splitting plugin.
@@ -132,6 +133,12 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// refresh), the operation is **not** run on the current connection: the error is
     /// returned instead. The current connection is still returned (never lost) so the pipeline
     /// keeps a live wrapper.
+    ///
+    /// After a switch, when the call runs a prepared statement (the driver attached a
+    /// [`StatementRebinder`](crate::StatementRebinder)) and
+    /// `allow_statement_recreation_on_connection_switch` is on, the statement is prepared
+    /// again on the new connection before the operation runs. If that fails, the error is
+    /// returned and the operation does not run.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -157,9 +164,24 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
             .perform_switch(plugins, &mut current, method, ctx)
             .await
         {
-            Ok(_switched) => {
-                let wrapper =
+            Ok(switched) => {
+                let mut wrapper =
                     current.expect("a connection switch always leaves a connection in place");
+                // A prepared statement belongs to the connection it was prepared on. After
+                // a switch, prepare the call's statement again on the new connection so it
+                // runs there. Failing to prepare it is surfaced instead of running the call.
+                if switched
+                    && let Some(rebinder) = ctx.statement_rebinder()
+                    && ALLOW_STATEMENT_RECREATION_ON_CONNECTION_SWITCH.get_bool(&ctx.props())
+                {
+                    log::debug!(
+                        "[AutoRwSplit] execute() - preparing the statement again on the \
+                         connection switched to"
+                    );
+                    if let Err(error) = rebinder.rebind(&mut wrapper).await {
+                        return (Some(wrapper), Err(error));
+                    }
+                }
                 execute_func(wrapper).await
             }
             // A warranted switch failed fatally. Do not run the statement on the current
