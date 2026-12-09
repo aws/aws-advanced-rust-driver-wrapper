@@ -77,6 +77,7 @@ cargo build --workspace --all-features
 cargo test --workspace --all-features
 cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo fmt --all --check
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 ```
 
 Integration tests run against real Aurora and RDS databases; see `test/integration` and the
