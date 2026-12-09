@@ -17,7 +17,8 @@ body:
     attributes:
       label: Links
       description: |
-        Include links to the affected documentation page(s). This covers the README, the files under `docs/`,
+        Include links to the affected documentation page(s). This covers the README, the
+        [documentation site](https://aws.github.io/aws-advanced-wrapper-docs/rust/overview),
         the rendered API documentation on docs.rs, and doc comments in the source.
     validations:
       required: true

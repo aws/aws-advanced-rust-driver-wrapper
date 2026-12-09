@@ -2,7 +2,7 @@
 
 | Release Date     | Release                                                                                   |
 |------------------|-------------------------------------------------------------------------------------------|
-| November 17 2026 | [Release 1.0.0](https://github.com/aws/aws-advanced-rust-driver-wrapper/releases/tag/1.0.0) |
+| December 10 2026 | [Release 1.0.0](https://github.com/aws/aws-advanced-rust-driver-wrapper/releases/tag/1.0.0) |
 
 `aws-advanced-rust-driver-wrapper` [follows semver](https://semver.org/#semantic-versioning-200) which means we will
 only release breaking changes in major versions. Generally speaking patches will be released to fix existing problems
@@ -33,13 +33,16 @@ This repository is a Cargo workspace. The following crates are published to [cra
 | [`aws-advanced-rust-wrapper-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-mysql) | Wrapper for `sqlx-mysql`. |
 | [`aws-advanced-rust-wrapper-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-tokio-postgres) | Wrapper for `tokio-postgres`. |
 | [`aws-advanced-rust-wrapper-deadpool-internal-pooling`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-internal-pooling) | Deadpool-backed connection provider. |
+| [`aws-advanced-rust-wrapper-deadpool-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-sqlx-postgres) | Deadpool external connection pool for `sqlx-postgres` connections. |
+| [`aws-advanced-rust-wrapper-deadpool-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-sqlx-mysql) | Deadpool external connection pool for `sqlx-mysql` connections. |
+| [`aws-advanced-rust-wrapper-deadpool-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-tokio-postgres) | Deadpool external connection pool for `tokio-postgres` clients. |
 
 The crates are released together under a single version number, so the version of a target driver crate always
 matches the version of the core crate it depends on. The release schedule and maintenance policy on this page apply
 to that shared version.
 
 Features of a crate are additive. Enabling a feature such as `iam`, `aws-secrets-manager`, `federated-auth`, `okta`,
-or `deadpool-internal-pooling` turns on optional functionality and its dependencies; it does not change the behavior of code that
+`gdb-auth`, `kms`, or `deadpool-internal-pooling` turns on optional functionality and its dependencies; it does not change the behavior of code that
 does not use it. Removing a feature, or changing what an existing feature enables in a way that breaks a build, is a
 breaking change.
 
@@ -81,4 +84,4 @@ from the updated source after the PRs are merged.
 
 | Major Version | Latest Minor Version | Status | Initial Release | Maintenance Window Start | Maintenance Window End |
 |---------------|----------------------|--------|-----------------|--------------------------|------------------------|
-| 1             | 1.0                  | Current | November 17 2026 | N/A                     | N/A                    |
+| 1             | 1.0                  | Current | December 10 2026 | N/A                     | N/A                    |
