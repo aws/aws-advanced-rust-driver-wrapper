@@ -222,14 +222,13 @@ impl ConnectionPlugin {
     pub const FAILOVER_CODE: &'static str = "failover";
     pub const GDB_FAILOVER_CODE: &'static str = "gdb_failover";
     pub const BLUE_GREEN_CODE: &'static str = "bg";
-    #[cfg(feature = "iam")]
+    // The codes below stay ungated even though a Cargo feature can leave their
+    // plugin out of the build. The registry registers every code, so a code whose
+    // feature is off resolves to a factory that names the feature to enable rather
+    // than being reported as unknown. The weight map keeps them for the same reason.
     pub const IAM_CODE: &'static str = "iam";
-    #[cfg(feature = "aws-secrets-manager")]
     pub const AWS_SECRETS_MANAGER_CODE: &'static str = "aws_secrets_manager";
-    // Ungated, unlike the codes above: the registry registers both SAML codes even
-    // when their feature is off, so the error can name the feature to enable rather
-    // than reporting the code as unknown. The weight map keeps them for the same
-    // reason.
+    pub const KMS_ENCRYPTION_CODE: &'static str = "kms_encryption";
     pub const FEDERATED_AUTH_CODE: &'static str = "federated_auth";
     pub const OKTA_CODE: &'static str = "okta";
 
