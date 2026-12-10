@@ -20,8 +20,6 @@
 //! earlier positions in the plugin chain.
 
 use crate::plugins::connection_plugin::ConnectionPlugin;
-#[cfg(feature = "kms")]
-use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
 use crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 use std::collections::HashMap;
@@ -71,12 +69,9 @@ impl PluginWeightMap {
         weights.insert(ConnectionPlugin::FAILOVER_CODE, 900);
         weights.insert(ConnectionPlugin::GDB_FAILOVER_CODE, 1000);
         weights.insert(SQL_PARSER_PLUGIN_CODE, 1050);
-        #[cfg(feature = "kms")]
-        weights.insert(KMS_ENCRYPTION_PLUGIN_CODE, 1100);
+        weights.insert(ConnectionPlugin::KMS_ENCRYPTION_CODE, 1100);
         weights.insert(AUTO_READ_WRITE_SPLITTING_CODE, 1150);
-        #[cfg(feature = "iam")]
         weights.insert(ConnectionPlugin::IAM_CODE, 1800);
-        #[cfg(feature = "aws-secrets-manager")]
         weights.insert(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE, 1900);
         weights.insert(ConnectionPlugin::FEDERATED_AUTH_CODE, 2000);
         weights.insert(ConnectionPlugin::OKTA_CODE, 2000);
@@ -115,23 +110,20 @@ mod tests {
         assert_eq!(map.get(code), expected);
     }
 
-    #[cfg(feature = "kms")]
     #[test]
     fn test_weight_lookup_kms_is_above_sql_parser() {
         let map = PluginWeightMap::new();
-        assert_eq!(map.get(KMS_ENCRYPTION_PLUGIN_CODE), Some(1100));
+        assert_eq!(map.get(ConnectionPlugin::KMS_ENCRYPTION_CODE), Some(1100));
         // The KMS weight must exceed sql_parser so auto-sort places the parser first.
-        assert!(map.get(KMS_ENCRYPTION_PLUGIN_CODE) > map.get(SQL_PARSER_PLUGIN_CODE));
+        assert!(map.get(ConnectionPlugin::KMS_ENCRYPTION_CODE) > map.get(SQL_PARSER_PLUGIN_CODE));
     }
 
-    #[cfg(feature = "iam")]
     #[test]
     fn test_weight_lookup_iam() {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(ConnectionPlugin::IAM_CODE), Some(1800));
     }
 
-    #[cfg(feature = "aws-secrets-manager")]
     #[test]
     fn test_weight_lookup_aws_secrets_manager() {
         let map = PluginWeightMap::new();
