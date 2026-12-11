@@ -33,6 +33,9 @@ use crate::monitoring::blue_green::{
 use crate::plugins::blue_green_plugin::{
     BG_CONNECT_TIMEOUT_MS, BG_SKIP_ROUTING_IN_FORCE_CONNECT, BGD_ID,
 };
+use crate::plugins::connection_lifetime_plugin::{
+    CONNECTION_LIFETIME_ACTION, CONNECTION_LIFETIME_MS,
+};
 use crate::plugins::failover::failover_plugin::{
     ENABLE_CONNECT_FAILOVER, FAILOVER_MODE, FAILOVER_READER_HOST_SELECTOR_STRATEGY,
     FAILOVER_TIMEOUT_MS, SKIP_FAILOVER_ON_INTERRUPTED_THREAD,
@@ -291,6 +294,9 @@ pub const ALL_WRAPPER_PROPERTIES: &[&str] = &[
     WAIT_FOR_INITIAL_TOPOLOGY_MS.name,
     INACTIVE_CLUSTER_WRITER_ENDPOINT_SUBSTITUTION_ROLE.name,
     VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE.name,
+    // Connection lifetime plugin config.
+    CONNECTION_LIFETIME_MS.name,
+    CONNECTION_LIFETIME_ACTION.name,
     // Failover plugin config.
     FAILOVER_TIMEOUT_MS.name,
     FAILOVER_MODE.name,

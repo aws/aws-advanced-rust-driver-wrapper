@@ -21,6 +21,7 @@ use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_wrapper_error;
 use aws_advanced_rust_wrapper_core::App;
+use aws_advanced_rust_wrapper_core::connection_lifetime_error::ConnectionLifetimeError;
 use aws_advanced_rust_wrapper_core::connection_props::redact_connection_url;
 use aws_advanced_rust_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
@@ -62,6 +63,7 @@ pub(crate) fn wrapper_error_to_sqlx(e: Error) -> sqlx::Error {
             Err(other) => SqlxError::Protocol(other.to_string()),
         },
         Error::Failover(fe) => SqlxError::AnyDriverError(Box::new(fe)),
+        Error::ConnectionLifetime(le) => SqlxError::AnyDriverError(Box::new(le)),
         other => SqlxError::Protocol(other.to_string()),
     }
 }
@@ -75,6 +77,18 @@ pub(crate) fn wrapper_error_to_sqlx(e: Error) -> sqlx::Error {
 /// another crate, because `SqlxError::Protocol` carries a `String` and no source.
 pub fn as_failover_error(e: &sqlx::Error) -> Option<&FailoverError> {
     std::error::Error::source(e).and_then(|s| s.downcast_ref::<FailoverError>())
+}
+
+/// Recovers the typed [`ConnectionLifetimeError`] from a `sqlx::Error` produced by
+/// this wrapper, if the connection lifetime plugin closed or replaced the
+/// connection instead of running the operation.
+///
+/// Branch on it to tell a replaced connection (`Success`, retry the operation)
+/// from a closed one that must be discarded (`Expired`) and a failed reconnect
+/// (`Failed`), where the expired connection is kept and the next call retries
+/// the reconnect.
+pub fn as_connection_lifetime_error(e: &sqlx::Error) -> Option<&ConnectionLifetimeError> {
+    std::error::Error::source(e).and_then(|s| s.downcast_ref::<ConnectionLifetimeError>())
 }
 
 /// A MySql connection wrapper (AwsWrapperConnection-style).
@@ -622,6 +636,21 @@ mod tests {
         let recovered = wrapper_error_to_sqlx(Error::Failover(fe));
         let got = as_failover_error(&recovered).expect("expected a recoverable FailoverError");
         assert_eq!(std::mem::discriminant(got), expected);
+    }
+
+    #[rstest]
+    #[case(ConnectionLifetimeError::Expired)]
+    #[case(ConnectionLifetimeError::Success)]
+    #[case(ConnectionLifetimeError::Failed { cause: "x".into() })]
+    fn wrapper_error_to_sqlx_connection_lifetime_is_recoverable(
+        #[case] le: ConnectionLifetimeError,
+    ) {
+        let expected = std::mem::discriminant(&le);
+        let recovered = wrapper_error_to_sqlx(Error::ConnectionLifetime(le));
+        let got = as_connection_lifetime_error(&recovered)
+            .expect("expected a recoverable ConnectionLifetimeError");
+        assert_eq!(std::mem::discriminant(got), expected);
+        assert!(as_failover_error(&recovered).is_none());
     }
 
     // =========================================================================

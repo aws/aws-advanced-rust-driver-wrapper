@@ -1,0 +1,346 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Connection lifetime plugin integration tests.
+//!
+//! Each test opens a connection with `wrapperPlugins=connectionLifetime` and a
+//! 1 s lifetime, waits past it, and asserts which `ConnectionLifetimeError` the
+//! next call returns. The server session id (`pg_backend_pid()` or
+//! `CONNECTION_ID()`) shows whether the physical connection changed.
+//!
+//! Runs on Aurora, Multi-AZ DB cluster and Multi-AZ DB instance, under whichever
+//! driver the cell enables. The unreachable-host case also needs
+//! `NETWORK_OUTAGES_ENABLED` and a cluster deployment, and connects through the
+//! first instance's Toxiproxy endpoint.
+
+mod common;
+
+use std::time::Duration;
+
+use aws_rust_integration_tests::{
+    DatabaseEngine, DatabaseEngineDeployment, Target, TestDriver, TestEnvironmentFeatures,
+    TestEnvironmentInfo, WrapperOpts, allowed_drivers, failover_conn_str,
+    install_proxied_host_hook, proxied_host_pattern, require_deployment_any, require_feature,
+    require_single_region_target, sqlx_mysql_url_with_opts, sqlx_pg_url_with_opts,
+    tokio_conn_str_with_opts, toxiproxy::ProxyRegistry,
+};
+use aws_tokio_postgres::{ConnectionLifetimeError, PluginError};
+use common::{ProxiedTls, TestApp, TestConn, TestError, VerifyingTls};
+
+const PLUGIN: &str = "connectionLifetime";
+const LIFETIME_MS: u64 = 1000;
+const PAST_LIFETIME: Duration = Duration::from_millis(LIFETIME_MS * 2);
+
+/// Bounds a reconnect to the unreachable host, so it fails rather than hangs.
+const CONNECT_TIMEOUT_MS: &str = "5000";
+/// Outer guard on each call while the host is unreachable.
+const OUTAGE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Expired,
+    Success,
+    Failed,
+}
+
+/// The lifetime outcome carried by `err`, if it is one.
+fn lifetime_kind(err: &TestError) -> Option<Kind> {
+    let le = match err {
+        // Both sqlx crates box the error the same way, so either accessor works.
+        TestError::Sqlx(e) => aws_sqlx_postgres::as_connection_lifetime_error(e)?,
+        TestError::Plugin(PluginError::ConnectionLifetime(le)) => le,
+        TestError::Plugin(_) => return None,
+    };
+    match le {
+        ConnectionLifetimeError::Expired => Some(Kind::Expired),
+        ConnectionLifetimeError::Success => Some(Kind::Success),
+        ConnectionLifetimeError::Failed { .. } => Some(Kind::Failed),
+        _ => panic!("unrecognized connection lifetime outcome: {le}"),
+    }
+}
+
+fn assert_lifetime_error(result: Result<String, TestError>, expected: Kind, step: &str) {
+    match result {
+        Ok(id) => panic!("{step}: query returned session {id}; expected {expected:?}"),
+        Err(e) => assert_eq!(
+            lifetime_kind(&e),
+            Some(expected),
+            "{step}: unexpected error: {}",
+            e.describe()
+        ),
+    }
+}
+
+/// Returns the session id as text, so one decoder serves both engines.
+fn session_id_sql(info: &TestEnvironmentInfo) -> &'static str {
+    match info.request.engine {
+        DatabaseEngine::Pg => "SELECT pg_backend_pid()::text",
+        DatabaseEngine::Mysql => "SELECT CAST(CONNECTION_ID() AS CHAR)",
+    }
+}
+
+async fn session_id<T>(
+    conn: &mut TestConn<T>,
+    info: &TestEnvironmentInfo,
+) -> Result<String, TestError>
+where
+    T: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + Clone + Send + Sync + 'static,
+    T::Stream: Send + 'static,
+    T::TlsConnect: Send,
+    <T::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
+{
+    conn.fetch_instance_id(session_id_sql(info)).await
+}
+
+fn lifetime_opts(action: &str) -> WrapperOpts {
+    WrapperOpts::with_plugins(PLUGIN)
+        .prop("connectionLifetimeMs", LIFETIME_MS.to_string())
+        .prop("connectionLifetimeAction", action)
+}
+
+/// Gate on a single-region deployment and pick the cell's driver.
+fn setup(info: &TestEnvironmentInfo) -> Option<TestDriver> {
+    if require_single_region_target(info).skip_logged() {
+        return None;
+    }
+    let driver = allowed_drivers(info).first().copied();
+    if driver.is_none() {
+        eprintln!("[skip] no driver enabled for this environment");
+    }
+    driver
+}
+
+/// Open a connection to the environment's endpoint with the given action.
+async fn open(
+    info: &TestEnvironmentInfo,
+    driver: TestDriver,
+    action: &str,
+) -> (TestApp<VerifyingTls>, TestConn<VerifyingTls>, String) {
+    let target = Target::from_env_info(info).expect("resolve connection target");
+    let opts = lifetime_opts(action);
+    let conn_str = match driver {
+        TestDriver::TokioPostgres => tokio_conn_str_with_opts(&target, &opts),
+        TestDriver::SqlxPostgres => sqlx_pg_url_with_opts(&target, &opts),
+        TestDriver::SqlxMysql => sqlx_mysql_url_with_opts(&target, &opts),
+    };
+    let app = TestApp::verifying(driver);
+    let conn = app
+        .connect(&conn_str)
+        .await
+        .unwrap_or_else(|e| panic!("connect with the connection lifetime plugin: {e}"));
+    (app, conn, conn_str)
+}
+
+/// An expired connection is replaced, the pending call fails with `Success`,
+/// and the retried call runs on a new session.
+#[tokio::test]
+async fn reconnect_after_lifetime_replaces_physical_connection() {
+    let info = common::env_info();
+    let Some(driver) = setup(&info) else {
+        return;
+    };
+    let (_app, mut conn, _) = open(&info, driver, "reconnect").await;
+    let initial = session_id(&mut conn, &info)
+        .await
+        .expect("initial session id");
+
+    tokio::time::sleep(PAST_LIFETIME).await;
+
+    assert_lifetime_error(
+        session_id(&mut conn, &info).await,
+        Kind::Success,
+        "first call after lifetime",
+    );
+    let replacement = session_id(&mut conn, &info)
+        .await
+        .expect("retried call on the replacement connection");
+    log::info!("[lifetime] session before reconnect: {initial}, after: {replacement}");
+    assert_ne!(
+        initial, replacement,
+        "reconnect kept the same server session"
+    );
+}
+
+/// An expired connection is closed and every later call fails with `Expired`.
+/// A new connection recovers on a new session.
+#[tokio::test]
+async fn close_after_lifetime_closes_connection_until_replaced() {
+    let info = common::env_info();
+    let Some(driver) = setup(&info) else {
+        return;
+    };
+    let (app, mut conn, conn_str) = open(&info, driver, "close").await;
+    let initial = session_id(&mut conn, &info)
+        .await
+        .expect("initial session id");
+
+    tokio::time::sleep(PAST_LIFETIME).await;
+
+    assert_lifetime_error(
+        session_id(&mut conn, &info).await,
+        Kind::Expired,
+        "first call after lifetime",
+    );
+    assert_lifetime_error(
+        session_id(&mut conn, &info).await,
+        Kind::Expired,
+        "second call after close",
+    );
+
+    // A closed connection cannot be reopened; open a new one.
+    drop(conn);
+    let mut conn = app
+        .connect(&conn_str)
+        .await
+        .unwrap_or_else(|e| panic!("open a new connection after close: {e}"));
+    let recovered = session_id(&mut conn, &info)
+        .await
+        .expect("session id on the new connection");
+    assert_ne!(
+        initial, recovered,
+        "new connection reused the closed session"
+    );
+}
+
+/// The action waits for an open transaction to end: the transaction commits on
+/// the session it started on, and the first call after the commit reconnects.
+#[tokio::test]
+async fn reconnect_during_transaction_defers_until_transaction_ends() {
+    let info = common::env_info();
+    let Some(driver) = setup(&info) else {
+        return;
+    };
+    let (_app, mut conn, _) = open(&info, driver, "reconnect").await;
+
+    conn.execute("BEGIN").await.expect("begin transaction");
+    assert!(
+        conn.is_in_transaction(),
+        "the wrapper did not record the open transaction"
+    );
+    let tx_session = session_id(&mut conn, &info)
+        .await
+        .expect("session id inside the transaction");
+
+    tokio::time::sleep(PAST_LIFETIME).await;
+
+    let still = session_id(&mut conn, &info)
+        .await
+        .expect("query inside the transaction after lifetime");
+    assert_eq!(
+        tx_session, still,
+        "the transaction moved to another session"
+    );
+    conn.execute("COMMIT").await.expect("commit after lifetime");
+
+    assert_lifetime_error(
+        session_id(&mut conn, &info).await,
+        Kind::Success,
+        "first call after commit",
+    );
+    let replacement = session_id(&mut conn, &info)
+        .await
+        .expect("retried call on the replacement connection");
+    assert_ne!(
+        tx_session, replacement,
+        "reconnect kept the same server session"
+    );
+}
+
+/// While the host is unreachable every call fails with `Failed` and the expired
+/// connection is never used. Once the host is back the next call reconnects.
+#[tokio::test]
+async fn reconnect_host_unreachable_retries_until_host_returns() {
+    let info = common::env_info();
+    let Some(driver) = setup(&info) else {
+        return;
+    };
+    if require_feature(&info, TestEnvironmentFeatures::NetworkOutagesEnabled).skip_logged() {
+        return;
+    }
+    // A Multi-AZ DB instance has no proxied instance endpoints to cut.
+    if require_deployment_any(
+        &info,
+        &[
+            DatabaseEngineDeployment::Aurora,
+            DatabaseEngineDeployment::RdsMultiAzCluster,
+        ],
+    )
+    .skip_logged()
+    {
+        return;
+    }
+
+    install_proxied_host_hook();
+    let registry = ProxyRegistry::from_env_info(&info).expect("build proxy registry");
+    registry.enable_all_connectivity().await;
+    let target = Target::from_proxy_instance(&info, 0).expect("resolve proxy instance target");
+    let instance_id = info
+        .proxy_database_info
+        .as_ref()
+        .and_then(|p| p.database_info.instances.first())
+        .map(|i| i.instance_id.clone())
+        .expect("proxied instance id");
+    let host_pattern = proxied_host_pattern(&info).expect("build proxied host pattern");
+    let conn_str = failover_conn_str(
+        driver,
+        &target,
+        &host_pattern,
+        PLUGIN,
+        &[
+            ("connectionLifetimeMs", &LIFETIME_MS.to_string()),
+            ("connectionLifetimeAction", "reconnect"),
+            ("connectTimeout", CONNECT_TIMEOUT_MS),
+        ],
+    );
+    let app = TestApp::<ProxiedTls>::proxied(driver);
+    let mut conn = app
+        .connect(&conn_str)
+        .await
+        .unwrap_or_else(|e| panic!("connect through proxy: {e}"));
+    session_id(&mut conn, &info)
+        .await
+        .expect("initial session id");
+
+    tokio::time::sleep(PAST_LIFETIME).await;
+
+    registry
+        .disable_connectivity(&instance_id)
+        .await
+        .expect("disable connectivity");
+    // Capture both outcomes and restore connectivity before asserting, so a
+    // failed assertion cannot leave the proxy disabled.
+    let first = tokio::time::timeout(OUTAGE_CALL_TIMEOUT, session_id(&mut conn, &info)).await;
+    let second = tokio::time::timeout(OUTAGE_CALL_TIMEOUT, session_id(&mut conn, &info)).await;
+    registry
+        .enable_connectivity(&instance_id)
+        .await
+        .expect("re-enable connectivity");
+
+    for (step, outcome) in [
+        ("first call during outage", first),
+        ("second call during outage", second),
+    ] {
+        let result = outcome.unwrap_or_else(|_| panic!("{step}: timed out; expected Failed"));
+        assert_lifetime_error(result, Kind::Failed, step);
+    }
+
+    assert_lifetime_error(
+        session_id(&mut conn, &info).await,
+        Kind::Success,
+        "first call after connectivity returns",
+    );
+    session_id(&mut conn, &info)
+        .await
+        .expect("retried call on the replacement connection");
+}
