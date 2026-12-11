@@ -96,7 +96,7 @@ sqlx = { version = "0.8.6", features = [
     "runtime-tokio",
     "postgres",
     "mysql",
-    "tls-rustls",
+    "tls-rustls-aws-lc-rs",
     "time",
 ] }
 
@@ -106,7 +106,7 @@ serde_json = "1"
 
 # Toxiproxy control-API client (proxied/network-outage tests). The control API is
 # plain HTTP on port 8474, so default features (incl. a TLS backend) are disabled
-# to avoid pulling a second TLS stack alongside the ring-based rustls used above.
+# to avoid pulling a second TLS stack alongside the aws-lc-rs rustls used above.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 
 # Async runtime + logging (mirrors the driver crates' examples).
@@ -115,7 +115,7 @@ log = "0.4"
 env_logger = "0.11"
 
 # TLS for the tokio-postgres path (mirrors aws-advanced-rust-wrapper-tokio-postgres/examples/basic_usage.rs).
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 rustls-pemfile = "2"
 tokio-postgres-rustls = "0.14"
 

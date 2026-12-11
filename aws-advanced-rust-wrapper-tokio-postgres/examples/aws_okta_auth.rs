@@ -29,7 +29,9 @@
 //! an error naming the feature to enable, rather than reporting an unknown code.
 
 use aws_advanced_rust_wrapper_tokio_postgres::{App, AwsGenericClient, Error, connect};
+use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
+use std::sync::Arc;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Replace the endpoint and every placeholder below with your own values.
@@ -62,7 +64,8 @@ fn tls() -> Result<MakeRustlsConnect, Box<dyn std::error::Error + Send + Sync>> 
         roots.add(cert?)?;
     }
 
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(MakeRustlsConnect::new(config))
@@ -70,9 +73,6 @@ fn tls() -> Result<MakeRustlsConnect, Box<dyn std::error::Error + Send + Sync>> 
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("failed to install the default CryptoProvider");
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Debug)
         .init();

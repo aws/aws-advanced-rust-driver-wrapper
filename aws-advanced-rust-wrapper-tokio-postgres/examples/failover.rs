@@ -50,6 +50,7 @@
 //!   RDS_CA_BUNDLE – path to RDS CA bundle (defaults to examples/global-bundle.pem)
 
 use std::io::BufReader;
+use std::sync::Arc;
 use std::time::Duration;
 
 use aws_advanced_rust_wrapper_core::{App, Error};
@@ -57,6 +58,7 @@ use aws_advanced_rust_wrapper_tokio_postgres::FailoverError;
 use aws_advanced_rust_wrapper_tokio_postgres::{AwsGenericClient, connect};
 use rustls::ClientConfig;
 use rustls::RootCertStore;
+use rustls::crypto::aws_lc_rs;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Default path to RDS CA bundle in the examples folder.
@@ -83,9 +85,12 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
         }
     }
 
-    Ok(ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth())
+    Ok(
+        ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    )
 }
 
 /// Reads the current instance id so we can observe the writer change across failover.
@@ -96,10 +101,6 @@ async fn current_instance(client: &mut impl AwsGenericClient) -> Result<String, 
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("Failed to install default CryptoProvider");
-
     dotenvy::dotenv().ok();
 
     env_logger::Builder::from_default_env()

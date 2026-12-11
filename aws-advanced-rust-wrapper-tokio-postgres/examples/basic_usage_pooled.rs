@@ -53,7 +53,9 @@ use aws_advanced_rust_wrapper_tokio_postgres::{
 };
 use rustls::ClientConfig;
 use rustls::RootCertStore;
+use rustls::crypto::aws_lc_rs;
 use std::io::BufReader;
+use std::sync::Arc;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Default path to RDS CA bundle in the examples folder.
@@ -80,9 +82,12 @@ fn rustls_config() -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sy
         }
     }
 
-    Ok(ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth())
+    Ok(
+        ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    )
 }
 
 #[tokio::main]
