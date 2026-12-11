@@ -63,6 +63,17 @@ authentication plugins. Pooling is behind `deadpool-internal-pooling`. Enable th
 crate, for example `aws-advanced-rust-wrapper-tokio-postgres = { version = "1.0.0", features = ["iam"] }`. Each driver crate has runnable
 examples in its `examples/` directory.
 
+An application that also depends on `sqlx` directly should declare the matching TLS backend,
+`tls-rustls-aws-lc-rs`:
+
+```toml
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "tls-rustls-aws-lc-rs"] }
+```
+
+Do not declare `tls-rustls` or `runtime-tokio-rustls`. Both select the ring backend, and sqlx
+prefers ring whenever a build enables both backends, so the wrapper's connections would silently
+use it.
+
 ## Documentation
 
 The user guide, plugin reference, compatibility matrices, and development guide are on the
@@ -70,7 +81,8 @@ The user guide, plugin reference, compatibility matrices, and development guide 
 
 ## Building and testing
 
-Requires Rust 1.100 or later.
+Requires Rust 1.100 or later. TLS uses the aws-lc-rs backend, which builds a native library, so a
+C compiler and CMake must also be on the path.
 
 ```bash
 cargo build --workspace --all-features
