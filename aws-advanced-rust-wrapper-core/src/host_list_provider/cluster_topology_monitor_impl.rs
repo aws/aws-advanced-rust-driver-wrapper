@@ -962,7 +962,8 @@ fn update_topology_cache_static(
 /// Returns the connection, whatever the role of the host it reached, for use as the
 /// monitoring connection, together with the topology it read. Writer state is set only
 /// when the connection itself verifies as the writer. Returns `None` when the host
-/// cannot be reached, so the caller falls through to node-worker-based discovery.
+/// cannot be reached or the topology query fails, so the caller falls through to
+/// node-worker-based discovery and its delay.
 async fn open_any_connection_and_update_topology(
     connect_fn: &MonitoringConnectFn,
     props: &Properties,
@@ -1072,8 +1073,12 @@ async fn open_any_connection_and_update_topology(
             None
         }
         Err(e) => {
-            log::debug!("[{label}] topology query failed: {e}");
-            None
+            // The connection is dropped. Handing it to regular mode would fail
+            // the same query and come straight back here with no delay, so a server that
+            // rejects the topology query would be reconnected to in a tight loop.
+            log::debug!("[{label}] topology query failed, closing the connection: {e}");
+            *shared.writer_host_spec.lock() = None;
+            return None;
         }
     };
 
@@ -2064,6 +2069,134 @@ mod tests {
         assert_eq!(hosts, Some(reader_view));
         assert!(shared.writer_host_spec.lock().is_none());
         assert!(shared.last_known_writer.lock().is_none());
+    }
+
+    /// A connection to a server that rejects the topology and writer queries, as a
+    /// cluster group endpoint does. The error is not a network error.
+    struct RejectingConnection;
+
+    fn rejected_statement() -> Error {
+        crate::errors::DriverError::new(
+            std::io::Error::other(
+                "prepared statements with no routable table are not yet supported",
+            ),
+            crate::errors::ErrorInfo {
+                sql_state: Some("0A000".to_string()),
+                error_code: None,
+            },
+        )
+        .into()
+    }
+
+    #[async_trait]
+    impl MonitoringConnection for RejectingConnection {
+        async fn query_for_topology(
+            &mut self,
+            _topology_utils: &dyn TopologyUtils,
+            _initial_host_spec: &HostSpec,
+            _instance_template: &HostSpec,
+        ) -> Result<Option<Vec<HostSpec>>, Error> {
+            Err(rejected_statement())
+        }
+
+        async fn is_writer_instance(
+            &mut self,
+            _topology_utils: &dyn TopologyUtils,
+        ) -> Result<bool, Error> {
+            Err(rejected_statement())
+        }
+
+        async fn host_role(&mut self, _dialect: DatabaseDialect) -> Result<HostRole, Error> {
+            Err(rejected_statement())
+        }
+
+        async fn host_id(
+            &mut self,
+            _dialect: DatabaseDialect,
+        ) -> Result<Option<(String, String)>, Error> {
+            Err(rejected_statement())
+        }
+    }
+
+    fn counting_rejecting_connect_fn(connects: Arc<AtomicU64>) -> MonitoringConnectFn {
+        Arc::new(move |_host, _props| {
+            connects.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                // A real connect yields to the runtime; without this a tight loop would
+                // starve the test's own timer on the single-threaded test runtime.
+                tokio::task::yield_now().await;
+                Ok(Box::new(RejectingConnection) as Box<dyn MonitoringConnection>)
+            })
+        })
+    }
+
+    /// A connection whose topology query failed is not kept as the monitoring connection,
+    /// since regular mode would only fail the same query again.
+    #[tokio::test]
+    async fn open_any_drops_a_connection_whose_topology_query_fails() {
+        let connect_fn = counting_rejecting_connect_fn(Arc::new(AtomicU64::new(0)));
+        let core_services = CoreServicesContainer::new();
+        let cluster_id = unique_cluster_id();
+        let initial_host_spec = test_host_spec();
+        let instance_template = test_instance_template();
+        let topology_utils = AuroraTopologyUtils::new(
+            test_dialect().topology_info().unwrap(),
+            DatabaseDialectType::NonMultiAzCluster,
+        );
+        let request_to_update = AtomicBool::new(false);
+        let (topology_watch_tx, _rx) = watch::channel(0u64);
+        let topo_ctx = TopologyRefreshContext {
+            topology_utils: &topology_utils,
+            initial_host_spec: &initial_host_spec,
+            instance_template: &instance_template,
+            core_services: &core_services,
+            cluster_id: &cluster_id,
+            dialect: test_dialect(),
+            request_to_update: &request_to_update,
+            topology_watch_tx: &topology_watch_tx,
+        };
+        let shared = MonitorSharedState::new();
+
+        let result = open_any_connection_and_update_topology(
+            &connect_fn,
+            &test_props(),
+            &topo_ctx,
+            &shared,
+            None,
+        )
+        .await;
+
+        assert!(result.is_none());
+        assert!(shared.writer_host_spec.lock().is_none());
+    }
+
+    /// A server that accepts connections but rejects the topology query must be retried
+    /// at the refresh rate. Before, the monitor reconnected every few milliseconds.
+    #[tokio::test]
+    async fn monitor_does_not_reconnect_in_a_tight_loop_when_topology_is_rejected() {
+        let connects = Arc::new(AtomicU64::new(0));
+        let monitor = ClusterTopologyMonitorImpl::new(ClusterTopologyMonitorConfig {
+            core_services: Arc::downgrade(&test_core_services()),
+            cluster_id: unique_cluster_id(),
+            initial_host_spec: test_host_spec(),
+            instance_template: test_instance_template(),
+            props: test_props(),
+            refresh_rate_ns: 30_000_000_000,
+            high_refresh_rate_ns: 5_000_000_000,
+            dialect: test_dialect(),
+            connect_fn: counting_rejecting_connect_fn(Arc::clone(&connects)),
+            topology_utils: None,
+            accessible_regions: None,
+        });
+
+        monitor.start();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        monitor.close();
+
+        // One connection for the topology read and one for the initial host's node
+        // worker, then the loop waits out the 5 s high refresh rate.
+        let count = connects.load(Ordering::SeqCst);
+        assert!(count <= 3, "reconnected {count} times in 500 ms");
     }
 
     // ─── build_monitoring_properties tests ──────────────────────────────────────
