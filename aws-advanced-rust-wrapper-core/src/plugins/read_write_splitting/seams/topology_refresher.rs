@@ -26,6 +26,7 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 
 /// The outcome of a topology refresh: the confirmed [`Writer`](RefreshOutcome::Writer)
 /// host.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshOutcome {
     /// Topology was refreshed and this is its writer host.
@@ -55,6 +56,7 @@ pub(crate) trait TopologyRefresher {
 /// Enum dispatch (rather than `Box<dyn TopologyRefresher>`) matches the house pattern
 /// used by `HostSelector` and `ConnectionPlugin`. Each method delegates to the inner
 /// struct, mirroring `DatabaseDialect`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopologyRefresherSeam {
     Topology(TopologyRefresherImpl),

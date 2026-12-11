@@ -36,6 +36,7 @@ pub(crate) trait RoleClassifier {
 /// used by `HostSelector` and `ConnectionPlugin`, keeps the type `Debug`/`PartialEq`/`Eq`,
 /// and avoids heap allocation and virtual calls. Dispatch is via inherent methods; the
 /// trait is only an internal contract the variants satisfy.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleClassifierSeam {
     Topology(TopologyRoleClassifier),

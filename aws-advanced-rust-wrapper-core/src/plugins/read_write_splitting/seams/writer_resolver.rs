@@ -41,6 +41,7 @@ pub(crate) trait WriterResolver {
 /// Enum dispatch (rather than `Box<dyn WriterResolver>`) matches the house pattern used
 /// by `HostSelector` and `ConnectionPlugin`. Each method delegates to the inner struct,
 /// mirroring `DatabaseDialect`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriterResolverSeam {
     Topology(TopologyWriterResolver),

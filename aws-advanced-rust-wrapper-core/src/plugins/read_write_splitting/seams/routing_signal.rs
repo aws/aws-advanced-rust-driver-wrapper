@@ -25,6 +25,7 @@ use crate::parser::statement_type::StatementType;
 use crate::states::session_state::SessionValues;
 
 /// The role a routing signal wants a call to run against.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetRole {
     /// Route to a reader.
@@ -66,6 +67,7 @@ pub(crate) trait RoutingSignal {
 /// Enum dispatch (rather than `Box<dyn RoutingSignal>`) matches the house pattern used
 /// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
 /// is only an internal contract the variants satisfy.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingSignalSeam {
     Sql(SqlRoutingSignal),

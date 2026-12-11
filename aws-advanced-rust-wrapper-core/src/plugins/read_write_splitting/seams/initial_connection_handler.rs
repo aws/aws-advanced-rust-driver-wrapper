@@ -60,6 +60,7 @@ pub(crate) trait InitialConnectionHandler {
 /// Enum dispatch (rather than `Box<dyn InitialConnectionHandler>`) matches the house
 /// pattern used by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent
 /// methods; the trait is only an internal contract the variants satisfy.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitialConnectionHandlerSeam {
     VerifyRole(VerifyRoleOnConnect),

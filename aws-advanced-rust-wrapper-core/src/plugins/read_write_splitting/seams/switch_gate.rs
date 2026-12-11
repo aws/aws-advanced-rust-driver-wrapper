@@ -45,6 +45,7 @@ pub(crate) trait SwitchGate {
 /// Enum dispatch (rather than `Box<dyn SwitchGate>`) matches the house pattern used by
 /// `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait is
 /// only an internal contract the variants satisfy.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchGateSeam {
     TransactionAware(TransactionAwareGate),

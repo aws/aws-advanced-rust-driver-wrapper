@@ -29,6 +29,7 @@ use crate::plugins::connection_plugin::ConnectionPlugin;
 /// Failure (no reader in a multi-host cluster, an unusable host-selection strategy, or no
 /// writer to fall back to on a single-host cluster) is reported as an `Error` from
 /// [`resolve_reader_host`](ReaderResolverSeam::resolve_reader_host), not a variant here.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReaderResolution {
     /// A reader host was selected (multi-host cluster).
@@ -62,6 +63,7 @@ pub(crate) trait ReaderResolver {
 /// Enum dispatch (rather than `Box<dyn ReaderResolver>`) matches the house pattern used
 /// by `HostSelector` and `ConnectionPlugin`. Dispatch is via inherent methods; the trait
 /// is only an internal contract the variants satisfy.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReaderResolverSeam {
     Topology(TopologyReaderResolver),

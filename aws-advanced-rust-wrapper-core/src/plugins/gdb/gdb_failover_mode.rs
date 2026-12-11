@@ -41,6 +41,7 @@ use crate::gdb::RegionPosition;
 use crate::host_info::HostRole;
 
 /// An acceptable failover target, as a role filter crossed with a region filter.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GdbFailoverMode {
     /// Only the writer, in whichever region it was elected.

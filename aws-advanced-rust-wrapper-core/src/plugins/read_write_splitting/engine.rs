@@ -85,6 +85,7 @@ pub(crate) fn subscribed_method_names() -> HashSet<&'static str> {
 
 /// The read/write splitting variant an engine is built for. Each variant assembles
 /// its own seam bundle from the connection's properties.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RwSplitVariant {
     /// SQL-routed, topology-aware (`auto_read_write_splitting`).

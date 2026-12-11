@@ -14,6 +14,7 @@
 
 use enumset::EnumSetType;
 
+#[non_exhaustive]
 #[derive(EnumSetType, Debug)]
 pub enum NodeChangeOptions {
     Hostname,

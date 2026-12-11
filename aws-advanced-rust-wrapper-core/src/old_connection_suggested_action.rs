@@ -14,6 +14,7 @@
 
 use enumset::EnumSetType;
 
+#[non_exhaustive]
 #[derive(EnumSetType, Debug)]
 pub enum OldConnectionSuggestedAction {
     NoOpinion, // no strong suggestion about connection object
