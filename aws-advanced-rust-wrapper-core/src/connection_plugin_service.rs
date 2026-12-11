@@ -521,10 +521,22 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         }
     }
 
-    /// Why the connection was disposed, if it was. Always `None` for monitors.
-    pub fn dispose_reason(&self) -> Option<String> {
+    /// Like [`request_dispose`](Self::request_dispose), but every later call fails
+    /// with the error `error` builds rather than a configuration error.
+    ///
+    /// A no-op for monitors, which own no client wrapper.
+    pub fn request_dispose_with(&self, error: impl Fn() -> Error + Send + Sync + 'static) {
         match self {
-            Self::Full(p) => p.dispose_reason(),
+            Self::Full(p) => p.request_dispose_with(error),
+            Self::Partial(_) => {}
+        }
+    }
+
+    /// The error for a call made after the connection was disposed, if it was.
+    /// Always `None` for monitors.
+    pub fn dispose_error(&self) -> Option<Error> {
+        match self {
+            Self::Full(p) => p.dispose_error(),
             Self::Partial(_) => None,
         }
     }
