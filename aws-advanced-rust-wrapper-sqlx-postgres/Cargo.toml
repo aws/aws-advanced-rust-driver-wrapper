@@ -55,16 +55,13 @@ futures-core = "0.3"
 futures-util = "0.3"
 jiff = "1.0"
 log = "0.4"
-sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "tls-rustls", "time"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "tls-rustls-aws-lc-rs", "time"] }
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
 env_logger = "0.11"
 dotenvy = "0.15"
 rstest = "0.29"
-# Used by the aws_secrets_manager example to install a default rustls crypto
-# provider; see the matching note in aws-advanced-rust-wrapper-sqlx-mysql/Cargo.toml.
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [[example]]
 name = "aws_iam_auth"

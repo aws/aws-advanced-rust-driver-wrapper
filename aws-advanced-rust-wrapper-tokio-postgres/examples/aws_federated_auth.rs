@@ -70,7 +70,7 @@ fn tls() -> Result<MakeRustlsConnect, Box<dyn std::error::Error + Send + Sync>> 
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("failed to install the default CryptoProvider");
     env_logger::Builder::from_default_env()

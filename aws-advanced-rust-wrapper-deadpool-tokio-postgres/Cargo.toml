@@ -43,7 +43,7 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] 
 # Used by the `basic_pool` example.
 dotenvy = "0.15"
 env_logger = "0.11"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 rustls-pemfile = "2"
 tokio-postgres-rustls = "0.14"
 webpki-roots = "1.0"

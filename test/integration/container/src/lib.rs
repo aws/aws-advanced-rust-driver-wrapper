@@ -26,7 +26,7 @@ use std::io::BufReader;
 use std::sync::Arc;
 
 use aws_advanced_rust_wrapper_core::connection_props::encode_userinfo;
-use rustls::crypto::ring;
+use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -619,13 +619,14 @@ fn build_host_patterns(info: &TestEnvironmentInfo, proxied: bool) -> Result<Stri
 /// Build a rustls `ClientConfig` trusting the RDS CA bundle. Used by the
 /// tokio-postgres path (sqlx handles TLS via the connection URL).
 ///
-/// Installs the ring provider first: with the `iam` feature on, `aws-lc-rs` is
-/// also in the graph, and rustls then refuses to pick one on its own.
+/// The config names its provider explicitly, so it does not depend on rustls
+/// resolving one from crate features. The one-time install covers any other
+/// code in the process that builds a config without naming one.
 pub fn rustls_config() -> Result<ClientConfig, BoxError> {
     static INSTALL_CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
     INSTALL_CRYPTO_PROVIDER.call_once(|| {
         // Errs only if another provider is already installed, which is equally fine.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 
     let mut root_store = RootCertStore::empty();
@@ -635,7 +636,7 @@ pub fn rustls_config() -> Result<ClientConfig, BoxError> {
         let _ = root_store.add(cert?);
     }
     Ok(
-        ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(root_store)
             .with_no_client_auth(),
