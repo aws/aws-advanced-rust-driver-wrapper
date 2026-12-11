@@ -360,6 +360,7 @@ mod tests {
 mod provider_tests {
     use super::*;
     use crate::mock::{MockDialect, MockWrapper};
+    use aws_advanced_rust_wrapper_core::client_wrapper::ClientWrapper;
     use aws_advanced_rust_wrapper_core::host_info::HostSpec;
     use aws_advanced_rust_wrapper_core::host_selector::{STRATEGY_RANDOM, STRATEGY_ROUND_ROBIN};
     use proptest::prelude::*;
@@ -453,6 +454,82 @@ mod provider_tests {
 
         provider.close_all();
         assert_eq!(provider.pools.len(), 0);
+    }
+
+    /// Marking a checked-out connection abandoned makes the guard close it on drop
+    /// instead of returning it to the pool, which is how the connection lifetime
+    /// plugin retires an expired pooled connection.
+    #[tokio::test]
+    async fn an_abandoned_connection_is_closed_instead_of_returned() {
+        let provider = provider(MockDialect::ok(), 5);
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+        {
+            let _warm = provider.connect(&h, &props).await.unwrap();
+        }
+
+        let wrapper = provider.connect(&h, &props).await.unwrap();
+        wrapper
+            .abandon_signal()
+            .expect("a pooled connection carries an abandon signal")
+            .abandon();
+        drop(wrapper);
+
+        // The abandoned connection was closed, not returned as idle.
+        let status = provider.pool_status(&h, &props).unwrap();
+        assert_eq!(status.size, 0);
+        assert_eq!(status.available, 0);
+
+        // The next checkout opens a new physical connection.
+        let _next = provider.connect(&h, &props).await.unwrap();
+        assert_eq!(provider.pool_status(&h, &props).unwrap().size, 1);
+    }
+
+    #[tokio::test]
+    async fn abandoning_a_connection_leaves_other_connections_and_pools_alone() {
+        let provider = provider(MockDialect::ok(), 5);
+        let a = reader("reader-a", 5432);
+        let b = reader("reader-b", 5432);
+        let props = Properties::new();
+
+        let abandoned = provider.connect(&a, &props).await.unwrap();
+        let same_pool = provider.connect(&a, &props).await.unwrap();
+        let other_pool = provider.connect(&b, &props).await.unwrap();
+
+        abandoned
+            .abandon_signal()
+            .expect("a pooled connection carries an abandon signal")
+            .abandon();
+        drop(abandoned);
+
+        // Only the abandoned connection left pool A; its sibling is still checked out.
+        let status_a = provider.pool_status(&a, &props).unwrap();
+        assert_eq!(status_a.size, 1);
+        assert_eq!(status_a.available, 0);
+        let status_b = provider.pool_status(&b, &props).unwrap();
+        assert_eq!(status_b.size, 1);
+        assert_eq!(status_b.available, 0);
+
+        // Both remaining connections return to their pools as usual.
+        drop(same_pool);
+        drop(other_pool);
+        let status_a = provider.pool_status(&a, &props).unwrap();
+        assert_eq!((status_a.size, status_a.available), (1, 1));
+        let status_b = provider.pool_status(&b, &props).unwrap();
+        assert_eq!((status_b.size, status_b.available), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_is_not_abandoned_returns_to_the_pool() {
+        let provider = provider(MockDialect::ok(), 5);
+        let h = reader("reader-a", 5432);
+        let props = Properties::new();
+
+        drop(provider.connect(&h, &props).await.unwrap());
+
+        let status = provider.pool_status(&h, &props).unwrap();
+        assert_eq!(status.size, 1);
+        assert_eq!(status.available, 1);
     }
 
     #[test]

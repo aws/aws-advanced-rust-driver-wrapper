@@ -15,6 +15,7 @@
 //! Plugin infrastructure — plugin chain, plugin service, and built-in plugins.
 
 pub mod blue_green_plugin;
+pub mod connection_lifetime_plugin;
 pub(crate) mod connection_plugin;
 pub(crate) mod connection_plugin_chain_builder;
 pub(crate) mod connection_plugin_trait;
@@ -38,6 +39,7 @@ pub use crate::connection_plugin_service::PluginService;
 pub use crate::plugin_manager::{
     PluginChain, build_plugin_chain, run_execute, run_execute_closing,
 };
+pub use connection_lifetime_plugin::{CONNECTION_LIFETIME_ACTION, CONNECTION_LIFETIME_MS};
 pub(crate) use connection_plugin::{ConnectionPlugin, ExecuteFunc, ExecuteOutput, OpenFunc};
 pub use default_connection_plugin::DefaultConnectionPlugin;
 pub use initial_connection_plugin::{

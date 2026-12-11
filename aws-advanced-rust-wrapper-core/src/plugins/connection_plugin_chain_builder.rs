@@ -377,6 +377,27 @@ mod tests {
     }
 
     #[test]
+    fn test_connection_lifetime_sorts_ahead_of_every_other_plugin() {
+        let mut props = Properties::new();
+        props.set(
+            "wrapper_plugins",
+            "initial_connection,bg,failover,sql_parser,connection_lifetime",
+        );
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let plugins = builder.get_plugins(&props, &[]).unwrap();
+
+        assert!(matches!(
+            plugins[0],
+            ConnectionPlugin::ConnectionLifetimePlugin(_)
+        ));
+        assert!(matches!(
+            plugins.last(),
+            Some(ConnectionPlugin::DefaultConnectionPlugin(_))
+        ));
+    }
+
+    #[test]
     fn test_get_plugins_unknown_code_returns_error() {
         let mut props = Properties::new();
         props.set("wrapper_plugins", "nonexistent");
