@@ -139,6 +139,7 @@ pub mod pooled;
 pub mod pooled_profile;
 pub mod query_executor;
 
+pub use aws_advanced_rust_wrapper_core::connection_lifetime_error::ConnectionLifetimeError;
 pub use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
 pub use aws_advanced_rust_wrapper_core::{
     App, ClientWrapper, ConnectionStringParser, FullServiceContainer, HostAvailability,
@@ -154,7 +155,9 @@ pub use aws_advanced_rust_wrapper_core::{
 #[cfg(feature = "deadpool-internal-pooling")]
 pub use aws_advanced_rust_wrapper_deadpool_internal_pooling::PoolSizing;
 pub use client_wrapper::SqlxMySqlConnectionWrapper;
-pub use connection::{AwsMySqlConnection, AwsMySqlTransaction, as_failover_error};
+pub use connection::{
+    AwsMySqlConnection, AwsMySqlTransaction, as_connection_lifetime_error, as_failover_error,
+};
 pub use connection_props::SqlxMySqlConnectionStringParser;
 pub use dialect::SqlxMySqlDriverDialect;
 #[cfg(feature = "deadpool-internal-pooling")]

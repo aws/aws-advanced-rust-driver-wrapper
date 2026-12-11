@@ -76,6 +76,7 @@ mod transaction_builder;
 
 pub use aws_advanced_rust_wrapper_core::App;
 pub use aws_advanced_rust_wrapper_core::Error;
+pub use aws_advanced_rust_wrapper_core::connection_lifetime_error::ConnectionLifetimeError;
 pub use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
 #[cfg(feature = "iam")]
 pub use aws_advanced_rust_wrapper_core::{

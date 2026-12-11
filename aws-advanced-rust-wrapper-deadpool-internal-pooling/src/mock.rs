@@ -91,6 +91,15 @@ impl ClientWrapper for MockWrapper {
     fn rollback(&mut self) -> aws_advanced_rust_wrapper_core::client_wrapper::RollbackFuture<'_> {
         unimplemented!("MockWrapper::rollback is not needed for the pooling tests")
     }
+    /// Forwarded to the pool guard, as the driver wrappers do, so the pooling
+    /// tests see the same discard-on-drop behavior as a real connection.
+    fn abandon_signal(
+        &self,
+    ) -> Option<aws_advanced_rust_wrapper_core::client_wrapper::AbandonSignal> {
+        match self {
+            MockWrapper::Pooled(guard, _) => guard.abandon_signal(),
+        }
+    }
 }
 
 /// A `QueryExecutor` whose methods the pooling tests do not exercise.

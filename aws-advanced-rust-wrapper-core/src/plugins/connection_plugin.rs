@@ -36,6 +36,7 @@ use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
 use crate::pipeline_context::PipelineContext;
 use crate::plugins::blue_green_plugin::BlueGreenPlugin;
+use crate::plugins::connection_lifetime_plugin::ConnectionLifetimePlugin;
 use crate::plugins::connection_plugin_trait::ConnectionPlugin as ConnectionPluginTrait;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
@@ -110,6 +111,7 @@ macro_rules! delegate {
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*),
+            ConnectionPlugin::ConnectionLifetimePlugin(d) => d.$method($($arg),*),
             ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*),
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(d) => d.$method($($arg),*),
@@ -133,6 +135,7 @@ macro_rules! delegate_async {
             ConnectionPlugin::IamAuthPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::InitialConnectionPlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::BlueGreenPlugin(d) => d.$method($($arg),*).await,
+            ConnectionPlugin::ConnectionLifetimePlugin(d) => d.$method($($arg),*).await,
             ConnectionPlugin::SqlParserPlugin(d) => d.$method($($arg),*).await,
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(d) => d.$method($($arg),*).await,
@@ -160,6 +163,7 @@ pub(crate) enum ConnectionPlugin {
     IamAuthPlugin(IamAuthPlugin),
     InitialConnectionPlugin(InitialConnectionPlugin),
     BlueGreenPlugin(BlueGreenPlugin),
+    ConnectionLifetimePlugin(ConnectionLifetimePlugin),
     SqlParserPlugin(SqlParserPlugin),
     // Boxed because the resolved encryption config is large relative to the
     // other variants; this keeps the enum compact.
@@ -209,6 +213,7 @@ pub(crate) enum PluginType {
     #[cfg(any(feature = "federated-auth", feature = "okta"))]
     SamlAuth,
     BlueGreen,
+    ConnectionLifetime,
     SqlParser,
     #[cfg(feature = "kms")]
     KmsEncryption,
@@ -222,6 +227,7 @@ impl ConnectionPlugin {
     pub const FAILOVER_CODE: &'static str = "failover";
     pub const GDB_FAILOVER_CODE: &'static str = "gdb_failover";
     pub const BLUE_GREEN_CODE: &'static str = "bg";
+    pub const CONNECTION_LIFETIME_CODE: &'static str = "connection_lifetime";
     #[cfg(feature = "iam")]
     pub const IAM_CODE: &'static str = "iam";
     #[cfg(feature = "aws-secrets-manager")]
@@ -251,6 +257,7 @@ impl ConnectionPlugin {
             #[cfg(any(feature = "federated-auth", feature = "okta"))]
             ConnectionPlugin::SamlAuthPlugin(_) => PluginType::SamlAuth,
             ConnectionPlugin::BlueGreenPlugin(_) => PluginType::BlueGreen,
+            ConnectionPlugin::ConnectionLifetimePlugin(_) => PluginType::ConnectionLifetime,
             ConnectionPlugin::SqlParserPlugin(_) => PluginType::SqlParser,
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(_) => PluginType::KmsEncryption,
@@ -276,6 +283,7 @@ impl ConnectionPlugin {
             ConnectionPlugin::SamlAuthPlugin(p) => Some(p.idp().plugin_code()),
             ConnectionPlugin::InitialConnectionPlugin(_) => Some(Self::INITIAL_CONNECTION_CODE),
             ConnectionPlugin::BlueGreenPlugin(_) => Some(Self::BLUE_GREEN_CODE),
+            ConnectionPlugin::ConnectionLifetimePlugin(_) => Some(Self::CONNECTION_LIFETIME_CODE),
             ConnectionPlugin::SqlParserPlugin(_) => {
                 Some(crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE)
             }

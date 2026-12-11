@@ -358,9 +358,9 @@ where
     let result = match outcome {
         Some(result) => result,
         // No wrapper. Either the connection was never opened, or a plugin disposed
-        // of it — the latter carries a reason worth surfacing instead.
-        None => Err(match ctx.plugin_service.dispose_reason() {
-            Some(reason) => Error::configuration(reason),
+        // of it — the latter carries an error worth surfacing instead.
+        None => Err(match ctx.plugin_service.dispose_error() {
+            Some(err) => err,
             None => Error::configuration("connection not established; call open first"),
         }),
     };
@@ -1059,8 +1059,8 @@ mod tests {
             assert!(
                 fixture
                     .holder
-                    .dispose_reason()
-                    .is_some_and(|r| r.contains("socket_timeout"))
+                    .dispose_error()
+                    .is_some_and(|e| e.to_string().contains("socket_timeout"))
             );
         }
 
@@ -1115,7 +1115,7 @@ mod tests {
                 .await;
             assert_eq!(result.ok(), Some(7));
             assert!(fixture.holder.has_client_wrapper());
-            assert!(fixture.holder.dispose_reason().is_none());
+            assert!(fixture.holder.dispose_error().is_none());
         }
 
         #[rstest]
@@ -1231,7 +1231,7 @@ mod tests {
             // Opening a new connection clears the reason.
             fixture.install(MockWrapper::new()).await;
             assert_eq!(execute_ok(&fixture).await.ok(), Some(7));
-            assert!(fixture.holder.dispose_reason().is_none());
+            assert!(fixture.holder.dispose_error().is_none());
         }
 
         #[rstest]
@@ -1291,7 +1291,11 @@ mod tests {
                 "the connection switched out before the cancel was not in flight"
             );
             assert_eq!(
-                fixture.holder.dispose_reason().as_deref(),
+                fixture
+                    .holder
+                    .dispose_error()
+                    .map(|e| e.to_string())
+                    .as_deref(),
                 Some(CANCELLED_CALL_REASON),
                 "the switched-in connection was carried by the cancelled call"
             );
@@ -1316,7 +1320,7 @@ mod tests {
             assert!(polled.is_err(), "the call should panic");
 
             assert!(
-                fixture.holder.dispose_reason().is_none(),
+                fixture.holder.dispose_error().is_none(),
                 "a panic is a bug and must not be reported as a cancellation"
             );
         }

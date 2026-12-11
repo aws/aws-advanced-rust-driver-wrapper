@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 use crate::Error;
+use crate::plugins::connection_lifetime_plugin::ConnectionLifetimePlugin;
 use crate::plugins::connection_plugin::ConnectionPlugin;
 use crate::plugins::failover::failover_plugin::FailoverPlugin;
 #[cfg(any(feature = "federated-auth", feature = "okta"))]
@@ -98,6 +99,14 @@ impl PluginRegistry {
                     crate::plugins::blue_green_plugin::BlueGreenPlugin::new_uninitialized(
                         network_bound_methods,
                     ),
+                ))
+            }),
+        );
+        registry.register(
+            ConnectionPlugin::CONNECTION_LIFETIME_CODE,
+            Box::new(|network_bound_methods| {
+                Ok(ConnectionPlugin::ConnectionLifetimePlugin(
+                    ConnectionLifetimePlugin::new(network_bound_methods),
                 ))
             }),
         );
@@ -202,6 +211,7 @@ mod tests {
         assert!(registry.get("failover").is_some());
         assert!(registry.get("gdb_failover").is_some());
         assert!(registry.get("bg").is_some());
+        assert!(registry.get("connection_lifetime").is_some());
         #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sql_parser").is_some());
@@ -244,6 +254,23 @@ mod tests {
             plugin,
             ConnectionPlugin::AutoReadWriteSplittingPlugin(_)
         ));
+    }
+
+    #[test]
+    fn test_connection_lifetime_factory_subscribes_to_network_bound_methods() {
+        use crate::db_method;
+
+        let registry = PluginRegistry::new();
+        let factory = registry
+            .get("connection_lifetime")
+            .expect("connection_lifetime registered");
+        let plugin = factory(&[db_method::QUERY]).expect("factory builds plugin");
+
+        assert!(matches!(
+            plugin,
+            ConnectionPlugin::ConnectionLifetimePlugin(_)
+        ));
+        assert!(plugin.subscribed_methods().contains(db_method::QUERY));
     }
 
     /// A plugin left out of the build still resolves, and the error says which
@@ -298,6 +325,7 @@ mod tests {
         let mut expected = vec![
             "auto_read_write_splitting",
             "bg",
+            "connection_lifetime",
             "failover",
             "federated_auth",
             "gdb_failover",

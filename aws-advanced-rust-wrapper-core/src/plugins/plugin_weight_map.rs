@@ -36,6 +36,7 @@ use std::collections::HashMap;
 ///
 /// | Plugin Code          | Weight |
 /// |----------------------|--------|
+/// | `connection_lifetime` | 50     |
 /// | `bg`                 | 200    |
 /// | `initial_connection`  | 500    |
 /// | `failover`           | 900    |
@@ -55,6 +56,8 @@ impl PluginWeightMap {
     /// Create the default weight map with built-in plugin weights.
     ///
     /// Default weights; a lower weight places the plugin earlier in the chain:
+    /// - `connection_lifetime` → 50 (outermost, so its action runs before any other
+    ///   plugin sees the call)
     /// - `bg` → 200 (blue/green deployment routing, ahead of host selection)
     /// - `initial_connection` → 500 (Aurora initial connection strategy)
     /// - `failover` → 900 (enhanced failover)
@@ -66,6 +69,7 @@ impl PluginWeightMap {
     /// - `okta` → 2000 (Okta)
     pub fn new() -> Self {
         let mut weights = HashMap::new();
+        weights.insert(ConnectionPlugin::CONNECTION_LIFETIME_CODE, 50);
         weights.insert(ConnectionPlugin::BLUE_GREEN_CODE, 200);
         weights.insert(ConnectionPlugin::INITIAL_CONNECTION_CODE, 500);
         weights.insert(ConnectionPlugin::FAILOVER_CODE, 900);
@@ -101,6 +105,7 @@ mod tests {
     use rstest::*;
 
     #[rstest]
+    #[case::connection_lifetime(ConnectionPlugin::CONNECTION_LIFETIME_CODE, Some(50))]
     #[case::blue_green(ConnectionPlugin::BLUE_GREEN_CODE, Some(200))]
     #[case::initial_connection(ConnectionPlugin::INITIAL_CONNECTION_CODE, Some(500))]
     #[case::failover(ConnectionPlugin::FAILOVER_CODE, Some(900))]
@@ -113,6 +118,18 @@ mod tests {
     fn test_weight_lookup(#[case] code: &str, #[case] expected: Option<i32>) {
         let map = PluginWeightMap::new();
         assert_eq!(map.get(code), expected);
+    }
+
+    #[test]
+    fn test_connection_lifetime_has_the_lowest_weight_of_all() {
+        let map = PluginWeightMap::new();
+        let lifetime = map.get(ConnectionPlugin::CONNECTION_LIFETIME_CODE).unwrap();
+
+        for (code, weight) in &map.weights {
+            if *code != ConnectionPlugin::CONNECTION_LIFETIME_CODE {
+                assert!(lifetime < *weight, "{code} has weight {weight}");
+            }
+        }
     }
 
     #[cfg(feature = "kms")]
