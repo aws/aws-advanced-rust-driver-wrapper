@@ -92,7 +92,7 @@ rand = "0.10"
 tokio-postgres = { version = "0.7.19", features = ["with-jiff-1"] }
 
 # sqlx is used directly for the sqlx driver paths (query builder + Row).
-sqlx = { version = "0.8.6", features = [
+sqlx = { version = "0.9.1", features = [
     "runtime-tokio",
     "postgres",
     "mysql",
