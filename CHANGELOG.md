@@ -3,6 +3,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/#semantic-versioning-200).
 
+## [Unreleased]
+
+### :magic_wand: Added
+- Support for Aurora DB cluster group routing endpoints (preview), resolved to the new `aurora_db_cluster_group_pg` and `aurora_db_cluster_group_mysql` dialects. The connection keeps the routing endpoint as its host list and is not probed for a more specific dialect.
+
 ## [1.0.0] - 2026-12-10
 The Amazon Web Services (AWS) Advanced Rust Wrapper allows an application to take advantage of the features of clustered Aurora databases.
 
@@ -24,4 +29,5 @@ The Amazon Web Services (AWS) Advanced Rust Wrapper allows an application to tak
 - Internal connection pooling backed by [`deadpool`](https://crates.io/crates/deadpool) (behind the `deadpool-internal-pooling` feature), and external Deadpool pools for each driver: `aws-advanced-rust-wrapper-deadpool-tokio-postgres`, `aws-advanced-rust-wrapper-deadpool-sqlx-postgres`, and `aws-advanced-rust-wrapper-deadpool-sqlx-mysql`.
 - Session state tracking, so session settings carry over when the wrapper switches the underlying connection.
 
+[Unreleased]: https://github.com/aws/aws-advanced-rust-driver-wrapper/compare/1.0.0...HEAD
 [1.0.0]: https://github.com/aws/aws-advanced-rust-driver-wrapper/releases/tag/1.0.0
