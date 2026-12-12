@@ -21,6 +21,8 @@
 //! - Enum dispatch (no heap allocation, no vtable)
 //! - `impl QueryExecutor` instead of `&mut dyn QueryExecutor`
 
+use crate::database_dialect::aurora_db_cluster_group_mysql_dialect::AuroraDbClusterGroupMysqlDialect;
+use crate::database_dialect::aurora_db_cluster_group_pg_dialect::AuroraDbClusterGroupPgDialect;
 use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
 use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
 use crate::database_dialect::constants::{
@@ -55,11 +57,13 @@ macro_rules! delegate {
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*),
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*),
+            DatabaseDialect::AuroraDbClusterGroupPg(d) => d.$method($($arg),*),
             DatabaseDialect::MultiAzClusterPg(d) => d.$method($($arg),*),
             DatabaseDialect::Mysql(d) => d.$method($($arg),*),
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*),
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*),
+            DatabaseDialect::AuroraDbClusterGroupMysql(d) => d.$method($($arg),*),
             DatabaseDialect::MultiAzClusterMysql(d) => d.$method($($arg),*),
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
@@ -76,11 +80,13 @@ macro_rules! delegate_async {
             DatabaseDialect::AuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::GlobalAuroraPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsPg(d) => d.$method($($arg),*).await,
+            DatabaseDialect::AuroraDbClusterGroupPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::MultiAzClusterPg(d) => d.$method($($arg),*).await,
             DatabaseDialect::Mysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::AuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::GlobalAuroraMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::RdsMysql(d) => d.$method($($arg),*).await,
+            DatabaseDialect::AuroraDbClusterGroupMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::MultiAzClusterMysql(d) => d.$method($($arg),*).await,
             DatabaseDialect::Unknown => {
                 unreachable!("Unknown dialect does not support this operation")
@@ -109,11 +115,13 @@ pub enum DatabaseDialect {
     AuroraPg(AuroraPgDialect),
     GlobalAuroraPg(GlobalAuroraPgDialect),
     RdsPg(RdsPgDialect),
+    AuroraDbClusterGroupPg(AuroraDbClusterGroupPgDialect),
     MultiAzClusterPg(MultiAzClusterPgDialect),
     Mysql(MysqlDialect),
     AuroraMysql(AuroraMysqlDialect),
     GlobalAuroraMysql(GlobalAuroraMysqlDialect),
     RdsMysql(RdsMysqlDialect),
+    AuroraDbClusterGroupMysql(AuroraDbClusterGroupMysqlDialect),
     MultiAzClusterMysql(MultiAzClusterMysqlDialect),
 
     /// Placeholder for unidentified database engines.
@@ -303,11 +311,17 @@ impl DatabaseDialect {
             "aurora_pg" => Some(Self::AuroraPg(AuroraPgDialect)),
             "global_aurora_pg" => Some(Self::GlobalAuroraPg(GlobalAuroraPgDialect)),
             "rds_pg" => Some(Self::RdsPg(RdsPgDialect)),
+            "aurora_db_cluster_group_pg" => {
+                Some(Self::AuroraDbClusterGroupPg(AuroraDbClusterGroupPgDialect))
+            }
             "rds_multi_az_pg_cluster" => Some(Self::MultiAzClusterPg(MultiAzClusterPgDialect)),
             "mysql" => Some(Self::Mysql(MysqlDialect)),
             "aurora_mysql" => Some(Self::AuroraMysql(AuroraMysqlDialect)),
             "global_aurora_mysql" => Some(Self::GlobalAuroraMysql(GlobalAuroraMysqlDialect)),
             "rds_mysql" => Some(Self::RdsMysql(RdsMysqlDialect)),
+            "aurora_db_cluster_group_mysql" => Some(Self::AuroraDbClusterGroupMysql(
+                AuroraDbClusterGroupMysqlDialect,
+            )),
             "rds_multi_az_mysql_cluster" => {
                 Some(Self::MultiAzClusterMysql(MultiAzClusterMysqlDialect))
             }
@@ -324,11 +338,13 @@ impl DatabaseDialect {
             "aurora_pg",
             "global_aurora_pg",
             "rds_pg",
+            "aurora_db_cluster_group_pg",
             "rds_multi_az_pg_cluster",
             "mysql",
             "aurora_mysql",
             "global_aurora_mysql",
             "rds_mysql",
+            "aurora_db_cluster_group_mysql",
             "rds_multi_az_mysql_cluster",
         ]
     }
@@ -340,11 +356,13 @@ impl DatabaseDialect {
             Self::AuroraPg(_) => "aurora_pg",
             Self::GlobalAuroraPg(_) => "global_aurora_pg",
             Self::RdsPg(_) => "rds_pg",
+            Self::AuroraDbClusterGroupPg(_) => "aurora_db_cluster_group_pg",
             Self::MultiAzClusterPg(_) => "rds_multi_az_pg_cluster",
             Self::Mysql(_) => "mysql",
             Self::AuroraMysql(_) => "aurora_mysql",
             Self::GlobalAuroraMysql(_) => "global_aurora_mysql",
             Self::RdsMysql(_) => "rds_mysql",
+            Self::AuroraDbClusterGroupMysql(_) => "aurora_db_cluster_group_mysql",
             Self::MultiAzClusterMysql(_) => "rds_multi_az_mysql_cluster",
             Self::Unknown => "unknown",
         }
@@ -364,10 +382,16 @@ impl DatabaseDialect {
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
                 | RdsUrlType::RdsCustomCluster => (Self::AuroraPg(AuroraPgDialect), true),
-                // Group endpoints are RDS but front no cluster topology, so they start from RDS.
+                // A probe through the routing layer either fails or describes a member
+                // cluster, so upgrading on its answer would move the host list off the
+                // routing endpoint. The dialect is confirmed as resolved.
+                RdsUrlType::RdsClusterGroupWriter | RdsUrlType::RdsClusterGroupReader => (
+                    Self::AuroraDbClusterGroupPg(AuroraDbClusterGroupPgDialect),
+                    false,
+                ),
+                // A data group endpoint reaches a real DB cluster, so probing applies.
+                // An instance endpoint fronts no cluster topology, so it starts from RDS.
                 RdsUrlType::RdsInstance
-                | RdsUrlType::RdsClusterGroupWriter
-                | RdsUrlType::RdsClusterGroupReader
                 | RdsUrlType::RdsDataGroupWriter
                 | RdsUrlType::RdsDataGroupReader => (Self::RdsPg(RdsPgDialect), true),
                 _ => (Self::Pg(PgDialect), true),
@@ -382,9 +406,16 @@ impl DatabaseDialect {
                 RdsUrlType::RdsWriterCluster
                 | RdsUrlType::RdsReaderCluster
                 | RdsUrlType::RdsCustomCluster => (Self::AuroraMysql(AuroraMysqlDialect), true),
+                // A probe through the routing layer either fails or describes a member
+                // cluster, so upgrading on its answer would move the host list off the
+                // routing endpoint. The dialect is confirmed as resolved.
+                RdsUrlType::RdsClusterGroupWriter | RdsUrlType::RdsClusterGroupReader => (
+                    Self::AuroraDbClusterGroupMysql(AuroraDbClusterGroupMysqlDialect),
+                    false,
+                ),
+                // A data group endpoint reaches a real DB cluster, so probing applies.
+                // An instance endpoint fronts no cluster topology, so it starts from RDS.
                 RdsUrlType::RdsInstance
-                | RdsUrlType::RdsClusterGroupWriter
-                | RdsUrlType::RdsClusterGroupReader
                 | RdsUrlType::RdsDataGroupWriter
                 | RdsUrlType::RdsDataGroupReader => (Self::RdsMysql(RdsMysqlDialect), true),
                 _ => (Self::Mysql(MysqlDialect), true),
@@ -395,8 +426,8 @@ impl DatabaseDialect {
     /// Try to upgrade to a more specific dialect by probing the connection.
     ///
     /// A candidate whose probe the server rejects is skipped, the same as a probe that
-    /// answers `false`. A cluster group endpoint routes only some
-    /// statement types and rejects the rest, so the rejection says the deployment is not
+    /// answers `false`. A server that routes only some statement types, or a role without
+    /// catalog access, rejects the rest, and that rejection says the deployment is not
     /// that dialect. A network error is still returned, so a dead connection is never
     /// confirmed and cached as a dialect.
     pub async fn try_upgrade(&self, executor: &mut impl QueryExecutor) -> Result<Self, Error> {
@@ -498,26 +529,21 @@ mod tests {
         );
     }
 
-    /// A group endpoint is RDS but fronts no cluster topology, so it starts from the RDS
-    /// dialect and probing may still upgrade it.
+    /// A data group endpoint reaches a real DB cluster, so it starts from the RDS
+    /// dialect, which exposes no topology until a probe upgrades it.
     #[rstest]
-    #[case::pg_cluster_group_writer(
-        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
-        true,
-        DatabaseDialect::RdsPg(RdsPgDialect)
-    )]
-    #[case::pg_cluster_group_reader(
-        "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
-        true,
-        DatabaseDialect::RdsPg(RdsPgDialect)
-    )]
-    #[case::pg_data_group(
+    #[case::pg_data_group_writer(
         "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com",
         true,
         DatabaseDialect::RdsPg(RdsPgDialect)
     )]
-    #[case::mysql_cluster_group_writer(
-        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+    #[case::pg_data_group_reader(
+        "database-test-name.ro-XYZ.data-group.us-east-2.rds.amazonaws.com",
+        true,
+        DatabaseDialect::RdsPg(RdsPgDialect)
+    )]
+    #[case::mysql_data_group_writer(
+        "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com",
         false,
         DatabaseDialect::RdsMysql(RdsMysqlDialect)
     )]
@@ -526,15 +552,82 @@ mod tests {
         false,
         DatabaseDialect::RdsMysql(RdsMysqlDialect)
     )]
-    fn guess_from_host_treats_group_endpoints_as_rds(
+    fn guess_from_host_treats_data_group_endpoints_as_rds(
         #[case] host: &str,
         #[case] is_postgres: bool,
         #[case] expected: DatabaseDialect,
     ) {
         let (dialect, can_update) = DatabaseDialect::guess_from_host(host, is_postgres);
         assert_eq!(dialect, expected);
-        assert!(can_update);
+        assert!(
+            can_update,
+            "a data group endpoint reaches a real cluster, so a probe can still identify it"
+        );
         assert!(!dialect.supports_topology());
+    }
+
+    // ─── DB cluster group routing endpoints ──────────────────────────────────
+
+    /// A probe through the routing layer either fails or describes a member cluster,
+    /// so upgrading on its answer would move the host list off the routing endpoint.
+    /// The endpoint keeps its cluster group dialect and is never queried to upgrade it.
+    #[rstest]
+    #[case::pg_writer(
+        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        true,
+        DatabaseDialect::AuroraDbClusterGroupPg(AuroraDbClusterGroupPgDialect)
+    )]
+    #[case::pg_reader(
+        "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        true,
+        DatabaseDialect::AuroraDbClusterGroupPg(AuroraDbClusterGroupPgDialect)
+    )]
+    #[case::mysql_writer(
+        "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        false,
+        DatabaseDialect::AuroraDbClusterGroupMysql(AuroraDbClusterGroupMysqlDialect)
+    )]
+    #[case::mysql_reader(
+        "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        false,
+        DatabaseDialect::AuroraDbClusterGroupMysql(AuroraDbClusterGroupMysqlDialect)
+    )]
+    fn guess_from_host_pins_the_cluster_group_dialect(
+        #[case] host: &str,
+        #[case] is_postgres: bool,
+        #[case] expected: DatabaseDialect,
+    ) {
+        let (dialect, can_update) = DatabaseDialect::guess_from_host(host, is_postgres);
+        assert_eq!(dialect, expected);
+        assert!(
+            !can_update,
+            "the router must never be probed for an upgrade"
+        );
+        assert!(
+            dialect.dialect_update_candidates().is_empty(),
+            "nothing to upgrade to, so the candidate list stays empty"
+        );
+        assert!(!dialect.supports_topology());
+    }
+
+    /// Both codes round-trip, so an application behind a router can pin the dialect
+    /// with the `wrapper_dialect` property.
+    #[rstest]
+    #[case::pg(
+        "aurora_db_cluster_group_pg",
+        DatabaseDialect::AuroraDbClusterGroupPg(AuroraDbClusterGroupPgDialect)
+    )]
+    #[case::mysql(
+        "aurora_db_cluster_group_mysql",
+        DatabaseDialect::AuroraDbClusterGroupMysql(AuroraDbClusterGroupMysqlDialect)
+    )]
+    fn cluster_group_dialect_codes_round_trip(
+        #[case] code: &str,
+        #[case] expected: DatabaseDialect,
+    ) {
+        assert_eq!(DatabaseDialect::from_code(code), Some(expected));
+        assert_eq!(expected.code(), code);
+        assert!(DatabaseDialect::valid_codes().contains(&code));
     }
 
     #[rstest]
@@ -1234,9 +1327,9 @@ mod tests {
         mock
     }
 
-    /// A cluster group endpoint rejects the probe statements it cannot route. That is an
-    /// answer about the deployment, so the connection keeps the guessed dialect instead
-    /// of failing.
+    /// A server rejects the probe statements — a routing endpoint reached through a
+    /// custom domain, or a role without catalog access. The rejection is an answer about
+    /// the deployment, so the connection keeps the guessed dialect instead of failing.
     #[rstest]
     #[case::pg_feature_not_supported(DatabaseDialect::Pg(PgDialect), "0A000")]
     #[case::pg_internal_error(DatabaseDialect::Pg(PgDialect), "XX000")]

@@ -20,6 +20,8 @@
 pub mod dialect;
 pub mod dialect_manager;
 
+pub(crate) mod aurora_db_cluster_group_mysql_dialect;
+pub(crate) mod aurora_db_cluster_group_pg_dialect;
 pub(crate) mod aurora_mysql_dialect;
 pub(crate) mod aurora_pg_dialect;
 pub(crate) mod constants;

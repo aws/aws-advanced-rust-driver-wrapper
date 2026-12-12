@@ -40,18 +40,22 @@ fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
         | DatabaseDialect::AuroraPg(_)
         | DatabaseDialect::GlobalAuroraPg(_)
         | DatabaseDialect::MultiAzClusterPg(_)
-        | DatabaseDialect::RdsPg(_) => &PgErrorHandler,
+        | DatabaseDialect::RdsPg(_)
+        | DatabaseDialect::AuroraDbClusterGroupPg(_) => &PgErrorHandler,
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
         | DatabaseDialect::GlobalAuroraMysql(_)
         | DatabaseDialect::MultiAzClusterMysql(_)
-        | DatabaseDialect::RdsMysql(_) => &MySqlErrorHandler,
+        | DatabaseDialect::RdsMysql(_)
+        | DatabaseDialect::AuroraDbClusterGroupMysql(_) => &MySqlErrorHandler,
         DatabaseDialect::Unknown => &PgErrorHandler, // TODO: proper handler for unknown dialect
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::database_dialect::aurora_db_cluster_group_mysql_dialect::AuroraDbClusterGroupMysqlDialect;
+    use crate::database_dialect::aurora_db_cluster_group_pg_dialect::AuroraDbClusterGroupPgDialect;
     use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
     use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
     use crate::database_dialect::dialect::DatabaseDialect;
@@ -69,6 +73,9 @@ mod tests {
     #[case::pg(DatabaseDialect::Pg(PgDialect))]
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::cluster_group_pg(DatabaseDialect::AuroraDbClusterGroupPg(
+        AuroraDbClusterGroupPgDialect
+    ))]
     fn pg_dialects_classify_network_errors(#[case] dialect: DatabaseDialect) {
         assert_eq!(
             error_manager::classify(dialect, "08001", None),
@@ -89,6 +96,9 @@ mod tests {
     #[case::pg(DatabaseDialect::Pg(PgDialect))]
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::cluster_group_pg(DatabaseDialect::AuroraDbClusterGroupPg(
+        AuroraDbClusterGroupPgDialect
+    ))]
     fn pg_dialects_classify_login_errors(#[case] dialect: DatabaseDialect) {
         assert_eq!(
             error_manager::classify(dialect, "28P01", None),
@@ -108,6 +118,9 @@ mod tests {
     #[case::pg(DatabaseDialect::Pg(PgDialect))]
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect))]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect))]
+    #[case::cluster_group_pg(DatabaseDialect::AuroraDbClusterGroupPg(
+        AuroraDbClusterGroupPgDialect
+    ))]
     fn pg_dialects_classify_read_only(#[case] dialect: DatabaseDialect) {
         assert_eq!(
             error_manager::classify(dialect, "25006", None),
@@ -125,6 +138,9 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::cluster_group_mysql(DatabaseDialect::AuroraDbClusterGroupMysql(
+        AuroraDbClusterGroupMysqlDialect
+    ))]
     fn mysql_dialects_classify_network_errors(#[case] dialect: DatabaseDialect) {
         assert_eq!(
             error_manager::classify(dialect, "08001", None),
@@ -150,6 +166,9 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::cluster_group_mysql(DatabaseDialect::AuroraDbClusterGroupMysql(
+        AuroraDbClusterGroupMysqlDialect
+    ))]
     fn mysql_dialects_classify_login_errors(#[case] dialect: DatabaseDialect) {
         assert_eq!(
             error_manager::classify(dialect, "28000", None),
@@ -168,6 +187,9 @@ mod tests {
     #[case::mysql(DatabaseDialect::Mysql(MysqlDialect))]
     #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect))]
     #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect))]
+    #[case::cluster_group_mysql(DatabaseDialect::AuroraDbClusterGroupMysql(
+        AuroraDbClusterGroupMysqlDialect
+    ))]
     fn mysql_dialects_read_only_with_error_code(#[case] dialect: DatabaseDialect) {
         // HY000 + 1290 → read-only
         assert_eq!(
