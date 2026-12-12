@@ -7,11 +7,11 @@ permissions:
   id-token: write   # required for requesting the OIDC JWT for AWS credentials
   contents: read    # required for actions/checkout
 
-# Shares the integration-test group so performance and integration runs do not
-# provision clusters at the same time. Queue rather than cancel: a cancelled run
-# leaves its cluster and SG rule behind.
+# Performance runs keep their own group: in the shared integration-test group, a
+# push to main queues an integration run that replaces a pending performance run.
+# Queue rather than cancel: a cancelled run leaves its cluster and SG rule behind.
 concurrency:
-  group: integration-test
+  group: performance
   cancel-in-progress: false
 
 jobs:
