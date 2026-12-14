@@ -400,7 +400,7 @@ dependencies = [
  "aws-sdk-kms",
  "aws-sdk-rds",
  "aws-sdk-secretsmanager",
- "base64 0.22.1",
+ "base64 0.23.1",
  "deadpool",
  "env_logger",
  "log",

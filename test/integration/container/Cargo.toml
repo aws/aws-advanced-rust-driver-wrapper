@@ -87,7 +87,7 @@ uuid = { version = "1", features = ["v4"] }
 # key_storage; a random HMAC key accompanies it. The KMS tests also provision and
 # read at rest over a plain tokio-postgres connection (no wrapper).
 aws-sdk-kms = { version = "1", features = ["behavior-version-latest"] }
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.10"
 tokio-postgres = { version = "0.7.19", features = ["with-jiff-1"] }
 
