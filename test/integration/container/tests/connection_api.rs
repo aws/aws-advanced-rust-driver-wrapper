@@ -183,7 +183,7 @@ async fn sqlx_postgres_statement_cache_fills_and_clears() {
     // Measured as a delta rather than against zero: whether opening a connection
     // prepares anything of its own is the driver's business, not this test's.
     let before = conn.cached_statements_size();
-    conn.prepare("SELECT $1::int")
+    conn.prepare(sqlx::SqlStr::from_static("SELECT $1::int"))
         .await
         .expect("prepare caches the statement");
     assert!(
@@ -364,7 +364,7 @@ async fn sqlx_mysql_statement_cache_and_close() {
     // Measured as a delta rather than against zero: whether opening a connection
     // prepares anything of its own is the driver's business, not this test's.
     let before = conn.cached_statements_size();
-    conn.prepare("SELECT ?")
+    conn.prepare(sqlx::SqlStr::from_static("SELECT ?"))
         .await
         .expect("prepare caches the statement");
     assert!(

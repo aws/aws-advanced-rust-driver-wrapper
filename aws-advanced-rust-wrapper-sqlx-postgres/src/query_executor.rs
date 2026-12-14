@@ -28,8 +28,8 @@ use aws_advanced_rust_wrapper_core::errors::sql_state;
 use aws_advanced_rust_wrapper_core::host_info::{HostRole, HostSpec, HostSpecBuilder};
 use aws_advanced_rust_wrapper_core::{DriverError, Error, ErrorInfo, HostAvailability};
 use jiff::Timestamp;
-use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
+use sqlx::{AssertSqlSafe, Row};
 
 /// Decode a single column into a `SqlValue` by attempting typed decodes in order.
 /// Postgres is strongly typed, so we try bool, then integer widths, then text,
@@ -114,7 +114,10 @@ impl<'a> SqlxPgQueryExecutor<'a> {
 #[async_trait]
 impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError> {
-        match sqlx::query(sql).fetch_all(&mut *self.conn).await {
+        match sqlx::query(AssertSqlSafe(sql))
+            .fetch_all(&mut *self.conn)
+            .await
+        {
             Ok(rows) => Ok(!rows.is_empty()),
             Err(e) => {
                 match classify_probe_failure(
@@ -160,7 +163,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     }
 
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -171,7 +174,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     }
 
     async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -182,7 +185,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     }
 
     async fn query_string(&mut self, sql: &str) -> Result<Option<String>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -198,7 +201,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         &mut self,
         sql: &str,
     ) -> Result<Option<(String, String)>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -213,7 +216,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
     }
 
     async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -230,7 +233,7 @@ impl QueryExecutor for SqlxPgQueryExecutor<'_> {
         default_port: u16,
         dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
-        let rows = sqlx::query(topology_info.topology_query)
+        let rows = sqlx::query(AssertSqlSafe(topology_info.topology_query))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;

@@ -31,7 +31,8 @@ use aws_advanced_rust_wrapper_core::{
 };
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
-use sqlx::{ConnectOptions, Connection, Executor, TransactionManager};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Executor};
+use sqlx_core::transaction::TransactionManager;
 use tokio::time::Instant;
 
 /// sqlx MySQL connection wrapper serving both the direct and pooled paths.
@@ -116,7 +117,7 @@ impl SqlxMySqlConnectionWrapper {
     /// it as a text query, which `USE` requires (it cannot be prepared).
     async fn run_session_sql(&mut self, sql: &str) -> Result<(), Error> {
         self.inner_mut()
-            .execute(sql)
+            .execute(AssertSqlSafe(sql))
             .await
             .map(|_| ())
             .map_err(sqlx_wrapper_error)

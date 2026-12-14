@@ -16,7 +16,7 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
-use crate::connection::wrapper_error_to_sqlx;
+use crate::connection::{ForwardedQuery, split_query, wrapper_error_to_sqlx};
 use crate::connection_props::SqlxMySqlConnectionStringParser;
 use crate::dialect::SqlxMySqlDriverDialect;
 use crate::query_executor::sqlx_wrapper_error;
@@ -30,7 +30,8 @@ use sqlx::mysql::{
     MySqlConnection, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager,
     MySqlTypeInfo,
 };
-use sqlx::{Connection, Describe, Either, Error as SqlxError, Executor, MySql, TransactionManager};
+use sqlx::{Connection, Describe, Either, Error as SqlxError, Executor, MySql, SqlStr};
+use sqlx_core::transaction::TransactionManager;
 
 fn tx_unknown_error() -> Error {
     Error::Failover(
@@ -164,12 +165,19 @@ where
         E: 'q + sqlx::Execute<'q, MySql>,
     {
         let this = self;
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async_stream::stream! {
+            let (sql, forwarded) = match split {
+                Ok(parts) => parts,
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            };
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = this.container.pipeline_context().with_sql(sql.as_str());
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
@@ -178,8 +186,15 @@ where
                         if let Some(e) = transaction_state_error(w.transaction_state()) { return (w, Err(e)); }
                         let r = {
                             use futures_util::TryStreamExt;
-                            w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
-                                .map_err(sqlx_wrapper_error)
+                            match forwarded {
+                                ForwardedQuery::Prepared(q) => {
+                                    w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                                }
+                                ForwardedQuery::Simple(q) => {
+                                    w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                                }
+                            }
+                            .map_err(sqlx_wrapper_error)
                         };
                         (w, r)
                     },
@@ -202,12 +217,13 @@ where
         E: 'q + sqlx::Execute<'q, MySql>,
     {
         let this = self;
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async move {
+            let (sql, forwarded) = split?;
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = this.container.pipeline_context().with_sql(sql.as_str());
             run_execute(
                 this.container.plugins(),
                 &ctx,
@@ -216,11 +232,11 @@ where
                     if let Some(e) = transaction_state_error(w.transaction_state()) {
                         return (w, Err(e));
                     }
-                    let r = w
-                        .inner_mut()
-                        .fetch_optional(query)
-                        .await
-                        .map_err(sqlx_wrapper_error);
+                    let r = match forwarded {
+                        ForwardedQuery::Prepared(q) => w.inner_mut().fetch_optional(q).await,
+                        ForwardedQuery::Simple(q) => w.inner_mut().fetch_optional(q).await,
+                    }
+                    .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
@@ -229,18 +245,23 @@ where
         })
     }
 
-    fn prepare_with<'e, 'q>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: SqlStr,
         parameters: &'e [MySqlTypeInfo],
-    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, SqlxError>>
+    ) -> BoxFuture<'e, Result<MySqlStatement, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
         let this = self;
+        // The context borrows its SQL, so it needs an owner that outlives the
+        // call while `sql` itself moves into it.
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = this.container.pipeline_context().with_sql(sql);
+            let ctx = this
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 this.container.plugins(),
                 &ctx,
@@ -249,14 +270,10 @@ where
                     if let Some(e) = transaction_state_error(w.transaction_state()) {
                         return (w, Err(e));
                     }
-                    // Owned so the statement outlives the borrow of `sql`. Named
-                    // through the trait because `MySqlStatement` has an inherent
-                    // `to_owned` as well.
                     let r = w
                         .inner_mut()
                         .prepare_with(sql, parameters)
                         .await
-                        .map(|s| sqlx::Statement::to_owned(&s))
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -266,14 +283,17 @@ where
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
+    fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
         let this = self;
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = this.container.pipeline_context().with_sql(sql);
+            let ctx = this
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 this.container.plugins(),
                 &ctx,

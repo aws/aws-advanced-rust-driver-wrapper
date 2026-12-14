@@ -76,12 +76,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut conn = AwsPgConnection::connect_with_profile(&app, &url, PROFILE_NAME).await?;
 
     // Fresh table for the demo.
-    sqlx::query(&format!("DROP TABLE IF EXISTS {TABLE}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {TABLE}")))
         .execute(&mut conn)
         .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE {TABLE} (id INT PRIMARY KEY, label TEXT)"
-    ))
+    )))
     .execute(&mut conn)
     .await?;
     println!("Prepared table {TABLE}");
@@ -91,20 +91,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // because the pooled connection reports its state as Active.
     {
         let mut txn = conn.begin().await?;
-        sqlx::query(&format!("INSERT INTO {TABLE} (id, label) VALUES ($1, $2)"))
-            .bind(1_i32)
-            .bind("committed")
-            .execute(&mut txn)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {TABLE} (id, label) VALUES ($1, $2)"
+        )))
+        .bind(1_i32)
+        .bind("committed")
+        .execute(&mut txn)
+        .await?;
         println!("In-transaction INSERT executed");
         txn.commit().await?;
         println!("Committed");
     }
 
-    let committed: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {TABLE} WHERE id = $1"))
-        .bind(1_i32)
-        .fetch_one(&mut conn)
-        .await?;
+    let committed: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {TABLE} WHERE id = $1"
+    )))
+    .bind(1_i32)
+    .fetch_one(&mut conn)
+    .await?;
     let committed_visible = committed == 1;
     println!("After commit, id=1 present: {committed_visible}");
 
@@ -112,25 +116,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // begin → write → rollback. The write must not survive.
     {
         let mut txn = conn.begin().await?;
-        sqlx::query(&format!("INSERT INTO {TABLE} (id, label) VALUES ($1, $2)"))
-            .bind(2_i32)
-            .bind("rolled-back")
-            .execute(&mut txn)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {TABLE} (id, label) VALUES ($1, $2)"
+        )))
+        .bind(2_i32)
+        .bind("rolled-back")
+        .execute(&mut txn)
+        .await?;
         txn.rollback().await?;
         println!("Rolled back");
     }
 
-    let rolled_back: i64 =
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {TABLE} WHERE id = $1"))
-            .bind(2_i32)
-            .fetch_one(&mut conn)
-            .await?;
+    let rolled_back: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {TABLE} WHERE id = $1"
+    )))
+    .bind(2_i32)
+    .fetch_one(&mut conn)
+    .await?;
     let rollback_gone = rolled_back == 0;
     println!("After rollback, id=2 absent: {rollback_gone}");
 
     // Cleanup.
-    sqlx::query(&format!("DROP TABLE IF EXISTS {TABLE}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {TABLE}")))
         .execute(&mut conn)
         .await?;
 

@@ -32,7 +32,7 @@ use aws_advanced_rust_wrapper_core::{
 use jiff::Timestamp;
 use sqlx::mysql::{MySqlConnection, MySqlRow};
 use sqlx::types::time::PrimitiveDateTime;
-use sqlx::{Column, Row};
+use sqlx::{AssertSqlSafe, Column, Row};
 
 /// Position of the column named `name`, matched case-insensitively.
 ///
@@ -146,7 +146,10 @@ impl<'a> SqlxMySqlQueryExecutor<'a> {
 #[async_trait]
 impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     async fn check_exists(&mut self, sql: &str) -> Result<bool, DriverError> {
-        match sqlx::query(sql).fetch_all(&mut *self.conn).await {
+        match sqlx::query(AssertSqlSafe(sql))
+            .fetch_all(&mut *self.conn)
+            .await
+        {
             Ok(rows) => Ok(!rows.is_empty()),
             Err(e) => {
                 match classify_probe_failure(
@@ -186,7 +189,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
             DatabaseDialectType::MultiAzClusterMysql(_) => {
                 // `SHOW REPLICA STATUS` returns a row only on a reader, so the row's
                 // presence is the answer; its columns are not needed.
-                let row = sqlx::query(sql)
+                let row = sqlx::query(AssertSqlSafe(sql))
                     .fetch_optional(&mut *self.conn)
                     .await
                     .map_err(sqlx_driver_error)?;
@@ -197,7 +200,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     }
 
     async fn query_bool(&mut self, sql: &str) -> Result<Option<bool>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -208,7 +211,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     }
 
     async fn query_int(&mut self, sql: &str) -> Result<Option<i64>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -219,7 +222,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     }
 
     async fn query_string(&mut self, sql: &str) -> Result<Option<String>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -235,7 +238,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         &mut self,
         sql: &str,
     ) -> Result<Option<(String, String)>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -251,7 +254,7 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
     }
 
     async fn query_rows(&mut self, sql: &str) -> Result<Vec<Vec<SqlValue>>, DriverError> {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
@@ -268,14 +271,14 @@ impl QueryExecutor for SqlxMySqlQueryExecutor<'_> {
         default_port: u16,
         dialect_type: DatabaseDialectType,
     ) -> Result<Vec<HostSpec>, DriverError> {
-        let rows = sqlx::query(topology_info.topology_query)
+        let rows = sqlx::query(AssertSqlSafe(topology_info.topology_query))
             .fetch_all(&mut *self.conn)
             .await
             .map_err(sqlx_driver_error)?;
         let mut hosts = Vec::with_capacity(rows.len());
         match dialect_type {
             DatabaseDialectType::MultiAzClusterMysql(host_id_query) => {
-                let row = sqlx::query(topology_info.writer_id_query)
+                let row = sqlx::query(AssertSqlSafe(topology_info.writer_id_query))
                     .fetch_optional(&mut *self.conn)
                     .await
                     .map_err(sqlx_driver_error)?;
