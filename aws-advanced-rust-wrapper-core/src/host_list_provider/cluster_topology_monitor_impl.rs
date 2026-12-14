@@ -39,7 +39,6 @@ use tokio::task::JoinHandle;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::errors::Error;
-use crate::errors::error_handler::ErrorCategory;
 use crate::events::EventEnvelope;
 use crate::host_info::{HostAvailability, HostRole, HostSpec};
 use crate::host_list_provider::cluster_topology_monitor::{
@@ -1515,21 +1514,19 @@ impl NodeMonitoringWorker {
             let is_writer = match c.is_writer_instance(utils).await {
                 Ok(is_w) => is_w,
                 Err(e) => {
-                    let category = classify_error(self.dialect, &e);
-                    if !is_network_error(self.dialect, &e)
-                        && matches!(category, ErrorCategory::Login | ErrorCategory::None)
-                    {
-                        // Login errors are fatal. Unclassified errors (e.g., syntax errors
-                        // from a misconfigured writer query) are also fatal — retrying would
-                        // loop forever.
+                    // A syntax error means the writer query itself is wrong for this
+                    // database, so every retry would fail the same way.
+                    if is_syntax_error(&e) {
                         log::warn!(
-                            "[{label}] fatal error in is_writer_instance for {}: {}",
+                            "[{label}] invalid writer query for {}: {}",
                             self.host_spec.host,
                             e
                         );
                         conn = None;
                         break;
                     }
+                    // Anything else may clear up (e.g. the instance is restarting), so
+                    // drop the connection and reconnect after the usual poll delay.
                     conn = None;
                     self.shared
                         .completed_one_cycle
@@ -1539,6 +1536,7 @@ impl NodeMonitoringWorker {
                         .reader_topologies_by_id
                         .lock()
                         .remove(&self.host_spec.host_id);
+                    tokio::time::sleep(Duration::from_millis(NODE_WORKER_POLL_MS)).await;
                     continue;
                 }
             };
@@ -1760,12 +1758,18 @@ fn calculate_backoff_with_jitter(attempt: u32) -> u64 {
     (backoff as f64 * jitter_factor) as u64
 }
 
-fn classify_error(dialect: DatabaseDialect, error: &Error) -> ErrorCategory {
-    let info = error.error_info();
-    match info.sql_state.as_deref() {
-        Some(sql_state) => crate::error_manager::classify(dialect, sql_state, info.error_code),
-        None => ErrorCategory::Network,
-    }
+/// SQL state class for syntax errors and access rule violations (e.g.
+/// PostgreSQL "42601" syntax error, "42P01" undefined table, MySQL "42000").
+const SYNTAX_ERROR_CLASS: &str = "42";
+
+/// Whether the error is a syntax error or access rule violation, which a retry
+/// cannot fix.
+fn is_syntax_error(error: &Error) -> bool {
+    error
+        .error_info()
+        .sql_state
+        .as_deref()
+        .is_some_and(|sql_state| sql_state.starts_with(SYNTAX_ERROR_CLASS))
 }
 
 /// Whether a monitoring error is a network error, even if it is also a login
@@ -2010,6 +2014,180 @@ mod tests {
         ) -> Result<Option<(String, String)>, Error> {
             Ok(None)
         }
+    }
+
+    // ─── NodeMonitoringWorker: writer check errors ──────────────────────────────
+
+    /// A connection whose writer check always fails with the given SQL state.
+    struct FailingWriterCheck {
+        sql_state: Option<&'static str>,
+    }
+
+    #[async_trait]
+    impl MonitoringConnection for FailingWriterCheck {
+        async fn query_for_topology(
+            &mut self,
+            _topology_utils: &dyn TopologyUtils,
+            _initial_host_spec: &HostSpec,
+            _instance_template: &HostSpec,
+        ) -> Result<Option<Vec<HostSpec>>, Error> {
+            unimplemented!("the writer check fails before any topology query")
+        }
+
+        async fn is_writer_instance(
+            &mut self,
+            _topology_utils: &dyn TopologyUtils,
+        ) -> Result<bool, Error> {
+            Err(Error::driver_with_info(
+                std::io::Error::other("simulated writer check failure"),
+                crate::errors::ErrorInfo {
+                    sql_state: self.sql_state.map(str::to_string),
+                    error_code: None,
+                },
+            ))
+        }
+
+        async fn host_role(&mut self, _dialect: DatabaseDialect) -> Result<HostRole, Error> {
+            unimplemented!("the writer check fails before the role check")
+        }
+
+        async fn host_id(
+            &mut self,
+            _dialect: DatabaseDialect,
+        ) -> Result<Option<(String, String)>, Error> {
+            unimplemented!("not used by the node worker")
+        }
+    }
+
+    /// Only a syntax error stops the worker after one attempt. Every other writer
+    /// check failure drops the connection and reconnects; the test stops the
+    /// worker on the third connect.
+    #[rstest]
+    #[case::syntax_error(Some("42601"), 1)]
+    #[case::undefined_table(Some("42P01"), 1)]
+    #[case::invalid_password(Some("28P01"), 3)]
+    #[case::access_denied(Some("28000"), 3)]
+    #[case::unclassified(Some("22012"), 3)]
+    #[case::network(Some("08006"), 3)]
+    #[case::no_sql_state(None, 3)]
+    #[tokio::test(start_paused = true)]
+    async fn node_worker_stops_on_a_writer_check_error_only_for_a_syntax_error(
+        #[case] sql_state: Option<&'static str>,
+        #[case] expected_connects: usize,
+    ) {
+        const STOP_AFTER_CONNECTS: usize = 3;
+
+        let shared = Arc::new(MonitorSharedState::new());
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connect_fn: MonitoringConnectFn = {
+            let shared = Arc::clone(&shared);
+            let connects = Arc::clone(&connects);
+            Arc::new(move |_host, _props| {
+                if connects.fetch_add(1, Ordering::SeqCst) + 1 >= STOP_AFTER_CONNECTS {
+                    shared.node_threads_stop.store(true, Ordering::SeqCst);
+                }
+                Box::pin(async move {
+                    Ok(Box::new(FailingWriterCheck { sql_state }) as Box<dyn MonitoringConnection>)
+                })
+            })
+        };
+        let host_spec = test_host_spec();
+        let worker = NodeMonitoringWorker {
+            host_spec: host_spec.clone(),
+            baseline_writer: None,
+            some_regions_inaccessible: false,
+            props: test_props(),
+            initial_host_spec: host_spec,
+            instance_template: test_instance_template(),
+            dialect: test_dialect(),
+            connect_fn,
+            shared: Arc::clone(&shared),
+            topology_utils: Arc::new(AuroraTopologyUtils::new(
+                test_dialect().topology_info().unwrap(),
+                DatabaseDialectType::NonMultiAzCluster,
+            )),
+            core_services: Arc::downgrade(&test_core_services()),
+            cluster_id: unique_cluster_id(),
+            topology_watch_tx: Arc::new(watch::channel(0u64).0),
+            request_to_update: Arc::new(AtomicBool::new(false)),
+        };
+
+        tokio::time::timeout(Duration::from_secs(60), worker.run())
+            .await
+            .expect("the worker stops");
+
+        assert_eq!(connects.load(Ordering::SeqCst), expected_connects);
+    }
+
+    /// A node worker whose connects all fail with `sql_state`. The connect
+    /// function stops the worker on the third attempt.
+    fn worker_with_failing_connect(
+        sql_state: &'static str,
+        stop_after_connects: usize,
+    ) -> (NodeMonitoringWorker, Arc<std::sync::atomic::AtomicUsize>) {
+        let shared = Arc::new(MonitorSharedState::new());
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connect_fn: MonitoringConnectFn = {
+            let shared = Arc::clone(&shared);
+            let connects = Arc::clone(&connects);
+            Arc::new(move |_host, _props| {
+                if connects.fetch_add(1, Ordering::SeqCst) + 1 >= stop_after_connects {
+                    shared.node_threads_stop.store(true, Ordering::SeqCst);
+                }
+                Box::pin(async move {
+                    Err(Error::driver_with_info(
+                        std::io::Error::other("simulated connect failure"),
+                        crate::errors::ErrorInfo {
+                            sql_state: Some(sql_state.to_string()),
+                            error_code: None,
+                        },
+                    ))
+                })
+            })
+        };
+        let host_spec = test_host_spec();
+        let worker = NodeMonitoringWorker {
+            host_spec: host_spec.clone(),
+            baseline_writer: None,
+            some_regions_inaccessible: false,
+            props: test_props(),
+            initial_host_spec: host_spec,
+            instance_template: test_instance_template(),
+            dialect: test_dialect(),
+            connect_fn,
+            shared,
+            topology_utils: Arc::new(AuroraTopologyUtils::new(
+                test_dialect().topology_info().unwrap(),
+                DatabaseDialectType::NonMultiAzCluster,
+            )),
+            core_services: Arc::downgrade(&test_core_services()),
+            cluster_id: unique_cluster_id(),
+            topology_watch_tx: Arc::new(watch::channel(0u64).0),
+            request_to_update: Arc::new(AtomicBool::new(false)),
+        };
+        (worker, connects)
+    }
+
+    /// A login error on connect stops the worker. "08004" is also a network
+    /// error on PostgreSQL (a host rejecting connections during a failover), so
+    /// the worker keeps retrying it.
+    #[rstest]
+    #[case::invalid_password("28P01", 1)]
+    #[case::connection_rejected("08004", 3)]
+    #[case::network("08006", 3)]
+    #[case::unclassified("22012", 3)]
+    #[tokio::test(start_paused = true)]
+    async fn node_worker_retries_a_connect_error_unless_it_is_only_a_login_error(
+        #[case] sql_state: &'static str,
+        #[case] expected_connects: usize,
+    ) {
+        let (worker, connects) = worker_with_failing_connect(sql_state, 3);
+
+        tokio::time::timeout(Duration::from_secs(60), worker.run())
+            .await
+            .expect("the worker stops");
+
+        assert_eq!(connects.load(Ordering::SeqCst), expected_connects);
     }
 
     /// During a failover a reader can still list the old writer, so a reader's topology
