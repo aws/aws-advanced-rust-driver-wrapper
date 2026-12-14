@@ -31,7 +31,8 @@ use aws_advanced_rust_wrapper_core::{
 };
 use futures_core::future::BoxFuture;
 use sqlx::postgres::{PgConnection, PgTransactionManager};
-use sqlx::{Connection, Executor, TransactionManager};
+use sqlx::{AssertSqlSafe, Connection, Executor};
+use sqlx_core::transaction::TransactionManager;
 
 /// sqlx PostgreSQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxPgConnectionWrapper {
@@ -95,7 +96,7 @@ impl SqlxPgConnectionWrapper {
     /// Run a session-setting statement on the connection.
     async fn run_session_sql(&mut self, sql: &str) -> Result<(), Error> {
         self.inner_mut()
-            .execute(sql)
+            .execute(AssertSqlSafe(sql))
             .await
             .map(|_| ())
             .map_err(sqlx_wrapper_error)

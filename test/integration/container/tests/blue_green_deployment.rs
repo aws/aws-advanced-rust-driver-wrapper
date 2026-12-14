@@ -1768,11 +1768,11 @@ async fn bg_query(
             Ok(())
         }
         BgClient::SqlxPostgres(c) => {
-            sqlx::query(sql).execute(c).await?;
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await?;
             Ok(())
         }
         BgClient::SqlxMysql(c) => {
-            sqlx::query(sql).execute(c).await?;
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await?;
             Ok(())
         }
     }
@@ -1813,12 +1813,12 @@ async fn bg_query_scalar(
         }
         BgClient::SqlxPostgres(c) => {
             use sqlx::Row;
-            let row = sqlx::query(sql).fetch_one(c).await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_one(c).await?;
             Ok(row.try_get::<Option<String>, _>(0).ok().flatten())
         }
         BgClient::SqlxMysql(c) => {
             use sqlx::Row;
-            let row = sqlx::query(sql).fetch_one(c).await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_one(c).await?;
             Ok(row.try_get::<Option<String>, _>(0).ok().flatten())
         }
     }
@@ -1905,7 +1905,9 @@ async fn raw_execute(
             c.simple_query(sql).await?;
         }
         RawClient::MySql(c) => {
-            sqlx::query(sql).execute(&mut *c).await?;
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *c)
+                .await?;
         }
     }
     Ok(())
@@ -1936,7 +1938,9 @@ async fn raw_status_rows(
         }
         RawClient::MySql(c) => {
             use sqlx::Row;
-            let rows = sqlx::query(sql).fetch_all(&mut *c).await?;
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&mut *c)
+                .await?;
             Ok(rows
                 .iter()
                 .filter_map(|row| {

@@ -31,6 +31,7 @@ use aws_rust_integration_tests::{
 };
 use deadpool::managed::{PoolError, TimeoutType, Timeouts};
 use rstest::rstest;
+use sqlx::AssertSqlSafe;
 use sqlx::{Connection, Executor, PgConnection};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -379,7 +380,7 @@ async fn external_pool_tokio_postgres_transaction_outcome(#[case] finish: Finish
 
     // Another session sees the row only if it was committed.
     let mut admin = direct_connection(&target).await;
-    let committed: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    let committed: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(&mut admin)
         .await
         .expect("row count query");
@@ -389,7 +390,7 @@ async fn external_pool_tokio_postgres_transaction_outcome(#[case] finish: Finish
         "rows seen by another session after {finish:?}"
     );
     (&mut admin)
-        .execute(format!("DROP TABLE {table}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
         .await
         .expect("drop table");
 }

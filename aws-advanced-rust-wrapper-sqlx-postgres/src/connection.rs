@@ -31,12 +31,15 @@ use aws_advanced_rust_wrapper_core::{
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::postgres::{
-    PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
+    PgArguments, PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager,
+    PgTypeInfo,
 };
+use sqlx::query::Query;
 use sqlx::{
-    ConnectOptions, Connection, Describe, Either, Error as SqlxError, Executor, Postgres,
-    TransactionManager,
+    AssertSqlSafe, ConnectOptions, Connection, Describe, Either, Error as SqlxError, Execute,
+    Executor, Postgres, RawSql, SqlSafeStr, SqlStr,
 };
+use sqlx_core::transaction::TransactionManager;
 use std::borrow::Cow;
 
 mod transaction;
@@ -241,9 +244,12 @@ impl AwsPgConnection {
                 &ctx,
                 &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
-                    let r = PgTransactionManager::begin(w.inner_mut(), Some(call_statement))
-                        .await
-                        .map_err(sqlx_wrapper_error);
+                    let r = PgTransactionManager::begin(
+                        w.inner_mut(),
+                        Some(AssertSqlSafe(call_statement).into_sql_str()),
+                    )
+                    .await
+                    .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
@@ -381,6 +387,40 @@ impl AwsPgConnection {
     }
 }
 
+/// A query rebuilt so the pipeline can forward it after reading its SQL text.
+pub(crate) enum ForwardedQuery {
+    /// The caller bound arguments, so the prepared path is kept.
+    Prepared(Query<'static, Postgres, PgArguments>),
+    /// No arguments asks for the simple protocol, which also accepts several
+    /// statements in one string. A prepared rebuild would change both, so this
+    /// arm stays unprepared.
+    Simple(RawSql),
+}
+
+/// Split a query into its SQL text and an equivalent forwardable query.
+///
+/// `Execute::sql` consumes the value, so one query cannot both report its text
+/// to the plugin context and still run. A query carrying a cached statement
+/// rebuilds from that statement's SQL and so goes through the connection's
+/// statement cache instead of the reference it arrived with.
+pub(crate) fn split_query<'q, E>(query: E) -> Result<(SqlStr, ForwardedQuery), SqlxError>
+where
+    E: Execute<'q, Postgres>,
+{
+    let mut query = query;
+    let arguments = query.take_arguments().map_err(SqlxError::Encode)?;
+    let persistent = query.persistent();
+    // Last, because it consumes the query.
+    let sql = query.sql();
+    let forwarded = match arguments {
+        Some(arguments) => ForwardedQuery::Prepared(
+            sqlx::query_with(sql.clone(), arguments).persistent(persistent),
+        ),
+        None => ForwardedQuery::Simple(sqlx::raw_sql(sql.clone())),
+    };
+    Ok((sql, forwarded))
+}
+
 impl<'c> Executor<'c> for &'c mut AwsPgConnection {
     type Database = Postgres;
 
@@ -396,21 +436,34 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async_stream::stream! {
+            let (sql, forwarded) = match split {
+                Ok(parts) => parts,
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            };
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = self.container.pipeline_context().with_sql(sql.as_str());
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
                     &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
-                        let stream = w.inner_mut().fetch_many(query);
-                        let r = stream.try_collect::<Vec<_>>().await
-                            .map_err(sqlx_wrapper_error);
+                        let r = match forwarded {
+                            ForwardedQuery::Prepared(q) => {
+                                w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                            }
+                            ForwardedQuery::Simple(q) => {
+                                w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                            }
+                        }
+                        .map_err(sqlx_wrapper_error);
                         (w, r)
                     },
                 )
@@ -433,22 +486,23 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async move {
+            let (sql, forwarded) = split?;
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = self.container.pipeline_context().with_sql(sql.as_str());
             run_execute(
                 self.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
-                    let r = w
-                        .inner_mut()
-                        .fetch_optional(query)
-                        .await
-                        .map_err(sqlx_wrapper_error);
+                    let r = match forwarded {
+                        ForwardedQuery::Prepared(q) => w.inner_mut().fetch_optional(q).await,
+                        ForwardedQuery::Simple(q) => w.inner_mut().fetch_optional(q).await,
+                    }
+                    .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
@@ -457,30 +511,31 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         })
     }
 
-    fn prepare_with<'e, 'q>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: SqlStr,
         parameters: &'e [PgTypeInfo],
-    ) -> BoxFuture<'e, Result<PgStatement<'q>, SqlxError>>
+    ) -> BoxFuture<'e, Result<PgStatement, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
+        // The context borrows its SQL, so it needs an owner that outlives the
+        // call while `sql` itself moves into it.
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = self.container.pipeline_context().with_sql(sql);
+            let ctx = self
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 self.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::PREPARE, false, false, false, false),
                 |mut w| async move {
-                    // Owned so the statement outlives the borrow of `sql`. Named
-                    // through the trait because `PgStatement` has an inherent
-                    // `to_owned` as well.
                     let r = w
                         .inner_mut()
                         .prepare_with(sql, parameters)
                         .await
-                        .map(|s| sqlx::Statement::to_owned(&s))
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -490,13 +545,16 @@ impl<'c> Executor<'c> for &'c mut AwsPgConnection {
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, SqlxError>>
+    fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<Describe<Postgres>, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = self.container.pipeline_context().with_sql(sql);
+            let ctx = self
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 self.container.plugins(),
                 &ctx,

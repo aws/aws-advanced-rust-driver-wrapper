@@ -77,7 +77,7 @@ async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
 
     match instance_id_sql(info.request.engine, info.request.deployment) {
         Some(sql) => {
-            let row = sqlx::query(sql)
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(&mut conn)
                 .await
                 .expect("instance-id query");
@@ -181,7 +181,10 @@ async fn sqlx_postgres_sql_visibility_transaction_state() {
     );
 
     // Statement-backed path (Either::Right): SQL comes from the prepared statement.
-    let stmt = conn.prepare("BEGIN").await.expect("prepare BEGIN");
+    let stmt = conn
+        .prepare(sqlx::SqlStr::from_static("BEGIN"))
+        .await
+        .expect("prepare BEGIN");
     stmt.query()
         .execute(&mut conn)
         .await
@@ -558,34 +561,42 @@ async fn sqlx_postgres_guard_commit_persists() {
         .await
         .expect("observer connect");
     let table = "guard_commit_persists_pg";
-    conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
+    conn.execute(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
         .await
         .expect("drop table");
-    conn.execute(format!("CREATE TABLE {table} (id INT)").as_str())
-        .await
-        .expect("create table");
+    conn.execute(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {table} (id INT)"
+    )))
+    .await
+    .expect("create table");
 
     let mut tx = conn.begin().await.expect("begin");
     (&mut tx)
-        .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (id) VALUES (1)"
+        )))
         .await
         .expect("insert");
     tx.commit().await.expect("commit");
 
     let mut tx = conn.begin().await.expect("second begin");
     (&mut tx)
-        .execute(format!("INSERT INTO {table} (id) VALUES (2)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (id) VALUES (2)"
+        )))
         .await
         .expect("insert");
     tx.rollback().await.expect("rollback");
 
-    let ids: Vec<i32> = sqlx::query_scalar(&format!("SELECT id FROM {table} ORDER BY id"))
-        .fetch_all(&mut observer)
-        .await
-        .expect("read rows from another session");
+    let ids: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {table} ORDER BY id"
+    )))
+    .fetch_all(&mut observer)
+    .await
+    .expect("read rows from another session");
     assert_eq!(ids, vec![1], "only the committed row should be visible");
 
-    conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
+    conn.execute(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
         .await
         .expect("drop table cleanup");
 }
