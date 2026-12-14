@@ -195,6 +195,33 @@ pub(crate) trait PluginServiceTrait<D>: Send + Sync {
     /// Extracts ErrorInfo from the Driver variant and classifies.
     fn classify_wrapper_error(&self, error: &Error) -> ErrorCategory;
 
+    /// Whether the error is a network error for the current dialect, even if it
+    /// is also in another category. An error without a SQL state is not.
+    fn is_network_error(&self, error: &Error) -> bool {
+        let info = error.error_info();
+        info.sql_state.as_deref().is_some_and(|sql_state| {
+            crate::error_manager::is_network_error(self.dialect(), sql_state, info.error_code)
+        })
+    }
+
+    /// Whether the error is a login error for the current dialect, even if it
+    /// is also in another category. An error without a SQL state is not.
+    fn is_login_error(&self, error: &Error) -> bool {
+        let info = error.error_info();
+        info.sql_state.as_deref().is_some_and(|sql_state| {
+            crate::error_manager::is_login_error(self.dialect(), sql_state, info.error_code)
+        })
+    }
+
+    /// Whether the error is a read-only error for the current dialect. An error
+    /// without a SQL state is not.
+    fn is_read_only_error(&self, error: &Error) -> bool {
+        let info = error.error_info();
+        info.sql_state.as_deref().is_some_and(|sql_state| {
+            crate::error_manager::is_read_only_error(self.dialect(), sql_state, info.error_code)
+        })
+    }
+
     // -- Connection identification --
 
     /// Determine the role (Writer or Reader) of the host backing the given

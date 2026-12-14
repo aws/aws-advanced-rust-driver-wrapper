@@ -14,6 +14,9 @@
 
 //! MySQL-specific error classification.
 //!
+//! The categories do not overlap, so the default predicates on [`ErrorHandler`]
+//! (derived from `classify`) are exact.
+//!
 //! Network errors: "08" prefix excluding "08004".
 //! Login errors: "28000" exact match.
 //! Read-only errors: "HY000" + error codes 1290/1836.

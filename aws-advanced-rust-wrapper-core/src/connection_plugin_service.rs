@@ -419,6 +419,21 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         delegate_trait!(self, classify_wrapper_error, error)
     }
 
+    /// Whether the error is a network error, even if it is also in another category.
+    pub fn is_network_error(&self, error: &Error) -> bool {
+        delegate_trait!(self, is_network_error, error)
+    }
+
+    /// Whether the error is a login error, even if it is also in another category.
+    pub fn is_login_error(&self, error: &Error) -> bool {
+        delegate_trait!(self, is_login_error, error)
+    }
+
+    /// Whether the error is a write attempted on a read-only connection.
+    pub fn is_read_only_error(&self, error: &Error) -> bool {
+        delegate_trait!(self, is_read_only_error, error)
+    }
+
     // ─── Connection identification (PluginServiceTrait) ───
 
     /// Determine the role (Writer or Reader) of the host backing the connection.

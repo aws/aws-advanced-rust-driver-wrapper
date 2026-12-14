@@ -1189,14 +1189,7 @@ async fn fetch_topology_and_update_cache(
             Some(Vec::new())
         }
         Err(e) => {
-            let info = e.error_info();
-            let category = match info.sql_state.as_deref() {
-                Some(sql_state) => {
-                    crate::error_manager::classify(topo_ctx.dialect, sql_state, info.error_code)
-                }
-                None => ErrorCategory::Network,
-            };
-            if category != ErrorCategory::Network {
+            if !is_network_error(topo_ctx.dialect, &e) {
                 log::warn!("[{label}] non-network error fetching topology: {}", e);
             }
             None
@@ -1462,8 +1455,6 @@ impl NodeMonitoringWorker {
                         Some(c)
                     }
                     Err(e) => {
-                        let category = classify_error(self.dialect, &e);
-
                         if is_unresolvable_due_to_misconfiguration(
                             &self.instance_template,
                             &self.initial_host_spec,
@@ -1486,14 +1477,16 @@ impl NodeMonitoringWorker {
                             break;
                         }
 
-                        if category == ErrorCategory::Login {
+                        // Network is checked first: a host rejecting connections during
+                        // a failover reports an error that is also a login error.
+                        if is_network_error(self.dialect, &e) {
+                            tokio::time::sleep(Duration::from_millis(NODE_WORKER_POLL_MS)).await;
+                        } else if is_login_error(self.dialect, &e) {
                             log::warn!(
                                 "[{label}] login error connecting to {}, exiting",
                                 self.host_spec.host
                             );
                             break;
-                        } else if category == ErrorCategory::Network {
-                            tokio::time::sleep(Duration::from_millis(NODE_WORKER_POLL_MS)).await;
                         } else {
                             let backoff = calculate_backoff_with_jitter(connection_attempts);
                             connection_attempts += 1;
@@ -1523,7 +1516,9 @@ impl NodeMonitoringWorker {
                 Ok(is_w) => is_w,
                 Err(e) => {
                     let category = classify_error(self.dialect, &e);
-                    if category == ErrorCategory::Login || category == ErrorCategory::None {
+                    if !is_network_error(self.dialect, &e)
+                        && matches!(category, ErrorCategory::Login | ErrorCategory::None)
+                    {
                         // Login errors are fatal. Unclassified errors (e.g., syntax errors
                         // from a misconfigured writer query) are also fatal — retrying would
                         // loop forever.
@@ -1771,6 +1766,23 @@ fn classify_error(dialect: DatabaseDialect, error: &Error) -> ErrorCategory {
         Some(sql_state) => crate::error_manager::classify(dialect, sql_state, info.error_code),
         None => ErrorCategory::Network,
     }
+}
+
+/// Whether a monitoring error is a network error, even if it is also a login
+/// error. An error without a SQL state (e.g. an I/O failure) counts as network.
+fn is_network_error(dialect: DatabaseDialect, error: &Error) -> bool {
+    let info = error.error_info();
+    info.sql_state.as_deref().is_none_or(|sql_state| {
+        crate::error_manager::is_network_error(dialect, sql_state, info.error_code)
+    })
+}
+
+/// Whether a monitoring error is a login error. An error without a SQL state is not.
+fn is_login_error(dialect: DatabaseDialect, error: &Error) -> bool {
+    let info = error.error_info();
+    info.sql_state.as_deref().is_some_and(|sql_state| {
+        crate::error_manager::is_login_error(dialect, sql_state, info.error_code)
+    })
 }
 
 /// Returns true if the error is a DNS failure caused by a missing instance host pattern

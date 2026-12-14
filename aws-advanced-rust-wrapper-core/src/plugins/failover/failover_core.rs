@@ -27,7 +27,6 @@ use crate::{
     ClientWrapper, ConnectionStringParser, DriverDialect, Error, HostAvailability, HostSpec,
     PipelineContext, PluginServiceHolder, Properties, RdsUrlType, TransactionState,
     db_method::{self, DBMethod},
-    error_handler::ErrorCategory,
     failover_error::FailoverError,
     plugins::{
         ExecuteFunc, ExecuteOutput, OpenFunc,
@@ -66,7 +65,7 @@ const INVALIDATE_ROLLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// When the rollback is skipped, fails or times out, the connection is marked
 /// `Unknown`. If the failover then fails and this connection is kept, its state
 /// no longer claims a transaction the wrapper cannot vouch for.
-async fn invalidate_current_connection<W>(failed: &mut W, category: ErrorCategory) -> bool
+async fn invalidate_current_connection<W>(failed: &mut W, is_network_error: bool) -> bool
 where
     W: ClientWrapper,
 {
@@ -74,7 +73,7 @@ where
         TransactionState::None => false,
         TransactionState::Unknown => true,
         TransactionState::Active => {
-            let rolled_back = category != ErrorCategory::Network
+            let rolled_back = !is_network_error
                 && matches!(
                     tokio::time::timeout(INVALIDATE_ROLLBACK_TIMEOUT, failed.rollback()).await,
                     Ok(Ok(()))
@@ -199,17 +198,19 @@ impl FailoverCore {
             return false;
         }
 
-        let err_cat = plugin_service.classify_wrapper_error(err);
-
+        // Test network membership directly: an error can also be a login error
+        // (PostgreSQL "08004", a writer rejecting connections mid-failover) and
+        // must still trigger failover.
+        let is_network = plugin_service.is_network_error(err);
         // A read-only error means the host was demoted. Only a mode that insists on
         // a writer has to move; a reader-tolerant mode is already where it wants to be.
-        let trigger = err_cat == ErrorCategory::Network
-            || (err_cat == ErrorCategory::ReadOnly && scope.is_strict_writer_mode(plugin_service));
+        let is_read_only = plugin_service.is_read_only_error(err);
+        let trigger = is_network || (is_read_only && scope.is_strict_writer_mode(plugin_service));
 
         // Which of the two triggers fired is the first thing needed to explain a
         // failover, and nothing else on the path records it.
         log::debug!(
-            "failover: error classified {err_cat:?}, {}: {err}",
+            "failover: error network={is_network}, read_only={is_read_only}, {}: {err}",
             if trigger {
                 "starting failover"
             } else {
@@ -302,11 +303,8 @@ impl FailoverCore {
             // A call that already closed its connection leaves nothing to roll back.
             let was_in_transaction = match wrapper.as_mut() {
                 Some(failed) => {
-                    invalidate_current_connection(
-                        failed,
-                        plugin_service.classify_wrapper_error(&err),
-                    )
-                    .await
+                    invalidate_current_connection(failed, plugin_service.is_network_error(&err))
+                        .await
                 }
                 None => false,
             };
@@ -587,43 +585,31 @@ mod tests {
     #[rstest]
     #[case::read_only_in_transaction(
         TransactionState::Active,
-        ErrorCategory::ReadOnly,
+        false,
         1,
         true,
         TransactionState::None
     )]
     #[case::network_in_transaction(
         TransactionState::Active,
-        ErrorCategory::Network,
+        true,
         0,
         true,
         TransactionState::Unknown
     )]
-    #[case::already_unknown(
-        TransactionState::Unknown,
-        ErrorCategory::ReadOnly,
-        0,
-        true,
-        TransactionState::Unknown
-    )]
-    #[case::no_transaction(
-        TransactionState::None,
-        ErrorCategory::ReadOnly,
-        0,
-        false,
-        TransactionState::None
-    )]
+    #[case::already_unknown(TransactionState::Unknown, false, 0, true, TransactionState::Unknown)]
+    #[case::no_transaction(TransactionState::None, false, 0, false, TransactionState::None)]
     #[tokio::test]
     async fn invalidate_rolls_back_only_a_live_connection(
         #[case] state: TransactionState,
-        #[case] category: ErrorCategory,
+        #[case] is_network_error: bool,
         #[case] expected_rollbacks: usize,
         #[case] expected_in_transaction: bool,
         #[case] expected_state: TransactionState,
     ) {
         let mut conn = FailedConnection::new(state);
 
-        let in_transaction = invalidate_current_connection(&mut conn, category).await;
+        let in_transaction = invalidate_current_connection(&mut conn, is_network_error).await;
 
         assert_eq!(in_transaction, expected_in_transaction);
         assert_eq!(conn.rollbacks, expected_rollbacks);
@@ -637,8 +623,7 @@ mod tests {
         let mut conn = FailedConnection::new(TransactionState::Active);
         conn.rollback_hangs = true;
 
-        let in_transaction =
-            invalidate_current_connection(&mut conn, ErrorCategory::ReadOnly).await;
+        let in_transaction = invalidate_current_connection(&mut conn, false).await;
 
         assert!(in_transaction);
         assert_eq!(conn.rollbacks, 0);

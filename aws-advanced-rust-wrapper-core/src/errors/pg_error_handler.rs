@@ -15,14 +15,14 @@
 //! PostgreSQL-specific error classification.
 //!
 //! Uses prefix matching for network errors and exact matching for login/read-only errors.
-//! Login errors take priority over network errors when codes overlap (e.g., "08004").
+//! The network and login sets overlap: "08004" is in both.
 
 use super::error_handler::{ErrorCategory, ErrorHandler};
 use super::sql_state;
 
 /// PostgreSQL network error prefixes.
-/// A SQL state starting with any of these is a network error
-/// (unless it's an exact login code like "08004").
+/// A SQL state starting with any of these is a network error, even if it is
+/// also a login code (e.g. "08004").
 const NETWORK_PREFIXES: &[&str] = &[
     "08",    // connection exception class
     "57P01", // admin shutdown
@@ -45,28 +45,31 @@ const LOGIN_CODES: &[&str] = &[
 pub struct PgErrorHandler;
 
 impl ErrorHandler for PgErrorHandler {
-    fn classify(&self, sql_state: &str, _error_code: Option<u32>) -> ErrorCategory {
-        if sql_state.is_empty() {
-            return ErrorCategory::None;
+    fn classify(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
+        if self.is_login_error(sql_state, error_code) {
+            ErrorCategory::Login
+        } else if self.is_read_only_error(sql_state, error_code) {
+            ErrorCategory::ReadOnly
+        } else if self.is_network_error(sql_state, error_code) {
+            ErrorCategory::Network
+        } else {
+            ErrorCategory::None
         }
+    }
 
-        // Login codes take priority — "08004" is login, not network.
-        if LOGIN_CODES.contains(&sql_state) {
-            return ErrorCategory::Login;
-        }
+    fn is_network_error(&self, sql_state: &str, _error_code: Option<u32>) -> bool {
+        !sql_state.is_empty()
+            && NETWORK_PREFIXES
+                .iter()
+                .any(|prefix| sql_state.starts_with(prefix))
+    }
 
-        if sql_state == sql_state::READ_ONLY_SQL_TRANSACTION {
-            return ErrorCategory::ReadOnly;
-        }
+    fn is_login_error(&self, sql_state: &str, _error_code: Option<u32>) -> bool {
+        LOGIN_CODES.contains(&sql_state)
+    }
 
-        if NETWORK_PREFIXES
-            .iter()
-            .any(|prefix| sql_state.starts_with(prefix))
-        {
-            return ErrorCategory::Network;
-        }
-
-        ErrorCategory::None
+    fn is_read_only_error(&self, sql_state: &str, _error_code: Option<u32>) -> bool {
+        sql_state == sql_state::READ_ONLY_SQL_TRANSACTION
     }
 }
 
@@ -114,10 +117,36 @@ mod tests {
         );
     }
 
-    // ─── PgErrorHandler: "08004" priority — login NOT network ────────────────────
+    // ─── PgErrorHandler: predicates ──────────────────────────────────────────────
 
+    /// Each predicate answers for its own category, so a SQL state in several
+    /// categories ("08004" is both network and login) satisfies each of them.
+    #[rstest]
+    #[case::connection_rejected("08004", true, true, false)]
+    #[case::unable_to_connect("08001", true, false, false)]
+    #[case::connection_failure("08006", true, false, false)]
+    #[case::admin_shutdown("57P01", true, false, false)]
+    #[case::config_file_error("F0001", true, false, false)]
+    #[case::invalid_password("28P01", false, true, false)]
+    #[case::invalid_authorization("28000", false, true, false)]
+    #[case::read_only("25006", false, false, true)]
+    #[case::syntax_error("42601", false, false, false)]
+    #[case::empty("", false, false, false)]
+    fn pg_predicates(
+        #[case] sql_state: &str,
+        #[case] network: bool,
+        #[case] login: bool,
+        #[case] read_only: bool,
+    ) {
+        let handler = PgErrorHandler;
+        assert_eq!(handler.is_network_error(sql_state, None), network);
+        assert_eq!(handler.is_login_error(sql_state, None), login);
+        assert_eq!(handler.is_read_only_error(sql_state, None), read_only);
+    }
+
+    /// `classify` reports one category, and Login wins for "08004".
     #[test]
-    fn pg_08004_is_login_not_network() {
+    fn pg_08004_classifies_as_login() {
         let handler = PgErrorHandler;
         assert_eq!(handler.classify("08004", None), ErrorCategory::Login);
     }

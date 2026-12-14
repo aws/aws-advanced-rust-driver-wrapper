@@ -33,6 +33,31 @@ pub fn classify(
     handler_for(dialect).classify(sql_state, error_code)
 }
 
+/// Whether the SQL state is a network error for the dialect, even if it is also
+/// in another category.
+pub fn is_network_error(
+    dialect: DatabaseDialect,
+    sql_state: &str,
+    error_code: Option<u32>,
+) -> bool {
+    handler_for(dialect).is_network_error(sql_state, error_code)
+}
+
+/// Whether the SQL state is a login error for the dialect, even if it is also
+/// in another category.
+pub fn is_login_error(dialect: DatabaseDialect, sql_state: &str, error_code: Option<u32>) -> bool {
+    handler_for(dialect).is_login_error(sql_state, error_code)
+}
+
+/// Whether the SQL state (+ error code on MySQL) is a read-only error for the dialect.
+pub fn is_read_only_error(
+    dialect: DatabaseDialect,
+    sql_state: &str,
+    error_code: Option<u32>,
+) -> bool {
+    handler_for(dialect).is_read_only_error(sql_state, error_code)
+}
+
 /// Route a dialect to its corresponding error handler.
 fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
     match dialect {
@@ -194,6 +219,49 @@ mod tests {
             error_manager::classify(dialect, "08001", Some(1290)),
             ErrorCategory::Network
         );
+    }
+
+    // ─── Predicates route to the dialect's handler ─────────────────────────────
+
+    /// "08004" is both network and login on PostgreSQL. MySQL treats it as
+    /// login only.
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), true, true)]
+    #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), true, true)]
+    #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), true, true)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false, true)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), false, true)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false, true)]
+    fn connection_rejected_predicates(
+        #[case] dialect: DatabaseDialect,
+        #[case] network: bool,
+        #[case] login: bool,
+    ) {
+        assert_eq!(
+            error_manager::is_network_error(dialect, "08004", None),
+            network
+        );
+        assert_eq!(error_manager::is_login_error(dialect, "08004", None), login);
+        assert!(!error_manager::is_read_only_error(dialect, "08004", None));
+    }
+
+    #[rstest]
+    #[case::pg(DatabaseDialect::Pg(PgDialect), "25006", None)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), "HY000", Some(1290))]
+    fn read_only_predicate(
+        #[case] dialect: DatabaseDialect,
+        #[case] sql_state: &str,
+        #[case] error_code: Option<u32>,
+    ) {
+        assert!(error_manager::is_read_only_error(
+            dialect, sql_state, error_code
+        ));
+        assert!(!error_manager::is_network_error(
+            dialect, sql_state, error_code
+        ));
+        assert!(!error_manager::is_login_error(
+            dialect, sql_state, error_code
+        ));
     }
 
     // ─── Direct classify usage ─────────────────────────────────────────────────
