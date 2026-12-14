@@ -43,10 +43,8 @@ impl ErrorHandler for MySqlErrorHandler {
             return ErrorCategory::None;
         }
 
-        // Login: "28000" (access denied) or "08004" (connection rejected for auth).
-        if sql_state == sql_state::INVALID_AUTHORIZATION
-            || sql_state == sql_state::CONNECTION_REJECTED
-        {
+        // Login: "28000" (access denied).
+        if sql_state == sql_state::INVALID_AUTHORIZATION {
             return ErrorCategory::Login;
         }
 
@@ -60,8 +58,10 @@ impl ErrorHandler for MySqlErrorHandler {
             return ErrorCategory::ReadOnly;
         }
 
-        // Network: "08" prefix (login codes already handled above).
-        if sql_state.starts_with("08") {
+        // Network: "08" prefix, except "08004". MySQL reports "08004" when the
+        // server refuses the connection (e.g. too many connections), which is
+        // neither a network failure nor a credentials problem.
+        if sql_state.starts_with("08") && sql_state != sql_state::CONNECTION_REJECTED {
             return ErrorCategory::Network;
         }
 
@@ -92,9 +92,11 @@ mod tests {
     }
 
     #[test]
-    fn mysql_08004_is_login_not_network() {
+    fn mysql_08004_is_neither_login_nor_network() {
         let handler = MySqlErrorHandler;
-        assert_eq!(handler.classify("08004", None), ErrorCategory::Login);
+        assert_eq!(handler.classify("08004", None), ErrorCategory::None);
+        assert!(!handler.is_network_error("08004", None));
+        assert!(!handler.is_login_error("08004", None));
     }
 
     // ─── MySqlErrorHandler: Login errors ─────────────────────────────────────────

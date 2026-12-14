@@ -159,10 +159,10 @@ mod tests {
             error_manager::classify(dialect, "08S01", None),
             ErrorCategory::Network
         );
-        // "08004" is login for MySQL too
+        // "08004" is neither network nor login for MySQL
         assert_eq!(
             error_manager::classify(dialect, "08004", None),
-            ErrorCategory::Login
+            ErrorCategory::None
         );
         // "57P01" is Pg-only, not MySQL
         assert_eq!(
@@ -223,15 +223,14 @@ mod tests {
 
     // ─── Predicates route to the dialect's handler ─────────────────────────────
 
-    /// "08004" is both network and login on PostgreSQL. MySQL treats it as
-    /// login only.
+    /// "08004" is both network and login on PostgreSQL, and neither on MySQL.
     #[rstest]
     #[case::pg(DatabaseDialect::Pg(PgDialect), true, true)]
     #[case::aurora_pg(DatabaseDialect::AuroraPg(AuroraPgDialect), true, true)]
     #[case::rds_pg(DatabaseDialect::RdsPg(RdsPgDialect), true, true)]
-    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false, true)]
-    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), false, true)]
-    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false, true)]
+    #[case::mysql(DatabaseDialect::Mysql(MysqlDialect), false, false)]
+    #[case::aurora_mysql(DatabaseDialect::AuroraMysql(AuroraMysqlDialect), false, false)]
+    #[case::rds_mysql(DatabaseDialect::RdsMysql(RdsMysqlDialect), false, false)]
     fn connection_rejected_predicates(
         #[case] dialect: DatabaseDialect,
         #[case] network: bool,
