@@ -20,6 +20,7 @@
 
 use crate::database_dialect::DatabaseDialect;
 use crate::errors::error_handler::{ErrorCategory, ErrorHandler};
+use crate::errors::multi_az_pg_error_handler::MultiAzPgErrorHandler;
 use crate::errors::mysql_error_handler::MySqlErrorHandler;
 use crate::errors::pg_error_handler::PgErrorHandler;
 
@@ -64,8 +65,8 @@ fn handler_for(dialect: DatabaseDialect) -> &'static dyn ErrorHandler {
         DatabaseDialect::Pg(_)
         | DatabaseDialect::AuroraPg(_)
         | DatabaseDialect::GlobalAuroraPg(_)
-        | DatabaseDialect::MultiAzClusterPg(_)
         | DatabaseDialect::RdsPg(_) => &PgErrorHandler,
+        DatabaseDialect::MultiAzClusterPg(_) => &MultiAzPgErrorHandler,
         DatabaseDialect::Mysql(_)
         | DatabaseDialect::AuroraMysql(_)
         | DatabaseDialect::GlobalAuroraMysql(_)
@@ -80,6 +81,7 @@ mod tests {
     use crate::database_dialect::aurora_mysql_dialect::AuroraMysqlDialect;
     use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
     use crate::database_dialect::dialect::DatabaseDialect;
+    use crate::database_dialect::multi_az_cluster_pg_dialect::MultiAzClusterPgDialect;
     use crate::database_dialect::mysql_dialect::MysqlDialect;
     use crate::database_dialect::pg_dialect::PgDialect;
     use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
@@ -261,6 +263,21 @@ mod tests {
         assert!(!error_manager::is_login_error(
             dialect, sql_state, error_code
         ));
+    }
+
+    // ─── Multi-AZ PostgreSQL routes to its own handler ────────────────────────
+
+    #[rstest]
+    #[case::access_denied_during_reboot("28000", ErrorCategory::Network)]
+    #[case::internal_error("XX000", ErrorCategory::Network)]
+    #[case::connection_rejected("08004", ErrorCategory::Network)]
+    #[case::invalid_password("28P01", ErrorCategory::Login)]
+    fn multi_az_pg_dialect_uses_its_handler(
+        #[case] sql_state: &str,
+        #[case] expected: ErrorCategory,
+    ) {
+        let dialect = DatabaseDialect::MultiAzClusterPg(MultiAzClusterPgDialect);
+        assert_eq!(error_manager::classify(dialect, sql_state, None), expected);
     }
 
     // ─── Direct classify usage ─────────────────────────────────────────────────

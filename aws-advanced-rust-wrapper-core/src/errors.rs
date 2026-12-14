@@ -19,6 +19,7 @@
 
 pub mod error_handler;
 pub mod error_manager;
+pub mod multi_az_pg_error_handler;
 pub mod mysql_error_handler;
 pub mod pg_error_handler;
 pub mod sql_state;
