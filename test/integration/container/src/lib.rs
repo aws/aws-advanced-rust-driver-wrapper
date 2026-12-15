@@ -906,7 +906,8 @@ pub fn assert_rejected_for_missing_username(error: &BoxError) {
 
 fn assert_iam_plugin_present(described: &str) {
     assert!(
-        !described.contains("Unknown plugin code"),
+        !described.contains("Unknown plugin code")
+            && !described.contains("plugin is not available"),
         "the IAM plugin is not compiled in — the integration-test crate needs the \
          `iam` cargo feature: {described}"
     );
@@ -1160,7 +1161,8 @@ pub fn secrets_manager_region(info: &TestEnvironmentInfo) -> String {
 pub fn assert_secrets_manager_plugin_present(error: &BoxError) {
     let described = describe_error(error.as_ref());
     assert!(
-        !described.contains("Unknown plugin code"),
+        !described.contains("Unknown plugin code")
+            && !described.contains("plugin is not available"),
         "the Secrets Manager plugin is not compiled in — the integration-test crate \
          needs the `aws-secrets-manager` cargo feature: {described}"
     );

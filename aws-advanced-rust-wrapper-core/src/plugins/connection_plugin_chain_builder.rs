@@ -72,8 +72,15 @@ impl ConnectionPluginChainBuilder {
 
         for code in &codes {
             let factory = self.registry.get(code).ok_or_else(|| {
-                let valid = self.registry.codes().join(", ");
-                format!("Unknown plugin code \"{}\". Valid codes: {}", code, valid)
+                // Sorted because the registry is a HashMap, whose key order varies
+                // between runs.
+                let mut valid = self.registry.codes();
+                valid.sort_unstable();
+                format!(
+                    "Unknown plugin code \"{}\". Valid codes: {}",
+                    code,
+                    valid.join(", ")
+                )
             })?;
 
             let plugin = factory(network_bound_methods)
@@ -391,6 +398,58 @@ mod tests {
             "Error message was: {}",
             err_msg
         );
+    }
+
+    /// The listed codes must be the complete set, in a stable order, whatever
+    /// features this build enables. Otherwise a correct code looks like a typo.
+    #[test]
+    fn test_unknown_code_lists_every_code_in_sorted_order() {
+        let mut props = Properties::new();
+        props.set("wrapper_plugins", "nonexistent");
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let err_msg = builder
+            .get_plugins(&props, &[])
+            .expect_err("code is not registered")
+            .to_string();
+        let listed = err_msg
+            .split("Valid codes: ")
+            .nth(1)
+            .expect("message lists the codes")
+            .to_string();
+
+        for code in [
+            ConnectionPlugin::IAM_CODE,
+            ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
+            ConnectionPlugin::KMS_ENCRYPTION_CODE,
+            ConnectionPlugin::FEDERATED_AUTH_CODE,
+            ConnectionPlugin::OKTA_CODE,
+        ] {
+            assert!(listed.split(", ").any(|c| c == code), "{code}: {listed}");
+        }
+
+        let codes: Vec<&str> = listed.split(", ").collect();
+        let mut sorted = codes.clone();
+        sorted.sort_unstable();
+        assert_eq!(codes, sorted, "{listed}");
+    }
+
+    /// A plugin whose Cargo feature is off must not look like a typo: the builder
+    /// names the feature to enable instead of reporting an unknown code.
+    #[cfg(not(feature = "iam"))]
+    #[test]
+    fn test_feature_gated_code_names_its_feature() {
+        let mut props = Properties::new();
+        props.set("wrapper_plugins", ConnectionPlugin::IAM_CODE);
+        let builder = ConnectionPluginChainBuilder::new();
+
+        let err_msg = builder
+            .get_plugins(&props, &[])
+            .expect_err("iam is not in this build")
+            .to_string();
+
+        assert!(!err_msg.contains("Unknown plugin code"), "{err_msg}");
+        assert!(err_msg.contains("'iam' feature"), "{err_msg}");
     }
 
     #[test]

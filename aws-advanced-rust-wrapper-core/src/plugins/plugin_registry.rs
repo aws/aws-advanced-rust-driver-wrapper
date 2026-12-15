@@ -29,7 +29,7 @@ use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
-use crate::plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
+use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
 use crate::plugins::read_write_splitting::auto_rw_plugin::{
     AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
 };
@@ -50,7 +50,13 @@ pub(crate) type PluginFactory =
 /// Registered rather than omitted so the plugin code still resolves and the error
 /// names the feature to turn on, instead of reporting the code as unknown.
 // Not compiled when every gated plugin is in the build, or it would be dead code.
-#[cfg(not(all(feature = "federated-auth", feature = "okta")))]
+#[cfg(not(all(
+    feature = "federated-auth",
+    feature = "okta",
+    feature = "iam",
+    feature = "aws-secrets-manager",
+    feature = "kms"
+)))]
 fn feature_gated(code: &'static str, feature: &'static str) -> PluginFactory {
     Box::new(move |_| {
         Err(Error::configuration(format!(
@@ -106,6 +112,11 @@ impl PluginRegistry {
             ConnectionPlugin::IAM_CODE,
             Box::new(|_| Ok(ConnectionPlugin::IamAuthPlugin(IamAuthPlugin::new()))),
         );
+        #[cfg(not(feature = "iam"))]
+        registry.register(
+            ConnectionPlugin::IAM_CODE,
+            feature_gated(ConnectionPlugin::IAM_CODE, "iam"),
+        );
         registry.register(
             SQL_PARSER_PLUGIN_CODE,
             Box::new(|_| Ok(ConnectionPlugin::SqlParserPlugin(SqlParserPlugin::new()))),
@@ -116,7 +127,7 @@ impl PluginRegistry {
         // connection properties when the plugin owns its services.
         #[cfg(feature = "kms")]
         registry.register(
-            KMS_ENCRYPTION_PLUGIN_CODE,
+            ConnectionPlugin::KMS_ENCRYPTION_CODE,
             Box::new(|_| {
                 let config = crate::encryption::config::EncryptionConfig::from_properties(
                     &crate::properties::Properties::new(),
@@ -126,6 +137,11 @@ impl PluginRegistry {
                     KmsEncryptionPlugin::new(config),
                 )))
             }),
+        );
+        #[cfg(not(feature = "kms"))]
+        registry.register(
+            ConnectionPlugin::KMS_ENCRYPTION_CODE,
+            feature_gated(ConnectionPlugin::KMS_ENCRYPTION_CODE, "kms"),
         );
         registry.register(
             AUTO_READ_WRITE_SPLITTING_CODE,
@@ -146,6 +162,15 @@ impl PluginRegistry {
                 ))
             }),
         );
+        #[cfg(not(feature = "aws-secrets-manager"))]
+        registry.register(
+            ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
+            feature_gated(
+                ConnectionPlugin::AWS_SECRETS_MANAGER_CODE,
+                "aws-secrets-manager",
+            ),
+        );
+
         #[cfg(feature = "federated-auth")]
         registry.register(
             ConnectionPlugin::FEDERATED_AUTH_CODE,
@@ -202,13 +227,10 @@ mod tests {
         assert!(registry.get("failover").is_some());
         assert!(registry.get("gdb_failover").is_some());
         assert!(registry.get("bg").is_some());
-        #[cfg(feature = "iam")]
         assert!(registry.get("iam").is_some());
         assert!(registry.get("sql_parser").is_some());
-        #[cfg(feature = "kms")]
         assert!(registry.get("kms_encryption").is_some());
         assert!(registry.get("auto_read_write_splitting").is_some());
-        #[cfg(feature = "aws-secrets-manager")]
         assert!(registry.get("aws_secrets_manager").is_some());
         assert!(registry.get("federated_auth").is_some());
         assert!(registry.get("okta").is_some());
@@ -260,6 +282,45 @@ mod tests {
         assert!(err.contains("'federated-auth' feature"), "{err}");
     }
 
+    #[cfg(not(feature = "iam"))]
+    #[test]
+    fn test_disabled_iam_plugin_names_its_feature() {
+        let registry = PluginRegistry::new();
+        let factory = registry
+            .get(ConnectionPlugin::IAM_CODE)
+            .expect("code is registered");
+        let err = factory(&[])
+            .expect_err("plugin is not in this build")
+            .to_string();
+        assert!(err.contains("'iam' feature"), "{err}");
+    }
+
+    #[cfg(not(feature = "aws-secrets-manager"))]
+    #[test]
+    fn test_disabled_secrets_manager_plugin_names_its_feature() {
+        let registry = PluginRegistry::new();
+        let factory = registry
+            .get(ConnectionPlugin::AWS_SECRETS_MANAGER_CODE)
+            .expect("code is registered");
+        let err = factory(&[])
+            .expect_err("plugin is not in this build")
+            .to_string();
+        assert!(err.contains("'aws-secrets-manager' feature"), "{err}");
+    }
+
+    #[cfg(not(feature = "kms"))]
+    #[test]
+    fn test_disabled_kms_plugin_names_its_feature() {
+        let registry = PluginRegistry::new();
+        let factory = registry
+            .get(ConnectionPlugin::KMS_ENCRYPTION_CODE)
+            .expect("code is registered");
+        let err = factory(&[])
+            .expect_err("plugin is not in this build")
+            .to_string();
+        assert!(err.contains("'kms' feature"), "{err}");
+    }
+
     #[test]
     fn test_get_unknown_code_returns_none() {
         let registry = PluginRegistry::new();
@@ -290,28 +351,23 @@ mod tests {
         let mut codes = registry.codes();
         codes.sort();
 
-        // The always-present codes, plus the feature-gated ones. Build the
-        // expected set from the same cfgs that drive registration so this test
-        // holds for every feature permutation. `federated_auth` and `okta` are
-        // always present: without their feature the code still resolves, to a
-        // factory that names the feature.
+        // Every code resolves in every feature permutation, so this expected set
+        // carries no cfg. A plugin whose feature is off resolves to a factory that
+        // names the feature, so the codes a user sees listed are the complete set
+        // rather than a subset of this build.
         let mut expected = vec![
             "auto_read_write_splitting",
+            "aws_secrets_manager",
             "bg",
             "failover",
             "federated_auth",
             "gdb_failover",
+            "iam",
             "initial_connection",
+            "kms_encryption",
             "okta",
             "sql_parser",
         ];
-
-        #[cfg(feature = "kms")]
-        expected.push("kms_encryption");
-        #[cfg(feature = "iam")]
-        expected.push("iam");
-        #[cfg(feature = "aws-secrets-manager")]
-        expected.push("aws_secrets_manager");
         expected.sort();
 
         assert_eq!(codes, expected);
