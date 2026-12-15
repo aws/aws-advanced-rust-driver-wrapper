@@ -53,14 +53,6 @@ const TOPOLOGY_QUERY: &str = r#"
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // With the `aws-secrets-manager` feature enabled, the AWS SDK links rustls's
-    // aws-lc-rs crypto backend alongside sqlx's ring backend. rustls then has no
-    // unambiguous default provider, which makes sqlx's TLS handshake fail at
-    // runtime. Install `ring` as the process-wide default before connecting.
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("failed to install default rustls CryptoProvider");
-
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Debug)
         .init();
