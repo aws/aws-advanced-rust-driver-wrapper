@@ -35,6 +35,10 @@
 //! There is no background timer, so an expired connection stays open until the
 //! next such call. Dropping the connection never triggers the action.
 //!
+//! The age travels with the connection, so a connection another plugin parks and
+//! restores later is still timed from its own open. A connection whose wrapper
+//! does not report an open time has no age and is left alone.
+//!
 //! The action runs instead of the pending call, which is never executed. The
 //! plugin applies only to the application's connection: connections opened by
 //! the topology and Blue/Green monitors are not tracked.
@@ -64,8 +68,8 @@
 //! [`ConnectionLifetimeError::is_operation_retriable`] is true only for
 //! `Success`, where the same connection object can be kept and the operation
 //! retried. After `Expired`, drop the connection and open a new one. After
-//! `Failed`, the connection is not dead: keep it to have the next call retry the
-//! reconnect, or drop it and open a new one.
+//! `Failed`, the connection is still attached: keep it to have the next call
+//! retry the reconnect, or drop it and open a new one.
 //!
 //! # Internal connection pools
 //!
@@ -81,14 +85,14 @@
 //!
 //! # Aurora DB cluster group routing endpoints
 //!
-//! The routing layer behind a database cluster group for Aurora routing
-//! endpoint closes every client connection 12 hours after it opened, even a
-//! connection in steady use. A connection also stays on the router it opened
+//! The routing layer behind a database cluster group routing endpoint closes
+//! every client connection 12 hours after it opened, even a connection in
+//! steady use. A connection also stays on the router it opened
 //! on, so only new connections reach routers that the routing layer adds as it
 //! scales. AWS recommends retiring connections well before the 12-hour limit,
 //! for example after 30 minutes. See
 //! <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html>.
-//! Set `connectionLifetimeMs` below that limit, for example `1800000`, and set
+//! Set `connection_lifetime_ms` below that limit, for example `1800000`, and set
 //! the plugin list explicitly, because topology-based plugins such as failover
 //! and read/write splitting are not compatible with the routing endpoint.
 //!
@@ -101,7 +105,6 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use enumset::EnumSet;
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
@@ -109,9 +112,8 @@ use crate::{
     ClientWrapper, ConnectionStringParser, DriverDialect, Error, HostSpec, PipelineContext,
     PluginServiceHolder, Properties, TransactionState, WrapperProperty,
     connection_lifetime_error::ConnectionLifetimeError,
+    connection_plugin_service::DisposeReason,
     db_method::{self, DBMethod},
-    node_change_options::NodeChangeOptions,
-    old_connection_suggested_action::OldConnectionSuggestedAction,
     plugins::{
         ExecuteFunc, ExecuteOutput, OpenFunc,
         connection_plugin::{ConnectionPlugin as ConnectionPluginEnum, PluginType},
@@ -203,12 +205,6 @@ struct LifetimeState {
     /// The host the application connected to. Reconnects go here rather than to a
     /// host that routing or failover picked later.
     original_host: Option<HostSpec>,
-    /// When the most recent connection opened through the chain was created. The
-    /// next connection installed by any plugin is that connection, so its age is
-    /// measured from here rather than from when it was installed.
-    last_opened_at: Option<Instant>,
-    /// When the current connection was created; `None` until it is first seen.
-    current_created_at: Option<Instant>,
     /// Set once the plugin has closed the connection. The connection stays
     /// unusable even if another connection is installed afterwards.
     closed: bool,
@@ -225,11 +221,7 @@ pub struct ConnectionLifetimePlugin {
 impl ConnectionLifetimePlugin {
     /// A plugin that checks the lifetime before each of `network_bound_methods`.
     pub fn new(network_bound_methods: &[&'static str]) -> Self {
-        let mut subscribed_methods = HashSet::from([
-            db_method::OPEN,
-            db_method::FORCE_OPEN,
-            db_method::NOTIFY_CONNECTION_CHANGED,
-        ]);
+        let mut subscribed_methods = HashSet::from([db_method::OPEN, db_method::FORCE_OPEN]);
         subscribed_methods.extend(network_bound_methods);
         Self {
             subscribed_methods,
@@ -271,10 +263,7 @@ impl ConnectionLifetimePlugin {
         }
         self.config(ctx)?;
         self.remember_original_host(ctx.plugin_service, host_spec);
-
-        let connection = open_func(host_spec).await?;
-        self.state.lock().last_opened_at = Some(Instant::now());
-        Ok(connection)
+        open_func(host_spec).await
     }
 
     /// Records the application's host on the first connect. The initial host spec
@@ -303,13 +292,12 @@ impl ConnectionLifetimePlugin {
         self.state.lock().original_host.clone()
     }
 
-    /// Whether the current connection has reached `lifetime`. A connection the
-    /// plugin has not seen before is timed from now.
-    fn is_expired(&self, lifetime: Duration) -> bool {
-        let now = Instant::now();
-        let mut state = self.state.lock();
-        let created_at = *state.current_created_at.get_or_insert(now);
-        now.saturating_duration_since(created_at) >= lifetime
+    /// Whether `connection` has reached `lifetime`. A connection that does not
+    /// report when it was opened has no age and never expires.
+    fn is_expired(connection: &impl ClientWrapper, lifetime: Duration) -> bool {
+        connection.created_at().is_some_and(|created_at| {
+            Instant::now().saturating_duration_since(created_at) >= lifetime
+        })
     }
 
     fn close<D: DriverDialect + 'static>(&self, plugin_service: &PluginServiceHolder<D>) {
@@ -319,7 +307,7 @@ impl ConnectionLifetimePlugin {
         );
         // The service drops the connection when this call unwinds, which closes it,
         // and fails every later call with the same typed error.
-        plugin_service.request_dispose_with(|| ConnectionLifetimeError::Expired.into());
+        plugin_service.request_dispose_reason(DisposeReason::LifetimeExpired);
     }
 
     /// Opens a connection to the original host and swaps it into `current`, the
@@ -371,7 +359,6 @@ impl ConnectionLifetimePlugin {
                 .into());
             }
         };
-        let created_at = Instant::now();
 
         // A plugin in the chain may have routed the connection to another host, for
         // example an instance behind the cluster endpoint.
@@ -390,10 +377,6 @@ impl ConnectionLifetimePlugin {
                 Some(PluginType::ConnectionLifetime),
             )
             .await;
-
-        let mut state = self.state.lock();
-        state.current_created_at = Some(created_at);
-        state.last_opened_at = None;
         Ok(())
     }
 
@@ -472,7 +455,7 @@ impl ConnectionPlugin for ConnectionLifetimePlugin {
         if self.is_closed() {
             return (Some(wrapper), Err(ConnectionLifetimeError::Expired.into()));
         }
-        if !self.is_expired(config.lifetime) {
+        if !Self::is_expired(&wrapper, config.lifetime) {
             return execute_func(wrapper).await;
         }
 
@@ -507,21 +490,6 @@ impl ConnectionPlugin for ConnectionLifetimePlugin {
         };
         (current, Err(err))
     }
-
-    fn notify_connection_changed(
-        &self,
-        changes: EnumSet<NodeChangeOptions>,
-    ) -> OldConnectionSuggestedAction {
-        // A host-only change keeps the same physical connection and its age.
-        if changes.contains(NodeChangeOptions::InitialConnection)
-            || changes.contains(NodeChangeOptions::ConnectionObjectChanged)
-        {
-            let mut state = self.state.lock();
-            let created_at = state.last_opened_at.take().unwrap_or_else(Instant::now);
-            state.current_created_at = Some(created_at);
-        }
-        OldConnectionSuggestedAction::NoOpinion
-    }
 }
 
 #[cfg(test)]
@@ -534,6 +502,7 @@ mod tests {
         ConnectFuture, ConnectionProvider, ConnectionProviderManager,
     };
     use crate::database_dialect::DatabaseDialect;
+    use crate::node_change_options::NodeChangeOptions;
     use crate::plugin_manager::{self, run_execute_chain, run_open};
     use crate::tests::mock::{MockParser, MockWrapper, ScriptedDialect};
     use crate::tests::plugin_env::{OpenLog, PluginEnv, driver_error, host, terminal};
@@ -884,11 +853,7 @@ mod tests {
         let expected: HashSet<&str> = NETWORK_BOUND
             .iter()
             .copied()
-            .chain([
-                db_method::OPEN,
-                db_method::FORCE_OPEN,
-                db_method::NOTIFY_CONNECTION_CHANGED,
-            ])
+            .chain([db_method::OPEN, db_method::FORCE_OPEN])
             .collect();
         assert_eq!(plugin.subscribed_methods(), &expected);
     }
@@ -1265,6 +1230,45 @@ mod tests {
         ));
     }
 
+    /// A connection this plugin never opened, as a parked one is when read/write
+    /// splitting hands it back. Its age travels with it, so an already-expired
+    /// connection coming back does not get a fresh lifetime.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_restored_by_another_plugin_keeps_its_own_age() {
+        let harness = Harness::with_action("close");
+        harness.connect().await.unwrap();
+
+        // Opened now, installed only after its lifetime has run out.
+        let parked = MockWrapper::new();
+        advance_ms(LIFETIME_MS).await;
+
+        let holder = &harness.env.holder;
+        let plugins = &harness.env.plugins;
+        holder
+            .with_client_wrapper_async(|wrapper| async move {
+                let mut current = Some(wrapper);
+                let _ = holder
+                    .set_current_connection(
+                        plugins,
+                        &mut current,
+                        parked,
+                        host(INSTANCE_2, HostRole::Writer),
+                        None,
+                    )
+                    .await;
+                (current, ())
+            })
+            .await;
+
+        let (result, ran) = harness.call(db_method::EXECUTE).await;
+
+        assert!(matches!(
+            lifetime_error(result),
+            ConnectionLifetimeError::Expired
+        ));
+        assert!(!ran, "the expired connection served the call");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_host_only_change_keeps_the_age_of_the_connection() {
         let harness = Harness::with_action("close");
@@ -1323,7 +1327,7 @@ mod tests {
 
         assert!(result.is_ok(), "{:?}", result.err());
         assert_eq!(log.attempts(), 1);
-        assert!(plugin.state.lock().last_opened_at.is_none());
+        assert!(plugin.state.lock().config.is_none());
         assert!(plugin.state.lock().original_host.is_none());
     }
 }

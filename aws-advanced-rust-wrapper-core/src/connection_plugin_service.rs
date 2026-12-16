@@ -25,6 +25,7 @@ pub mod full;
 pub mod partial;
 pub(crate) mod traits;
 
+pub(crate) use full::DisposeReason;
 pub use full::{ConnectionSwitchResult, PluginService};
 pub use partial::PartialPluginService;
 pub(crate) use traits::PluginServiceTrait;
@@ -522,12 +523,12 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     }
 
     /// Like [`request_dispose`](Self::request_dispose), but every later call fails
-    /// with the error `error` builds rather than a configuration error.
+    /// with `reason`'s error rather than a configuration error.
     ///
     /// A no-op for monitors, which own no client wrapper.
-    pub fn request_dispose_with(&self, error: impl Fn() -> Error + Send + Sync + 'static) {
+    pub(crate) fn request_dispose_reason(&self, reason: DisposeReason) {
         match self {
-            Self::Full(p) => p.request_dispose_with(error),
+            Self::Full(p) => p.request_dispose_reason(reason),
             Self::Partial(_) => {}
         }
     }

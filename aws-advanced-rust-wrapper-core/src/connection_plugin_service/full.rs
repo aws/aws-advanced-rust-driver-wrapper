@@ -19,6 +19,7 @@
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
 use crate::client_wrapper::{AbandonSignal, ClientWrapper, TransactionState};
+use crate::connection_lifetime_error::ConnectionLifetimeError;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
@@ -104,19 +105,32 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) can_update_dialect: bool,
     /// Set by a plugin that has determined the current connection must not be used
     /// again. The wrapper is dropped instead of restored when the in-flight call
-    /// returns, and the error this builds is returned to every call afterwards,
+    /// returns, and the reason's error is returned to every call afterwards,
     /// until a new connection is installed.
-    pub(crate) dispose_error: Option<DisposeError>,
+    pub(crate) dispose_reason: Option<DisposeReason>,
     /// Abandon signal of the wrapper an in-flight call is carrying. Updated when
     /// a plugin switches connections mid-call, so a cancelled call abandons the
     /// connection it actually holds.
     pub(crate) in_flight_signal: Option<AbandonSignal>,
 }
 
-/// Builds the error returned to every call made after a plugin disposed of the
-/// connection. A builder rather than a value, because `Error` is not
-/// `Clone` and each call needs its own error.
-pub(crate) type DisposeError = Arc<dyn Fn() -> Error + Send + Sync>;
+/// Why a plugin disposed of the connection. Stored instead of the `Error` it
+/// produces, because `Error` is not `Clone` and each call made afterwards needs
+/// its own.
+#[derive(Debug, Clone)]
+pub(crate) enum DisposeReason {
+    Configuration(String),
+    LifetimeExpired,
+}
+
+impl DisposeReason {
+    pub(crate) fn to_error(&self) -> Error {
+        match self {
+            Self::Configuration(reason) => Error::configuration(reason.clone()),
+            Self::LifetimeExpired => ConnectionLifetimeError::Expired.into(),
+        }
+    }
+}
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -207,7 +221,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
                 dialect,
                 is_dialect_confirmed: is_confirmed,
                 can_update_dialect: can_update,
-                dispose_error: None,
+                dispose_reason: None,
                 in_flight_signal: None,
             }),
             original_url,
@@ -340,28 +354,27 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     ///
     /// Idempotent: the first reason recorded is kept.
     pub fn request_dispose(&self, reason: impl Into<String>) {
-        let reason = reason.into();
-        self.request_dispose_with(move || Error::configuration(reason.clone()));
+        self.request_dispose_reason(DisposeReason::Configuration(reason.into()));
     }
 
     /// Like [`request_dispose`](Self::request_dispose), but every later call fails
-    /// with the error `error` builds, so callers can match on its type.
-    pub fn request_dispose_with(&self, error: impl Fn() -> Error + Send + Sync + 'static) {
+    /// with `reason`'s error, so callers can match on its type.
+    pub(crate) fn request_dispose_reason(&self, reason: DisposeReason) {
         let mut state = self.state.lock().unwrap();
-        if state.dispose_error.is_none() {
-            log::debug!("PluginService::request_dispose() — {}", error());
-            state.dispose_error = Some(Arc::new(error));
+        if state.dispose_reason.is_none() {
+            log::debug!("PluginService::request_dispose() — {}", reason.to_error());
+            state.dispose_reason = Some(reason);
         }
     }
 
     /// The error for a call made after the connection was disposed, if it was.
     pub fn dispose_error(&self) -> Option<Error> {
-        let error = self.state.lock().unwrap().dispose_error.clone();
-        error.map(|build| build())
+        let reason = self.state.lock().unwrap().dispose_reason.clone();
+        reason.map(|reason| reason.to_error())
     }
 
     fn dispose_requested(&self) -> bool {
-        self.state.lock().unwrap().dispose_error.is_some()
+        self.state.lock().unwrap().dispose_reason.is_some()
     }
 
     // -- Connection properties --
@@ -394,7 +407,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             state.current_host = Some(host);
             // The disposal verdict belongs to the connection that was disposed,
             // not to the one replacing it.
-            state.dispose_error = None;
+            state.dispose_reason = None;
         }
         // A brand-new session starts with nothing tracked.
         self.session_state_service.lock().await.reset();
@@ -471,7 +484,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             state.in_flight_signal = new_signal;
             // The disposal verdict belongs to the connection being swapped out,
             // not to the one replacing it.
-            state.dispose_error = None;
+            state.dispose_reason = None;
         }
 
         // TODO: if _was_in_transaction && ROLLBACK_ON_SWITCH, roll back the old
@@ -768,9 +781,9 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // the call carries, so it is lost here too. Only a connection stored in the
         // service during the call survives, and recording a reason would then
         // dispose of it on the next call.
-        if state.client_wrapper.is_none() && state.dispose_error.is_none() {
+        if state.client_wrapper.is_none() && state.dispose_reason.is_none() {
             log::warn!("PluginService: {reason}");
-            state.dispose_error = Some(Arc::new(move || Error::configuration(reason)));
+            state.dispose_reason = Some(DisposeReason::Configuration(reason.to_string()));
         }
     }
 }
