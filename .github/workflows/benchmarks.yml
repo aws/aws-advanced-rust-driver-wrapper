@@ -1,0 +1,128 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: 'Regex of benchmark ids to run; empty runs every benchmark'
+        required: false
+        default: ''
+        type: string
+      quick:
+        description: 'Run criterion in --quick mode (fewer samples, lower precision)'
+        required: false
+        default: false
+        type: boolean
+  # Temporary, while the suite is under review.
+  push:
+    branches:
+      - test/benchmarks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    name: Run benchmarks
+    runs-on: ubuntu-latest
+    # Not a merge gate. Numbers from shared runners are only comparable within
+    # one job; compare two refs with --save-baseline and --baseline in the same run.
+    timeout-minutes: 90
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: bench
+          MYSQL_DATABASE: bench
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pbench"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+
+    env:
+      # Raw and wrapper connections use the same URL, so both run without TLS.
+      BENCH_PG_URL: postgresql://postgres:bench@127.0.0.1:5432/postgres?sslmode=disable
+      BENCH_MYSQL_URL: mysql://root:bench@127.0.0.1:3306/bench?ssl-mode=disabled
+      BENCH_REQUIRE_LIVE: "1"
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: 'Clone repository'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 'Free disk space'
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          # Keep the MySQL client the preflight uses.
+          large-packages: false
+          docker-images: true
+          swap-storage: true
+
+      - name: 'Set up Rust toolchain'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+
+      - name: 'Cache cargo build'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: 'Check database connectivity'
+        run: |
+          set -euo pipefail
+          psql "$BENCH_PG_URL" -c 'SELECT 1'
+          mysql --protocol=TCP -h 127.0.0.1 -P 3306 -uroot -pbench --ssl-mode=DISABLED --get-server-public-key -e 'SELECT 1' bench
+
+      - name: 'Smoke-test every benchmark once'
+        run: cargo bench -p aws-wrapper-benchmarks --all-features -- --test
+
+      - name: 'Run benchmarks'
+        env:
+          FILTER: ${{ inputs.filter }}
+          QUICK: ${{ inputs.quick }}
+        run: |
+          set -euo pipefail
+          args=(--output-format bencher)
+          if [ "${QUICK:-false}" = "true" ]; then
+            args+=(--quick)
+          fi
+          if [ -n "${FILTER:-}" ]; then
+            args+=("$FILTER")
+          fi
+          cargo bench -p aws-wrapper-benchmarks --all-features -- "${args[@]}" | tee bench-output.txt
+
+      - name: 'Upload results'
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-results
+          path: |
+            target/criterion
+            bench-output.txt
+          retention-days: 30
