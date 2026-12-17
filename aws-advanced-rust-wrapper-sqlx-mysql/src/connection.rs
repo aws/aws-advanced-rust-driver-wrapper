@@ -26,17 +26,17 @@ use aws_advanced_rust_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_wrapper_core::{
     ClientWrapper, Error, FullServiceContainer, TransactionState,
-    create_standard_service_container, run_execute, run_execute_closing,
+    create_standard_service_container, does_open_transaction, run_execute, run_execute_closing,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::mysql::{
-    MySqlConnectOptions, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTransactionManager,
-    MySqlTypeInfo,
+    MySqlArguments, MySqlConnectOptions, MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTypeInfo,
 };
+use sqlx::query::Query;
 use sqlx::{
-    ConnectOptions, Connection, Describe, Either, Error as SqlxError, Executor, MySql,
-    TransactionManager,
+    AssertSqlSafe, ConnectOptions, Connection, Describe, Either, Error as SqlxError, Execute,
+    Executor, MySql, RawSql, SqlStr,
 };
 use std::borrow::Cow;
 
@@ -197,8 +197,11 @@ impl AwsMySqlConnection {
                 &ctx,
                 &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
-                    let r = MySqlTransactionManager::begin(w.inner_mut(), None)
+                    let r = w
+                        .inner_mut()
+                        .execute("BEGIN")
                         .await
+                        .map(|_| ())
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -220,8 +223,9 @@ impl AwsMySqlConnection {
     /// to be set beforehand with `SET TRANSACTION ISOLATION LEVEL ...` rather
     /// than named here.
     ///
-    /// Fails if `statement` leaves the connection without a transaction, or if a
-    /// transaction is already open.
+    /// Fails before it sends anything if `statement` does not open a transaction,
+    /// or if this connection already has one open. A statement that opens a
+    /// transaction but is rejected by the server reports that server error.
     ///
     /// ```no_run
     /// # use aws_advanced_rust_wrapper_sqlx_mysql::{App, AwsMySqlConnection, SqlxMySqlDriverDialect};
@@ -241,6 +245,16 @@ impl AwsMySqlConnection {
         let statement = statement.into();
         Box::pin(async move {
             log::debug!("[AwsMySqlConnection] begin_with() called");
+            // Checked before anything reaches the server. A statement that opens
+            // nothing would still succeed, and the pipeline marks every `begin`
+            // call as an opened transaction, so the wrapper would report a
+            // transaction the server does not have.
+            check_begins_transaction(&statement)?;
+            if self.in_transaction() {
+                return Err(wrapper_error_to_sqlx(Error::configuration(
+                    "a transaction is already open on this connection",
+                )));
+            }
             let ctx = self.container.pipeline_context().with_sql(&statement);
             let call_statement = statement.clone();
             run_execute(
@@ -248,8 +262,11 @@ impl AwsMySqlConnection {
                 &ctx,
                 &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
-                    let r = MySqlTransactionManager::begin(w.inner_mut(), Some(call_statement))
+                    let r = w
+                        .inner_mut()
+                        .execute(AssertSqlSafe(call_statement))
                         .await
+                        .map(|_| ())
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -388,6 +405,68 @@ impl AwsMySqlConnection {
     }
 }
 
+/// Rejects a `begin_with` statement that does not open a transaction.
+///
+/// `BEGIN` and `START TRANSACTION` are the forms that open one. The check reuses
+/// the analyzer the pipeline already trusts to decide the same question, and it
+/// runs before any SQL is sent.
+fn check_begins_transaction(statement: &str) -> Result<(), SqlxError> {
+    let opens = does_open_transaction(
+        db_method::EXECUTE,
+        Some(statement),
+        true,
+        &[DBMethod::new(
+            db_method::EXECUTE,
+            false,
+            false,
+            false,
+            false,
+        )],
+        &[],
+    );
+    if opens {
+        return Ok(());
+    }
+    Err(wrapper_error_to_sqlx(Error::configuration(format!(
+        "begin_with needs a statement that opens a transaction, such as BEGIN or \
+         START TRANSACTION, but got: {statement}"
+    ))))
+}
+
+/// A query rebuilt so the pipeline can forward it after reading its SQL text.
+pub(crate) enum ForwardedQuery {
+    /// The caller bound arguments, so the prepared path is kept.
+    Prepared(Query<'static, MySql, MySqlArguments>),
+    /// No arguments asks for the simple protocol, which also accepts several
+    /// statements in one string. A prepared rebuild would change both, so this
+    /// arm stays unprepared.
+    Simple(RawSql),
+}
+
+/// Split a query into its SQL text and an equivalent forwardable query.
+///
+/// `Execute::sql` consumes the value, so one query cannot both report its text
+/// to the plugin context and still run. A query carrying a cached statement
+/// rebuilds from that statement's SQL and so goes through the connection's
+/// statement cache instead of the reference it arrived with.
+pub(crate) fn split_query<'q, E>(query: E) -> Result<(SqlStr, ForwardedQuery), SqlxError>
+where
+    E: Execute<'q, MySql>,
+{
+    let mut query = query;
+    let arguments = query.take_arguments().map_err(SqlxError::Encode)?;
+    let persistent = query.persistent();
+    // Last, because it consumes the query.
+    let sql = query.sql();
+    let forwarded = match arguments {
+        Some(arguments) => ForwardedQuery::Prepared(
+            sqlx::query_with(sql.clone(), arguments).persistent(persistent),
+        ),
+        None => ForwardedQuery::Simple(sqlx::raw_sql(sql.clone())),
+    };
+    Ok((sql, forwarded))
+}
+
 impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
     type Database = MySql;
 
@@ -403,21 +482,34 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, MySql>,
     {
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async_stream::stream! {
+            let (sql, forwarded) = match split {
+                Ok(parts) => parts,
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            };
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = self.container.pipeline_context().with_sql(sql.as_str());
             let collected = run_execute(
                     self.container.plugins(),
                     &ctx,
                     &DBMethod::new(db_method::FETCH_MANY, false, false, false, false),
                     |mut w| async move {
                         use futures_util::TryStreamExt;
-                        let stream = w.inner_mut().fetch_many(query);
-                        let r = stream.try_collect::<Vec<_>>().await
-                            .map_err(sqlx_wrapper_error);
+                        let r = match forwarded {
+                            ForwardedQuery::Prepared(q) => {
+                                w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                            }
+                            ForwardedQuery::Simple(q) => {
+                                w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                            }
+                        }
+                        .map_err(sqlx_wrapper_error);
                         (w, r)
                     },
                 )
@@ -443,22 +535,23 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
         'c: 'e,
         E: 'q + sqlx::Execute<'q, MySql>,
     {
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async move {
+            let (sql, forwarded) = split?;
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = self.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = self.container.pipeline_context().with_sql(sql.as_str());
             run_execute(
                 self.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::FETCH_OPTIONAL, false, false, false, false),
                 |mut w| async move {
-                    let r = w
-                        .inner_mut()
-                        .fetch_optional(query)
-                        .await
-                        .map_err(sqlx_wrapper_error);
+                    let r = match forwarded {
+                        ForwardedQuery::Prepared(q) => w.inner_mut().fetch_optional(q).await,
+                        ForwardedQuery::Simple(q) => w.inner_mut().fetch_optional(q).await,
+                    }
+                    .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
@@ -467,30 +560,31 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
         })
     }
 
-    fn prepare_with<'e, 'q>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: SqlStr,
         parameters: &'e [MySqlTypeInfo],
-    ) -> BoxFuture<'e, Result<MySqlStatement<'q>, SqlxError>>
+    ) -> BoxFuture<'e, Result<MySqlStatement, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
+        // The context borrows its SQL, so it needs an owner that outlives the
+        // call while `sql` itself moves into it.
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = self.container.pipeline_context().with_sql(sql);
+            let ctx = self
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 self.container.plugins(),
                 &ctx,
                 &DBMethod::new(db_method::PREPARE, false, false, false, false),
                 |mut w| async move {
-                    // Owned so the statement outlives the borrow of `sql`. Named
-                    // through the trait because `MySqlStatement` has an inherent
-                    // `to_owned` as well.
                     let r = w
                         .inner_mut()
                         .prepare_with(sql, parameters)
                         .await
-                        .map(|s| sqlx::Statement::to_owned(&s))
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -500,13 +594,16 @@ impl<'c> Executor<'c> for &'c mut AwsMySqlConnection {
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
+    fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<Describe<MySql>, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = self.container.pipeline_context().with_sql(sql);
+            let ctx = self
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 self.container.plugins(),
                 &ctx,
@@ -532,6 +629,42 @@ mod tests {
     use aws_advanced_rust_wrapper_core::errors::{DriverError, ErrorInfo};
     use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
     use rstest::*;
+
+    // =========================================================================
+    // check_begins_transaction — the guard in front of begin_with
+    // =========================================================================
+
+    #[rstest]
+    #[case::plain("BEGIN")]
+    #[case::start_transaction("START TRANSACTION")]
+    #[case::read_only("START TRANSACTION READ ONLY")]
+    #[case::consistent_snapshot("START TRANSACTION WITH CONSISTENT SNAPSHOT")]
+    #[case::lowercase("begin")]
+    #[case::mixed_case_and_padding("  sTaRt TrAnSaCtIoN Read Only  ")]
+    fn check_begins_transaction_accepts_a_statement_that_opens_one(#[case] statement: &str) {
+        assert!(check_begins_transaction(statement).is_ok());
+    }
+
+    #[rstest]
+    #[case::select("SELECT 1")]
+    #[case::empty("")]
+    #[case::whitespace("   ")]
+    #[case::commit("COMMIT")]
+    #[case::savepoint("SAVEPOINT sp1")]
+    #[case::set_isolation("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")]
+    fn check_begins_transaction_rejects_a_statement_that_opens_nothing(#[case] statement: &str) {
+        assert!(check_begins_transaction(statement).is_err());
+    }
+
+    // The caller passed the statement, so the message repeats it. Without it the
+    // report names no statement and the caller cannot tell which call failed.
+    #[rstest]
+    fn check_begins_transaction_names_the_rejected_statement() {
+        let err = check_begins_transaction("SELECT 1").expect_err("must reject");
+        let message = err.to_string();
+        assert!(message.contains("SELECT 1"), "{message}");
+        assert!(message.contains("START TRANSACTION"), "{message}");
+    }
 
     // =========================================================================
     // wrapper_error_to_sqlx — Driver variant (downcast succeeds)

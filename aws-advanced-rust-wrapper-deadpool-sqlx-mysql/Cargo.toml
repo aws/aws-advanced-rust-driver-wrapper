@@ -37,8 +37,9 @@ deadpool = { version = "0.13", features = ["managed", "rt_tokio_1"] }
 log = "0.4"
 # App, SqlxMySqlDriverDialect, and AwsMySqlConnection come via the aws-advanced-rust-wrapper-sqlx-mysql
 # re-exports. sqlx::Error, sqlx::query, and the sqlx::Executor trait are not
-# re-exported there, so depend on sqlx directly, version-aligned with
-# aws-advanced-rust-wrapper-sqlx-mysql ("0.8") to avoid two diverging sqlx versions.
+# re-exported there, so depend on sqlx directly. The workspace pin keeps this
+# crate on the same sqlx as aws-advanced-rust-wrapper-sqlx-mysql, because two
+# versions would make the re-exported types incompatible.
 sqlx = { workspace = true, features = ["runtime-tokio", "mysql"] }
 
 [dev-dependencies]

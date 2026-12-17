@@ -31,6 +31,7 @@ use aws_rust_integration_tests::{
 };
 use deadpool::managed::{PoolError, TimeoutType, Timeouts};
 use rstest::rstest;
+use sqlx::AssertSqlSafe;
 use sqlx::{Connection, Executor, MySql, MySqlConnection};
 
 const KILL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,7 +42,7 @@ async fn assert_pooled_query(info: &TestEnvironmentInfo, conn: &mut AwsMySqlConn
     use sqlx::Row;
     match instance_id_sql(info.request.engine, info.request.deployment) {
         Some(sql) => {
-            let row = sqlx::query(sql)
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(conn)
                 .await
                 .expect("instance-id query");
@@ -101,7 +102,7 @@ fn unique_table() -> String {
 }
 
 async fn row_count<'c>(conn: impl Executor<'c, Database = MySql>, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(conn)
         .await
         .expect("row count query")
@@ -129,7 +130,7 @@ async fn kill_session(target: &Target, id: u64) {
 
     // KILL takes no bound parameter; `id` is a server-issued integer.
     admin
-        .execute(format!("KILL {id}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("KILL {id}")))
         .await
         .expect("KILL session");
 
@@ -320,7 +321,9 @@ async fn external_pool_mysql_recycle_rolls_back_untracked_transaction() {
     let first_id = {
         let mut obj = pool.get().await.expect("first checkout");
         (&mut *obj)
-            .execute(format!("CREATE TABLE {table} (id INT PRIMARY KEY)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY)"
+            )))
             .await
             .expect("create table");
         (&mut *obj)
@@ -328,7 +331,9 @@ async fn external_pool_mysql_recycle_rolls_back_untracked_transaction() {
             .await
             .expect("SET SESSION autocommit");
         (&mut *obj)
-            .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {table} (id) VALUES (1)"
+            )))
             .await
             .expect("insert");
         assert!(
@@ -368,7 +373,7 @@ async fn external_pool_mysql_recycle_rolls_back_untracked_transaction() {
         "the uncommitted row should have been rolled back"
     );
     (&mut admin)
-        .execute(format!("DROP TABLE {table}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
         .await
         .expect("drop table");
 }
@@ -518,13 +523,17 @@ async fn external_pool_mysql_transaction_outcome(#[case] finish: Finish) {
     let first_id = {
         let mut obj = pool.get().await.expect("first checkout");
         (&mut *obj)
-            .execute(format!("CREATE TABLE {table} (id INT PRIMARY KEY)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY)"
+            )))
             .await
             .expect("create table");
 
         let mut tx = obj.begin().await.expect("begin");
         (&mut tx)
-            .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {table} (id) VALUES (1)"
+            )))
             .await
             .expect("insert");
         match finish {
@@ -563,7 +572,7 @@ async fn external_pool_mysql_transaction_outcome(#[case] finish: Finish) {
         "rows seen by another session after {finish:?}"
     );
     (&mut admin)
-        .execute(format!("DROP TABLE {table}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
         .await
         .expect("drop table");
 }

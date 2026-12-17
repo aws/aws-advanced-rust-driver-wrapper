@@ -78,8 +78,8 @@ impl ConnectionStringParser for SqlxPgConnectionStringParser {
         // cluster_id) so they never reach PgConnection::connect.
         let extra: String = props
             .iter()
-            // `hostaddr` is dropped alongside `host`: sqlx applies it by overwriting the
-            // host outright, so forwarding it would pin every rebuild to the original
+            // `hostaddr` is dropped alongside `host`: it names the address to dial and
+            // skips DNS, so forwarding it would pin every rebuild to the original
             // address and silently defeat the `host` argument this function honours.
             .filter(|(k, _)| {
                 !matches!(
@@ -115,9 +115,9 @@ mod tests {
     }
 
     /// `build_url` takes `host` separately so the wrapper can redirect a connection —
-    /// failover, and blue/green substitution. sqlx applies a `hostaddr` query parameter
-    /// by overwriting the host, so forwarding it would send every rebuilt connection
-    /// back to the original address.
+    /// failover, and blue/green substitution. A `hostaddr` query parameter names the
+    /// address to dial and skips DNS, so forwarding it would send every rebuilt
+    /// connection back to the original address.
     #[test]
     fn build_url_does_not_forward_hostaddr_over_the_redirect_host() {
         let mut props = base_props();

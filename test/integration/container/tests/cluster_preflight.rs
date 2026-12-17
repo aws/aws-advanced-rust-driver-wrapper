@@ -46,7 +46,7 @@ async fn reported_instance_id(info: &TestEnvironmentInfo, target: &Target) -> St
             let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target))
                 .await
                 .expect("connect to instance (pg)");
-            let row = sqlx::query(sql)
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(&mut conn)
                 .await
                 .expect("instance-id query (pg)");
@@ -57,7 +57,7 @@ async fn reported_instance_id(info: &TestEnvironmentInfo, target: &Target) -> St
             let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(target))
                 .await
                 .expect("connect to instance (mysql)");
-            let row = sqlx::query(sql)
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(&mut conn)
                 .await
                 .expect("instance-id query (mysql)");

@@ -16,7 +16,7 @@
 //!
 //! Routes every query through FullServiceContainer with transaction-state checks.
 
-use crate::connection::wrapper_error_to_sqlx;
+use crate::connection::{ForwardedQuery, split_query, wrapper_error_to_sqlx};
 use crate::connection_props::SqlxPgConnectionStringParser;
 use crate::dialect::SqlxPgDriverDialect;
 use crate::query_executor::sqlx_wrapper_error;
@@ -26,12 +26,8 @@ use aws_advanced_rust_wrapper_core::{
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
-use sqlx::postgres::{
-    PgConnection, PgQueryResult, PgRow, PgStatement, PgTransactionManager, PgTypeInfo,
-};
-use sqlx::{
-    Connection, Describe, Either, Error as SqlxError, Executor, Postgres, TransactionManager,
-};
+use sqlx::postgres::{PgConnection, PgQueryResult, PgRow, PgStatement, PgTypeInfo};
+use sqlx::{Describe, Either, Error as SqlxError, Executor, Postgres, SqlStr};
 
 fn tx_unknown_error() -> Error {
     Error::Failover(
@@ -45,15 +41,11 @@ fn tx_not_active_error() -> Error {
     Error::configuration("transaction is not active")
 }
 
-/// Commits the open transaction. sqlx only sends COMMIT for a transaction it
-/// opened itself; one opened with raw `BEGIN` leaves its depth at 0, so that
-/// case sends a raw COMMIT instead of silently doing nothing.
+/// Commits the open transaction. The wrapper opens every transaction with SQL,
+/// so it ends them the same way. The caller gates this on `TransactionState`,
+/// which decides whether there is a transaction to commit.
 async fn commit_transaction(conn: &mut PgConnection) -> Result<(), SqlxError> {
-    if conn.is_in_transaction() {
-        PgTransactionManager::commit(conn).await
-    } else {
-        conn.execute("COMMIT").await.map(|_| ())
-    }
+    conn.execute("COMMIT").await.map(|_| ())
 }
 
 /// Why a statement cannot run in the transaction, or `None` if it can.
@@ -129,19 +121,16 @@ impl<'a> AwsPgTransaction<'a> {
 }
 
 impl<'a> Drop for AwsPgTransaction<'a> {
-    /// Queues a rollback that sqlx sends before the next use of the connection.
-    /// This also runs when the transaction was ended by a statement run through
-    /// the guard (a raw `COMMIT`), so sqlx's own transaction depth goes back to
-    /// 0; otherwise the next `begin` would issue a SAVEPOINT outside any
-    /// transaction.
+    /// Records that the open transaction still needs a rollback. `Drop` cannot
+    /// await, so the pipeline sends it ahead of the next statement on this
+    /// connection. A transaction already ended through the guard, by a raw
+    /// `COMMIT` for example, leaves the state at `None` and owes nothing.
     fn drop(&mut self) {
         self.container
             .plugin_service()
             .with_client_wrapper_mut(|w| {
-                if w.transaction_state() == TransactionState::Active
-                    || w.inner_mut().is_in_transaction()
-                {
-                    PgTransactionManager::start_rollback(w.inner_mut());
+                if w.transaction_state() == TransactionState::Active {
+                    w.set_rollback_owed(true);
                     w.set_transaction_state(TransactionState::None);
                 }
             });
@@ -164,12 +153,19 @@ where
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         let this = self;
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async_stream::stream! {
+            let (sql, forwarded) = match split {
+                Ok(parts) => parts,
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            };
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = this.container.pipeline_context().with_sql(sql.as_str());
             let collected = run_execute(
                     this.container.plugins(),
                     &ctx,
@@ -178,8 +174,15 @@ where
                         if let Some(e) = transaction_state_error(w.transaction_state()) { return (w, Err(e)); }
                         let r = {
                             use futures_util::TryStreamExt;
-                            w.inner_mut().fetch_many(query).try_collect::<Vec<_>>().await
-                                .map_err(sqlx_wrapper_error)
+                            match forwarded {
+                                ForwardedQuery::Prepared(q) => {
+                                    w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                                }
+                                ForwardedQuery::Simple(q) => {
+                                    w.inner_mut().fetch_many(q).try_collect::<Vec<_>>().await
+                                }
+                            }
+                            .map_err(sqlx_wrapper_error)
                         };
                         (w, r)
                     },
@@ -199,12 +202,13 @@ where
         E: 'q + sqlx::Execute<'q, Postgres>,
     {
         let this = self;
-        let sql_owned = query.sql().to_owned();
+        let split = split_query(query);
         Box::pin(async move {
+            let (sql, forwarded) = split?;
             // Contract: attach the query's SQL (raw or statement-backed, via
             // Execute::sql()) so plugins can read it through ctx.sql.
             // Exercised by the sqlx connectivity integration tests.
-            let ctx = this.container.pipeline_context().with_sql(&sql_owned);
+            let ctx = this.container.pipeline_context().with_sql(sql.as_str());
             run_execute(
                 this.container.plugins(),
                 &ctx,
@@ -213,11 +217,11 @@ where
                     if let Some(e) = transaction_state_error(w.transaction_state()) {
                         return (w, Err(e));
                     }
-                    let r = w
-                        .inner_mut()
-                        .fetch_optional(query)
-                        .await
-                        .map_err(sqlx_wrapper_error);
+                    let r = match forwarded {
+                        ForwardedQuery::Prepared(q) => w.inner_mut().fetch_optional(q).await,
+                        ForwardedQuery::Simple(q) => w.inner_mut().fetch_optional(q).await,
+                    }
+                    .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
@@ -226,18 +230,23 @@ where
         })
     }
 
-    fn prepare_with<'e, 'q>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: SqlStr,
         parameters: &'e [PgTypeInfo],
-    ) -> BoxFuture<'e, Result<PgStatement<'q>, SqlxError>>
+    ) -> BoxFuture<'e, Result<PgStatement, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
         let this = self;
+        // The context borrows its SQL, so it needs an owner that outlives the
+        // call while `sql` itself moves into it.
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = this.container.pipeline_context().with_sql(sql);
+            let ctx = this
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 this.container.plugins(),
                 &ctx,
@@ -246,14 +255,10 @@ where
                     if let Some(e) = transaction_state_error(w.transaction_state()) {
                         return (w, Err(e));
                     }
-                    // Owned so the statement outlives the borrow of `sql`. Named
-                    // through the trait because `PgStatement` has an inherent
-                    // `to_owned` as well.
                     let r = w
                         .inner_mut()
                         .prepare_with(sql, parameters)
                         .await
-                        .map(|s| sqlx::Statement::to_owned(&s))
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -263,14 +268,17 @@ where
         })
     }
 
-    fn describe<'e, 'q>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, SqlxError>>
+    fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<Describe<Postgres>, SqlxError>>
     where
-        'q: 'e,
         'c: 'e,
     {
         let this = self;
+        let sql_text = sql.clone();
         Box::pin(async move {
-            let ctx = this.container.pipeline_context().with_sql(sql);
+            let ctx = this
+                .container
+                .pipeline_context()
+                .with_sql(sql_text.as_str());
             run_execute(
                 this.container.plugins(),
                 &ctx,

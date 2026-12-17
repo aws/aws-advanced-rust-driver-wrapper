@@ -310,14 +310,14 @@ where
     /// and transaction-control statements.
     pub async fn execute(&mut self, sql: &str) -> Result<(), TestError> {
         match self {
-            TestConn::SqlxPg(c) => sqlx::query(sql)
+            TestConn::SqlxPg(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(c)
                 .await
                 .map(|_| ())
                 .map_err(TestError::Sqlx),
             // MySQL rejects BEGIN over the prepared-statement protocol (1295);
             // `raw_sql` uses text and still routes through the wrapper.
-            TestConn::SqlxMysql(c) => sqlx::raw_sql(sql)
+            TestConn::SqlxMysql(c) => sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .execute(c)
                 .await
                 .map(|_| ())
@@ -334,12 +334,12 @@ where
     pub async fn fetch_instance_id(&mut self, sql: &str) -> Result<String, TestError> {
         use sqlx::Row;
         match self {
-            TestConn::SqlxPg(c) => sqlx::query(sql)
+            TestConn::SqlxPg(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(c)
                 .await
                 .and_then(|r| r.try_get::<String, _>(0))
                 .map_err(TestError::Sqlx),
-            TestConn::SqlxMysql(c) => sqlx::query(sql)
+            TestConn::SqlxMysql(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(c)
                 .await
                 .and_then(|r| r.try_get::<String, _>(0))
@@ -356,12 +356,12 @@ where
     pub async fn fetch_i64(&mut self, sql: &str) -> Result<i64, TestError> {
         use sqlx::Row;
         match self {
-            TestConn::SqlxPg(c) => sqlx::query(sql)
+            TestConn::SqlxPg(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(c)
                 .await
                 .and_then(|r| r.try_get::<i64, _>(0))
                 .map_err(TestError::Sqlx),
-            TestConn::SqlxMysql(c) => sqlx::query(sql)
+            TestConn::SqlxMysql(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(c)
                 .await
                 .and_then(|r| r.try_get::<i64, _>(0))
@@ -392,28 +392,32 @@ where
         match self {
             TestConn::SqlxPg(c) => {
                 let mut tx = c.begin().await.expect("begin");
-                sqlx::query(&first)
+                sqlx::query(sqlx::AssertSqlSafe(first.as_str()))
                     .execute(&mut tx)
                     .await
                     .expect("insert in transaction");
                 interrupt.await;
-                let statement =
-                    tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
-                        .await
-                        .map(|r| r.map(|_| ()).map_err(TestError::Sqlx));
+                let statement = tokio::time::timeout(
+                    timeout,
+                    sqlx::query(sqlx::AssertSqlSafe(second.as_str())).execute(&mut tx),
+                )
+                .await
+                .map(|r| r.map(|_| ()).map_err(TestError::Sqlx));
                 (statement, tx.commit().await.map_err(TestError::Sqlx))
             }
             TestConn::SqlxMysql(c) => {
                 let mut tx = c.begin().await.expect("begin");
-                sqlx::query(&first)
+                sqlx::query(sqlx::AssertSqlSafe(first.as_str()))
                     .execute(&mut tx)
                     .await
                     .expect("insert in transaction");
                 interrupt.await;
-                let statement =
-                    tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
-                        .await
-                        .map(|r| r.map(|_| ()).map_err(TestError::Sqlx));
+                let statement = tokio::time::timeout(
+                    timeout,
+                    sqlx::query(sqlx::AssertSqlSafe(second.as_str())).execute(&mut tx),
+                )
+                .await
+                .map(|r| r.map(|_| ()).map_err(TestError::Sqlx));
                 (statement, tx.commit().await.map_err(TestError::Sqlx))
             }
             TestConn::TokioPg(c) => {
@@ -445,25 +449,31 @@ where
         match self {
             TestConn::SqlxPg(c) => {
                 let mut tx = c.begin().await.expect("begin");
-                sqlx::query(&first)
+                sqlx::query(sqlx::AssertSqlSafe(first.as_str()))
                     .execute(&mut tx)
                     .await
                     .expect("insert in transaction");
                 interrupt.await;
-                tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
-                    .await
-                    .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
+                tokio::time::timeout(
+                    timeout,
+                    sqlx::query(sqlx::AssertSqlSafe(second.as_str())).execute(&mut tx),
+                )
+                .await
+                .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
             }
             TestConn::SqlxMysql(c) => {
                 let mut tx = c.begin().await.expect("begin");
-                sqlx::query(&first)
+                sqlx::query(sqlx::AssertSqlSafe(first.as_str()))
                     .execute(&mut tx)
                     .await
                     .expect("insert in transaction");
                 interrupt.await;
-                tokio::time::timeout(timeout, sqlx::query(&second).execute(&mut tx))
-                    .await
-                    .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
+                tokio::time::timeout(
+                    timeout,
+                    sqlx::query(sqlx::AssertSqlSafe(second.as_str())).execute(&mut tx),
+                )
+                .await
+                .map(|r| r.map(|_| ()).map_err(TestError::Sqlx))
             }
             TestConn::TokioPg(c) => {
                 let mut tx = c.transaction().await.expect("begin");

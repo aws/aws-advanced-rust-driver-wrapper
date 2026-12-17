@@ -102,7 +102,10 @@ async fn pg_proxied_connection_outage() {
 
     // Run the liveness query on a PG connection.
     async fn run(conn: &mut AwsPgConnection, sql: &str) -> Result<(), sqlx::Error> {
-        sqlx::query(sql).fetch_one(conn).await.map(|_| ())
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_one(conn)
+            .await
+            .map(|_| ())
     }
 
     // Ensure a clean starting state (no leftover toxics from a prior run).
@@ -155,7 +158,10 @@ async fn mysql_proxied_connection_outage() {
     // Run the liveness query on a MySQL connection. Distinct connection type from
     // the PG path (different sqlx `Database`), so the runner is engine-specific.
     async fn run(conn: &mut AwsMySqlConnection, sql: &str) -> Result<(), sqlx::Error> {
-        sqlx::query(sql).fetch_one(conn).await.map(|_| ())
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_one(conn)
+            .await
+            .map(|_| ())
     }
 
     // Ensure a clean starting state (no leftover toxics from a prior run).
@@ -273,13 +279,17 @@ async fn sqlx_probe(
         DatabaseEngine::Pg => {
             let app = App::new();
             let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(target)).await?;
-            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&mut conn)
+                .await?;
             decode_liveness_column_0(&row)
         }
         DatabaseEngine::Mysql => {
             let app = aws_advanced_rust_wrapper_sqlx_mysql::App::new();
             let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(target)).await?;
-            let row = sqlx::query(sql).fetch_one(&mut conn).await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&mut conn)
+                .await?;
             decode_liveness_column_0(&row)
         }
     }

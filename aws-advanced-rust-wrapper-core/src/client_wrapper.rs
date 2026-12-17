@@ -200,6 +200,16 @@ pub trait ClientWrapper: SessionStateMutable + fmt::Debug {
     /// &mut self.
     fn rollback(&mut self) -> RollbackFuture<'_>;
 
+    /// Roll back a transaction that a dropped guard left open on the server.
+    ///
+    /// A guard's `Drop` cannot await, so a driver whose guard ends its
+    /// transaction with SQL records that a rollback is owed, and this runs it
+    /// ahead of the next statement. The default reports nothing owed, so a
+    /// driver that ends the transaction inside `Drop` needs no implementation.
+    fn settle_abandoned_transaction(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Signal used to close this connection when a call on it is abandoned.
     ///
     /// `None` means dropping the wrapper already closes the socket, so no extra

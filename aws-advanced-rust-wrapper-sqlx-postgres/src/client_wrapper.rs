@@ -30,8 +30,8 @@ use aws_advanced_rust_wrapper_core::{
     AbandonSignal, ClientWrapper, Error, PooledConn, SessionStateMutable, TransactionState,
 };
 use futures_core::future::BoxFuture;
-use sqlx::postgres::{PgConnection, PgTransactionManager};
-use sqlx::{Connection, Executor, TransactionManager};
+use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Connection, Executor};
 
 /// sqlx PostgreSQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxPgConnectionWrapper {
@@ -40,6 +40,10 @@ pub enum SqlxPgConnectionWrapper {
     Direct {
         conn: PgConnection,
         tx_state: TransactionState,
+        /// A dropped transaction guard left a transaction open on the server.
+        /// `Drop` cannot await, so the pipeline sends the ROLLBACK ahead of the
+        /// next statement on this connection.
+        rollback_owed: bool,
         session_values: SessionValues,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
@@ -52,6 +56,9 @@ pub enum SqlxPgConnectionWrapper {
     Pooled {
         guard: Box<dyn PooledConn<PgConnection>>,
         tx_state: TransactionState,
+        /// See the `Direct` variant. Per checkout, like `tx_state`: recycle
+        /// rolls back anything left over before the next borrower sees it.
+        rollback_owed: bool,
         session_values: SessionValues,
     },
 }
@@ -66,6 +73,7 @@ impl SqlxPgConnectionWrapper {
             Ok(Self::Direct {
                 conn,
                 tx_state: TransactionState::None,
+                rollback_owed: false,
                 session_values: SessionValues::default(),
             })
         })
@@ -88,14 +96,33 @@ impl SqlxPgConnectionWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
+            rollback_owed: false,
             session_values: SessionValues::default(),
+        }
+    }
+
+    /// Whether a dropped transaction guard still owes the server a rollback.
+    pub(crate) fn rollback_owed(&self) -> bool {
+        match self {
+            Self::Direct { rollback_owed, .. } | Self::Pooled { rollback_owed, .. } => {
+                *rollback_owed
+            }
+        }
+    }
+
+    /// Record, or clear, the rollback a dropped transaction guard owes.
+    pub(crate) fn set_rollback_owed(&mut self, owed: bool) {
+        match self {
+            Self::Direct { rollback_owed, .. } | Self::Pooled { rollback_owed, .. } => {
+                *rollback_owed = owed
+            }
         }
     }
 
     /// Run a session-setting statement on the connection.
     async fn run_session_sql(&mut self, sql: &str) -> Result<(), Error> {
         self.inner_mut()
-            .execute(sql)
+            .execute(AssertSqlSafe(sql))
             .await
             .map(|_| ())
             .map_err(sqlx_wrapper_error)
@@ -177,18 +204,32 @@ impl ClientWrapper for SqlxPgConnectionWrapper {
             if self.transaction_state() != TransactionState::Active {
                 return Ok(());
             }
-            // sqlx only sends ROLLBACK for a transaction it opened itself; one
-            // opened with raw `BEGIN` leaves its depth at 0, so roll that back
-            // with raw SQL instead of silently doing nothing.
-            let conn = self.inner_mut();
-            let result = if conn.is_in_transaction() {
-                PgTransactionManager::rollback(conn).await
-            } else {
-                conn.execute("ROLLBACK").await.map(|_| ())
-            };
-            result.map_err(sqlx_wrapper_error)?;
+            // The wrapper opens and ends every transaction with SQL, so this is a
+            // plain statement and `TransactionState` is the only record that a
+            // transaction is open.
+            self.inner_mut()
+                .execute("ROLLBACK")
+                .await
+                .map_err(sqlx_wrapper_error)?;
             self.set_transaction_state(TransactionState::None);
+            self.set_rollback_owed(false);
             Ok(())
+        })
+    }
+
+    fn settle_abandoned_transaction(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if !self.rollback_owed() {
+                return Ok(());
+            }
+            // Cleared first: a failed ROLLBACK must not repeat ahead of every
+            // later statement and hide the error that caused it.
+            self.set_rollback_owed(false);
+            self.inner_mut()
+                .execute("ROLLBACK")
+                .await
+                .map(|_| ())
+                .map_err(sqlx_wrapper_error)
         })
     }
 
@@ -208,22 +249,26 @@ impl std::fmt::Debug for SqlxPgConnectionWrapper {
             Self::Direct {
                 conn,
                 tx_state,
+                rollback_owed,
                 session_values,
             } => f
                 .debug_struct("SqlxPgConnectionWrapper::Direct")
                 .field("conn", conn)
                 .field("tx_state", tx_state)
+                .field("rollback_owed", rollback_owed)
                 .field("session_values", session_values)
                 .finish(),
             // The boxed guard is not Debug; show the variant and the tracked
             // state only.
             Self::Pooled {
                 tx_state,
+                rollback_owed,
                 session_values,
                 ..
             } => f
                 .debug_struct("SqlxPgConnectionWrapper::Pooled")
                 .field("tx_state", tx_state)
+                .field("rollback_owed", rollback_owed)
                 .field("session_values", session_values)
                 .finish_non_exhaustive(),
         }
@@ -256,6 +301,30 @@ mod tests {
     fn pooled_transaction_state_starts_none() {
         let wrapper = pooled_wrapper();
         assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_rollback_owed_starts_false() {
+        let wrapper = pooled_wrapper();
+        assert!(!wrapper.rollback_owed());
+    }
+
+    #[test]
+    fn pooled_set_rollback_owed_round_trips() {
+        let mut wrapper = pooled_wrapper();
+        wrapper.set_rollback_owed(true);
+        assert!(wrapper.rollback_owed());
+        wrapper.set_rollback_owed(false);
+        assert!(!wrapper.rollback_owed());
+    }
+
+    // The pipeline calls this ahead of every statement, so the case where
+    // nothing is owed must cost nothing. `FakeGuard::inner_mut` panics, so this
+    // passes only while the early return comes before any connection access.
+    #[tokio::test]
+    async fn settle_abandoned_transaction_touches_nothing_when_none_is_owed() {
+        let mut wrapper = pooled_wrapper();
+        assert!(wrapper.settle_abandoned_transaction().await.is_ok());
     }
 
     #[test]
