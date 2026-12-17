@@ -26,20 +26,18 @@ use aws_advanced_rust_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
 use aws_advanced_rust_wrapper_core::{
     ClientWrapper, Error, FullServiceContainer, TransactionState,
-    create_standard_service_container, run_execute, run_execute_closing,
+    create_standard_service_container, does_open_transaction, run_execute, run_execute_closing,
 };
 use futures_core::future::BoxFuture;
 use futures_core::stream::BoxStream;
 use sqlx::postgres::{
-    PgArguments, PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTransactionManager,
-    PgTypeInfo,
+    PgArguments, PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTypeInfo,
 };
 use sqlx::query::Query;
 use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, Describe, Either, Error as SqlxError, Execute,
-    Executor, Postgres, RawSql, SqlSafeStr, SqlStr,
+    Executor, Postgres, RawSql, SqlStr,
 };
-use sqlx_core::transaction::TransactionManager;
 use std::borrow::Cow;
 
 mod transaction;
@@ -197,8 +195,11 @@ impl AwsPgConnection {
                 &ctx,
                 &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
-                    let r = PgTransactionManager::begin(w.inner_mut(), None)
+                    let r = w
+                        .inner_mut()
+                        .execute("BEGIN")
                         .await
+                        .map(|_| ())
                         .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
@@ -216,8 +217,9 @@ impl AwsPgConnection {
     /// Begin a transaction using a caller-supplied `BEGIN` statement, for an
     /// isolation level, read-only mode, or deferrable mode.
     ///
-    /// Fails if `statement` leaves the connection without a transaction, or if a
-    /// transaction is already open.
+    /// Fails before it sends anything if `statement` does not open a transaction,
+    /// or if this connection already has one open. A statement that opens a
+    /// transaction but is rejected by the server reports that server error.
     ///
     /// ```no_run
     /// # use aws_advanced_rust_wrapper_sqlx_postgres::{App, AwsPgConnection, SqlxPgDriverDialect};
@@ -237,6 +239,16 @@ impl AwsPgConnection {
         let statement = statement.into();
         Box::pin(async move {
             log::debug!("[AwsPgConnection] begin_with() called");
+            // Checked before anything reaches the server. A statement that opens
+            // nothing would still succeed, and the pipeline marks every `begin`
+            // call as an opened transaction, so the wrapper would report a
+            // transaction the server does not have.
+            check_begins_transaction(&statement)?;
+            if self.in_transaction() {
+                return Err(wrapper_error_to_sqlx(Error::configuration(
+                    "a transaction is already open on this connection",
+                )));
+            }
             let ctx = self.container.pipeline_context().with_sql(&statement);
             let call_statement = statement.clone();
             run_execute(
@@ -244,12 +256,12 @@ impl AwsPgConnection {
                 &ctx,
                 &DBMethod::new(db_method::BEGIN, false, false, false, false),
                 |mut w| async move {
-                    let r = PgTransactionManager::begin(
-                        w.inner_mut(),
-                        Some(AssertSqlSafe(call_statement).into_sql_str()),
-                    )
-                    .await
-                    .map_err(sqlx_wrapper_error);
+                    let r = w
+                        .inner_mut()
+                        .execute(AssertSqlSafe(call_statement))
+                        .await
+                        .map(|_| ())
+                        .map_err(sqlx_wrapper_error);
                     (w, r)
                 },
             )
@@ -385,6 +397,34 @@ impl AwsPgConnection {
     pub fn is_in_transaction(&self) -> bool {
         self.container.plugin_service().transaction_state() == TransactionState::Active
     }
+}
+
+/// Rejects a `begin_with` statement that does not open a transaction.
+///
+/// `BEGIN` and `START TRANSACTION` are the forms that open one. The check reuses
+/// the analyzer the pipeline already trusts to decide the same question, and it
+/// runs before any SQL is sent.
+fn check_begins_transaction(statement: &str) -> Result<(), SqlxError> {
+    let opens = does_open_transaction(
+        db_method::EXECUTE,
+        Some(statement),
+        true,
+        &[DBMethod::new(
+            db_method::EXECUTE,
+            false,
+            false,
+            false,
+            false,
+        )],
+        &[],
+    );
+    if opens {
+        return Ok(());
+    }
+    Err(wrapper_error_to_sqlx(Error::configuration(format!(
+        "begin_with needs a statement that opens a transaction, such as BEGIN or \
+         START TRANSACTION, but got: {statement}"
+    ))))
 }
 
 /// A query rebuilt so the pipeline can forward it after reading its SQL text.
@@ -581,6 +621,43 @@ mod tests {
     use aws_advanced_rust_wrapper_core::errors::{DriverError, ErrorInfo};
     use aws_advanced_rust_wrapper_core::failover_error::FailoverError;
     use rstest::*;
+
+    // =========================================================================
+    // check_begins_transaction — the guard in front of begin_with
+    // =========================================================================
+
+    #[rstest]
+    #[case::plain("BEGIN")]
+    #[case::isolation_level("BEGIN ISOLATION LEVEL SERIALIZABLE")]
+    #[case::read_only("BEGIN READ ONLY")]
+    #[case::deferrable("BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")]
+    #[case::start_transaction("START TRANSACTION")]
+    #[case::lowercase("begin")]
+    #[case::mixed_case_and_padding("  bEgIn Read Only  ")]
+    fn check_begins_transaction_accepts_a_statement_that_opens_one(#[case] statement: &str) {
+        assert!(check_begins_transaction(statement).is_ok());
+    }
+
+    #[rstest]
+    #[case::select("SELECT 1")]
+    #[case::empty("")]
+    #[case::whitespace("   ")]
+    #[case::commit("COMMIT")]
+    #[case::savepoint("SAVEPOINT sp1")]
+    #[case::set("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")]
+    fn check_begins_transaction_rejects_a_statement_that_opens_nothing(#[case] statement: &str) {
+        assert!(check_begins_transaction(statement).is_err());
+    }
+
+    // The caller passed the statement, so the message repeats it. Without it the
+    // report names no statement and the caller cannot tell which call failed.
+    #[rstest]
+    fn check_begins_transaction_names_the_rejected_statement() {
+        let err = check_begins_transaction("SELECT 1").expect_err("must reject");
+        let message = err.to_string();
+        assert!(message.contains("SELECT 1"), "{message}");
+        assert!(message.contains("BEGIN"), "{message}");
+    }
 
     // =========================================================================
     // wrapper_error_to_sqlx — Driver variant (downcast succeeds)

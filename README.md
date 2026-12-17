@@ -10,8 +10,8 @@ support, automatic read/write splitting, KMS client-side column encryption, and 
 | Crate | Wraps |
 |-------|-------|
 | [`aws-advanced-rust-wrapper-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-tokio-postgres) | [`tokio-postgres`](https://crates.io/crates/tokio-postgres) 0.7 (PostgreSQL) |
-| [`aws-advanced-rust-wrapper-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-postgres) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with PostgreSQL |
-| [`aws-advanced-rust-wrapper-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-mysql) | [`sqlx`](https://crates.io/crates/sqlx) 0.8 with MySQL |
+| [`aws-advanced-rust-wrapper-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-postgres) | [`sqlx`](https://crates.io/crates/sqlx) 0.9 with PostgreSQL |
+| [`aws-advanced-rust-wrapper-sqlx-mysql`](https://crates.io/crates/aws-advanced-rust-wrapper-sqlx-mysql) | [`sqlx`](https://crates.io/crates/sqlx) 0.9 with MySQL |
 | [`aws-advanced-rust-wrapper-deadpool-internal-pooling`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-internal-pooling) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 connection pooling for the driver crates |
 | [`aws-advanced-rust-wrapper-deadpool-tokio-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-tokio-postgres) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 external pool of `tokio-postgres` wrapper clients |
 | [`aws-advanced-rust-wrapper-deadpool-sqlx-postgres`](https://crates.io/crates/aws-advanced-rust-wrapper-deadpool-sqlx-postgres) | [`deadpool`](https://crates.io/crates/deadpool) 0.13 external pool of `sqlx` PostgreSQL wrapper connections |
@@ -67,7 +67,7 @@ An application that also depends on `sqlx` directly should declare the matching 
 `tls-rustls-aws-lc-rs`:
 
 ```toml
-sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "tls-rustls-aws-lc-rs"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "tls-rustls-aws-lc-rs"] }
 ```
 
 Do not declare `tls-rustls` or `runtime-tokio-rustls`. Both select the ring backend, and sqlx

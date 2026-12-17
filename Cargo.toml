@@ -29,7 +29,3 @@ documentation = "https://aws.github.io/aws-advanced-wrapper-docs/"
 # Declared once so every member resolves the same sqlx. The driver crates put
 # sqlx types in their public API, so two versions here would not interoperate.
 sqlx = "0.9.1"
-# `TransactionManager` is not re-exported from the `sqlx` facade, so the driver
-# crates name it here. sqlx pins `sqlx-core` to its own exact version, so a
-# `0.9` requirement resolves to that same crate and the types unify.
-sqlx-core = "0.9"

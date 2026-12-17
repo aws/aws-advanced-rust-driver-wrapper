@@ -327,6 +327,13 @@ where
     let outcome = ctx
         .plugin_service
         .with_client_wrapper_async(|mut wrapper| async move {
+            // A dropped transaction guard cannot await, so it leaves the rollback
+            // owed. Run it before this statement, or the statement joins the
+            // transaction the guard abandoned. A no-op for every driver that ends
+            // its transaction inside `Drop`.
+            if let Err(e) = wrapper.settle_abandoned_transaction().await {
+                return (Some(wrapper), Err(e));
+            }
             // Record the same changes in the wrapper's local values. Autocommit is left
             // out: `DefaultConnectionPlugin` records it after the statement succeeds,
             // because transaction tracking needs the value from before the statement.
