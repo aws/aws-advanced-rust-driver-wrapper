@@ -687,3 +687,53 @@ async fn sqlx_postgres_parameterized_query() {
     let value: i32 = row.get(0);
     assert_eq!(value, 42);
 }
+
+/// A raw `BEGIN` run through the connection leaves a transaction the guard API
+/// cannot nest inside, so `begin()` must refuse rather than hand back a guard
+/// over the transaction that is already running.
+#[tokio::test]
+async fn sqlx_postgres_begin_refuses_inside_a_raw_transaction() {
+    use sqlx::{Executor, Row};
+
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = SqlxApp::new();
+    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(&target))
+        .await
+        .expect("sqlx-postgres connect");
+    conn.execute("CREATE TEMP TABLE raw_begin_guard (id INT)")
+        .await
+        .expect("create temp table");
+
+    conn.execute("BEGIN").await.expect("raw BEGIN");
+    conn.execute("INSERT INTO raw_begin_guard (id) VALUES (1)")
+        .await
+        .expect("insert inside the raw transaction");
+
+    {
+        let message = conn
+            .begin()
+            .await
+            .expect_err("begin must refuse while a transaction is open")
+            .to_string();
+        assert!(message.contains("already open"), "{message}");
+    }
+
+    // The refusal sent nothing, so the caller can still end its own transaction.
+    conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
+    let remaining: i64 = sqlx::query("SELECT COUNT(*) FROM raw_begin_guard")
+        .fetch_one(&mut conn)
+        .await
+        .expect("count rows")
+        .get(0);
+    assert_eq!(remaining, 0, "the refused begin must not have committed");
+
+    let tx = conn
+        .begin()
+        .await
+        .expect("begin once the raw transaction has ended");
+    tx.rollback().await.expect("rollback");
+}

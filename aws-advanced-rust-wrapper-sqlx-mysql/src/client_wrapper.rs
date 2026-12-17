@@ -30,9 +30,8 @@ use aws_advanced_rust_wrapper_core::{
     AbandonSignal, ClientWrapper, Error, PooledConn, SessionStateMutable, TransactionState,
 };
 use futures_core::future::BoxFuture;
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, Executor};
-use sqlx_core::transaction::TransactionManager;
 use tokio::time::Instant;
 
 /// sqlx MySQL connection wrapper serving both the direct and pooled paths.
@@ -42,6 +41,10 @@ pub enum SqlxMySqlConnectionWrapper {
     Direct {
         conn: MySqlConnection,
         tx_state: TransactionState,
+        /// A dropped transaction guard left a transaction open on the server.
+        /// `Drop` cannot await, so the pipeline sends the ROLLBACK ahead of the
+        /// next statement on this connection.
+        rollback_owed: bool,
         session_values: SessionValues,
         created_at: Instant,
     },
@@ -55,6 +58,9 @@ pub enum SqlxMySqlConnectionWrapper {
     Pooled {
         guard: Box<dyn PooledConn<MySqlConnection>>,
         tx_state: TransactionState,
+        /// See the `Direct` variant. Per checkout, like `tx_state`: recycle
+        /// rolls back anything left over before the next borrower sees it.
+        rollback_owed: bool,
         session_values: SessionValues,
         created_at: Instant,
     },
@@ -81,6 +87,7 @@ impl SqlxMySqlConnectionWrapper {
             Ok(Self::Direct {
                 conn,
                 tx_state: TransactionState::None,
+                rollback_owed: false,
                 session_values: SessionValues::default(),
                 created_at: Instant::now(),
             })
@@ -108,8 +115,27 @@ impl SqlxMySqlConnectionWrapper {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
+            rollback_owed: false,
             session_values: SessionValues::default(),
             created_at: Instant::now(),
+        }
+    }
+
+    /// Whether a dropped transaction guard still owes the server a rollback.
+    pub(crate) fn rollback_owed(&self) -> bool {
+        match self {
+            Self::Direct { rollback_owed, .. } | Self::Pooled { rollback_owed, .. } => {
+                *rollback_owed
+            }
+        }
+    }
+
+    /// Record, or clear, the rollback a dropped transaction guard owes.
+    pub(crate) fn set_rollback_owed(&mut self, owed: bool) {
+        match self {
+            Self::Direct { rollback_owed, .. } | Self::Pooled { rollback_owed, .. } => {
+                *rollback_owed = owed
+            }
         }
     }
 
@@ -157,10 +183,10 @@ impl SessionStateMutable for SqlxMySqlConnectionWrapper {
     }
 
     // With autocommit off, MySQL opens a transaction implicitly on the next statement,
-    // which the wrapper does not track. A transaction the wrapper does track (begun
-    // through sqlx) is rolled back through the transaction manager first, so sqlx's
-    // own bookkeeping stays in step. A plain `ROLLBACK` then discards any other open
-    // transaction (implicit, or begun with raw SQL); with none open it does nothing.
+    // which the wrapper does not track. A transaction the wrapper does track is rolled
+    // back first, so its tracked state is cleared. A plain `ROLLBACK` then discards any
+    // other open transaction (implicit, or begun with raw SQL); with none open it does
+    // nothing.
     fn discard_open_transaction(&mut self) -> SessionStateFuture<'_> {
         Box::pin(async move {
             self.rollback().await?;
@@ -229,18 +255,32 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
             if self.transaction_state() != TransactionState::Active {
                 return Ok(());
             }
-            // sqlx only sends ROLLBACK for a transaction it opened itself; one
-            // opened with raw `BEGIN` / `START TRANSACTION` leaves its depth at 0,
-            // so roll that back with raw SQL instead of silently doing nothing.
-            let conn = self.inner_mut();
-            let result = if conn.is_in_transaction() {
-                MySqlTransactionManager::rollback(conn).await
-            } else {
-                conn.execute("ROLLBACK").await.map(|_| ())
-            };
-            result.map_err(sqlx_wrapper_error)?;
+            // The wrapper opens and ends every transaction with SQL, so this is a
+            // plain statement and `TransactionState` is the only record that a
+            // transaction is open.
+            self.inner_mut()
+                .execute("ROLLBACK")
+                .await
+                .map_err(sqlx_wrapper_error)?;
             self.set_transaction_state(TransactionState::None);
+            self.set_rollback_owed(false);
             Ok(())
+        })
+    }
+
+    fn settle_abandoned_transaction(&mut self) -> RollbackFuture<'_> {
+        Box::pin(async move {
+            if !self.rollback_owed() {
+                return Ok(());
+            }
+            // Cleared first: a failed ROLLBACK must not repeat ahead of every
+            // later statement and hide the error that caused it.
+            self.set_rollback_owed(false);
+            self.inner_mut()
+                .execute("ROLLBACK")
+                .await
+                .map(|_| ())
+                .map_err(sqlx_wrapper_error)
         })
     }
 
@@ -260,23 +300,27 @@ impl std::fmt::Debug for SqlxMySqlConnectionWrapper {
             Self::Direct {
                 conn,
                 tx_state,
+                rollback_owed,
                 session_values,
                 ..
             } => f
                 .debug_struct("SqlxMySqlConnectionWrapper::Direct")
                 .field("conn", conn)
                 .field("tx_state", tx_state)
+                .field("rollback_owed", rollback_owed)
                 .field("session_values", session_values)
                 .finish(),
             // The boxed guard is not Debug; show the variant and the tracked
             // state only.
             Self::Pooled {
                 tx_state,
+                rollback_owed,
                 session_values,
                 ..
             } => f
                 .debug_struct("SqlxMySqlConnectionWrapper::Pooled")
                 .field("tx_state", tx_state)
+                .field("rollback_owed", rollback_owed)
                 .field("session_values", session_values)
                 .finish_non_exhaustive(),
         }
@@ -310,6 +354,30 @@ mod tests {
     fn pooled_transaction_state_is_none() {
         let wrapper = pooled_wrapper();
         assert_eq!(wrapper.transaction_state(), TransactionState::None);
+    }
+
+    #[test]
+    fn pooled_rollback_owed_starts_false() {
+        let wrapper = pooled_wrapper();
+        assert!(!wrapper.rollback_owed());
+    }
+
+    #[test]
+    fn pooled_set_rollback_owed_round_trips() {
+        let mut wrapper = pooled_wrapper();
+        wrapper.set_rollback_owed(true);
+        assert!(wrapper.rollback_owed());
+        wrapper.set_rollback_owed(false);
+        assert!(!wrapper.rollback_owed());
+    }
+
+    // The pipeline calls this ahead of every statement, so the case where
+    // nothing is owed must cost nothing. `FakeGuard::inner_mut` panics, so this
+    // passes only while the early return comes before any connection access.
+    #[tokio::test]
+    async fn settle_abandoned_transaction_touches_nothing_when_none_is_owed() {
+        let mut wrapper = pooled_wrapper();
+        assert!(wrapper.settle_abandoned_transaction().await.is_ok());
     }
 
     #[test]

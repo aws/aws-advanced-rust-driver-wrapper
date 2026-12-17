@@ -644,12 +644,24 @@ where
     F: FnOnce(D::Wrapper) -> Fut,
     Fut: Future<Output = (Option<D::Wrapper>, Result<R, Error>)>,
 {
-    let Some(limit) = socket_timeout else {
-        return f(wrapper).await;
+    let signal = wrapper.abandon_signal();
+    // A dropped transaction guard leaves the rollback owed, because `Drop` cannot
+    // await. Sending it from the chain's terminal keeps it inside the plugin chain
+    // and the socket timeout, so a failure is classified like any other statement
+    // failure. A no-op for every driver that ends its transaction inside `Drop`.
+    let call = async move {
+        let mut wrapper = wrapper;
+        if let Err(e) = wrapper.settle_abandoned_transaction().await {
+            return (Some(wrapper), Err(e));
+        }
+        f(wrapper).await
     };
 
-    let signal = wrapper.abandon_signal();
-    let call = std::pin::pin!(f(wrapper));
+    let Some(limit) = socket_timeout else {
+        return call.await;
+    };
+
+    let call = std::pin::pin!(call);
     match tokio::time::timeout(limit, call).await {
         Ok(output) => output,
         Err(_) => {

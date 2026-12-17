@@ -63,11 +63,10 @@ log = "0.4"
 sqlx = { workspace = true, features = [
     "runtime-tokio",
     "mysql",
-    "tls-rustls",
+    "tls-rustls-aws-lc-rs",
     "time",
     "macros",
 ] }
-sqlx-core = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]

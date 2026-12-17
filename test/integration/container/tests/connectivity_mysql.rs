@@ -257,3 +257,55 @@ async fn sqlx_mysql_guard_ended_by_raw_sql() {
     assert_eq!(ids, vec![2, 3]);
     assert!(!conn.in_transaction(), "no transaction should be tracked");
 }
+
+/// A raw `BEGIN` run through the connection leaves a transaction the guard API
+/// cannot nest inside, so `begin()` must refuse. MySQL commits an open
+/// transaction when a new one starts, which would make the earlier work durable
+/// behind the caller's back.
+#[tokio::test]
+async fn sqlx_mysql_begin_refuses_inside_a_raw_transaction() {
+    use sqlx::{Executor, Row};
+
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxMysql).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = App::new();
+    let mut conn = AwsMySqlConnection::connect(&app, &sqlx_mysql_url(&target))
+        .await
+        .expect("sqlx-mysql connect");
+    conn.execute("CREATE TEMPORARY TABLE raw_begin_guard (id INT PRIMARY KEY)")
+        .await
+        .expect("create temp table");
+
+    conn.execute("BEGIN").await.expect("raw BEGIN");
+    conn.execute("INSERT INTO raw_begin_guard (id) VALUES (1)")
+        .await
+        .expect("insert inside the raw transaction");
+
+    {
+        let message = conn
+            .begin()
+            .await
+            .expect_err("begin must refuse while a transaction is open")
+            .to_string();
+        assert!(message.contains("already open"), "{message}");
+    }
+
+    // The refusal sent nothing, so the row is still uncommitted and the caller
+    // can still roll its own transaction back.
+    conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
+    let remaining: i64 = sqlx::query("SELECT COUNT(*) FROM raw_begin_guard")
+        .fetch_one(&mut conn)
+        .await
+        .expect("count rows")
+        .get(0);
+    assert_eq!(remaining, 0, "the refused begin must not have committed");
+
+    let tx = conn
+        .begin()
+        .await
+        .expect("begin once the raw transaction has ended");
+    tx.rollback().await.expect("rollback");
+}
