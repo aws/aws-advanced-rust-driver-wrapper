@@ -28,10 +28,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::encryption::encryption_service;
-use crate::encryption::errors::EncryptionError;
-use crate::encryption::metadata::ColumnEncryptionConfig;
-use crate::encryption_services::{DataKeyPair, EncryptionServices};
+use crate::plugins::kms_encryption::encryption_service;
+use crate::plugins::kms_encryption::errors::EncryptionError;
+use crate::plugins::kms_encryption::metadata::ColumnEncryptionConfig;
+use crate::plugins::kms_encryption::services::{DataKeyPair, EncryptionServices};
 
 /// Data keys a result needs, keyed by `key_storage.id`.
 ///
@@ -136,14 +136,14 @@ pub fn unverified_action(err: &EncryptionError, return_unverified_data: bool) ->
 #[cfg(all(test, feature = "kms"))]
 mod tests {
     use super::*;
-    use crate::encryption::audit_logger::AuditLogger;
-    use crate::encryption::config::EncryptionConfig;
-    use crate::encryption::encryption_service::encrypt;
-    use crate::encryption::key_management::KeyMetadata;
-    use crate::encryption::metadata::MetadataManager;
-    use crate::encryption::schema_name::SchemaName;
-    use crate::encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
-    use crate::encryption_services::{DataKeySource, InMemoryDataKeySource};
+    use crate::plugins::kms_encryption::audit_logger::AuditLogger;
+    use crate::plugins::kms_encryption::config::EncryptionConfig;
+    use crate::plugins::kms_encryption::encryption_service::encrypt;
+    use crate::plugins::kms_encryption::key_management::KeyMetadata;
+    use crate::plugins::kms_encryption::metadata::MetadataManager;
+    use crate::plugins::kms_encryption::schema_name::SchemaName;
+    use crate::plugins::kms_encryption::services::{DataKeySource, InMemoryDataKeySource};
+    use crate::plugins::kms_encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
     use crate::properties::Properties;
     use jiff::Timestamp;
 

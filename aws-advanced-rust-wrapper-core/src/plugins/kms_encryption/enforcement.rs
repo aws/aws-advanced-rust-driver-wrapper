@@ -33,7 +33,7 @@
 //!
 //! These functions emit SQL; running it is the admin utility's job.
 
-use crate::encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::schema_name::SchemaName;
 
 /// The enforcement function's name, referenced by every per-column trigger.
 pub const ENFORCE_FUNCTION_NAME: &str = "enforce_encrypted_column";

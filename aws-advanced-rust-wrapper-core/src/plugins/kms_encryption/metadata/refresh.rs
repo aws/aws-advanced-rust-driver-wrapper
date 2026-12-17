@@ -24,9 +24,9 @@ use std::sync::Arc;
 
 use jiff::Span;
 
-use crate::encryption::metadata::connection_source::MetadataConnectionSource;
-use crate::encryption::metadata::manager::MetadataManager;
-use crate::encryption::span_to_duration;
+use crate::plugins::kms_encryption::metadata::connection_source::MetadataConnectionSource;
+use crate::plugins::kms_encryption::metadata::manager::MetadataManager;
+use crate::plugins::kms_encryption::span_to_duration;
 
 /// A handle to a running background refresh task.
 ///

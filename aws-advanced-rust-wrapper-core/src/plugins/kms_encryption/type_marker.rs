@@ -17,7 +17,7 @@
 
 use thiserror::Error;
 
-use crate::encryption::errors::EncryptionError;
+use crate::plugins::kms_encryption::errors::EncryptionError;
 
 /// The single byte stored ahead of the ciphertext that records how the plaintext
 /// was serialized, so a decrypted payload can be turned back into a value.

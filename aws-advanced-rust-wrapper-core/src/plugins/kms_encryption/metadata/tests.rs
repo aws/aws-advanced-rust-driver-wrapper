@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use jiff::{Span, Timestamp};
 
 use super::*;
-use crate::encryption::schema_name::SchemaName;
-use crate::encryption::schema_validator::MetadataError;
-use crate::encryption::type_marker::{AES_128_GCM, AES_256_GCM, EncryptionAlgorithm};
+use crate::plugins::kms_encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::schema_validator::MetadataError;
+use crate::plugins::kms_encryption::type_marker::{AES_128_GCM, AES_256_GCM, EncryptionAlgorithm};
 
 /// A mock executor: scripted metadata rows plus a `table.column` → OID map. A
 /// name may map to several OIDs, mirroring same-named tables across schemas.

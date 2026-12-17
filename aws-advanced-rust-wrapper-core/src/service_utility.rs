@@ -251,12 +251,12 @@ where
         .refresh_host_list(plugins.as_slice(), &props)
         .await?;
 
-    // Build per-connection encryption services before the container is assembled,
-    // while the owned handles a dedicated metadata connection needs are still in
-    // scope. Only populated when the KMS plugin is in the chain; non-KMS
-    // connections leave this `None` and are returned unchanged.
+    // Build per-connection encryption services and hand them to the KMS plugin
+    // before the container is assembled, while the owned handles a dedicated
+    // metadata connection needs are still in scope. A chain without the KMS
+    // plugin is left unchanged.
     #[cfg(feature = "kms")]
-    let encryption = attach_encryption_services(
+    attach_encryption_services(
         &plugins,
         Arc::clone(&dialect_arc),
         Arc::clone(&parser_arc),
@@ -284,33 +284,28 @@ where
         credentials_handler,
     );
 
-    #[cfg(feature = "kms")]
-    let container = match encryption {
-        Some(services) => container.with_encryption(services),
-        None => container,
-    };
-
     Ok(container)
 }
 
 /// Whether the built plugin chain contains the KMS encryption plugin.
 #[cfg(feature = "kms")]
 fn chain_has_kms_plugin(plugins: &crate::plugin_manager::PluginChain) -> bool {
-    use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+    use crate::plugins::kms_encryption::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
     plugins
         .as_slice()
         .iter()
         .any(|p| p.plugin_code() == Some(KMS_ENCRYPTION_PLUGIN_CODE))
 }
 
-/// Build per-connection encryption services when the KMS plugin is in the chain.
+/// Build per-connection encryption services and attach them to the KMS plugin
+/// when it is in the chain.
 ///
 /// Builds the resolved configuration (fail-fast), an empty metadata manager, the
 /// real KMS-backed data-key source, and the audit logger, then attaches a
 /// metadata bootstrap carrying a dedicated metadata connection source so the
 /// plugin can lazily validate the schema, load the index, and start the
-/// background refresh on the first statement. When the KMS plugin is absent this
-/// returns `None` and the connection is left untouched.
+/// background refresh on the first statement. When the KMS plugin is absent the
+/// chain is left untouched.
 #[cfg(feature = "kms")]
 #[allow(clippy::too_many_arguments)]
 async fn attach_encryption_services<D, P>(
@@ -324,7 +319,7 @@ async fn attach_encryption_services<D, P>(
     configuration_profile: Option<Arc<ConfigurationProfile<D>>>,
     core_services: Arc<CoreServicesContainer>,
     #[cfg(feature = "iam")] credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
-) -> Result<Option<Arc<crate::encryption_services::EncryptionServices>>, Error>
+) -> Result<(), Error>
 where
     D: DriverDialect + std::fmt::Debug + Clone + 'static,
     P: ConnectionStringParser + Clone + 'static,
@@ -332,16 +327,16 @@ where
     use aws_config::BehaviorVersion;
     use aws_config::Region;
 
-    use crate::encryption::audit_logger::AuditLogger;
-    use crate::encryption::config::EncryptionConfig;
-    use crate::encryption::key_management::{DataKeyCache, KeyManager, SdkKmsClient};
-    use crate::encryption::metadata::{
+    use crate::plugins::kms_encryption::audit_logger::AuditLogger;
+    use crate::plugins::kms_encryption::config::EncryptionConfig;
+    use crate::plugins::kms_encryption::key_management::{DataKeyCache, KeyManager, SdkKmsClient};
+    use crate::plugins::kms_encryption::metadata::{
         MetadataManager, WrapperKeyStorage, WrapperMetadataBootstrap, WrapperMetadataSource,
     };
-    use crate::encryption_services::{EncryptionServices, KeyManagerDataKeySource};
+    use crate::plugins::kms_encryption::services::{EncryptionServices, KeyManagerDataKeySource};
 
     if !chain_has_kms_plugin(plugins) {
-        return Ok(None);
+        return Ok(());
     }
 
     // Fail-fast resolve of the configuration from this connection's properties.
@@ -401,7 +396,12 @@ where
     )
     .with_metadata_bootstrap(Box::new(bootstrap));
 
-    Ok(Some(Arc::new(services)))
+    // The chain was built for this connection a moment ago, so its KMS plugin
+    // has no services yet.
+    let attached =
+        crate::plugins::kms_encryption::attach_encryption_services(plugins, Arc::new(services));
+    debug_assert!(attached, "a freshly built KMS plugin has no services");
+    Ok(())
 }
 
 /// Create a minimal service container for monitors.

@@ -86,7 +86,7 @@ pub enum EncryptionError {
     /// Validating or creating the encryption metadata schema failed. Surfaced
     /// through `EncryptionError` so a single error type reaches callers.
     #[error(transparent)]
-    Metadata(#[from] crate::encryption::schema_validator::MetadataError),
+    Metadata(#[from] crate::plugins::kms_encryption::schema_validator::MetadataError),
 }
 
 /// A failure in key management: a KMS call, retry exhaustion, key storage access,

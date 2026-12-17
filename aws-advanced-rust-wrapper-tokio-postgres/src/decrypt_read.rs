@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use aws_advanced_rust_wrapper_core::{
+use aws_advanced_rust_wrapper_core::plugins::kms_encryption::{
     AuditOp, ColumnEncryptionConfig, EncryptionError, EncryptionServices, ResultKeyCache,
     TypeMarker, UnverifiedAction, build_result_keys, decrypt, peek_value_key_id, unverified_action,
 };
@@ -239,7 +239,9 @@ pub(crate) async fn decrypt_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_advanced_rust_wrapper_core::{EncryptionAlgorithm, KeyMetadata, encrypt};
+    use aws_advanced_rust_wrapper_core::plugins::kms_encryption::{
+        EncryptionAlgorithm, KeyMetadata, encrypt,
+    };
     use jiff::Timestamp;
     use rstest::rstest;
     use std::sync::Mutex;

@@ -25,9 +25,9 @@
 use jiff::Span;
 
 use crate::Error;
-use crate::encryption::schema_name::SchemaName;
-use crate::encryption::span_to_duration;
 use crate::parser::write_mapping::WriteMappingMode;
+use crate::plugins::kms_encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::span_to_duration;
 use crate::properties::{Properties, WrapperProperty};
 
 /// Environment variable consulted first when the region property is unset.
@@ -35,7 +35,7 @@ const AWS_REGION_ENV: &str = "AWS_REGION";
 /// Environment variable consulted after `AWS_REGION` when the property is unset.
 const AWS_DEFAULT_REGION_ENV: &str = "AWS_DEFAULT_REGION";
 
-pub use crate::encryption_properties::{
+pub use crate::plugins::kms_encryption::properties::{
     AUDIT_LOGGING_ENABLED, DATA_KEY_CACHE_ENABLED, DATA_KEY_CACHE_EXPIRATION,
     DATA_KEY_CACHE_MAX_SIZE, KEY_MANAGEMENT_MAX_RETRIES, KEY_MANAGEMENT_RETRY_BACKOFF_BASE,
     KMS_ENDPOINT, KMS_REGION, METADATA_CACHE_ENABLED, METADATA_CACHE_EXPIRATION,

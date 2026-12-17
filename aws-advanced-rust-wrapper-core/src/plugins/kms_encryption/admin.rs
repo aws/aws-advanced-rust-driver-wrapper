@@ -29,14 +29,14 @@
 
 use jiff::Timestamp;
 
-use crate::encryption::enforcement;
-use crate::encryption::errors::KeyManagementError;
-use crate::encryption::key_management::key_manager::{
+use crate::plugins::kms_encryption::enforcement;
+use crate::plugins::kms_encryption::errors::KeyManagementError;
+use crate::plugins::kms_encryption::key_management::key_manager::{
     DEFAULT_KEY_SPEC, KeyManager, KeyMetadata, KeyStorage, KmsCallError, KmsClient,
 };
-use crate::encryption::schema_name::SchemaName;
-use crate::encryption::schema_validator::{MetadataError, SchemaQueryExecutor};
-use crate::encryption::type_marker::EncryptionAlgorithm;
+use crate::plugins::kms_encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::schema_validator::{MetadataError, SchemaQueryExecutor};
+use crate::plugins::kms_encryption::type_marker::EncryptionAlgorithm;
 
 /// Maps a KMS call failure onto a key management error for the admin surface.
 fn kms_error(err: KmsCallError) -> KeyManagementError {

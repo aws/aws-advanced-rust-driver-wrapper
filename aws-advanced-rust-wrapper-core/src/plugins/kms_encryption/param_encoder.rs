@@ -23,8 +23,8 @@
 
 use zeroize::Zeroizing;
 
-use crate::encryption::errors::EncryptionError;
-use crate::encryption::type_marker::TypeMarker;
+use crate::plugins::kms_encryption::errors::EncryptionError;
+use crate::plugins::kms_encryption::type_marker::TypeMarker;
 
 /// A probed parameter: its [`TypeMarker`] and plaintext wire bytes, or `None`
 /// bytes for SQL NULL. The bytes are plaintext, held in [`Zeroizing`] so they are

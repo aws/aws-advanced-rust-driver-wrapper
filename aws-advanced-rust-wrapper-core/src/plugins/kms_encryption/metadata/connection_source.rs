@@ -34,8 +34,8 @@
 use std::future::Future;
 use std::ops::DerefMut;
 
-use crate::encryption::metadata::manager::MetadataQueryExecutor;
-use crate::encryption::schema_validator::MetadataError;
+use crate::plugins::kms_encryption::metadata::manager::MetadataQueryExecutor;
+use crate::plugins::kms_encryption::schema_validator::MetadataError;
 
 /// Supplies a [`MetadataQueryExecutor`] for the span of one metadata operation.
 ///

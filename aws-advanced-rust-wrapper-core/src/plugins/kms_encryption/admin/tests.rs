@@ -24,10 +24,12 @@ use rstest::rstest;
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::encryption::key_management::data_key_cache::DataKeyCache;
-use crate::encryption::key_management::key_manager::{GeneratedKms, KeyMetadata, KeyStorageError};
-use crate::encryption::key_management::retry::KmsFailure;
-use crate::encryption::schema_validator::Row;
+use crate::plugins::kms_encryption::key_management::data_key_cache::DataKeyCache;
+use crate::plugins::kms_encryption::key_management::key_manager::{
+    GeneratedKms, KeyMetadata, KeyStorageError,
+};
+use crate::plugins::kms_encryption::key_management::retry::KmsFailure;
+use crate::plugins::kms_encryption::schema_validator::Row;
 
 const ARN: &str = "arn:aws:kms:us-east-1:111122223333:key/master";
 const NEW_ARN: &str = "arn:aws:kms:us-east-1:111122223333:key/rotated";
@@ -507,5 +509,5 @@ fn split_keeps_dollar_quoted_body_intact() {
 /// The enforcement SQL for the split test, reusing the generator so the test
 /// tracks the real output.
 fn create_enforcement_function_sql_for_test() -> String {
-    crate::encryption::enforcement::create_enforcement_function_sql(&schema())
+    crate::plugins::kms_encryption::enforcement::create_enforcement_function_sql(&schema())
 }

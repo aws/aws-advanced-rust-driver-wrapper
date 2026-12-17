@@ -24,8 +24,7 @@ pub mod federated_auth;
 pub mod gdb;
 pub mod iam;
 pub mod initial_connection_plugin;
-#[cfg(feature = "kms")]
-pub mod kms_encryption_plugin;
+pub mod kms_encryption;
 pub(crate) mod plugin_registry;
 pub(crate) mod plugin_weight_map;
 pub mod read_write_splitting;
@@ -45,8 +44,6 @@ pub use initial_connection_plugin::{
     OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,
     VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
-#[cfg(feature = "kms")]
-pub use kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use read_write_splitting::auto_rw_plugin::{
     AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
 };

@@ -27,11 +27,11 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::encryption::errors::KeyManagementError;
-use crate::encryption::key_management::base64;
-use crate::encryption::key_management::data_key_cache::DataKeyCache;
-use crate::encryption::key_management::retry::{self, KmsFailure};
-use crate::encryption::span_to_duration;
+use crate::plugins::kms_encryption::errors::KeyManagementError;
+use crate::plugins::kms_encryption::key_management::base64;
+use crate::plugins::kms_encryption::key_management::data_key_cache::DataKeyCache;
+use crate::plugins::kms_encryption::key_management::retry::{self, KmsFailure};
+use crate::plugins::kms_encryption::span_to_duration;
 
 /// The length, in bytes, of the HMAC-SHA256 key generated alongside each data
 /// key.
@@ -164,11 +164,14 @@ impl fmt::Debug for KeyMetadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyMetadata")
             .field("id", &self.id)
-            .field("key_id", &crate::encryption::mask_key_id(&self.key_id))
+            .field(
+                "key_id",
+                &crate::plugins::kms_encryption::mask_key_id(&self.key_id),
+            )
             .field("key_name", &self.key_name)
             .field(
                 "master_key_arn",
-                &crate::encryption::mask_arn(&self.master_key_arn),
+                &crate::plugins::kms_encryption::mask_arn(&self.master_key_arn),
             )
             .field("encrypted_data_key", &"[REDACTED]")
             .field("hmac_key", &"[REDACTED]")

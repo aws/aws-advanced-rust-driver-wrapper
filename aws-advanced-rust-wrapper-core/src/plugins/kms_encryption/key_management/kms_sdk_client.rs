@@ -24,8 +24,10 @@ use aws_sdk_kms::primitives::Blob;
 use aws_sdk_kms::types::{DataKeySpec, KeySpec, KeyUsageType};
 use zeroize::Zeroizing;
 
-use crate::encryption::key_management::key_manager::{GeneratedKms, KmsCallError, KmsClient};
-use crate::encryption::key_management::retry::{KmsErrorCode, KmsFailure};
+use crate::plugins::kms_encryption::key_management::key_manager::{
+    GeneratedKms, KmsCallError, KmsClient,
+};
+use crate::plugins::kms_encryption::key_management::retry::{KmsErrorCode, KmsFailure};
 
 /// A [`KmsClient`] backed by the AWS SDK for KMS.
 #[derive(Debug, Clone)]

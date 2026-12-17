@@ -89,7 +89,7 @@ where
 #[cfg(feature = "kms")]
 use crate::decrypt_read::{DecryptedRow, DecryptedValue};
 #[cfg(feature = "kms")]
-use aws_advanced_rust_wrapper_core::TypeMarker;
+use aws_advanced_rust_wrapper_core::plugins::kms_encryption::TypeMarker;
 
 /// An error from reading a value out of an [`Row`].
 ///
@@ -106,7 +106,7 @@ pub enum RowError {
     Driver(tokio_postgres::Error),
     /// A decryption or integrity failure reading an encrypted column.
     #[cfg(feature = "kms")]
-    Encryption(aws_advanced_rust_wrapper_core::EncryptionError),
+    Encryption(aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionError),
     /// Decrypted plaintext could not be decoded into the requested Rust type: an
     /// ordinary type mismatch, like reading a text column as `i32`.
     #[cfg(feature = "kms")]
@@ -161,7 +161,9 @@ pub struct Row {
 /// The connection's encryption services, read once per query and shared by
 /// every row it returns. Zero-sized when the `kms` feature is off.
 #[cfg(feature = "kms")]
-pub(crate) struct EncryptionHandle(Option<Arc<aws_advanced_rust_wrapper_core::EncryptionServices>>);
+pub(crate) struct EncryptionHandle(
+    Option<Arc<aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionServices>>,
+);
 
 /// The connection's encryption services, read once per query and shared by
 /// every row it returns. Zero-sized when the `kms` feature is off.
@@ -176,7 +178,12 @@ impl EncryptionHandle {
         D: DriverDialect + fmt::Debug + 'static,
         P: ConnectionStringParser,
     {
-        Self(container.encryption().cloned())
+        Self(
+            aws_advanced_rust_wrapper_core::plugins::kms_encryption::encryption_services(
+                container.plugins(),
+            )
+            .cloned(),
+        )
     }
 
     /// Read the handle from a connection's service container.
@@ -193,7 +200,8 @@ impl EncryptionHandle {
     #[cfg(feature = "kms")]
     pub(crate) fn services(
         &self,
-    ) -> Option<&Arc<aws_advanced_rust_wrapper_core::EncryptionServices>> {
+    ) -> Option<&Arc<aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionServices>>
+    {
         self.0.as_ref()
     }
 
@@ -219,7 +227,7 @@ impl EncryptionHandle {
         &self,
         sql: &str,
     ) -> Result<(), aws_advanced_rust_wrapper_core::Error> {
-        use aws_advanced_rust_wrapper_core::EncryptionError;
+        use aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionError;
 
         let Some(enc) = self.services() else {
             return Ok(());
@@ -446,7 +454,7 @@ fn decode_plaintext<'a, T>(marker: TypeMarker, plaintext: &'a [u8]) -> Result<T,
 where
     T: FromSql<'a>,
 {
-    use aws_advanced_rust_wrapper_core::EncryptionError;
+    use aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionError;
     use tokio_postgres::types::WrongType;
 
     let Some(wire_ty) = crate::encode_probe::wire_type(marker) else {
@@ -488,6 +496,8 @@ impl fmt::Debug for Row {
 mod tests {
     use super::*;
     use crate::test_support::offline_container;
+    #[cfg(feature = "kms")]
+    use crate::test_support::offline_container_with_encryption;
 
     // A `tokio_postgres::Row` can only come from a server, so value-level and
     // result-shape parity is exercised by the integration-test crate rather than
@@ -542,9 +552,9 @@ mod tests {
     #[cfg(feature = "kms")]
     #[test]
     fn handle_from_container_shares_container_services() {
-        use aws_advanced_rust_wrapper_core::EncryptionServices;
+        use aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionServices;
         let services = Arc::new(EncryptionServices::new_for_tests());
-        let container = offline_container().with_encryption(Arc::clone(&services));
+        let container = offline_container_with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
         assert!(Arc::ptr_eq(handle.services().unwrap(), &services));
     }
@@ -554,11 +564,11 @@ mod tests {
     #[cfg(feature = "kms")]
     #[tokio::test]
     async fn guard_allows_simple_query_when_no_column_is_encrypted() {
-        use aws_advanced_rust_wrapper_core::EncryptionServices;
+        use aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionServices;
         // Services with no configured columns: nothing can read back as
         // ciphertext, so a simple-protocol query is allowed.
         let services = Arc::new(EncryptionServices::new_for_tests());
-        let container = offline_container().with_encryption(Arc::clone(&services));
+        let container = offline_container_with_encryption(Arc::clone(&services));
         let handle = EncryptionHandle::from_container(&container);
         assert!(
             handle
@@ -632,7 +642,7 @@ mod tests {
 mod decode_tests {
     use super::*;
     use crate::encode_probe::encode_param;
-    use aws_advanced_rust_wrapper_core::EncryptionError;
+    use aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionError;
     use rstest::rstest;
     use tokio_postgres::types::ToSql;
 

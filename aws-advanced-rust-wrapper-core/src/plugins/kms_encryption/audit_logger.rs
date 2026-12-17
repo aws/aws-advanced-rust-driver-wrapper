@@ -21,7 +21,7 @@
 
 use jiff::Timestamp;
 
-use crate::encryption::type_marker::EncryptionAlgorithm;
+use crate::plugins::kms_encryption::type_marker::EncryptionAlgorithm;
 
 /// The operation an audit line records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
