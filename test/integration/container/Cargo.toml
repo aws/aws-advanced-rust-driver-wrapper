@@ -25,9 +25,11 @@ description = "Integration test package for the AWS Advanced Rust Driver Wrapper
 
 # Every file in tests/ links into its own binary. With full debuginfo each one is
 # hundreds of MB, and together they exhaust the CI runner's disk mid-link (ld dies
-# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size.
+# with SIGBUS). Line tables keep panic backtraces readable at a fraction of the size,
+# and unpacked split debuginfo skips copying it into each test binary.
 [profile.dev]
 debug = "line-tables-only"
+split-debuginfo = "unpacked"
 incremental = false
 
 # Shared harness for integration tests.
