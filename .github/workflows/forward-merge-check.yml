@@ -1,0 +1,31 @@
+name: Forward merge check
+# Fails a PR into the 2.0.0 branch when the result would not contain every
+# commit on main. Make this a required status check on next/2.0.0 so the
+# branch only ever differs from main by the 2.0.0 changes.
+on:
+  pull_request:
+    branches:
+      - next/2.0.0
+permissions:
+  contents: read
+jobs:
+  contains-main:
+    name: "Contains main"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check that main is an ancestor
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if git merge-base --is-ancestor origin/main HEAD; then
+            echo "This PR contains all of main."
+            exit 0
+          fi
+          echo "::error::next/2.0.0 is behind main. Merge the open 'merge main into next/2.0.0' PR first, then update this branch."
+          echo "Commits on main that are missing:"
+          git log --oneline HEAD..origin/main
+          exit 1

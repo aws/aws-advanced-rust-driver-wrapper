@@ -1,0 +1,73 @@
+name: Forward merge main into 2.0.0
+# Keeps the 2.0.0 development branch from drifting behind main. Every push to
+# main opens (or updates) a PR that merges main into the 2.0.0 branch.
+#
+# Pull requests and pushes made with the default GITHUB_TOKEN do not trigger
+# other workflows, so the required CI would never run on the sync PR. Set the
+# FORWARD_MERGE_TOKEN secret (a GitHub App or fine-grained token with contents
+# and pull-requests write access) so CI runs on it.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: forward-merge-2.0.0
+  cancel-in-progress: false
+env:
+  TARGET_BRANCH: next/2.0.0
+  SYNC_BRANCH: sync/main-into-2.0.0
+jobs:
+  forward-merge:
+    name: "Open forward-merge PR"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORWARD_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Update sync branch and PR
+        env:
+          GH_TOKEN: ${{ secrets.FORWARD_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git ls-remote --exit-code --heads origin "$TARGET_BRANCH" > /dev/null; then
+            echo "$TARGET_BRANCH does not exist yet; nothing to sync."
+            exit 0
+          fi
+          git fetch origin "$TARGET_BRANCH"
+
+          if git merge-base --is-ancestor origin/main "origin/$TARGET_BRANCH"; then
+            echo "$TARGET_BRANCH already contains main."
+            exit 0
+          fi
+
+          pr=$(gh pr list --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --state open \
+            --json number --jq '.[0].number // empty')
+
+          if [[ -z "$pr" ]]; then
+            # No open PR: start the sync branch fresh at the tip of main.
+            git push --force origin "origin/main:refs/heads/$SYNC_BRANCH"
+            gh pr create --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" \
+              --title "chore: merge main into $TARGET_BRANCH" \
+              --body "Forward merge of main into $TARGET_BRANCH. Merge with **Create a merge commit**. Squash or rebase merging drops the link to main and fails the forward-merge check on later PRs."
+            exit 0
+          fi
+
+          # An open PR may carry someone's conflict resolution, so never force
+          # push here. Merge the new main commits on top instead.
+          git fetch origin "$SYNC_BRANCH"
+          git checkout -B "$SYNC_BRANCH" "origin/$SYNC_BRANCH"
+          if git merge --no-edit origin/main; then
+            git push origin "$SYNC_BRANCH"
+          else
+            git merge --abort
+            gh pr comment "$pr" --body "main moved again but could not be merged into \`$SYNC_BRANCH\` automatically. Merge \`origin/main\` into this branch locally and push."
+          fi
