@@ -48,8 +48,9 @@ use crate::properties::Properties;
 use crate::states::session_state_service::SessionStateService;
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS: u64 = 5000;
 
@@ -76,7 +77,7 @@ pub struct PartialPluginService {
 
 impl std::fmt::Debug for PartialPluginService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Ok(state) = self.state.try_lock() {
+        if let Some(state) = self.state.try_lock() {
             f.debug_struct("PartialPluginService")
                 .field("current_host", &state.current_host)
                 .field("host_count", &state.hosts.len())
@@ -137,7 +138,7 @@ impl PartialPluginService {
         timeout_ms: u64,
     ) -> Result<bool, Error> {
         log::debug!("[PartialPluginService] force_refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let provider = self.state.lock().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!(
                 "[PartialPluginService] force_refresh_host_list() - no provider set, skipping"
@@ -159,11 +160,11 @@ impl PartialPluginService {
             Ok(Some(updated_hosts)) => {
                 node_list_diff::update_host_availability(&updated_hosts);
 
-                let current_hosts = self.state.lock().unwrap().hosts.clone();
+                let current_hosts = self.state.lock().hosts.clone();
                 let changes =
                     node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts);
                 if let Some(changes) = changes {
-                    self.state.lock().unwrap().hosts = updated_hosts;
+                    self.state.lock().hosts = updated_hosts;
                     plugin_manager::notify_node_list_changed(plugins, changes);
                 }
                 Ok(true)
@@ -187,19 +188,19 @@ impl HostListProviderService for PartialPluginService {
     }
 
     fn set_host_list_provider(&self, provider: Arc<dyn HostListProvider>) {
-        self.state.lock().unwrap().host_list_provider = Some(provider);
+        self.state.lock().host_list_provider = Some(provider);
     }
 
     fn initial_connection_host_spec(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().initial_connection_host.clone()
+        self.state.lock().initial_connection_host.clone()
     }
 
     fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
-        self.state.lock().unwrap().initial_connection_host = Some(host_spec);
+        self.state.lock().initial_connection_host = Some(host_spec);
     }
 
     fn current_host_spec(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().current_host.clone()
+        self.state.lock().current_host.clone()
     }
 
     fn dialect(&self) -> DatabaseDialect {
@@ -211,19 +212,19 @@ impl HostListProviderService for PartialPluginService {
 
 impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService {
     fn current_host(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().current_host.clone()
+        self.state.lock().current_host.clone()
     }
 
     fn set_current_host(&self, host: HostSpec) {
-        self.state.lock().unwrap().current_host = Some(host);
+        self.state.lock().current_host = Some(host);
     }
 
     fn routed_host_spec(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().routed_host.clone()
+        self.state.lock().routed_host.clone()
     }
 
     fn set_routed_host_spec(&self, host_spec: Option<HostSpec>) {
-        self.state.lock().unwrap().routed_host = host_spec;
+        self.state.lock().routed_host = host_spec;
     }
 
     async fn connect<P>(
@@ -277,12 +278,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {
-        self.state.lock().unwrap().hosts.clone()
+        self.state.lock().hosts.clone()
     }
 
     fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
         let (all_hosts, initial_host) = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock();
             (state.hosts.clone(), state.initial_connection_host.clone())
         };
 
@@ -300,13 +301,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     }
 
     fn set_hosts(&self, hosts: Vec<HostSpec>) {
-        self.state.lock().unwrap().hosts = hosts;
+        self.state.lock().hosts = hosts;
     }
 
     fn writer(&self) -> Option<HostSpec> {
         self.state
             .lock()
-            .unwrap()
             .hosts
             .iter()
             .find(|h| h.role == HostRole::Writer)
@@ -316,7 +316,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     fn readers(&self) -> Vec<HostSpec> {
         self.state
             .lock()
-            .unwrap()
             .hosts
             .iter()
             .filter(|h| h.role == HostRole::Reader)
@@ -325,7 +324,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     }
 
     fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>> {
-        self.state.lock().unwrap().host_list_provider.clone()
+        self.state.lock().host_list_provider.clone()
     }
 
     fn accepts_strategy<P>(
@@ -366,7 +365,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         let hosts_to_change: Vec<HostSpec> = self
             .state
             .lock()
-            .unwrap()
             .hosts
             .iter()
             .filter(|host| {
@@ -413,7 +411,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     }
 
     fn props(&self) -> Properties {
-        self.state.lock().unwrap().props.clone()
+        self.state.lock().props.clone()
     }
 
     fn original_url(&self) -> &str {
@@ -457,12 +455,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
             ));
         };
 
-        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let provider = self.state.lock().host_list_provider.clone();
         let Some(provider) = provider else {
             return Ok(None);
         };
 
-        let props = self.state.lock().unwrap().props.clone();
+        let props = self.state.lock().props.clone();
 
         // First attempt: use refresh (returns cached if valid).
         let topology = provider.refresh(&props).await?;
@@ -504,5 +502,33 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         }
 
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    // A panic while the state lock is held must not disable the lock. A `std` mutex
+    // would be poisoned, and every later `lock().unwrap()` would panic.
+    #[test]
+    fn a_panic_while_holding_the_state_lock_does_not_disable_it() {
+        let service = PartialPluginService::new(
+            Properties::new(),
+            "postgres://localhost/db".to_string(),
+            DatabaseDialect::AuroraPg(AuroraPgDialect),
+        );
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _state = service.state.lock();
+            panic!("panic while holding the state lock");
+        }));
+        assert!(panicked.is_err());
+
+        // Locking again works, and the state is as it was.
+        assert!(service.state.lock().current_host.is_none());
+        assert!(service.state.try_lock().is_some());
     }
 }

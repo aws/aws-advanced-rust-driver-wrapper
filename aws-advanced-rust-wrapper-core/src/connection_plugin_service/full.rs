@@ -46,11 +46,12 @@ use crate::states::{
 };
 use crate::{ConnectionPlugin, HostAvailability};
 use enumset::EnumSet;
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::mem::DropGuard;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Default timeout for topology queries during a force refresh (5 seconds).
@@ -135,8 +136,8 @@ pub struct PluginService<D: DriverDialect> {
     /// Database family, used to derive the driver protocol for provider resolution.
     family: DatabaseFamily,
     /// Session-state tracker. Deliberately **not** inside `state`: applying session state
-    /// to a connection is I/O, so it must be held across `.await`, which the `std` mutex
-    /// guarding `state` must never be (and a `std` guard would make the future `!Send`).
+    /// to a connection is I/O, so it must be held across `.await`, which the blocking mutex
+    /// guarding `state` must never be (and its guard would make the future `!Send`).
     /// A `tokio` mutex can be held across awaits and keeps the future `Send`.
     session_state_service: tokio::sync::Mutex<Box<dyn Send + Sync + SessionStateService>>,
     _transfer_session_state_on_switch: Option<SessionStateFn>,
@@ -149,7 +150,7 @@ pub struct PluginService<D: DriverDialect> {
 
 impl<D: DriverDialect> std::fmt::Debug for PluginService<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Ok(state) = self.state.try_lock() {
+        if let Some(state) = self.state.try_lock() {
             f.debug_struct("PluginService")
                 .field("state", &*state)
                 .field("dialect", &state.dialect)
@@ -234,7 +235,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         &self,
         connect_fn: crate::host_list_provider::MonitoringConnectFn,
     ) {
-        *self.monitoring_connect_fn.lock().unwrap() = Some(connect_fn);
+        *self.monitoring_connect_fn.lock() = Some(connect_fn);
     }
 
     // -- Connection state (short locks only) --
@@ -242,7 +243,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Take the wrapper out of state so it can be moved through the execute
     /// plugin chain without holding the Mutex across `.await`.
     fn take_client_wrapper(&self) -> Option<D::Wrapper> {
-        let result = self.state.lock().unwrap().client_wrapper.take();
+        let result = self.state.lock().client_wrapper.take();
         log::trace!(
             "PluginService::take_client_wrapper() → {}",
             if result.is_some() { "Some" } else { "None" }
@@ -253,7 +254,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// Restore the wrapper previously removed by [`take_client_wrapper`].
     fn set_client_wrapper(&self, wrapper: D::Wrapper) {
         log::trace!("PluginService::set_client_wrapper() — restoring wrapper");
-        self.state.lock().unwrap().client_wrapper = Some(wrapper);
+        self.state.lock().client_wrapper = Some(wrapper);
     }
 
     /// Whether no connection has been registered yet, so the next open is the
@@ -263,12 +264,12 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     /// while a pipeline carries the wrapper, but the current host is registered
     /// with the first connection and stays set.
     fn has_no_registered_connection(&self) -> bool {
-        self.state.lock().unwrap().current_host.is_none()
+        self.state.lock().current_host.is_none()
     }
 
     /// Check if a wrapper is present.
     pub fn has_client_wrapper(&self) -> bool {
-        self.state.lock().unwrap().client_wrapper.is_some()
+        self.state.lock().client_wrapper.is_some()
     }
 
     /// Run a closure with &mut D::Wrapper for sync-only paths (e.g. Drop).
@@ -304,7 +305,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         Fut: Future<Output = (Option<D::Wrapper>, R)>,
     {
         let wrapper = self.take_client_wrapper()?;
-        self.state.lock().unwrap().in_flight_signal = wrapper.abandon_signal();
+        self.state.lock().in_flight_signal = wrapper.abandon_signal();
         let mut call = std::pin::pin!(f(wrapper));
         // Runs only if the call never finished. Declared after `call` so that on
         // cancellation it drops first, and the abandon signal is set before the
@@ -315,7 +316,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // in place, so this is the new connection and is the one to keep.
         let (wrapper, result) = call.as_mut().await;
         DropGuard::dismiss(guard);
-        self.state.lock().unwrap().in_flight_signal = None;
+        self.state.lock().in_flight_signal = None;
         let Some(wrapper) = wrapper else {
             log::debug!("PluginService::with_client_wrapper_async(): the call closed its wrapper");
             return Some(result);
@@ -335,7 +336,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     ///
     /// Idempotent: the first reason recorded is kept.
     pub fn request_dispose(&self, reason: impl Into<String>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         if state.dispose_reason.is_none() {
             let reason = reason.into();
             log::debug!("PluginService::request_dispose() — {reason}");
@@ -345,17 +346,17 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
     /// Why the connection was disposed, if it was.
     pub fn dispose_reason(&self) -> Option<String> {
-        self.state.lock().unwrap().dispose_reason.clone()
+        self.state.lock().dispose_reason.clone()
     }
 
     fn dispose_requested(&self) -> bool {
-        self.state.lock().unwrap().dispose_reason.is_some()
+        self.state.lock().dispose_reason.is_some()
     }
 
     // -- Connection properties --
 
     pub fn set_props(&self, props: Properties) {
-        self.state.lock().unwrap().props = props;
+        self.state.lock().props = props;
     }
 
     // -- Connect pipelines (use free functions from plugin_manager) --
@@ -377,7 +378,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         skip: Option<PluginType>,
     ) -> EnumSet<NodeChangeOptions> {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock();
             state.client_wrapper = Some(wrapper);
             state.current_host = Some(host);
             // The disposal verdict belongs to the connection that was disposed,
@@ -452,7 +453,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         let new_signal = new_wrapper.abandon_signal();
         let old_wrapper = current.replace(new_wrapper);
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock();
             state.current_host = Some(new_host);
             // The in-flight call now carries the new connection, so cancelling it
             // must abandon this one.
@@ -551,11 +552,11 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), Error> {
         let (db_dialect, props) = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock();
             (state.dialect, state.props.clone())
         };
 
-        let connect_fn = self.monitoring_connect_fn.lock().unwrap().clone();
+        let connect_fn = self.monitoring_connect_fn.lock().clone();
         let provider = crate::host_list_provider::create_host_list_provider(
             db_dialect,
             &props,
@@ -563,7 +564,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             connect_fn,
             core_services,
         )?;
-        self.state.lock().unwrap().host_list_provider = Some(provider);
+        self.state.lock().host_list_provider = Some(provider);
         self.refresh_host_list(plugins, &props).await
     }
 
@@ -582,7 +583,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     ) -> Result<(), Error> {
         // 1. Read current state (short lock)
         let (current_dialect, can_update) = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock();
             (state.dialect, state.can_update_dialect)
         };
 
@@ -598,7 +599,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         // 3. Atomically update state (short lock)
         let dialect_changed = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock();
             let changed = state.dialect != confirmed;
             state.dialect = confirmed;
             state.is_dialect_confirmed = true;
@@ -627,14 +628,14 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // This and the unchanged-topology line below are per-call: a failover polls
         // here ten times a second, so at debug they bury everything else.
         log::trace!("[PluginService] refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let provider = self.state.lock().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!("[PluginService] refresh_host_list() - no provider set, skipping");
             return Ok(());
         };
         let updated_hosts = provider.refresh(props).await?;
 
-        let current_hosts = self.state.lock().unwrap().hosts.clone();
+        let current_hosts = self.state.lock().hosts.clone();
         if updated_hosts == current_hosts {
             log::trace!(
                 "[PluginService] refresh_host_list() - topology unchanged ({} hosts)",
@@ -662,7 +663,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         if let Some(changes) =
             node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts)
         {
-            self.state.lock().unwrap().hosts = updated_hosts;
+            self.state.lock().hosts = updated_hosts;
             plugin_manager::notify_node_list_changed(plugins, changes);
         }
 
@@ -697,7 +698,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         timeout_ms: u64,
     ) -> Result<bool, Error> {
         log::debug!("[PluginService] force_refresh_host_list() called");
-        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let provider = self.state.lock().host_list_provider.clone();
         let Some(provider) = provider else {
             log::debug!("[PluginService] force_refresh_host_list() - no provider set, skipping");
             return Ok(false);
@@ -715,11 +716,11 @@ impl<D: DriverDialect + 'static> PluginService<D> {
 
         node_list_diff::update_host_availability(&updated_hosts);
 
-        let current_hosts = self.state.lock().unwrap().hosts.clone();
+        let current_hosts = self.state.lock().hosts.clone();
         if let Some(changes) =
             node_list_diff::compute_node_list_changes(&current_hosts, &updated_hosts)
         {
-            self.state.lock().unwrap().hosts = updated_hosts;
+            self.state.lock().hosts = updated_hosts;
             plugin_manager::notify_node_list_changed(plugins, changes);
         }
 
@@ -746,7 +747,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
             return;
         }
         let reason = CANCELLED_CALL_REASON;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         // The call stopped mid-request, so the connection it carries must be
         // closed rather than returned to a pool or kept alive.
         if let Some(signal) = state.in_flight_signal.take() {
@@ -771,41 +772,41 @@ impl<D: DriverDialect + 'static> HostListProviderService for PluginService<D> {
     }
 
     fn set_host_list_provider(&self, provider: Arc<dyn HostListProvider>) {
-        self.state.lock().unwrap().host_list_provider = Some(provider);
+        self.state.lock().host_list_provider = Some(provider);
     }
 
     fn initial_connection_host_spec(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().initial_connection_host.clone()
+        self.state.lock().initial_connection_host.clone()
     }
 
     fn set_initial_connection_host_spec(&self, host_spec: HostSpec) {
-        self.state.lock().unwrap().initial_connection_host = Some(host_spec);
+        self.state.lock().initial_connection_host = Some(host_spec);
     }
 
     fn current_host_spec(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().current_host.clone()
+        self.state.lock().current_host.clone()
     }
 
     fn dialect(&self) -> DatabaseDialect {
-        self.state.lock().unwrap().dialect
+        self.state.lock().dialect
     }
 }
 
 impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     fn current_host(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().current_host.clone()
+        self.state.lock().current_host.clone()
     }
 
     fn set_current_host(&self, host: HostSpec) {
-        self.state.lock().unwrap().current_host = Some(host);
+        self.state.lock().current_host = Some(host);
     }
 
     fn routed_host_spec(&self) -> Option<HostSpec> {
-        self.state.lock().unwrap().routed_host.clone()
+        self.state.lock().routed_host.clone()
     }
 
     fn set_routed_host_spec(&self, host_spec: Option<HostSpec>) {
-        self.state.lock().unwrap().routed_host = host_spec;
+        self.state.lock().routed_host = host_spec;
     }
 
     async fn connect<P>(
@@ -858,7 +859,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {
-        self.state.lock().unwrap().hosts.clone()
+        self.state.lock().hosts.clone()
     }
 
     fn hosts(&self, core_services: &CoreServicesContainer) -> Vec<HostSpec> {
@@ -880,13 +881,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     }
 
     fn set_hosts(&self, hosts: Vec<HostSpec>) {
-        self.state.lock().unwrap().hosts = hosts;
+        self.state.lock().hosts = hosts;
     }
 
     fn writer(&self) -> Option<HostSpec> {
         self.state
             .lock()
-            .unwrap()
             .hosts
             .iter()
             .find(|h| h.role == HostRole::Writer)
@@ -896,7 +896,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     fn readers(&self) -> Vec<HostSpec> {
         self.state
             .lock()
-            .unwrap()
             .hosts
             .iter()
             .filter(|h| h.role == HostRole::Reader)
@@ -905,7 +904,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     }
 
     fn host_list_provider(&self) -> Option<Arc<dyn HostListProvider>> {
-        self.state.lock().unwrap().host_list_provider.clone()
+        self.state.lock().host_list_provider.clone()
     }
 
     fn accepts_strategy<P>(
@@ -938,15 +937,15 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     }
 
     fn dialect(&self) -> DatabaseDialect {
-        self.state.lock().unwrap().dialect
+        self.state.lock().dialect
     }
 
     fn is_dialect_confirmed(&self) -> bool {
-        self.state.lock().unwrap().is_dialect_confirmed
+        self.state.lock().is_dialect_confirmed
     }
 
     fn props(&self) -> Properties {
-        self.state.lock().unwrap().props.clone()
+        self.state.lock().props.clone()
     }
 
     fn original_url(&self) -> &str {
@@ -956,7 +955,6 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     fn transaction_state(&self) -> TransactionState {
         self.state
             .lock()
-            .unwrap()
             .client_wrapper
             .as_ref()
             .map(|w| w.transaction_state())
@@ -1021,7 +1019,7 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
     }
 
     async fn get_host_role(&self, executor: &mut dyn QueryExecutor) -> Result<HostRole, Error> {
-        let dialect = self.state.lock().unwrap().dialect;
+        let dialect = self.state.lock().dialect;
         dialect.host_role(executor).await
     }
 
@@ -1029,18 +1027,18 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PluginService<D> {
         &self,
         executor: &mut dyn QueryExecutor,
     ) -> Result<Option<HostSpec>, Error> {
-        let dialect = self.state.lock().unwrap().dialect;
+        let dialect = self.state.lock().dialect;
         let host_id_pair = dialect.host_id(executor).await?;
         let Some((instance_id, instance_name)) = host_id_pair else {
             return Ok(None);
         };
 
-        let provider = self.state.lock().unwrap().host_list_provider.clone();
+        let provider = self.state.lock().host_list_provider.clone();
         let Some(provider) = provider else {
             return Ok(None);
         };
 
-        let props = self.state.lock().unwrap().props.clone();
+        let props = self.state.lock().props.clone();
 
         // Refresh topology from provider (returns cached if valid).
         let mut topology = provider.refresh(&props).await?;
@@ -1069,6 +1067,7 @@ mod tests {
     use crate::tests::mock::MockWrapper;
     use crate::tests::plugin_env::{PluginEnv, host};
     use rstest::rstest;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     const OLD_HOST: &str = "instance-1.xyz.us-east-1.rds.amazonaws.com";
     const NEW_HOST: &str = "instance-2.xyz.us-east-1.rds.amazonaws.com";
@@ -1115,6 +1114,56 @@ mod tests {
         let mut wrapper = MockWrapper::new();
         wrapper.inner_mut().push(marker);
         wrapper
+    }
+
+    // A panic while the state lock is held must not disable the lock. A `std` mutex
+    // would be poisoned, and every later `lock().unwrap()` would panic.
+    #[tokio::test]
+    async fn a_panic_while_holding_the_state_lock_does_not_disable_it() {
+        let env = PluginEnv::new(OLD_HOST, [])
+            .connected(OLD_HOST, HostRole::Writer, false)
+            .await;
+        let service = env.holder.expect_full();
+        let had_connection = service.has_client_wrapper();
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _state = service.state.lock();
+            panic!("panic while holding the state lock");
+        }));
+        assert!(panicked.is_err());
+
+        // Locking again works, and the state is as it was.
+        assert_eq!(service.has_client_wrapper(), had_connection);
+        assert!(service.state.try_lock().is_some());
+    }
+
+    // `with_client_wrapper_mut` puts the connection back from a drop guard, so that
+    // runs while a panic in the closure unwinds. It must not panic itself there: a
+    // second panic during unwinding aborts the process. Panicking under the state
+    // lock first is what would have poisoned a `std` mutex.
+    #[tokio::test]
+    async fn a_panicking_closure_still_gets_its_connection_back() {
+        let env = PluginEnv::new(OLD_HOST, [])
+            .connected(OLD_HOST, HostRole::Writer, false)
+            .await;
+        let service = env.holder.expect_full();
+        assert!(
+            service.has_client_wrapper(),
+            "the fixture holds a connection"
+        );
+
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _state = service.state.lock();
+            panic!("panic while holding the state lock");
+        }));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            service.with_client_wrapper_mut(|_| {
+                panic!("panic in the closure");
+            });
+        }));
+
+        assert!(panicked.is_err());
+        assert!(service.has_client_wrapper(), "the connection was put back");
     }
 
     // A switch while a pipeline holds the connection replaces the carried wrapper,
