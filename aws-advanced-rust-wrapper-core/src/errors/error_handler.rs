@@ -19,7 +19,10 @@
 
 /// The category of a classified database error.
 ///
-/// Priority: Login > Network (e.g., "08004" is Login, not Network).
+/// A SQL state can belong to more than one category: PostgreSQL "08004" is both
+/// a network and a login error. [`ErrorHandler::classify`] reports a single
+/// category with Login taking priority, so code that acts on one category should
+/// use the matching predicate (e.g. [`ErrorHandler::is_network_error`]) instead.
 /// If a SQL state doesn't match any known category, returns [`ErrorCategory::None`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,7 +53,26 @@ pub trait ErrorHandler: Send + Sync {
     /// For MySQL read-only detection, `error_code` is required (MySQL uses
     /// the generic "HY000" state with specific error codes for read-only violations).
     /// For PostgreSQL, `error_code` is ignored.
+    ///
+    /// When a SQL state belongs to several categories, Login wins.
     fn classify(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory;
+
+    /// Whether the error is a network/connectivity failure, regardless of any
+    /// other category it also belongs to.
+    fn is_network_error(&self, sql_state: &str, error_code: Option<u32>) -> bool {
+        self.classify(sql_state, error_code) == ErrorCategory::Network
+    }
+
+    /// Whether the error is an authentication/authorization failure, regardless
+    /// of any other category it also belongs to.
+    fn is_login_error(&self, sql_state: &str, error_code: Option<u32>) -> bool {
+        self.classify(sql_state, error_code) == ErrorCategory::Login
+    }
+
+    /// Whether the error is a write attempted on a read-only connection.
+    fn is_read_only_error(&self, sql_state: &str, error_code: Option<u32>) -> bool {
+        self.classify(sql_state, error_code) == ErrorCategory::ReadOnly
+    }
 }
 
 fn _assert_dyn_compatible(_: &dyn ErrorHandler) {}

@@ -174,6 +174,8 @@ mod tests {
 
     // PostgreSQL SQL states, matching PgErrorHandler.
     const SQL_STATE_NETWORK: &str = "08006";
+    const SQL_STATE_CONNECTION_REJECTED: &str = "08004";
+    const SQL_STATE_LOGIN: &str = "28P01";
     const SQL_STATE_READ_ONLY: &str = "25006";
     const SQL_STATE_SYNTAX: &str = "42601";
 
@@ -346,10 +348,20 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_network_error_triggers_a_switch() {
+    #[rstest]
+    #[case::connection_failure(SQL_STATE_NETWORK)]
+    // A writer rejecting connections during a failover reports "08004", which is
+    // also a login error. It must still trigger a switch.
+    #[case::connection_rejected(SQL_STATE_CONNECTION_REJECTED)]
+    fn a_network_error_triggers_a_switch(#[case] sql_state: &str) {
         let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
-        assert!(triggers_switch(&initialized(&env), &env, SQL_STATE_NETWORK));
+        assert!(triggers_switch(&initialized(&env), &env, sql_state));
+    }
+
+    #[test]
+    fn a_login_only_error_does_not_trigger_a_switch() {
+        let env = PluginEnv::new(WRITER_CLUSTER, []).topology(two_host_topology());
+        assert!(!triggers_switch(&initialized(&env), &env, SQL_STATE_LOGIN));
     }
 
     #[test]
