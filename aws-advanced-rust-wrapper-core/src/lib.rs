@@ -26,6 +26,7 @@ pub(crate) mod app;
 #[cfg(feature = "iam")]
 pub(crate) mod authentication;
 pub mod client_wrapper;
+pub mod connection_lifetime_error;
 pub mod connection_props;
 pub mod connection_provider;
 pub(crate) mod connection_url_parser;
@@ -84,6 +85,7 @@ pub use authentication::{
     SharedCredentialsProvider,
 };
 pub use client_wrapper::{AbandonSignal, ClientWrapper, SessionStateMutable, TransactionState};
+pub use connection_lifetime_error::ConnectionLifetimeError;
 pub use connection_plugin_service::{PartialPluginService, PluginServiceHolder};
 pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};

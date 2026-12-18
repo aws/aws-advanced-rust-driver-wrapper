@@ -32,6 +32,7 @@ use aws_advanced_rust_wrapper_core::{
 use futures_core::future::BoxFuture;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlTransactionManager};
 use sqlx::{ConnectOptions, Connection, Executor, TransactionManager};
+use tokio::time::Instant;
 
 /// sqlx MySQL connection wrapper serving both the direct and pooled paths.
 pub enum SqlxMySqlConnectionWrapper {
@@ -41,6 +42,7 @@ pub enum SqlxMySqlConnectionWrapper {
         conn: MySqlConnection,
         tx_state: TransactionState,
         session_values: SessionValues,
+        created_at: Instant,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut MySqlConnection` and returns the connection on drop.
@@ -53,6 +55,7 @@ pub enum SqlxMySqlConnectionWrapper {
         guard: Box<dyn PooledConn<MySqlConnection>>,
         tx_state: TransactionState,
         session_values: SessionValues,
+        created_at: Instant,
     },
 }
 
@@ -78,6 +81,7 @@ impl SqlxMySqlConnectionWrapper {
                 conn,
                 tx_state: TransactionState::None,
                 session_values: SessionValues::default(),
+                created_at: Instant::now(),
             })
         })
     }
@@ -95,11 +99,16 @@ impl SqlxMySqlConnectionWrapper {
     }
 
     /// Build the `Pooled` variant from a checked-out pool-neutral guard.
+    ///
+    /// The age starts at checkout rather than at the pool's own open, because
+    /// the pool decides how long it keeps a physical connection and a reader
+    /// here cannot see that.
     pub fn from_pool_guard(guard: Box<dyn PooledConn<MySqlConnection>>) -> Self {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
             session_values: SessionValues::default(),
+            created_at: Instant::now(),
         }
     }
 
@@ -202,6 +211,12 @@ impl ClientWrapper for SqlxMySqlConnectionWrapper {
         }
     }
 
+    fn created_at(&self) -> Option<Instant> {
+        match self {
+            Self::Direct { created_at, .. } | Self::Pooled { created_at, .. } => Some(*created_at),
+        }
+    }
+
     fn set_transaction_state(&mut self, state: TransactionState) {
         match self {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state = state,
@@ -245,6 +260,7 @@ impl std::fmt::Debug for SqlxMySqlConnectionWrapper {
                 conn,
                 tx_state,
                 session_values,
+                ..
             } => f
                 .debug_struct("SqlxMySqlConnectionWrapper::Direct")
                 .field("conn", conn)

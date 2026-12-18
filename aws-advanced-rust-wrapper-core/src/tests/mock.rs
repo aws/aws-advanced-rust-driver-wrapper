@@ -35,6 +35,7 @@ use crate::properties::Properties;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::time::Instant;
 
 // ─── DriverDialect mock (requires hand-written due to GAT) ──────────────────
 
@@ -50,6 +51,9 @@ pub struct MockWrapper {
     /// Whether `set_read_only` never completes, like a connection that stopped
     /// responding.
     read_only_hangs: bool,
+    /// Stands in for the moment a real driver opened the socket, so a test on a
+    /// paused clock can age one wrapper without aging another.
+    created_at: Instant,
 }
 
 impl MockWrapper {
@@ -61,6 +65,7 @@ impl MockWrapper {
             abandon: None,
             read_only_calls: Arc::default(),
             read_only_hangs: false,
+            created_at: Instant::now(),
         }
     }
 
@@ -136,6 +141,9 @@ impl ClientWrapper for MockWrapper {
     }
     fn abandon_signal(&self) -> Option<crate::client_wrapper::AbandonSignal> {
         self.abandon.clone()
+    }
+    fn created_at(&self) -> Option<Instant> {
+        Some(self.created_at)
     }
 }
 #[derive(Debug, Clone)]
