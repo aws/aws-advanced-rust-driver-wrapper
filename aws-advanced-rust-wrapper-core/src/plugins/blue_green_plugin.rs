@@ -30,7 +30,6 @@ use crate::core_services_container::CoreServicesContainer;
 use crate::db_method::{self, DBMethod};
 use crate::driver_dialect::DriverDialect;
 use crate::errors::Error;
-use crate::errors::error_handler::ErrorCategory;
 use crate::host_info::HostSpec;
 use crate::host_info::HostSpecBuilder;
 use crate::host_list_provider::MonitoringConnectFn;
@@ -502,21 +501,18 @@ impl BlueGreenPlugin {
         }
     }
 
-    /// Classify a connect error to determine if it's a login/auth failure.
-    /// Login errors should not be retried during substitute routing.
-    fn classify_connect_error(&self, error: &Error) -> ErrorCategory {
+    /// Whether a connect error is a login/auth failure. Login errors are not
+    /// retried during substitute routing. An error without a SQL state is not.
+    fn is_login_connect_error(&self, error: &Error) -> bool {
         let info = error.error_info();
-        match info.sql_state.as_deref() {
-            Some(sql_state) => {
-                let provider = self.get_provider();
-                let dialect = provider
-                    .as_ref()
-                    .map(|p| p.database_dialect())
-                    .unwrap_or(crate::database_dialect::DatabaseDialect::Unknown);
-                crate::error_manager::classify(dialect, sql_state, info.error_code)
-            }
-            None => ErrorCategory::Network,
-        }
+        info.sql_state.as_deref().is_some_and(|sql_state| {
+            let dialect = self
+                .get_provider()
+                .as_ref()
+                .map(|p| p.database_dialect())
+                .unwrap_or(crate::database_dialect::DatabaseDialect::Unknown);
+            crate::error_manager::is_login_error(dialect, sql_state, info.error_code)
+        })
     }
 
     /// First rule matching `host` and `role`, or `None` for pass-through.
@@ -673,7 +669,7 @@ impl BlueGreenPlugin {
                     return Ok(conn);
                 }
                 Err(e) => {
-                    if self.classify_connect_error(&e) != ErrorCategory::Login {
+                    if !self.is_login_connect_error(&e) {
                         return Err(e);
                     }
                     log::debug!(
@@ -780,7 +776,7 @@ impl BlueGreenPlugin {
                         Err(e) => {
                             // A login failure will not resolve by retrying the same
                             // substitute host, so surface it directly.
-                            if self.classify_connect_error(&e) == ErrorCategory::Login {
+                            if self.is_login_connect_error(&e) {
                                 self.end_hold_time();
                                 return Err(e);
                             }
