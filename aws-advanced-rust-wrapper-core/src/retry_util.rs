@@ -118,7 +118,8 @@ where
     let updated_allowed_hosts = allowed_hosts();
     if let Some(mut updated_allowed_hosts) = updated_allowed_hosts {
         // Make a copy of hosts and set their availability.
-        let host_availability_strategy = HostAvailabilityStrategy::from_properties(props).unwrap();
+        let host_availability_strategy =
+            HostAvailabilityStrategy::from_properties(props).map_err(Error::configuration)?;
         updated_allowed_hosts = updated_allowed_hosts
             .iter()
             .map(|x| {
@@ -324,4 +325,65 @@ where
     } else {
         "the failover budget was spent before any host could be attempted"
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_info::host_availability::{
+        DEFAULT_HOST_AVAILABILITY_STRATEGY, HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME,
+        HOST_AVAILABILITY_STRATEGY_MAX_RETRIES,
+    };
+    use crate::tests::plugin_env::{PluginEnv, StagedProvider, host};
+    use rstest::rstest;
+
+    const WRITER: &str = "writer.cluster-xyz.us-east-1.rds.amazonaws.com";
+
+    // A host-availability setting that fails validation surfaces as a
+    // configuration error from writer failover instead of a panic.
+    #[rstest]
+    #[case::zero_max_retries("0", "30", "host_availability_strategy_max_retries")]
+    #[case::zero_initial_backoff("5", "0", "host_availability_strategy_initial_backoff_time")]
+    #[tokio::test]
+    async fn test_get_writer_connection_invalid_host_availability_returns_configuration_error(
+        #[case] max_retries: &str,
+        #[case] initial_backoff: &str,
+        #[case] offending_property: &str,
+    ) {
+        let env = PluginEnv::new(WRITER, [false])
+            .provider(StagedProvider::fetching(vec![host(
+                WRITER,
+                HostRole::Writer,
+            )]))
+            .prop(
+                DEFAULT_HOST_AVAILABILITY_STRATEGY.name,
+                "exponential_backoff",
+            )
+            .prop(HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.name, max_retries)
+            .prop(
+                HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME.name,
+                initial_backoff,
+            );
+        let ctx = env.ctx();
+
+        let result = get_writer_connection(
+            &env.plugins,
+            &env.holder,
+            &env.props,
+            None,
+            true,
+            Instant::now() + Duration::from_secs(5),
+            &ctx,
+        )
+        .await;
+
+        match result {
+            Err(Error::Configuration(msg)) => assert!(
+                msg.contains(offending_property),
+                "unexpected message: {msg}"
+            ),
+            Err(other) => panic!("expected a configuration error, got {other:?}"),
+            Ok(_) => panic!("expected a configuration error, got a connection"),
+        }
+    }
 }
