@@ -23,7 +23,7 @@ use jiff::Span;
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::encryption::key_management::retry::{KmsErrorCode, KmsFailure};
+use crate::plugins::kms_encryption::key_management::retry::{KmsErrorCode, KmsFailure};
 
 /// A scripted KMS mock: each call pops the next programmed outcome. Outcomes may
 /// be a success or a classified failure, letting a test drive retry behavior

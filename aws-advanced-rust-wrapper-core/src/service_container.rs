@@ -33,8 +33,6 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
-#[cfg(feature = "kms")]
-use crate::encryption_services::EncryptionServices;
 use crate::events::EventPublisher;
 use crate::monitoring::MonitorService;
 use crate::pipeline_context::PipelineContext;
@@ -66,8 +64,6 @@ pub struct FullServiceContainer<D: DriverDialect, P> {
     connection_provider_manager: ConnectionProviderManager<D>,
     #[cfg(feature = "iam")]
     credentials_handler: Option<Arc<dyn AwsCredentialsProviderHandler>>,
-    #[cfg(feature = "kms")]
-    encryption: Option<Arc<EncryptionServices>>,
 }
 
 impl<D, P> std::fmt::Debug for FullServiceContainer<D, P>
@@ -118,16 +114,7 @@ where
             connection_provider_manager,
             #[cfg(feature = "iam")]
             credentials_handler,
-            #[cfg(feature = "kms")]
-            encryption: None,
         }
-    }
-
-    /// Attach per-connection encryption services to this container.
-    #[cfg(feature = "kms")]
-    pub fn with_encryption(mut self, encryption: Arc<EncryptionServices>) -> Self {
-        self.encryption = Some(encryption);
-        self
     }
 
     // -- Pipeline context builder --
@@ -137,7 +124,7 @@ where
     /// Clones the current properties from `plugin_service` into the context.
     /// This snapshot is used for the duration of the pipeline call.
     pub fn pipeline_context(&self) -> PipelineContext<'_, D, P> {
-        let ctx = PipelineContext::new(
+        PipelineContext::new(
             self.plugin_service.props(),
             &self.driver_dialect,
             &self.parser,
@@ -146,10 +133,7 @@ where
             &self.connection_provider_manager,
             #[cfg(feature = "iam")]
             self.credentials_handler.as_deref(),
-        );
-        #[cfg(feature = "kms")]
-        let ctx = ctx.with_encryption(self.encryption.as_deref());
-        ctx
+        )
     }
 
     /// Get the connection provider manager.
@@ -205,12 +189,6 @@ where
     #[cfg(feature = "iam")]
     pub fn credentials_handler(&self) -> Option<&dyn AwsCredentialsProviderHandler> {
         self.credentials_handler.as_deref()
-    }
-
-    /// Get the per-connection encryption services, if any were configured.
-    #[cfg(feature = "kms")]
-    pub fn encryption(&self) -> Option<&Arc<EncryptionServices>> {
-        self.encryption.as_ref()
     }
 
     // -- Setters for late initialization --
@@ -351,28 +329,6 @@ mod tests {
         assert!(std::ptr::eq(ctx.driver_dialect, container.driver_dialect()));
         // Verify parser points to the container's parser
         assert!(std::ptr::eq(ctx.parser, container.parser()));
-    }
-
-    // -- Encryption --
-
-    #[cfg(feature = "kms")]
-    #[rstest]
-    fn new_container_has_no_encryption(container: TestContainer) {
-        assert!(container.encryption().is_none());
-        assert!(container.pipeline_context().encryption().is_none());
-    }
-
-    #[cfg(feature = "kms")]
-    #[rstest]
-    fn with_encryption_reaches_pipeline_context(container: TestContainer) {
-        let services = Arc::new(EncryptionServices::new_for_tests());
-        let container = container.with_encryption(Arc::clone(&services));
-        assert!(Arc::ptr_eq(container.encryption().unwrap(), &services));
-        // The context borrows the Arc's contents, so compare by the services address.
-        assert!(std::ptr::eq(
-            container.pipeline_context().encryption().unwrap(),
-            services.as_ref()
-        ));
     }
 
     // -- Debug --

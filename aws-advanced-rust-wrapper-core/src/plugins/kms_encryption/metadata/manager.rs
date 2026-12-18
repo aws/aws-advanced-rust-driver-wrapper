@@ -23,10 +23,10 @@ use tokio::time::Instant;
 use jiff::Timestamp;
 use zeroize::Zeroizing;
 
-use crate::encryption::key_management::KeyMetadata;
-use crate::encryption::schema_name::SchemaName;
-use crate::encryption::schema_validator::MetadataError;
-use crate::encryption::type_marker::EncryptionAlgorithm;
+use crate::plugins::kms_encryption::key_management::KeyMetadata;
+use crate::plugins::kms_encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::schema_validator::MetadataError;
+use crate::plugins::kms_encryption::type_marker::EncryptionAlgorithm;
 
 /// How one encrypted column is configured: the algorithm, the key that protects
 /// it, and when the configuration was written.
@@ -101,11 +101,14 @@ impl std::fmt::Debug for MetadataRow {
             .field("key_id", &self.key_id)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
-            .field("key_uuid", &crate::encryption::mask_key_id(&self.key_uuid))
+            .field(
+                "key_uuid",
+                &crate::plugins::kms_encryption::mask_key_id(&self.key_uuid),
+            )
             .field("key_name", &self.key_name)
             .field(
                 "master_key_arn",
-                &crate::encryption::mask_arn(&self.master_key_arn),
+                &crate::plugins::kms_encryption::mask_arn(&self.master_key_arn),
             )
             .field("encrypted_data_key", &"[REDACTED]")
             .field("hmac_key", &"[REDACTED]")

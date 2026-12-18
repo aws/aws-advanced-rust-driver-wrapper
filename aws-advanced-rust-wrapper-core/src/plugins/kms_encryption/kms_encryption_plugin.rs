@@ -30,6 +30,7 @@
 //! base table directly.
 
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 
@@ -37,20 +38,21 @@ use crate::connection_props::ConnectionStringParser;
 use crate::db_method;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::encryption::audit_logger::AuditOp;
-use crate::encryption::config::EncryptionConfig;
-use crate::encryption::encryption_service;
-use crate::encryption::errors::EncryptionError;
-use crate::encryption::param_encoder::ParamEncoder;
-use crate::encryption_services::EncryptionServices;
 use crate::errors::Error;
 use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::sql_context::{AnalysisLimitation, SqlContext};
 use crate::pipeline_context::PipelineContext;
+use crate::plugin_manager::PluginChain;
 use crate::plugins::connection_plugin::{
     ConnectionPlugin as ConnectionPluginEnum, ExecuteFunc, ExecuteOutput,
 };
 use crate::plugins::connection_plugin_trait::ConnectionPlugin;
+use crate::plugins::kms_encryption::audit_logger::AuditOp;
+use crate::plugins::kms_encryption::config::EncryptionConfig;
+use crate::plugins::kms_encryption::encryption_service;
+use crate::plugins::kms_encryption::errors::EncryptionError;
+use crate::plugins::kms_encryption::param_encoder::ParamEncoder;
+use crate::plugins::kms_encryption::services::EncryptionServices;
 use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
 /// Plugin code used in `wrapper_plugins` to enable client-side column encryption.
@@ -62,19 +64,35 @@ pub const KMS_ENCRYPTION_PLUGIN_CODE: &str = ConnectionPluginEnum::KMS_ENCRYPTIO
 /// analysis the SQL parser recorded in the pipeline `SqlContext`. Before each
 /// statement it makes sure the connection's metadata index is loaded and
 /// current. The plugin chain is built per connection, so a plugin instance is
-/// per connection.
+/// per connection, and it owns that connection's [`EncryptionServices`].
 pub struct KmsEncryptionPlugin {
     subscribed_methods: HashSet<&'static str>,
     config: EncryptionConfig,
+    /// Set once at connect time, after the open pipeline has run: building the
+    /// services needs the connected host and the confirmed database dialect.
+    services: OnceLock<Arc<EncryptionServices>>,
 }
 
 impl KmsEncryptionPlugin {
-    /// A plugin for the given resolved encryption configuration.
+    /// A plugin for the given resolved encryption configuration, with no
+    /// services attached yet.
     pub fn new(config: EncryptionConfig) -> Self {
         Self {
             subscribed_methods: HashSet::from([db_method::ALL]),
             config,
+            services: OnceLock::new(),
         }
+    }
+
+    /// This connection's encryption services, if they have been attached.
+    pub fn services(&self) -> Option<&Arc<EncryptionServices>> {
+        self.services.get()
+    }
+
+    /// Attaches this connection's encryption services. Returns `false`, leaving
+    /// the existing services in place, when services were already attached.
+    pub fn attach_services(&self, services: Arc<EncryptionServices>) -> bool {
+        self.services.set(services).is_ok()
     }
 
     /// Makes sure the metadata index is loaded and not older than the cache
@@ -84,16 +102,36 @@ impl KmsEncryptionPlugin {
     /// background refresh); later statements only check the index's age, see
     /// [`EncryptionServices::ensure_metadata_current`]. With no services (plugin
     /// enabled but nothing attached) this is a no-op.
-    async fn ensure_initialized<D, P>(&self, ctx: &PipelineContext<'_, D, P>) -> Result<(), Error>
-    where
-        D: DriverDialect + 'static,
-        P: ConnectionStringParser + 'static,
-    {
-        if let Some(services) = ctx.encryption() {
+    async fn ensure_initialized(&self) -> Result<(), Error> {
+        if let Some(services) = self.services() {
             services.ensure_metadata_current().await?;
         }
         Ok(())
     }
+}
+
+/// The encryption services of the KMS encryption plugin in `plugins`, or `None`
+/// when the chain has no KMS plugin or its services are not attached.
+pub fn encryption_services(plugins: &PluginChain) -> Option<&Arc<EncryptionServices>> {
+    kms_plugin(plugins).and_then(KmsEncryptionPlugin::services)
+}
+
+/// Attaches `services` to the KMS encryption plugin in `plugins`. Returns
+/// `false` when the chain has no KMS plugin or its services were already
+/// attached.
+pub fn attach_encryption_services(
+    plugins: &PluginChain,
+    services: Arc<EncryptionServices>,
+) -> bool {
+    kms_plugin(plugins).is_some_and(|plugin| plugin.attach_services(services))
+}
+
+/// The KMS encryption plugin in `plugins`, if the chain has one.
+fn kms_plugin(plugins: &PluginChain) -> Option<&KmsEncryptionPlugin> {
+    plugins.as_slice().iter().find_map(|plugin| match plugin {
+        ConnectionPluginEnum::KmsEncryptionPlugin(kms) => Some(kms.as_ref()),
+        _ => None,
+    })
 }
 
 /// Whether `execute` must refuse the statement because its SQL analysis is
@@ -162,7 +200,7 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
         P: ConnectionStringParser + 'static,
         D::Wrapper: 'a,
     {
-        if let Err(e) = self.ensure_initialized(ctx).await {
+        if let Err(e) = self.ensure_initialized().await {
             return (Some(wrapper), Err(e));
         }
 
@@ -173,7 +211,7 @@ impl ConnectionPlugin for KmsEncryptionPlugin {
 
         // Only a call carrying encryption services can encrypt; without them
         // (the plugin is enabled but no services were attached yet) pass through.
-        let Some(services) = ctx.encryption() else {
+        let Some(services) = self.services() else {
             return execute_func(wrapper).await;
         };
 
@@ -473,15 +511,19 @@ fn unsupported(description: &str) -> Error {
 #[cfg(all(test, feature = "kms"))]
 mod tests {
     use super::*;
-    use crate::encryption::MetadataManager;
-    use crate::encryption::audit_logger::AuditLogger;
-    use crate::encryption::metadata::{MetadataQueryExecutor, MetadataRow};
-    use crate::encryption::param_encoder::EncodedParam;
-    use crate::encryption::schema_name::SchemaName;
-    use crate::encryption::schema_validator::MetadataError;
-    use crate::encryption::type_marker::{AES_256_GCM, EncryptionAlgorithm, TypeMarker};
-    use crate::encryption_services::{DataKeyFuture, DataKeySource, InMemoryDataKeySource};
     use crate::parser::statement_type::StatementType;
+    use crate::plugins::kms_encryption::MetadataManager;
+    use crate::plugins::kms_encryption::audit_logger::AuditLogger;
+    use crate::plugins::kms_encryption::metadata::{MetadataQueryExecutor, MetadataRow};
+    use crate::plugins::kms_encryption::param_encoder::EncodedParam;
+    use crate::plugins::kms_encryption::schema_name::SchemaName;
+    use crate::plugins::kms_encryption::schema_validator::MetadataError;
+    use crate::plugins::kms_encryption::services::{
+        DataKeyFuture, DataKeySource, InMemoryDataKeySource,
+    };
+    use crate::plugins::kms_encryption::type_marker::{
+        AES_256_GCM, EncryptionAlgorithm, TypeMarker,
+    };
     use crate::properties::Properties;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -656,7 +698,7 @@ mod tests {
     impl DataKeySource for RecordingKeySource {
         fn data_key_for<'a>(
             &'a self,
-            config: &'a crate::encryption::ColumnEncryptionConfig,
+            config: &'a crate::plugins::kms_encryption::ColumnEncryptionConfig,
         ) -> DataKeyFuture<'a> {
             self.requested.lock().unwrap().push(config.key_id);
             Box::pin(async {
@@ -1063,7 +1105,7 @@ mod tests {
     impl DataKeySource for ArcKeySource {
         fn data_key_for<'a>(
             &'a self,
-            config: &'a crate::encryption::ColumnEncryptionConfig,
+            config: &'a crate::plugins::kms_encryption::ColumnEncryptionConfig,
         ) -> DataKeyFuture<'a> {
             self.0.data_key_for(config)
         }
@@ -1260,5 +1302,103 @@ mod tests {
             .await
             .unwrap();
         assert!(plan.is_empty());
+    }
+
+    // -- Services ownership ---------------------------------------------------
+
+    use crate::plugin_manager::build_plugin_chain;
+    use crate::tests::mock::MockDialect;
+    use rstest::rstest;
+
+    /// A built chain for `wrapper_plugins`, with the region the KMS factory needs.
+    fn chain(wrapper_plugins: &str) -> PluginChain {
+        let mut props = Properties::new();
+        props.set("wrapper_plugins", wrapper_plugins);
+        props.set("encryption_kms_region", "us-east-1");
+        build_plugin_chain::<MockDialect>(&props, None, &[]).expect("chain builds")
+    }
+
+    #[rstest]
+    fn new_plugin_has_no_services() {
+        assert!(KmsEncryptionPlugin::new(test_config()).services().is_none());
+    }
+
+    #[rstest]
+    fn attach_services_sets_once_and_keeps_the_first() {
+        let plugin = KmsEncryptionPlugin::new(test_config());
+        let first = Arc::new(EncryptionServices::new_for_tests());
+        let second = Arc::new(EncryptionServices::new_for_tests());
+
+        assert!(plugin.attach_services(Arc::clone(&first)));
+        assert!(!plugin.attach_services(Arc::clone(&second)));
+        assert!(Arc::ptr_eq(plugin.services().unwrap(), &first));
+    }
+
+    #[rstest]
+    fn chain_without_kms_plugin_has_no_services_and_refuses_attach() {
+        let plugins = chain("sql_parser");
+        assert!(encryption_services(&plugins).is_none());
+        assert!(!attach_encryption_services(
+            &plugins,
+            Arc::new(EncryptionServices::new_for_tests())
+        ));
+    }
+
+    #[rstest]
+    fn services_attached_to_the_chain_are_read_back() {
+        let plugins = chain("sql_parser,kms_encryption");
+        assert!(encryption_services(&plugins).is_none());
+
+        let services = Arc::new(EncryptionServices::new_for_tests());
+        assert!(attach_encryption_services(&plugins, Arc::clone(&services)));
+        assert!(Arc::ptr_eq(
+            encryption_services(&plugins).unwrap(),
+            &services
+        ));
+    }
+
+    /// A plugin with no services passes the statement through after the
+    /// analysis backstop instead of failing.
+    #[tokio::test]
+    async fn execute_without_services_passes_through() {
+        use crate::connection_plugin_service::{PluginService, PluginServiceHolder};
+        use crate::connection_provider::ConnectionProviderManager;
+        use crate::core_services_container::CoreServicesContainer;
+        use crate::driver_dialect::DatabaseFamily;
+        use crate::tests::mock::{MockParser, MockWrapper};
+
+        let plugin = KmsEncryptionPlugin::new(test_config());
+        let holder = PluginServiceHolder::Full(
+            PluginService::<MockDialect>::new(
+                Properties::new(),
+                "mock://db:5432".to_string(),
+                DatabaseFamily::Postgres,
+                None,
+            )
+            .unwrap(),
+        );
+        let cpm = ConnectionProviderManager::new();
+        let ctx = PipelineContext::new(
+            Properties::new(),
+            &MockDialect,
+            &MockParser,
+            &holder,
+            Arc::new(CoreServicesContainer::new()),
+            &cpm,
+            #[cfg(feature = "iam")]
+            None,
+        );
+        let method = DBMethod::new(db_method::EXECUTE, false, false, false, false);
+        let next: ExecuteFunc<'_, MockDialect> = Box::new(|w: MockWrapper| {
+            Box::pin(async move {
+                let result: crate::plugins::connection_plugin::AnyResult = Box::new(());
+                (Some(w), Ok(result))
+            })
+        });
+        let (wrapper, result) = plugin
+            .execute(&[], MockWrapper::new(), &method, &ctx, next)
+            .await;
+        assert!(wrapper.is_some());
+        assert!(result.is_ok());
     }
 }

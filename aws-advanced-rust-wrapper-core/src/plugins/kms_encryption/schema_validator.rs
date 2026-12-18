@@ -25,7 +25,7 @@
 use thiserror::Error;
 
 use crate::Error;
-use crate::encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::schema_name::SchemaName;
 
 /// The `key_storage` table name.
 const KEY_STORAGE_TABLE: &str = "key_storage";
@@ -93,7 +93,7 @@ pub enum MetadataError {
 
 impl From<MetadataError> for Error {
     fn from(err: MetadataError) -> Self {
-        Error::Encryption(crate::encryption::errors::EncryptionError::Metadata(err))
+        Error::Encryption(crate::plugins::kms_encryption::errors::EncryptionError::Metadata(err))
     }
 }
 

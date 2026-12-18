@@ -29,7 +29,7 @@ use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 use crate::plugins::iam::iam_auth_plugin::IamAuthPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
-use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
+use crate::plugins::kms_encryption::kms_encryption_plugin::KmsEncryptionPlugin;
 use crate::plugins::read_write_splitting::auto_rw_plugin::{
     AUTO_READ_WRITE_SPLITTING_CODE, AutoReadWriteSplittingPlugin,
 };
@@ -129,10 +129,11 @@ impl PluginRegistry {
         registry.register(
             ConnectionPlugin::KMS_ENCRYPTION_CODE,
             Box::new(|_| {
-                let config = crate::encryption::config::EncryptionConfig::from_properties(
-                    &crate::properties::Properties::new(),
-                    |_| Some("us-east-1".to_string()),
-                )?;
+                let config =
+                    crate::plugins::kms_encryption::config::EncryptionConfig::from_properties(
+                        &crate::properties::Properties::new(),
+                        |_| Some("us-east-1".to_string()),
+                    )?;
                 Ok(ConnectionPlugin::KmsEncryptionPlugin(Box::new(
                     KmsEncryptionPlugin::new(config),
                 )))
