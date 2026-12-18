@@ -77,7 +77,12 @@ rstest = "0.29"
 # wrapped data key for storage, and rand for the per-key HMAC secret. Pinned to
 # the versions the core crate already resolves under its `kms` feature.
 aws-config = { version = "1.11.0", features = ["behavior-version-latest"] }
-aws-sdk-kms = { version = "1", features = ["behavior-version-latest"] }
+# Default features off: they pull the end-of-life rustls 0.21 / hyper 0.14 stack.
+aws-sdk-kms = { version = "1", default-features = false, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+] }
 base64 = "0.23"
 rand = "0.10"
 
