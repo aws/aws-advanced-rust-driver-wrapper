@@ -2,16 +2,16 @@ name: Forward merge main into 2.0.0
 # Keeps the 2.0.0 development branch from drifting behind main. Every push to
 # main opens (or updates) a PR that merges main into the 2.0.0 branch.
 #
-# Pull requests and pushes made with the default GITHUB_TOKEN do not trigger
-# other workflows, so the required CI would never run on the sync PR. Set the
-# FORWARD_MERGE_TOKEN secret (a GitHub App or fine-grained token with contents
-# and pull-requests write access) so CI runs on it.
+# Pushes and PRs made with GITHUB_TOKEN do not trigger pull_request workflows,
+# so this job starts Main CI and the forward-merge check on the sync branch
+# itself through workflow_dispatch.
 on:
   workflow_dispatch:
   push:
     branches:
       - main
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 concurrency:
@@ -29,14 +29,18 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.FORWARD_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Update sync branch and PR
         env:
-          GH_TOKEN: ${{ secrets.FORWARD_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          run_checks() {
+            gh workflow run main.yml --ref "$SYNC_BRANCH"
+            gh workflow run forward-merge-check.yml --ref "$SYNC_BRANCH"
+          }
 
           if ! git ls-remote --exit-code --heads origin "$TARGET_BRANCH" > /dev/null; then
             echo "$TARGET_BRANCH does not exist yet; nothing to sync."
@@ -57,7 +61,8 @@ jobs:
             git push --force origin "origin/main:refs/heads/$SYNC_BRANCH"
             gh pr create --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" \
               --title "chore: merge main into $TARGET_BRANCH" \
-              --body "Forward merge of main into $TARGET_BRANCH. Merge with **Create a merge commit**. Squash or rebase merging drops the link to main and fails the forward-merge check on later PRs."
+              --body "Forward merge of main into $TARGET_BRANCH. Merge with **Create a merge commit**. Squash merging drops the link to main and fails the forward-merge check on later PRs."
+            run_checks
             exit 0
           fi
 
@@ -67,6 +72,7 @@ jobs:
           git checkout -B "$SYNC_BRANCH" "origin/$SYNC_BRANCH"
           if git merge --no-edit origin/main; then
             git push origin "$SYNC_BRANCH"
+            run_checks
           else
             git merge --abort
             gh pr comment "$pr" --body "main moved again but could not be merged into \`$SYNC_BRANCH\` automatically. Merge \`origin/main\` into this branch locally and push."

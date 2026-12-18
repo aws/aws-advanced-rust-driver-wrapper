@@ -2,7 +2,11 @@ name: Forward merge check
 # Fails a PR into the 2.0.0 branch when the result would not contain every
 # commit on main. Make this a required status check on next/2.0.0 so the
 # branch only ever differs from main by the 2.0.0 changes.
+#
+# workflow_dispatch lets the forward-merge workflow run this check on the sync
+# branch, since PRs it opens with GITHUB_TOKEN do not trigger pull_request.
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - next/2.0.0
