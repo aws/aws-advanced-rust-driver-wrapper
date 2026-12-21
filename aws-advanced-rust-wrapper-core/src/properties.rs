@@ -188,6 +188,23 @@ impl WrapperProperty {
             .and_then(|v| v.parse().ok())
     }
 
+    /// Port value inside the TCP range. `None` when the property is absent, or when
+    /// its value is not a number from 1 to 65535. A wider value is rejected rather
+    /// than truncated, so a connection never goes to a port nobody asked for.
+    pub fn get_port(&self, props: &Properties) -> Option<u16> {
+        let raw = props.get(self.name).or(self.default_value)?;
+        match raw.parse::<u16>() {
+            Ok(port) if port != crate::host_info::NO_PORT => Some(port),
+            _ => {
+                log::warn!(
+                    "Ignoring the '{}' value '{raw}': a port must be a number from 1 to 65535.",
+                    self.name
+                );
+                None
+            }
+        }
+    }
+
     /// Millisecond value that must be positive. Falls back to `default_ms` when the
     /// property is absent, unparseable, negative, or zero.
     pub fn get_positive_ms(&self, props: &Properties, default_ms: u64) -> u64 {
@@ -359,6 +376,11 @@ mod tests {
     }
 
     #[fixture]
+    fn port_wrapper_prop() -> WrapperProperty {
+        WrapperProperty::new("port_prop", None, "A port property")
+    }
+
+    #[fixture]
     fn required_wrapper_prop() -> WrapperProperty {
         WrapperProperty::required("required_prop", None, "A required prop")
     }
@@ -455,6 +477,30 @@ mod tests {
         let mut props = Properties::new();
         props.set("int_prop", "99999999999999999999999");
         assert_eq!(int_wrapper_prop().get_i64(&props), None);
+    }
+
+    // -- get_port --
+
+    #[rstest]
+    #[case::in_range("3306", Some(3306))]
+    #[case::highest("65535", Some(65535))]
+    #[case::lowest("1", Some(1))]
+    #[case::zero("0", None)]
+    #[case::negative("-1", None)]
+    #[case::above_u16_max("70000", None)]
+    #[case::u16_max_plus_one("65536", None)]
+    #[case::non_numeric("not_a_number", None)]
+    #[case::empty("", None)]
+    fn get_port_accepts_only_the_tcp_range(#[case] value: &str, #[case] expected: Option<u16>) {
+        let mut props = Properties::new();
+        props.set("port_prop", value);
+        assert_eq!(port_wrapper_prop().get_port(&props), expected);
+    }
+
+    #[rstest]
+    fn get_port_returns_none_when_not_set() {
+        let props = Properties::new();
+        assert_eq!(port_wrapper_prop().get_port(&props), None);
     }
 
     // -- get_positive_ms --

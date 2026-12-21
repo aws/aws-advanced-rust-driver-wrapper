@@ -104,6 +104,7 @@ impl ConnectionStringParser for SqlxMySqlConnectionStringParser {
 mod tests {
     use super::*;
     use aws_advanced_rust_wrapper_core::ConnectionStringParser;
+    use aws_advanced_rust_wrapper_core::driver_dialect::DatabaseFamily;
     use rstest::*;
 
     fn base_props() -> Properties {
@@ -112,6 +113,35 @@ mod tests {
         property_definition::PASSWORD.set(&mut props, "secret");
         property_definition::DATABASE.set(&mut props, "test_db");
         props
+    }
+
+    #[rstest]
+    fn build_url_from_props_uses_the_target_the_bag_names() {
+        let mut props = base_props();
+        property_definition::HOST.set(&mut props, "db.example.com");
+        property_definition::PORT.set(&mut props, "3307");
+
+        let url =
+            SqlxMySqlConnectionStringParser.build_url_from_props(&props, DatabaseFamily::Mysql);
+
+        assert!(url.contains("@db.example.com:3307/"), "{url}");
+    }
+
+    #[rstest]
+    #[case::absent(None)]
+    #[case::out_of_range(Some("70000"))]
+    #[case::negative(Some("-1"))]
+    fn build_url_from_props_falls_back_to_the_default_port(#[case] port: Option<&str>) {
+        let mut props = base_props();
+        property_definition::HOST.set(&mut props, "db.example.com");
+        if let Some(port) = port {
+            property_definition::PORT.set(&mut props, port);
+        }
+
+        let url =
+            SqlxMySqlConnectionStringParser.build_url_from_props(&props, DatabaseFamily::Mysql);
+
+        assert!(url.contains("@db.example.com:3306/"), "{url}");
     }
 
     #[test]

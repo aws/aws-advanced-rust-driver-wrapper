@@ -25,7 +25,7 @@ use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_wrapper_core::db_method::{self, DBMethod};
 use aws_advanced_rust_wrapper_core::{
     ClientWrapper, CreateWrapperFuture, driver_dialect::DatabaseFamily,
-    driver_dialect::DriverDialect, properties::Properties, property_definition,
+    driver_dialect::DriverDialect, properties::Properties,
 };
 use tokio_postgres::Socket;
 
@@ -80,11 +80,8 @@ where
     }
 
     fn create_client_wrapper(&self, props: &Properties) -> CreateWrapperFuture<'_, Self::Wrapper> {
-        let host = property_definition::HOST
-            .get_string(props)
-            .unwrap_or("localhost");
-        let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
-        let conn_str = TokioPgConnectionStringParser.build_url(props, host, port);
+        let conn_str =
+            TokioPgConnectionStringParser.build_url_from_props(props, self.database_family());
         let tls = self.tls.clone();
         Box::pin(async move {
             TokioPgClientWrapper::connect(&conn_str, tls)

@@ -33,6 +33,8 @@ use std::borrow::Cow;
 
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
+use crate::database_dialect::DatabaseDialect;
+use crate::driver_dialect::DatabaseFamily;
 use crate::properties::{Properties, is_masked};
 
 /// Characters escaped inside a URL's userinfo component.
@@ -152,6 +154,22 @@ pub trait ConnectionStringParser: Send + Sync + std::fmt::Debug {
     /// secret-valued property means a credential in cleartext. An implementor that
     /// forwards them unfiltered leaks wrapper configuration into the driver.
     fn build_url(&self, props: &Properties, host: &str, port: u16) -> String;
+
+    /// Build a connection string for the host and port the bag already names, using
+    /// `default_port` when it names no usable port.
+    ///
+    /// Use this when the target is whatever the properties say. To aim a connection at
+    /// a host the bag does not name — the one a failover or routing plugin chose — call
+    /// [`Self::build_url`] with that host instead.
+    fn build_url_from_props(&self, props: &Properties, family: DatabaseFamily) -> String {
+        let host = crate::property_definition::HOST
+            .get_string(props)
+            .unwrap_or("localhost");
+        let port = crate::property_definition::PORT
+            .get_port(props)
+            .unwrap_or_else(|| DatabaseDialect::default_port_for(family));
+        self.build_url(props, host, port)
+    }
 }
 
 #[cfg(test)]
