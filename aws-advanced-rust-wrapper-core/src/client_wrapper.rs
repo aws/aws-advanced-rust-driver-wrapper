@@ -23,6 +23,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use tokio::time::Instant;
+
 /// Future returned by ClientWrapper::rollback. Boxed to match the crate's
 /// async-in-trait style and to keep the trait usable behind generic bounds.
 pub type RollbackFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
@@ -205,6 +207,14 @@ pub trait ClientWrapper: SessionStateMutable + fmt::Debug {
     /// `None` means dropping the wrapper already closes the socket, so no extra
     /// step is needed.
     fn abandon_signal(&self) -> Option<AbandonSignal> {
+        None
+    }
+
+    /// When this physical connection was opened.
+    ///
+    /// `None` means the wrapper does not track it, and a reader that needs an
+    /// age treats the connection as having none.
+    fn created_at(&self) -> Option<Instant> {
         None
     }
 }

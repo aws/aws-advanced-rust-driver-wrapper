@@ -23,6 +23,7 @@ pub mod mysql_error_handler;
 pub mod pg_error_handler;
 pub mod sql_state;
 
+use crate::connection_lifetime_error::ConnectionLifetimeError;
 use crate::connection_url_parser::ConnectionUrlParseError;
 #[cfg(feature = "kms")]
 use crate::encryption::{EncryptionError, KeyManagementError};
@@ -104,6 +105,11 @@ pub enum Error {
     /// A driver-level error (always carries ErrorInfo).
     #[error(transparent)]
     Driver(#[from] DriverError),
+
+    /// A connection reached its configured maximum lifetime and the pending
+    /// operation was not executed.
+    #[error(transparent)]
+    ConnectionLifetime(#[from] ConnectionLifetimeError),
 
     /// A configuration or infrastructure error.
     #[error("{0}")]

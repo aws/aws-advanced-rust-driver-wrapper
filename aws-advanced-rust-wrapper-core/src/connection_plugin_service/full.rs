@@ -19,6 +19,7 @@
 //! All locks are short-lived (never held across .await) to prevent deadlocks.
 
 use crate::client_wrapper::{AbandonSignal, ClientWrapper, TransactionState};
+use crate::connection_lifetime_error::ConnectionLifetimeError;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
 use crate::connection_props::ConnectionStringParser;
 use crate::core_services_container::CoreServicesContainer;
@@ -104,13 +105,31 @@ pub struct PipelineState<D: DriverDialect> {
     pub(crate) can_update_dialect: bool,
     /// Set by a plugin that has determined the current connection must not be used
     /// again. The wrapper is dropped instead of restored when the in-flight call
-    /// returns, and the reason is reported for every call afterwards, until a new
-    /// connection is installed.
-    pub(crate) dispose_reason: Option<String>,
+    /// returns, and the reason's error is returned to every call afterwards,
+    /// until a new connection is installed.
+    pub(crate) dispose_reason: Option<DisposeReason>,
     /// Abandon signal of the wrapper an in-flight call is carrying. Updated when
     /// a plugin switches connections mid-call, so a cancelled call abandons the
     /// connection it actually holds.
     pub(crate) in_flight_signal: Option<AbandonSignal>,
+}
+
+/// Why a plugin disposed of the connection. Stored instead of the `Error` it
+/// produces, because `Error` is not `Clone` and each call made afterwards needs
+/// its own.
+#[derive(Debug, Clone)]
+pub(crate) enum DisposeReason {
+    Configuration(String),
+    LifetimeExpired,
+}
+
+impl DisposeReason {
+    pub(crate) fn to_error(&self) -> Error {
+        match self {
+            Self::Configuration(reason) => Error::configuration(reason.clone()),
+            Self::LifetimeExpired => ConnectionLifetimeError::Expired.into(),
+        }
+    }
 }
 
 impl<D: DriverDialect> std::fmt::Debug for PipelineState<D> {
@@ -335,17 +354,23 @@ impl<D: DriverDialect + 'static> PluginService<D> {
     ///
     /// Idempotent: the first reason recorded is kept.
     pub fn request_dispose(&self, reason: impl Into<String>) {
+        self.request_dispose_reason(DisposeReason::Configuration(reason.into()));
+    }
+
+    /// Like [`request_dispose`](Self::request_dispose), but every later call fails
+    /// with `reason`'s error, so callers can match on its type.
+    pub(crate) fn request_dispose_reason(&self, reason: DisposeReason) {
         let mut state = self.state.lock().unwrap();
         if state.dispose_reason.is_none() {
-            let reason = reason.into();
-            log::debug!("PluginService::request_dispose() — {reason}");
+            log::debug!("PluginService::request_dispose() — {}", reason.to_error());
             state.dispose_reason = Some(reason);
         }
     }
 
-    /// Why the connection was disposed, if it was.
-    pub fn dispose_reason(&self) -> Option<String> {
-        self.state.lock().unwrap().dispose_reason.clone()
+    /// The error for a call made after the connection was disposed, if it was.
+    pub fn dispose_error(&self) -> Option<Error> {
+        let reason = self.state.lock().unwrap().dispose_reason.clone();
+        reason.map(|reason| reason.to_error())
     }
 
     fn dispose_requested(&self) -> bool {
@@ -758,7 +783,7 @@ impl<D: DriverDialect + 'static> PluginService<D> {
         // dispose of it on the next call.
         if state.client_wrapper.is_none() && state.dispose_reason.is_none() {
             log::warn!("PluginService: {reason}");
-            state.dispose_reason = Some(reason.to_string());
+            state.dispose_reason = Some(DisposeReason::Configuration(reason.to_string()));
         }
     }
 }

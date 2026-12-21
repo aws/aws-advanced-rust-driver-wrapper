@@ -30,6 +30,7 @@ use aws_advanced_rust_wrapper_core::{
     AbandonSignal, ClientWrapper, Error, PooledConn, SessionStateMutable, TransactionState,
 };
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_postgres::Socket;
 
 /// Background task that owns a direct connection's socket.
@@ -70,6 +71,7 @@ pub enum TokioPgClientWrapper {
         connection_task: ConnectionTask,
         tx_state: TransactionState,
         session_values: SessionValues,
+        created_at: Instant,
     },
     /// A pooled connection held behind a pool-neutral guard. The guard yields
     /// `&mut tokio_postgres::Client` and returns the connection on drop.
@@ -77,6 +79,7 @@ pub enum TokioPgClientWrapper {
         guard: Box<dyn PooledConn<tokio_postgres::Client>>,
         tx_state: TransactionState,
         session_values: SessionValues,
+        created_at: Instant,
     },
 }
 
@@ -98,15 +101,21 @@ impl TokioPgClientWrapper {
             connection_task: ConnectionTask::new(connection_handle),
             tx_state: TransactionState::None,
             session_values: SessionValues::default(),
+            created_at: Instant::now(),
         })
     }
 
     /// Build the `Pooled` variant from a checked-out pool-neutral guard.
+    ///
+    /// The age starts at checkout rather than at the pool's own open, because
+    /// the pool decides how long it keeps a physical connection and a reader
+    /// here cannot see that.
     pub fn from_pool_guard(guard: Box<dyn PooledConn<tokio_postgres::Client>>) -> Self {
         Self::Pooled {
             guard,
             tx_state: TransactionState::None,
             session_values: SessionValues::default(),
+            created_at: Instant::now(),
         }
     }
 
@@ -180,6 +189,12 @@ impl ClientWrapper for TokioPgClientWrapper {
     fn transaction_state(&self) -> TransactionState {
         match self {
             Self::Direct { tx_state, .. } | Self::Pooled { tx_state, .. } => *tx_state,
+        }
+    }
+
+    fn created_at(&self) -> Option<Instant> {
+        match self {
+            Self::Direct { created_at, .. } | Self::Pooled { created_at, .. } => Some(*created_at),
         }
     }
 
