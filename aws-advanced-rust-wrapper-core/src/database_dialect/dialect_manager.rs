@@ -72,6 +72,7 @@ pub fn get_dialect(
                 DatabaseDialect::valid_codes().join(", ")
             ))
         })?;
+        log_resolved(dialect, "the wrapper_dialect property", false);
         return Ok(DialectInfo {
             dialect,
             can_update: false,
@@ -80,6 +81,7 @@ pub fn get_dialect(
     }
 
     if let Some(cached) = get_cached_dialect(url) {
+        log_resolved(cached, "the endpoint dialect cache", false);
         return Ok(DialectInfo {
             dialect: cached,
             can_update: false,
@@ -90,6 +92,7 @@ pub fn get_dialect(
     let host = props.get("host").unwrap_or("localhost");
     let is_postgres = family == DatabaseFamily::Postgres;
     let (dialect, can_update) = DatabaseDialect::guess_from_host(host, is_postgres);
+    log_resolved(dialect, "the host name", can_update);
     Ok(DialectInfo {
         dialect,
         can_update,
@@ -125,6 +128,17 @@ pub async fn get_dialect_on_connect(
 
     cache_dialect(original_url, host_url, confirmed);
     Ok(confirmed)
+}
+
+/// Records which dialect a connection resolved to and where the answer came from.
+///
+/// Every resolution path logs here, because a dialect that is confirmed without a probe
+/// otherwise reaches no log line at all and an operator cannot tell which one was chosen.
+fn log_resolved(dialect: DatabaseDialect, source: &'static str, can_update: bool) {
+    log::debug!(
+        "[DialectManager] get_dialect() - resolved '{}' from {source}, upgradable: {can_update}",
+        dialect.code()
+    );
 }
 
 fn get_cached_dialect(url: &str) -> Option<DatabaseDialect> {
