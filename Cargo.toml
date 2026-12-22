@@ -26,8 +26,9 @@ documentation = "https://aws.github.io/aws-advanced-wrapper-docs/"
 # Versions shared by several member crates, declared once so they move together.
 # Members inherit with `{ workspace = true }` and add their own features.
 [workspace.dependencies]
-# The sqlx wrappers need `Connection::is_in_transaction`, added in 0.8.5.
-sqlx = "0.8.6"
+# Declared once so every member resolves the same sqlx. The driver crates put
+# sqlx types in their public API, so two versions here would not interoperate.
+sqlx = "0.9.1"
 
 # Full debuginfo makes target/ grow to hundreds of GB. Line tables keep panic
 # backtraces readable, and unpacked split debuginfo skips copying it into each

@@ -55,7 +55,18 @@ futures-core = "0.3"
 futures-util = "0.3"
 jiff = "1.0"
 log = "0.4"
-sqlx = { workspace = true, features = ["runtime-tokio", "mysql", "tls-rustls-aws-lc-rs", "time"] }
+# `macros` is named explicitly because it turns on `sqlx-core/offline`, which
+# gates `Executor::describe`. That method is required, not provided, and Cargo
+# unifies features across the whole graph: any dependent taking sqlx with its
+# defaults turns `offline` on here too. Naming it keeps the condition constant,
+# so the `describe` implementations in this crate always match the trait.
+sqlx = { workspace = true, features = [
+    "runtime-tokio",
+    "mysql",
+    "tls-rustls-aws-lc-rs",
+    "time",
+    "macros",
+] }
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]

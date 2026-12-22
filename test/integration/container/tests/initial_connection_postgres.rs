@@ -153,7 +153,7 @@ async fn sqlx_landing(
     let mut conn = AwsPgConnection::connect(&app, &url)
         .await
         .expect("sqlx-postgres connect through the wrapper");
-    let row = sqlx::query(sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .fetch_one(&mut conn)
         .await
         .expect("instance-id query");

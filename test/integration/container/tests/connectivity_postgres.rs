@@ -77,7 +77,7 @@ async fn assert_sqlx_connectivity(info: &TestEnvironmentInfo, target: &Target) {
 
     match instance_id_sql(info.request.engine, info.request.deployment) {
         Some(sql) => {
-            let row = sqlx::query(sql)
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_one(&mut conn)
                 .await
                 .expect("instance-id query");
@@ -181,7 +181,10 @@ async fn sqlx_postgres_sql_visibility_transaction_state() {
     );
 
     // Statement-backed path (Either::Right): SQL comes from the prepared statement.
-    let stmt = conn.prepare("BEGIN").await.expect("prepare BEGIN");
+    let stmt = conn
+        .prepare(sqlx::SqlStr::from_static("BEGIN"))
+        .await
+        .expect("prepare BEGIN");
     stmt.query()
         .execute(&mut conn)
         .await
@@ -558,34 +561,42 @@ async fn sqlx_postgres_guard_commit_persists() {
         .await
         .expect("observer connect");
     let table = "guard_commit_persists_pg";
-    conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
+    conn.execute(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
         .await
         .expect("drop table");
-    conn.execute(format!("CREATE TABLE {table} (id INT)").as_str())
-        .await
-        .expect("create table");
+    conn.execute(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {table} (id INT)"
+    )))
+    .await
+    .expect("create table");
 
     let mut tx = conn.begin().await.expect("begin");
     (&mut tx)
-        .execute(format!("INSERT INTO {table} (id) VALUES (1)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (id) VALUES (1)"
+        )))
         .await
         .expect("insert");
     tx.commit().await.expect("commit");
 
     let mut tx = conn.begin().await.expect("second begin");
     (&mut tx)
-        .execute(format!("INSERT INTO {table} (id) VALUES (2)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (id) VALUES (2)"
+        )))
         .await
         .expect("insert");
     tx.rollback().await.expect("rollback");
 
-    let ids: Vec<i32> = sqlx::query_scalar(&format!("SELECT id FROM {table} ORDER BY id"))
-        .fetch_all(&mut observer)
-        .await
-        .expect("read rows from another session");
+    let ids: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {table} ORDER BY id"
+    )))
+    .fetch_all(&mut observer)
+    .await
+    .expect("read rows from another session");
     assert_eq!(ids, vec![1], "only the committed row should be visible");
 
-    conn.execute(format!("DROP TABLE IF EXISTS {table}").as_str())
+    conn.execute(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
         .await
         .expect("drop table cleanup");
 }
@@ -675,4 +686,54 @@ async fn sqlx_postgres_parameterized_query() {
         .expect("parameterized query");
     let value: i32 = row.get(0);
     assert_eq!(value, 42);
+}
+
+/// A raw `BEGIN` run through the connection leaves a transaction the guard API
+/// cannot nest inside, so `begin()` must refuse rather than hand back a guard
+/// over the transaction that is already running.
+#[tokio::test]
+async fn sqlx_postgres_begin_refuses_inside_a_raw_transaction() {
+    use sqlx::{Executor, Row};
+
+    let info = common::env_info();
+    if require_driver(&info, TestDriver::SqlxPostgres).skip_logged() {
+        return;
+    }
+    let target = Target::from_env_info(&info).expect("resolve target");
+    let app = SqlxApp::new();
+    let mut conn = AwsPgConnection::connect(&app, &sqlx_pg_url(&target))
+        .await
+        .expect("sqlx-postgres connect");
+    conn.execute("CREATE TEMP TABLE raw_begin_guard (id INT)")
+        .await
+        .expect("create temp table");
+
+    conn.execute("BEGIN").await.expect("raw BEGIN");
+    conn.execute("INSERT INTO raw_begin_guard (id) VALUES (1)")
+        .await
+        .expect("insert inside the raw transaction");
+
+    {
+        let message = conn
+            .begin()
+            .await
+            .expect_err("begin must refuse while a transaction is open")
+            .to_string();
+        assert!(message.contains("already open"), "{message}");
+    }
+
+    // The refusal sent nothing, so the caller can still end its own transaction.
+    conn.execute("ROLLBACK").await.expect("raw ROLLBACK");
+    let remaining: i64 = sqlx::query("SELECT COUNT(*) FROM raw_begin_guard")
+        .fetch_one(&mut conn)
+        .await
+        .expect("count rows")
+        .get(0);
+    assert_eq!(remaining, 0, "the refused begin must not have committed");
+
+    let tx = conn
+        .begin()
+        .await
+        .expect("begin once the raw transaction has ended");
+    tx.rollback().await.expect("rollback");
 }
