@@ -134,6 +134,27 @@ pub fn pg_wrapper_error(err: tokio_postgres::Error) -> Error {
     Error::from(pg_driver_error(err))
 }
 
+/// Report why a spawned connection task ended.
+///
+/// `Ok(())` is the clean shutdown after the Client drops. An `Err` is the only
+/// report of a mid-session failure, and the next call on the Client reduces it
+/// to a bare "connection closed", so record the cause while it still exists.
+pub(crate) fn log_connection_end(result: Result<(), tokio_postgres::Error>) {
+    let Err(err) = result else {
+        return;
+    };
+    match err.as_db_error() {
+        // The server named the reason, so report its code: 57P01 for an
+        // administrator shutdown, 57P02 for a crash shutdown.
+        Some(db) => log::warn!(
+            "connection task ended, server reported {}: {}",
+            db.code().code(),
+            db.message()
+        ),
+        None => log::warn!("connection task ended: {err}"),
+    }
+}
+
 /// Zero-cost QueryExecutor wrapping a `tokio_postgres::Client` reference.
 ///
 /// Creating this struct is free — it's just a reference wrapper with no heap allocation.

@@ -24,7 +24,7 @@
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::connection_props::TokioPgConnectionStringParser;
 use crate::dialect::TokioDriverDialect;
-use crate::query_executor::pg_wrapper_error;
+use crate::query_executor::{log_connection_end, pg_wrapper_error};
 use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_wrapper_core::{
     CreatePooledFuture, Error, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
@@ -70,7 +70,7 @@ where
                 .await
                 .map_err(pg_wrapper_error)?;
             let conn_handle = tokio::spawn(async move {
-                let _ = connection.await;
+                log_connection_end(connection.await);
             });
             Ok(TokioPooledConn {
                 client,

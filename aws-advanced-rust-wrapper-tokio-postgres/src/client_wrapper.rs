@@ -20,7 +20,7 @@
 //! reaching the underlying Client. Dropping a `Pooled` wrapper returns the
 //! connection to its pool by RAII through the guard.
 
-use crate::query_executor::pg_wrapper_error;
+use crate::query_executor::{log_connection_end, pg_wrapper_error};
 use aws_advanced_rust_wrapper_core::client_wrapper::{
     RollbackFuture, SessionStateFuture, SessionValues,
 };
@@ -94,7 +94,7 @@ impl TokioPgClientWrapper {
     {
         let (client, connection) = tokio_postgres::connect(conn_str, tls).await?;
         let connection_handle = tokio::spawn(async move {
-            let _ = connection.await;
+            log_connection_end(connection.await);
         });
         Ok(Self::Direct {
             client,
