@@ -27,13 +27,16 @@
 //! (when available) and produces a [`ToAwsStatementType`] the wrapper runs
 //! through tokio's own API.
 //!
-//! A native handle belongs to the connection it was prepared on. When the read/write
-//! splitting plugin switches the connection a call runs on, it asks the call's
-//! [`AwsStatement`] (through [`StatementRebinder`]) to prepare itself again on the
-//! new connection from `sql`, with the original parameter types. The new handle
-//! replaces the statement's current one, and clones share it. A bare native
-//! `Statement` carries no SQL, so it cannot be prepared again. After failover the
-//! caller is expected to prepare its statements again.
+//! A native handle belongs to the connection it was prepared on. [`AwsStatement`]
+//! records the id of the connection each of its handles was prepared on (the
+//! `TokioPgClientWrapper` connection id) and a call runs the handle that matches the
+//! connection it runs on. The read/write splitting plugin moves calls between
+//! connections, so before a call runs it asks the statement (through
+//! [`StatementRebinder`]) whether it is prepared on that connection, and if not the
+//! statement prepares itself again there from `sql`, with the original parameter
+//! types. A bare native `Statement` carries no SQL and no connection, so it cannot be
+//! prepared again. After failover the caller is expected to prepare its statements
+//! again.
 
 use crate::client_wrapper::TokioPgClientWrapper;
 use crate::query_executor::pg_wrapper_error;
@@ -50,44 +53,49 @@ use tokio_postgres::Statement;
 /// A prepared statement plus the SQL that was prepared and the parameter mapping
 /// established for it.
 ///
-/// Executing it through the wrapper runs its current handle. That is the handle from
-/// the original prepare until read/write splitting switches the connection and the
-/// statement is prepared again there (see [`StatementRebinder`]). Clones share the
-/// current handle.
+/// A native handle belongs to the connection it was prepared on, so the statement
+/// keeps the handle from its original prepare and, once read/write splitting has
+/// prepared it again on another connection, that handle too, each tagged with the
+/// connection it belongs to. Executing it through the wrapper runs the handle that
+/// matches the connection the call runs on. Clones share those handles.
 #[derive(Debug, Clone)]
 pub struct AwsStatement {
     /// The handle from the original prepare, kept for [`statement`](Self::statement).
     statement: Statement,
     sql: String,
     param_mapping: Option<HashMap<u32, String>>,
-    /// The handle a call runs. The lock is held only to read or replace it, never
-    /// across an `.await`.
-    current: Arc<Mutex<Statement>>,
+    /// The handles, each tagged with the connection it was prepared on. The lock is
+    /// held only to read or replace them, never across an `.await`.
+    handles: Arc<Mutex<HandleSlots<Statement>>>,
 }
 
 impl AwsStatement {
-    /// Pair a native prepared statement with the SQL actually sent to the server
-    /// and the parameter mapping recorded while preparing it.
+    /// Pair a native prepared statement with the connection it was prepared on, the SQL
+    /// actually sent to the server, and the parameter mapping recorded while preparing
+    /// it.
     pub(crate) fn new(
         statement: Statement,
+        connection_id: u64,
         sql: impl Into<String>,
         param_mapping: Option<HashMap<u32, String>>,
     ) -> Self {
         Self {
-            current: Arc::new(Mutex::new(statement.clone())),
+            handles: Arc::new(Mutex::new(HandleSlots::new(
+                connection_id,
+                statement.clone(),
+            ))),
             statement,
             sql: sql.into(),
             param_mapping,
         }
     }
 
-    /// The handle a call runs: the original one, or the one prepared after the last
-    /// read/write splitting switch.
-    pub(crate) fn current_handle(&self) -> Statement {
-        self.current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// The handle a call on connection `connection_id` runs: the one prepared on that
+    /// connection. When there is none (the statement was not prepared again there),
+    /// the most recent handle, which the server rejects on this connection.
+    pub(crate) fn handle_for(&self, connection_id: u64) -> Statement {
+        let slots = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        slots.get(connection_id).unwrap_or_else(|| slots.latest())
     }
 
     /// The SQL this statement was prepared from, as the server received it: any
@@ -105,43 +113,101 @@ impl AwsStatement {
     /// The native handle from the original prepare.
     ///
     /// It belongs to the connection the statement was first prepared on. After read/write
-    /// splitting switches the connection, execute the `AwsStatement` itself, which runs
-    /// the handle prepared on the current connection, rather than this handle.
+    /// splitting moves a call to another connection, execute the `AwsStatement` itself,
+    /// which runs the handle prepared on the connection the call runs on, rather than
+    /// this handle.
     pub fn statement(&self) -> &Statement {
         &self.statement
     }
 }
 
-/// Read/write splitting calls this after switching the connection a call runs on:
-/// prepare the statement again on the new connection, with the original parameter
-/// types, and make that the handle the call runs.
+/// Read/write splitting asks whether the statement is prepared on the connection a
+/// call runs on, and prepares it there when it is not.
 impl StatementRebinder<TokioPgClientWrapper> for AwsStatement {
+    fn is_bound_to(&self, wrapper: &TokioPgClientWrapper) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_bound_to(wrapper.connection_id())
+    }
+
+    /// Prepare the statement again on `wrapper`, with the original parameter types, and
+    /// keep that handle for this connection. It replaces the handle from the previous
+    /// time the statement was prepared again, so at most two handles are kept: the
+    /// original and the latest.
     fn rebind<'a>(
         &'a self,
         wrapper: &'a mut TokioPgClientWrapper,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(async move {
+            let connection_id = wrapper.connection_id();
             let handle = wrapper
                 .inner_mut()
                 .prepare_typed(&self.sql, self.statement.params())
                 .await
                 .map_err(pg_wrapper_error)?;
-            *self.current.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+            self.handles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .store(connection_id, handle);
             Ok(())
         })
     }
 }
 
-/// The native handle to run `statement` with: an [`AwsStatement`]'s current handle,
-/// which read/write splitting may have prepared again on the current connection, or
-/// `native` itself for anything else.
-pub(crate) fn current_handle<T>(statement: &T, native: &Statement) -> Statement
-where
-    T: ?Sized + ToAwsStatement,
-{
-    match statement.as_aws_statement() {
-        Some(prepared) => prepared.current_handle(),
-        None => native.clone(),
+/// A statement's handles, each tagged with the id of the connection it was prepared on.
+///
+/// The original handle is always kept. Preparing the statement again on another
+/// connection keeps that handle too, replacing the one from the previous time, so a call
+/// that flips back to the original connection (a parked writer, say) runs the original
+/// handle without preparing again. Generic over the handle so the selection logic can be
+/// tested without a native `Statement`, which cannot be built without a server.
+#[derive(Debug)]
+struct HandleSlots<H> {
+    /// The handle from the original prepare, and the connection it belongs to.
+    original: (u64, H),
+    /// The handle from the latest prepare again, and the connection it belongs to.
+    rebound: Option<(u64, H)>,
+}
+
+impl<H: Clone> HandleSlots<H> {
+    fn new(connection_id: u64, handle: H) -> Self {
+        Self {
+            original: (connection_id, handle),
+            rebound: None,
+        }
+    }
+
+    /// The handle prepared on `connection_id`, if there is one.
+    fn get(&self, connection_id: u64) -> Option<H> {
+        if self.original.0 == connection_id {
+            return Some(self.original.1.clone());
+        }
+        self.rebound
+            .as_ref()
+            .filter(|(id, _)| *id == connection_id)
+            .map(|(_, handle)| handle.clone())
+    }
+
+    /// Whether a handle prepared on `connection_id` exists.
+    fn is_bound_to(&self, connection_id: u64) -> bool {
+        self.get(connection_id).is_some()
+    }
+
+    /// Keep `handle` as the one prepared on `connection_id`, replacing the handle from
+    /// the previous prepare again. The original handle is never replaced.
+    fn store(&mut self, connection_id: u64, handle: H) {
+        if self.original.0 != connection_id {
+            self.rebound = Some((connection_id, handle));
+        }
+    }
+
+    /// The most recently prepared handle: the latest prepared again, else the original.
+    fn latest(&self) -> H {
+        match &self.rebound {
+            Some((_, handle)) => handle.clone(),
+            None => self.original.1.clone(),
+        }
     }
 }
 
@@ -156,6 +222,34 @@ where
     statement
         .as_aws_statement()
         .map(|prepared| prepared as &dyn StatementRebinder<TokioPgClientWrapper>)
+}
+
+/// What a call runs for the statement it was given, resolved for the connection the
+/// call runs on: raw SQL to send, or the handle prepared on that connection.
+pub(crate) enum ResolvedStatement<'a> {
+    /// A raw SQL query string.
+    Query(&'a str),
+    /// A prepared handle that belongs to the connection the call runs on. Owned: a
+    /// native `Statement` is an `Arc` inside, so this is a cheap clone.
+    Prepared(Statement),
+}
+
+/// Resolve `statement` for a call on connection `connection_id`.
+///
+/// This is the only way the execute paths obtain what to run, so none of them can run
+/// the wrong handle: an [`AwsStatement`] yields the handle prepared on that connection,
+/// and anything else yields what [`ToAwsStatement::to_aws_statement`] describes.
+pub(crate) fn resolve_statement<T>(statement: &T, connection_id: u64) -> ResolvedStatement<'_>
+where
+    T: ?Sized + ToAwsStatement,
+{
+    match statement.as_aws_statement() {
+        Some(prepared) => ResolvedStatement::Prepared(prepared.handle_for(connection_id)),
+        None => match statement.to_aws_statement() {
+            ToAwsStatementType::Query(sql) => ResolvedStatement::Query(sql),
+            ToAwsStatementType::Statement(native) => ResolvedStatement::Prepared(native.clone()),
+        },
+    }
 }
 
 /// Put the parameter mapping a prepared statement already carries onto `ctx`, so
@@ -217,6 +311,7 @@ where
 pub(crate) fn prepared_statement<D, P>(
     ctx: &PipelineContext<'_, D, P>,
     statement: Statement,
+    connection_id: u64,
     effective_sql: String,
 ) -> AwsStatement
 where
@@ -224,7 +319,7 @@ where
     P: ConnectionStringParser,
 {
     let param_mapping = ctx.sql_context().param_mapping;
-    AwsStatement::new(statement, effective_sql, param_mapping)
+    AwsStatement::new(statement, connection_id, effective_sql, param_mapping)
 }
 
 /// The tokio-executable form of a [`ToAwsStatement`]: a prepared handle or raw SQL.
@@ -257,12 +352,16 @@ pub trait ToAwsStatement: Sync + Send {
     }
 
     /// This value as an [`AwsStatement`], if it is one. Only such a statement can be
-    /// prepared again after read/write splitting switches the connection.
+    /// prepared again for the connection a call runs on.
     fn as_aws_statement(&self) -> Option<&AwsStatement> {
         None
     }
 
-    /// The tokio-executable form used to actually run the statement.
+    /// The tokio-executable form of the statement as it was given.
+    ///
+    /// For an [`AwsStatement`] this is the handle from its original prepare, which
+    /// belongs to the connection it was first prepared on. The wrapper does not run
+    /// that directly: it resolves the handle for the connection each call runs on.
     fn to_aws_statement(&self) -> ToAwsStatementType<'_>;
 }
 
@@ -473,5 +572,79 @@ mod tests {
         );
 
         assert!(ctx.sql_context().param_mapping.is_none());
+    }
+
+    // The handle slots, with `&str` handles standing in for native statements.
+
+    #[test]
+    fn the_original_handle_is_the_one_for_its_own_connection() {
+        let slots = HandleSlots::new(7, "original");
+        assert_eq!(slots.get(7), Some("original"));
+        assert!(slots.is_bound_to(7));
+    }
+
+    #[test]
+    fn there_is_no_handle_for_another_connection_until_one_is_prepared() {
+        // The trigger for preparing again: the connection moved since the prepare.
+        let slots = HandleSlots::new(7, "original");
+        assert_eq!(slots.get(8), None);
+        assert!(!slots.is_bound_to(8));
+    }
+
+    #[test]
+    fn a_handle_prepared_again_is_the_one_for_its_connection() {
+        let mut slots = HandleSlots::new(7, "original");
+        slots.store(8, "again");
+        assert_eq!(slots.get(8), Some("again"));
+        assert!(slots.is_bound_to(8));
+    }
+
+    #[test]
+    fn the_original_handle_is_kept_when_prepared_again() {
+        // Flipping back to the original connection (a parked writer) needs no new
+        // prepare.
+        let mut slots = HandleSlots::new(7, "original");
+        slots.store(8, "again");
+        assert_eq!(slots.get(7), Some("original"));
+    }
+
+    #[test]
+    fn preparing_again_replaces_the_previous_one() {
+        // Only the original and the latest are kept.
+        let mut slots = HandleSlots::new(7, "original");
+        slots.store(8, "second");
+        slots.store(9, "third");
+        assert_eq!(slots.get(9), Some("third"));
+        assert_eq!(slots.get(8), None);
+        assert_eq!(slots.get(7), Some("original"));
+    }
+
+    #[test]
+    fn the_original_handle_is_never_replaced() {
+        let mut slots = HandleSlots::new(7, "original");
+        slots.store(7, "other");
+        assert_eq!(slots.get(7), Some("original"));
+        assert_eq!(slots.latest(), "original");
+    }
+
+    #[test]
+    fn the_latest_handle_is_the_one_prepared_again_last() {
+        let mut slots = HandleSlots::new(7, "original");
+        assert_eq!(slots.latest(), "original");
+        slots.store(8, "again");
+        assert_eq!(slots.latest(), "again");
+    }
+
+    #[test]
+    fn unprepared_sql_resolves_to_a_query_on_any_connection() {
+        let owned = "SELECT 1".to_owned();
+        assert!(matches!(
+            resolve_statement("SELECT 1", 3),
+            ResolvedStatement::Query("SELECT 1")
+        ));
+        assert!(matches!(
+            resolve_statement(&owned, 9),
+            ResolvedStatement::Query("SELECT 1")
+        ));
     }
 }

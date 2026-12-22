@@ -57,6 +57,11 @@ pub struct MockWrapper {
 }
 
 impl MockWrapper {
+    /// The identity bytes tests push into the wrapper, readable through `&self`.
+    pub fn inner(&self) -> &[u8] {
+        &self.inner
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Vec::new(),

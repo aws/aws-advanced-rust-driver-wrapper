@@ -31,7 +31,7 @@ use enumset::EnumSet;
 use crate::connection_props::ConnectionStringParser;
 use crate::db_method::DBMethod;
 use crate::driver_dialect::DriverDialect;
-use crate::errors::Error;
+use crate::errors::{Error, ErrorInfo};
 use crate::host_info::HostSpec;
 use crate::node_change_options::NodeChangeOptions;
 use crate::old_connection_suggested_action::OldConnectionSuggestedAction;
@@ -46,6 +46,29 @@ use super::engine::{RwSplitEngine, subscribed_method_names};
 
 /// Plugin code for the automatic read/write splitting plugin.
 pub const AUTO_READ_WRITE_SPLITTING_CODE: &str = "auto_read_write_splitting";
+
+/// SQLSTATE `26000` (`invalid_sql_statement_name`): the statement does not exist on the
+/// connection it was sent to. The same code the server answers with in that case.
+const INVALID_SQL_STATEMENT_NAME: &str = "26000";
+
+/// A call's prepared statement is not prepared on the connection the call runs on, and
+/// `allow_statement_recreation_on_connection_switch` is off, so it is not prepared again.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the prepared statement is not prepared on the connection this call runs on, and \
+     allow_statement_recreation_on_connection_switch is false"
+)]
+struct StatementNotPreparedOnConnection;
+
+fn statement_not_prepared_on_connection() -> Error {
+    Error::driver_with_info(
+        StatementNotPreparedOnConnection,
+        ErrorInfo {
+            sql_state: Some(INVALID_SQL_STATEMENT_NAME.to_string()),
+            error_code: None,
+        },
+    )
+}
 
 /// Automatic (SQL-routed, topology-aware) read/write splitting plugin.
 ///
@@ -134,11 +157,16 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
     /// returned instead. The current connection is still returned (never lost) so the pipeline
     /// keeps a live wrapper.
     ///
-    /// After a switch, when the call runs a prepared statement (the driver attached a
-    /// [`StatementRebinder`](crate::StatementRebinder)) and
-    /// `allow_statement_recreation_on_connection_switch` is on, the statement is prepared
-    /// again on the new connection before the operation runs. If that fails, the error is
-    /// returned and the operation does not run.
+    /// When the call runs a prepared statement (the driver attached a
+    /// [`StatementRebinder`](crate::StatementRebinder)), the plugin checks that the
+    /// statement is prepared on the connection the operation will run on. This is
+    /// checked on every such call, whether or not this call switched the connection,
+    /// because another call may have moved it since the statement was prepared. If it
+    /// is not, then with `allow_statement_recreation_on_connection_switch` on (the
+    /// default) the statement is prepared again on that connection before the operation
+    /// runs, and with it off the call fails with SQLSTATE `26000`. A failure to prepare
+    /// the statement again is returned too. In both cases the operation does not run
+    /// and the connection is returned.
     async fn execute<'a, D, P>(
         &'a self,
         plugins: &[ConnectionPluginEnum],
@@ -164,19 +192,22 @@ impl ConnectionPluginTrait for AutoReadWriteSplittingPlugin {
             .perform_switch(plugins, &mut current, method, ctx)
             .await
         {
-            Ok(switched) => {
+            Ok(_switched) => {
                 let mut wrapper =
                     current.expect("a connection switch always leaves a connection in place");
-                // A prepared statement belongs to the connection it was prepared on. After
-                // a switch, prepare the call's statement again on the new connection so it
-                // runs there. Failing to prepare it is surfaced instead of running the call.
-                if switched
-                    && let Some(rebinder) = ctx.statement_rebinder()
-                    && ALLOW_STATEMENT_RECREATION_ON_CONNECTION_SWITCH.get_bool(&ctx.props())
+                // A prepared statement belongs to the connection it was prepared on. Make
+                // sure the call's statement is prepared on the connection it now runs on,
+                // whether or not this call switched: another call may have moved the
+                // connection since. The property is read only when it is not.
+                if let Some(rebinder) = ctx.statement_rebinder()
+                    && !rebinder.is_bound_to(&wrapper)
                 {
+                    if !ALLOW_STATEMENT_RECREATION_ON_CONNECTION_SWITCH.get_bool(&ctx.props()) {
+                        return (Some(wrapper), Err(statement_not_prepared_on_connection()));
+                    }
                     log::debug!(
-                        "[AutoRwSplit] execute() - preparing the statement again on the \
-                         connection switched to"
+                        "[AutoRwSplit] execute() - the statement is not prepared on this \
+                         connection; preparing it again"
                     );
                     if let Err(error) = rebinder.rebind(&mut wrapper).await {
                         return (Some(wrapper), Err(error));
@@ -733,6 +764,153 @@ mod tests {
             HostRole::Reader,
             "current host must be a reader"
         );
+    }
+
+    // ─── Prepared statements on the connection a call runs on ────────────────
+
+    /// A [`StatementRebinder`] over [`MockWrapper`]. The statement counts as prepared
+    /// on the connection whose identity bytes equal `bound_to`; `rebind` counts its
+    /// calls and can be made to fail.
+    struct StubRebinder {
+        bound_to: Vec<u8>,
+        rebinds: std::sync::atomic::AtomicUsize,
+        fail_rebind: bool,
+    }
+
+    impl StubRebinder {
+        fn bound_to(tag: &[u8]) -> Self {
+            Self {
+                bound_to: tag.to_vec(),
+                rebinds: std::sync::atomic::AtomicUsize::new(0),
+                fail_rebind: false,
+            }
+        }
+
+        fn rebinds(&self) -> usize {
+            self.rebinds.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl crate::StatementRebinder<MockWrapper> for StubRebinder {
+        fn is_bound_to(&self, wrapper: &MockWrapper) -> bool {
+            wrapper.inner() == self.bound_to.as_slice()
+        }
+
+        fn rebind<'a>(
+            &'a self,
+            _wrapper: &'a mut MockWrapper,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async move {
+                self.rebinds
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self.fail_rebind {
+                    Err(Error::configuration("could not prepare the statement"))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    /// Run one execution of a call that carries `rebinder` on a connection seeded on the
+    /// writer (a write: no routing hint, so there is no switch). Returns the result and
+    /// whether the operation itself ran.
+    async fn run_with_rebinder(env: &Env, rebinder: &StubRebinder) -> (Result<u8, Error>, bool) {
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let ran_ref = &ran;
+        let ctx = env
+            .ctx()
+            .with_statement_rebinder(Some(rebinder as &dyn crate::StatementRebinder<MockWrapper>));
+        let method = exec_method();
+        let result: Result<u8, Error> =
+            crate::plugin_manager::run_execute_chain(&env.plugins, &ctx, &method, |w| async move {
+                ran_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                (w, Ok(7u8))
+            })
+            .await;
+        (result, ran.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// The statement is prepared on some other connection, and this call does not switch:
+    /// another call moved the connection since. It is prepared again before it runs.
+    #[tokio::test]
+    async fn a_statement_prepared_elsewhere_is_prepared_again_without_a_switch() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_connection().await;
+        let rebinder = StubRebinder::bound_to(b"another-connection");
+
+        let (result, ran) = run_with_rebinder(&env, &rebinder).await;
+
+        assert_eq!(result.unwrap(), 7);
+        assert!(ran);
+        assert_eq!(rebinder.rebinds(), 1);
+        assert_eq!(env.current_tag(), TAG_OLD, "no switch happened");
+    }
+
+    /// A statement already prepared on the connection the call runs on is left alone.
+    #[tokio::test]
+    async fn a_statement_prepared_on_the_current_connection_is_not_prepared_again() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_connection().await;
+        let rebinder = StubRebinder::bound_to(TAG_OLD);
+
+        let (result, ran) = run_with_rebinder(&env, &rebinder).await;
+
+        assert_eq!(result.unwrap(), 7);
+        assert!(ran);
+        assert_eq!(rebinder.rebinds(), 0);
+    }
+
+    /// With the property off, a statement not prepared on the connection fails the call
+    /// with SQLSTATE 26000 before anything is sent, and the connection is kept.
+    #[tokio::test]
+    async fn without_recreation_a_statement_prepared_elsewhere_fails_with_26000() {
+        let mut env = Env::new().with_topology(multi_host_topology());
+        env.props
+            .set("allow_statement_recreation_on_connection_switch", "false");
+        env.seed_old_connection().await;
+        let rebinder = StubRebinder::bound_to(b"another-connection");
+
+        let (result, ran) = run_with_rebinder(&env, &rebinder).await;
+
+        let error = result.expect_err("the call must fail");
+        assert_eq!(error.error_info().sql_state.as_deref(), Some("26000"));
+        assert!(!ran, "the operation must not run");
+        assert_eq!(rebinder.rebinds(), 0);
+        assert_eq!(env.current_tag(), TAG_OLD, "the connection is kept");
+    }
+
+    /// With the property off, a statement prepared on the connection still runs.
+    #[tokio::test]
+    async fn without_recreation_a_statement_prepared_on_the_connection_still_runs() {
+        let mut env = Env::new().with_topology(multi_host_topology());
+        env.props
+            .set("allow_statement_recreation_on_connection_switch", "false");
+        env.seed_old_connection().await;
+        let rebinder = StubRebinder::bound_to(TAG_OLD);
+
+        let (result, ran) = run_with_rebinder(&env, &rebinder).await;
+
+        assert_eq!(result.unwrap(), 7);
+        assert!(ran);
+        assert_eq!(rebinder.rebinds(), 0);
+    }
+
+    /// A statement that cannot be prepared again fails the call instead of running it,
+    /// and the connection is kept.
+    #[tokio::test]
+    async fn a_failed_rebind_fails_the_call_and_keeps_the_connection() {
+        let env = Env::new().with_topology(multi_host_topology());
+        env.seed_old_connection().await;
+        let mut rebinder = StubRebinder::bound_to(b"another-connection");
+        rebinder.fail_rebind = true;
+
+        let (result, ran) = run_with_rebinder(&env, &rebinder).await;
+
+        assert!(result.is_err());
+        assert!(!ran, "the operation must not run");
+        assert_eq!(rebinder.rebinds(), 1);
+        assert_eq!(env.current_tag(), TAG_OLD, "the connection is kept");
     }
 
     // ─── Reader retry with writer fallback ───────────────────────────────────

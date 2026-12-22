@@ -40,16 +40,25 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// Prepares the statement a call runs again, on a different connection.
+/// Keeps the statement a call runs prepared on the connection the call runs on.
 ///
 /// A prepared statement belongs to the connection it was prepared on. A driver
 /// attaches one of these to the [`PipelineContext`] of a call that runs a statement
-/// prepared through the wrapper. A plugin that switches the connection the call
-/// runs on (read/write splitting) calls [`rebind`](Self::rebind) with the new
-/// connection before the statement runs, so the statement runs there.
+/// prepared through the wrapper. A plugin that moves calls between connections
+/// (read/write splitting) asks [`is_bound_to`](Self::is_bound_to) about the
+/// connection the call will run on, and calls [`rebind`](Self::rebind) when the
+/// answer is no, before the statement runs.
+///
+/// The question is asked on every such call, not only when the plugin switched the
+/// connection itself: another call may have moved the connection since the statement
+/// was prepared.
 pub trait StatementRebinder<W>: Send + Sync {
+    /// Whether the statement already has a handle that is valid on `wrapper`'s
+    /// connection, so the call can run as it is.
+    fn is_bound_to(&self, wrapper: &W) -> bool;
+
     /// Prepare the statement again on `wrapper` and make that handle the one the
-    /// call runs.
+    /// call runs on that connection.
     fn rebind<'a>(
         &'a self,
         wrapper: &'a mut W,
