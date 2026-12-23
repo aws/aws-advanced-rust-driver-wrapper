@@ -25,6 +25,9 @@ pub(crate) mod allowed_blocked_hosts;
 pub(crate) mod app;
 #[cfg(feature = "iam")]
 pub(crate) mod authentication;
+#[cfg(feature = "__bench-internals")]
+#[doc(hidden)]
+pub mod bench_internals;
 pub mod client_wrapper;
 pub mod connection_lifetime_error;
 pub mod connection_props;

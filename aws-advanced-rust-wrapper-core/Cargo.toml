@@ -57,6 +57,12 @@ okta = ["_saml"]
 # call `rds:DescribeGlobalClusters` to find the writer's region. Pulls in
 # aws-sdk-rds, which is large, so it is kept out of `iam`.
 gdb-auth = ["iam", "dep:aws-sdk-rds"]
+# Opens the open pipeline and the initial-connection registration to this
+# repository's benchmark crate, which measures them against a mock dialect and so
+# cannot reach them through a driver crate. Carries no compatibility guarantee:
+# the functions it exposes are internal and may change or disappear in a patch
+# release. Nothing outside this repository should enable it.
+__bench-internals = []
 
 [dependencies]
 async-trait = "0.1"
