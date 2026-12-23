@@ -31,11 +31,39 @@ use crate::driver_dialect::DriverDialect;
 use crate::encryption::param_encoder::ParamEncoder;
 #[cfg(feature = "kms")]
 use crate::encryption_services::EncryptionServices;
+use crate::errors::Error;
 use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::SqlContext;
 use crate::properties::Properties;
 use parking_lot::Mutex;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+
+/// Keeps the statement a call runs prepared on the connection the call runs on.
+///
+/// A prepared statement belongs to the connection it was prepared on. A driver
+/// attaches one of these to the [`PipelineContext`] of a call that runs a statement
+/// prepared through the wrapper. A plugin that moves calls between connections
+/// (read/write splitting) asks [`is_bound_to`](Self::is_bound_to) about the
+/// connection the call will run on, and calls [`rebind`](Self::rebind) when the
+/// answer is no, before the statement runs.
+///
+/// The question is asked on every such call, not only when the plugin switched the
+/// connection itself: another call may have moved the connection since the statement
+/// was prepared.
+pub trait StatementRebinder<W>: Send + Sync {
+    /// Whether the statement already has a handle that is valid on `wrapper`'s
+    /// connection, so the call can run as it is.
+    fn is_bound_to(&self, wrapper: &W) -> bool;
+
+    /// Prepare the statement again on `wrapper` and make that handle the one the
+    /// call runs on that connection.
+    fn rebind<'a>(
+        &'a self,
+        wrapper: &'a mut W,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
+}
 
 /// Runtime context threaded through the plugin pipeline.
 ///
@@ -100,6 +128,11 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Set by a plugin during pre-execute; read by the driver's terminal call,
     /// which binds each replacement in place of the application's value.
     parameter_substitution: Mutex<Option<ParameterSubstitution>>,
+
+    /// Prepares this call's statement again on another connection. Set by the
+    /// driver when the call runs a statement prepared through the wrapper; `None`
+    /// otherwise. See [`StatementRebinder`].
+    statement_rebinder: Option<&'a dyn StatementRebinder<D::Wrapper>>,
 }
 
 impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> {
@@ -129,6 +162,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             sql: None,
             sql_context: Mutex::new(SqlContext::default()),
             parameter_substitution: Mutex::new(None),
+            statement_rebinder: None,
         }
     }
 
@@ -136,6 +170,22 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
     pub fn with_sql(mut self, sql: &'a str) -> Self {
         self.sql = Some(sql);
         self
+    }
+
+    /// Attach the rebinder for the prepared statement this call runs. Pass `None`
+    /// for a call that runs no statement prepared through the wrapper.
+    pub fn with_statement_rebinder(
+        mut self,
+        rebinder: Option<&'a dyn StatementRebinder<D::Wrapper>>,
+    ) -> Self {
+        self.statement_rebinder = rebinder;
+        self
+    }
+
+    /// The rebinder for the prepared statement this call runs, if the driver
+    /// attached one.
+    pub fn statement_rebinder(&self) -> Option<&'a dyn StatementRebinder<D::Wrapper>> {
+        self.statement_rebinder
     }
 
     /// Attach a parameter encoder so the encryption plugin can probe this call's
@@ -220,6 +270,7 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             sql: self.sql,
             sql_context: Mutex::new(SqlContext::default()),
             parameter_substitution: Mutex::new(None),
+            statement_rebinder: self.statement_rebinder,
         }
     }
 
