@@ -15,7 +15,7 @@
 //! Connection lifetime plugin integration tests.
 //!
 //! Each test opens a connection with `wrapper_plugins=connection_lifetime` and a
-//! 1 s lifetime, waits past it, and asserts which `ConnectionLifetimeError` the
+//! short lifetime, waits past it, and asserts which `ConnectionLifetimeError` the
 //! next call returns. The server backend pid (`pg_backend_pid()` or
 //! `CONNECTION_ID()`) shows whether the physical connection changed.
 //!
@@ -39,18 +39,18 @@ use aws_rust_integration_tests::{
 use common::{ProxiedTls, TestApp, TestConn, TestError, VerifyingTls};
 
 const PLUGIN: &str = "connection_lifetime";
-const LIFETIME_MS: u64 = 1000;
-const PAST_LIFETIME: Duration = Duration::from_millis(LIFETIME_MS * 2);
+const LIFETIME_MS: u64 = 15_000;
+const PAST_LIFETIME: Duration = Duration::from_millis(LIFETIME_MS + 2_000);
 
 /// Sorted by plugin weight, so the lifetime check is the outermost of the three.
 const PARKING_PLUGINS: &str = "connection_lifetime,sql_parser,auto_read_write_splitting";
 /// Long enough that the writer can sit on one side of the limit and the reader
-/// on the other, with room for slow queries on either.
-const PARKED_LIFETIME_MS: u64 = 10_000;
-/// Leaves the writer just inside its lifetime when the read parks it.
-const BEFORE_PARK: Duration = Duration::from_secs(9);
+/// on the other, with room for the connect cost and for slow queries on either.
+const PARKED_LIFETIME_MS: u64 = 30_000;
+/// Leaves the writer inside its lifetime when the read parks it.
+const BEFORE_PARK: Duration = Duration::from_secs(20);
 /// Takes the writer past its lifetime while the reader stays well inside its own.
-const AFTER_PARK: Duration = Duration::from_secs(4);
+const AFTER_PARK: Duration = Duration::from_secs(12);
 /// A write both engines accept. The primary key is required because RDS
 /// multi-az clusters enforce `sql_require_primary_key`.
 const WRITE_SQL: &str = "CREATE TEMPORARY TABLE IF NOT EXISTS lifetime_write (id INT PRIMARY KEY)";

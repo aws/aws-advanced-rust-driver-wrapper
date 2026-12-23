@@ -49,17 +49,17 @@ dependencies {
     // The BOM keeps every AWS SDK artifact on one version, so the service clients
     // and the shared SDK core they depend on always match. Add new SDK artifacts
     // without a version.
-    testImplementation(platform("software.amazon.awssdk:bom:2.60.4"))
+    testImplementation(platform("software.amazon.awssdk:bom:2.61.3"))
     testImplementation("software.amazon.awssdk:rds")
     testImplementation("software.amazon.awssdk:ec2")
     testImplementation("software.amazon.awssdk:secretsmanager")
-    testImplementation("org.apache.poi:poi-ooxml:6.0.0")
+    testImplementation("org.apache.poi:poi-ooxml:6.0.1")
     testImplementation("org.slf4j:slf4j-simple:2.0.20")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
     testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.21.2")
-    testImplementation("io.opentelemetry:opentelemetry-sdk:1.68.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk:1.69.1")
     testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.68.0")
-    testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.68.0")
+    testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.69.1")
     // Note: all org.testcontainers dependencies should have the same version
     testImplementation("org.testcontainers:testcontainers:2.0.5")
     testImplementation("org.testcontainers:testcontainers-mysql:2.0.5")

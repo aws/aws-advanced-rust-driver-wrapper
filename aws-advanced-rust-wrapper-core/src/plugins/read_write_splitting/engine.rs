@@ -39,6 +39,7 @@ use crate::pipeline_context::PipelineContext;
 use crate::plugins::OpenFunc;
 use crate::plugins::connection_plugin::{ConnectionPlugin, PluginType};
 use crate::properties::Properties;
+use crate::rds_utils::identify_rds_type;
 use crate::{SessionStateMutable, db_method};
 
 use super::connection_cache::{CacheSlot, ConnectionCache};
@@ -811,11 +812,7 @@ impl RwSplitEngine {
             .find(|h| h.host == parked_host.host && h.port == parked_host.port)
             .map(|h| h.role);
 
-        let still_matches = live_role
-            .map(|role| Self::slot_for_role(role_as_target(role)) == Some(slot))
-            .unwrap_or(false);
-
-        if !still_matches {
+        if !Self::cached_entry_is_valid(slot, &parked_host, live_role) {
             log::debug!(
                 "[RwSplit] take_valid_cached() - invalidating {slot:?} cached connection: \
                  host {}:{} no longer carries the slot's role (now {:?})",
@@ -830,6 +827,30 @@ impl RwSplitEngine {
         // Role still fits; take it, honoring the (reader-only) keep-alive deadline.
         let keep_alive = self.helpers_for(ctx).cache_policy.keep_alive();
         self.with_conn_cache(|cache| cache.take_for_reuse::<D::Wrapper>(slot, keep_alive))
+    }
+
+    /// Whether a connection parked in `slot` may still be reused, given the role the
+    /// live topology carries for its host (`None` when the topology does not list it).
+    ///
+    /// A host listed under a role that maps to the other slot was promoted or demoted,
+    /// so reusing it would route a call to the wrong kind of host.
+    ///
+    /// A host the topology does not list has usually left the cluster, so the entry is
+    /// stale. A cluster endpoint is the exception: the topology carries instance
+    /// endpoints alone, so a writer, reader, custom or global cluster endpoint is absent
+    /// from it however healthy the cluster is. Its connection is still attached to the
+    /// host it reached and still fills the slot it was parked in, and rejecting it would
+    /// discard the parked connection of every application that opened through a cluster
+    /// endpoint, which is the usual case.
+    fn cached_entry_is_valid(
+        slot: CacheSlot,
+        parked_host: &HostSpec,
+        live_role: Option<HostRole>,
+    ) -> bool {
+        match live_role {
+            Some(role) => Self::slot_for_role(role_as_target(role)) == Some(slot),
+            None => identify_rds_type(&parked_host.host).is_rds_cluster(),
+        }
     }
 
     /// Park the outgoing connection of a switch in its role's slot for reuse on the next
@@ -1048,5 +1069,97 @@ mod tests {
     #[test]
     fn a_new_engine_builds_its_bundle_on_first_use() {
         assert!(RwSplitEngine::auto().helpers().is_none());
+    }
+
+    fn parked(host: &str, role: HostRole) -> HostSpec {
+        HostSpec::new(host.to_string(), host.to_string(), 5432, role, 0)
+    }
+
+    /// A writer parked under a cluster endpoint stays reusable. The topology lists
+    /// instance endpoints only, so a cluster endpoint is absent from it by
+    /// construction, and rejecting it would discard the parked writer of every
+    /// connection opened through one.
+    #[test]
+    fn a_parked_cluster_endpoint_missing_from_the_topology_stays_valid() {
+        let host = parked(
+            "database-pg.cluster-cwpu2jclcwdc.us-east-2.rds.amazonaws.com",
+            HostRole::Writer,
+        );
+        assert!(RwSplitEngine::cached_entry_is_valid(
+            CacheSlot::Writer,
+            &host,
+            None
+        ));
+    }
+
+    /// A reader parked under the reader cluster endpoint stays reusable for the same
+    /// reason the writer's cluster endpoint does.
+    #[test]
+    fn a_parked_reader_cluster_endpoint_missing_from_the_topology_stays_valid() {
+        let host = parked(
+            "database-pg.cluster-ro-cwpu2jclcwdc.us-east-2.rds.amazonaws.com",
+            HostRole::Reader,
+        );
+        assert!(RwSplitEngine::cached_entry_is_valid(
+            CacheSlot::Reader,
+            &host,
+            None
+        ));
+    }
+
+    /// An instance endpoint the topology no longer lists has left the cluster, so the
+    /// entry is stale and reusing it would hold a connection to a host that is gone.
+    #[test]
+    fn a_parked_instance_endpoint_missing_from_the_topology_is_stale() {
+        let host = parked(
+            "database-pg-instance-1.cwpu2jclcwdc.us-east-2.rds.amazonaws.com",
+            HostRole::Writer,
+        );
+        assert!(!RwSplitEngine::cached_entry_is_valid(
+            CacheSlot::Writer,
+            &host,
+            None
+        ));
+    }
+
+    /// A host that is not an RDS endpoint at all gives no reason to believe the topology
+    /// should have omitted it, so its absence is treated as stale like an instance's.
+    #[test]
+    fn a_parked_non_rds_host_missing_from_the_topology_is_stale() {
+        let host = parked("reader-1.example.com", HostRole::Reader);
+        assert!(!RwSplitEngine::cached_entry_is_valid(
+            CacheSlot::Reader,
+            &host,
+            None
+        ));
+    }
+
+    /// A parked host the topology now lists under the other slot's role was promoted or
+    /// demoted, so reusing it would route a call to the wrong kind of host.
+    #[test]
+    fn a_parked_host_whose_role_moved_to_the_other_slot_is_stale() {
+        let host = parked(
+            "database-pg-instance-1.cwpu2jclcwdc.us-east-2.rds.amazonaws.com",
+            HostRole::Writer,
+        );
+        assert!(!RwSplitEngine::cached_entry_is_valid(
+            CacheSlot::Writer,
+            &host,
+            Some(HostRole::Reader)
+        ));
+    }
+
+    /// A parked host the topology still lists under the slot's own role is reusable.
+    #[test]
+    fn a_parked_host_that_kept_its_role_stays_valid() {
+        let host = parked(
+            "database-pg-instance-1.cwpu2jclcwdc.us-east-2.rds.amazonaws.com",
+            HostRole::Writer,
+        );
+        assert!(RwSplitEngine::cached_entry_is_valid(
+            CacheSlot::Writer,
+            &host,
+            Some(HostRole::Writer)
+        ));
     }
 }

@@ -1341,12 +1341,17 @@ public class TestEnvironmentConfig implements AutoCloseable {
       env.testContainer.withEnv("AWS_KMS_KEY_ARN", kmsKeyArn);
     }
 
-    // The Rust tests build their logger from RUST_LOG; forward it so a run can be
-    // raised above the default level without changing test code.
+    // The Rust tests build their logger from RUST_LOG. Every wrapper crate logs at
+    // debug by default, because the decisions a failure turns on (connection reuse,
+    // host selection, plugin routing) are logged at debug and nothing else, so an
+    // info-level run cannot be diagnosed without reproducing it. The crate names all
+    // begin with this prefix and the filter matches on prefix, so one directive
+    // covers them. A RUST_LOG set on the host wins, for a run that needs trace or
+    // less noise.
     final String rustLog = System.getenv("RUST_LOG");
-    if (!StringUtils.isNullOrEmpty(rustLog)) {
-      env.testContainer.withEnv("RUST_LOG", rustLog);
-    }
+    env.testContainer.withEnv(
+        "RUST_LOG",
+        StringUtils.isNullOrEmpty(rustLog) ? "info,aws_advanced_rust_wrapper=debug" : rustLog);
 
     if (env.info
           .getRequest()
