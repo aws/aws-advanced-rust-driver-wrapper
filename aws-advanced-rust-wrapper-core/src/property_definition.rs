@@ -17,7 +17,6 @@
 //! Each constant is a `WrapperProperty` that plugins and the wrapper read from
 //! a `Properties` bag using typed accessors.
 
-use crate::encryption_properties as enc;
 use crate::host_info::host_availability::{
     DEFAULT_HOST_AVAILABILITY_STRATEGY, HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME,
     HOST_AVAILABILITY_STRATEGY_MAX_RETRIES,
@@ -57,6 +56,7 @@ use crate::plugins::initial_connection_plugin::{
     OPEN_CONNECTION_RETRY_TIMEOUT_MS, VERIFY_INACTIVE_CLUSTER_WRITER_ENDPOINT_CONNECTION_TYPE,
     VERIFY_OPENED_CONNECTION_ROLE, WAIT_FOR_INITIAL_TOPOLOGY_MS,
 };
+use crate::plugins::kms_encryption::properties as enc;
 use crate::plugins::read_write_splitting::{
     ASSUME_WRITE_TRANSACTION, CACHED_READER_KEEP_ALIVE_TIMEOUT_MS, READER_HOST_SELECTOR_STRATEGY,
     VERIFY_INITIAL_CONNECTION_ROLE,

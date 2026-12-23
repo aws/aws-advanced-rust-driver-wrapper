@@ -27,12 +27,10 @@ use crate::connection_props::ConnectionStringParser;
 use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::driver_dialect::DriverDialect;
-#[cfg(feature = "kms")]
-use crate::encryption::param_encoder::ParamEncoder;
-#[cfg(feature = "kms")]
-use crate::encryption_services::EncryptionServices;
 use crate::parameter_substitution::ParameterSubstitution;
 use crate::parser::SqlContext;
+#[cfg(feature = "kms")]
+use crate::plugins::kms_encryption::param_encoder::ParamEncoder;
 use crate::properties::Properties;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -70,10 +68,6 @@ pub struct PipelineContext<'a, D: DriverDialect, P> {
     /// Optional AWS credentials provider handler for IAM authentication.
     #[cfg(feature = "iam")]
     pub credentials_handler: Option<&'a dyn AwsCredentialsProviderHandler>,
-
-    /// Per-connection encryption services, borrowed from the service container.
-    #[cfg(feature = "kms")]
-    encryption: Option<&'a EncryptionServices>,
 
     /// Driver-supplied probe for the plaintext wire encoding of a bound
     /// parameter on this call. Set by the driver on parameterized methods so the
@@ -123,8 +117,6 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             #[cfg(feature = "iam")]
             credentials_handler,
             #[cfg(feature = "kms")]
-            encryption: None,
-            #[cfg(feature = "kms")]
             param_encoder: None,
             sql: None,
             sql_context: Mutex::new(SqlContext::default()),
@@ -143,13 +135,6 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
     #[cfg(feature = "kms")]
     pub fn with_param_encoder(mut self, encoder: Option<&'a (dyn ParamEncoder + Sync)>) -> Self {
         self.param_encoder = encoder;
-        self
-    }
-
-    /// Attach the per-connection encryption services to this context.
-    #[cfg(feature = "kms")]
-    pub fn with_encryption(mut self, encryption: Option<&'a EncryptionServices>) -> Self {
-        self.encryption = encryption;
         self
     }
 
@@ -187,12 +172,6 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
         f(self.parameter_substitution.lock().as_ref())
     }
 
-    /// The per-connection encryption services for this operation, if any.
-    #[cfg(feature = "kms")]
-    pub fn encryption(&self) -> Option<&EncryptionServices> {
-        self.encryption
-    }
-
     /// The parameter encoder for this operation, if the driver attached one.
     #[cfg(feature = "kms")]
     pub fn param_encoder(&self) -> Option<&(dyn ParamEncoder + Sync)> {
@@ -213,8 +192,6 @@ impl<'a, D: DriverDialect, P: ConnectionStringParser> PipelineContext<'a, D, P> 
             connection_provider_manager: self.connection_provider_manager,
             #[cfg(feature = "iam")]
             credentials_handler: self.credentials_handler,
-            #[cfg(feature = "kms")]
-            encryption: self.encryption,
             #[cfg(feature = "kms")]
             param_encoder: self.param_encoder,
             sql: self.sql,
@@ -351,42 +328,8 @@ mod tests {
     }
 
     #[cfg(feature = "kms")]
-    mod encryption {
+    mod param_encoder {
         use super::*;
-
-        #[test]
-        fn new_context_has_no_encryption() {
-            let fixture = Fixture::new();
-            assert!(fixture.ctx().encryption().is_none());
-        }
-
-        #[rstest]
-        #[case::direct(false)]
-        #[case::through_with_props(true)]
-        fn with_encryption_attaches_same_services(#[case] via_with_props: bool) {
-            let fixture = Fixture::new();
-            let services = EncryptionServices::new_for_tests();
-            let ctx = fixture.ctx().with_encryption(Some(&services));
-            let derived;
-            let target = if via_with_props {
-                derived = ctx.with_props(Properties::new());
-                &derived
-            } else {
-                &ctx
-            };
-            assert!(std::ptr::eq(target.encryption().unwrap(), &services));
-        }
-
-        #[test]
-        fn with_encryption_none_clears() {
-            let fixture = Fixture::new();
-            let services = EncryptionServices::new_for_tests();
-            let ctx = fixture
-                .ctx()
-                .with_encryption(Some(&services))
-                .with_encryption(None);
-            assert!(ctx.encryption().is_none());
-        }
 
         #[test]
         fn new_context_has_no_param_encoder() {
@@ -398,7 +341,7 @@ mod tests {
         #[case::direct(false)]
         #[case::through_with_props(true)]
         fn with_param_encoder_attaches_and_carries_through(#[case] via_with_props: bool) {
-            use crate::encryption::param_encoder::NoParamEncoder;
+            use crate::plugins::kms_encryption::param_encoder::NoParamEncoder;
             let fixture = Fixture::new();
             let encoder = NoParamEncoder;
             let ctx = fixture.ctx().with_param_encoder(Some(&encoder));
@@ -415,7 +358,7 @@ mod tests {
 
         #[test]
         fn with_param_encoder_none_clears() {
-            use crate::encryption::param_encoder::NoParamEncoder;
+            use crate::plugins::kms_encryption::param_encoder::NoParamEncoder;
             let fixture = Fixture::new();
             let encoder = NoParamEncoder;
             let ctx = fixture

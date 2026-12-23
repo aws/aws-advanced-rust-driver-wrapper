@@ -42,11 +42,10 @@
 use std::io::BufReader;
 use std::sync::Arc;
 
-use aws_advanced_rust_wrapper_core::encryption::{
-    MetadataError, Row as MetadataQueryRow, SchemaQueryExecutor,
-};
-use aws_advanced_rust_wrapper_core::{
-    Error, SchemaName, install_column_trigger, install_enforcement_function,
+use aws_advanced_rust_wrapper_core::Error;
+use aws_advanced_rust_wrapper_core::plugins::kms_encryption::{
+    MetadataError, Row as MetadataQueryRow, SchemaName, SchemaQueryExecutor,
+    install_column_trigger, install_enforcement_function,
 };
 use aws_advanced_rust_wrapper_tokio_postgres::{App, AwsGenericClient, connect};
 use aws_sdk_kms::types::DataKeySpec;

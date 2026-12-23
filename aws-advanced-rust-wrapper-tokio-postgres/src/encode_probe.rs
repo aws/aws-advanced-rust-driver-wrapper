@@ -16,7 +16,9 @@
 //! bytes by probing tokio-postgres' `ToSql` encoding, without the caller ever
 //! handling the typed value.
 
-use aws_advanced_rust_wrapper_core::{EncodedParam, EncryptionError, ParamEncoder, TypeMarker};
+use aws_advanced_rust_wrapper_core::plugins::kms_encryption::{
+    EncodedParam, EncryptionError, ParamEncoder, TypeMarker,
+};
 use bytes::BytesMut;
 use tokio_postgres::types::{IsNull, ToSql, Type};
 use zeroize::{Zeroize, Zeroizing};

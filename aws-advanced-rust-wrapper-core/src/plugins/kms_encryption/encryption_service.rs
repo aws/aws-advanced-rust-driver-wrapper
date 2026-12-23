@@ -35,8 +35,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::encryption::errors::EncryptionError;
-use crate::encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
+use crate::plugins::kms_encryption::errors::EncryptionError;
+use crate::plugins::kms_encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
 
 type HmacSha256 = Hmac<Sha256>;
 

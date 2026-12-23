@@ -14,12 +14,12 @@
 
 //! Per-connection encryption services.
 //!
-//! Owned by the service container and reached through `PipelineContext`, this is
-//! the connection-scoped home for the encryption configuration, the metadata
+//! Owned by the connection's KMS encryption plugin, this is the
+//! connection-scoped home for the encryption configuration, the metadata
 //! manager, the data-key source the write path reads keys from, and the audit
-//! logger. The write path reads these through `ctx.encryption()`; the read path
-//! shares the same instance so a decrypted row reaches the same configuration and
-//! keys the write path used.
+//! logger. The plugin reads these on the write path; the read path reaches the
+//! same instance through [`encryption_services`](super::encryption_services), so
+//! a decrypted row uses the same configuration and keys the write path used.
 
 use std::fmt;
 use std::future::Future;
@@ -30,15 +30,17 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
-use crate::encryption::audit_logger::AuditLogger;
-use crate::encryption::config::EncryptionConfig;
-use crate::encryption::encryption_service;
-use crate::encryption::errors::{EncryptionError, KeyManagementError};
-use crate::encryption::key_management::{KeyManager, KeyStorage, KmsClient};
-use crate::encryption::metadata::{ColumnEncryptionConfig, MetadataManager, RefreshHandle};
-use crate::encryption::span_to_duration;
-use crate::encryption::type_marker::TypeMarker;
 use crate::errors::Error;
+use crate::plugins::kms_encryption::audit_logger::AuditLogger;
+use crate::plugins::kms_encryption::config::EncryptionConfig;
+use crate::plugins::kms_encryption::encryption_service;
+use crate::plugins::kms_encryption::errors::{EncryptionError, KeyManagementError};
+use crate::plugins::kms_encryption::key_management::{KeyManager, KeyStorage, KmsClient};
+use crate::plugins::kms_encryption::metadata::{
+    ColumnEncryptionConfig, MetadataManager, RefreshHandle,
+};
+use crate::plugins::kms_encryption::span_to_duration;
+use crate::plugins::kms_encryption::type_marker::TypeMarker;
 
 /// The current data key and HMAC key for an encrypted column.
 ///
@@ -125,7 +127,7 @@ where
 /// The connect-time wiring builds a generic metadata connection source but the
 /// container holds a single non-generic `Arc<EncryptionServices>`, so the source
 /// is stored here behind this object-safe trait rather than leaking its generic
-/// parameters. [`MetadataConnectionSource`](crate::encryption::MetadataConnectionSource)
+/// parameters. [`MetadataConnectionSource`](crate::plugins::kms_encryption::MetadataConnectionSource)
 /// itself is not object-safe (it has associated types), which is the reason for
 /// this narrow wrapper.
 ///
@@ -477,7 +479,7 @@ impl EncryptionServices {
     /// that only needs a handle to attach to a container or context; it encrypts
     /// nothing because no column is configured.
     pub fn new_for_tests() -> Self {
-        use crate::encryption::schema_name::SchemaName;
+        use crate::plugins::kms_encryption::schema_name::SchemaName;
         use crate::properties::Properties;
 
         let config = EncryptionConfig::from_properties(&Properties::new(), |_| {
@@ -496,9 +498,9 @@ impl EncryptionServices {
 #[cfg(all(test, feature = "kms"))]
 mod tests {
     use super::*;
-    use crate::encryption::key_management::KeyMetadata;
-    use crate::encryption::schema_name::SchemaName;
-    use crate::encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
+    use crate::plugins::kms_encryption::key_management::KeyMetadata;
+    use crate::plugins::kms_encryption::schema_name::SchemaName;
+    use crate::plugins::kms_encryption::type_marker::{EncryptionAlgorithm, TypeMarker};
     use crate::properties::Properties;
     use jiff::Timestamp;
 
@@ -575,7 +577,7 @@ mod tests {
 
     // -- decrypt_value: rotation-aware read ------------------------------------
 
-    use crate::encryption::encryption_service::encrypt;
+    use crate::plugins::kms_encryption::encryption_service::encrypt;
 
     const DK1: [u8; 32] = [0x11; 32];
     const HK1: [u8; 32] = [0x22; 32];
@@ -726,10 +728,10 @@ mod tests {
 
     // -- Metadata staleness and on-demand refresh ------------------------------
 
-    use crate::encryption::metadata::{
+    use crate::plugins::kms_encryption::metadata::{
         InMemoryMetadataSource, MetadataQueryExecutor, MetadataRow, spawn_refresh,
     };
-    use crate::encryption::schema_validator::MetadataError;
+    use crate::plugins::kms_encryption::schema_validator::MetadataError;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -883,7 +885,7 @@ mod tests {
     fn uncached_services_with_bootstrap(bootstrap: CountingBootstrap) -> EncryptionServices {
         let mut props = Properties::new();
         props.set(
-            crate::encryption::config::METADATA_CACHE_ENABLED.name,
+            crate::plugins::kms_encryption::config::METADATA_CACHE_ENABLED.name,
             "false",
         );
         let config =

@@ -215,7 +215,7 @@ pub(crate) fn enforce_plugin_ordering(plugins: &[ConnectionPlugin]) -> Result<()
 
     #[cfg(feature = "kms")]
     {
-        use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+        use crate::plugins::kms_encryption::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
         require_ahead(plugins, KMS_ENCRYPTION_PLUGIN_CODE, SQL_PARSER_PLUGIN_CODE)?;
     }
     require_ahead(
@@ -622,7 +622,7 @@ mod tests {
     #[cfg(feature = "kms")]
     mod kms_ordering {
         use super::*;
-        use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+        use crate::plugins::kms_encryption::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
         use crate::plugins::sql_parser_plugin::SQL_PARSER_PLUGIN_CODE;
 
         fn error_message(result: Result<Vec<ConnectionPlugin>, Error>) -> String {

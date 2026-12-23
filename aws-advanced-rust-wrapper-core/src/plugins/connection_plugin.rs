@@ -42,7 +42,7 @@ use crate::plugins::failover::failover_plugin::FailoverPlugin;
 use crate::plugins::gdb::gdb_failover_plugin::GdbFailoverPlugin;
 use crate::plugins::initial_connection_plugin::InitialConnectionPlugin;
 #[cfg(feature = "kms")]
-use crate::plugins::kms_encryption_plugin::KmsEncryptionPlugin;
+use crate::plugins::kms_encryption::kms_encryption_plugin::KmsEncryptionPlugin;
 use crate::plugins::read_write_splitting::auto_rw_plugin::AutoReadWriteSplittingPlugin;
 #[cfg(feature = "aws-secrets-manager")]
 use crate::plugins::secrets_manager::aws_secrets_manager_plugin::AwsSecretsManagerPlugin;
@@ -288,7 +288,7 @@ impl ConnectionPlugin {
             }
             #[cfg(feature = "kms")]
             ConnectionPlugin::KmsEncryptionPlugin(_) => {
-                Some(crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE)
+                Some(crate::plugins::kms_encryption::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE)
             }
             ConnectionPlugin::AutoReadWriteSplittingPlugin(_) => Some(
                 crate::plugins::read_write_splitting::auto_rw_plugin::AUTO_READ_WRITE_SPLITTING_CODE,

@@ -110,7 +110,9 @@ where
     /// encryption plugin is not enabled on this connection.
     #[cfg(feature = "kms")]
     pub async fn refresh_encryption_metadata(&self) -> Result<(), Error> {
-        match self.container.encryption() {
+        match aws_advanced_rust_wrapper_core::plugins::kms_encryption::encryption_services(
+            self.container.plugins(),
+        ) {
             Some(services) => services.refresh_metadata().await,
             None => Ok(()),
         }

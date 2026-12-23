@@ -477,7 +477,7 @@ struct Vector {
 }
 
 fn load_vectors() -> Vec<Vector> {
-    let raw = include_str!("../../../test/fixtures/kms/vectors.json");
+    let raw = include_str!("../../../../test/fixtures/kms/vectors.json");
     serde_json::from_str(raw).expect("vectors.json parses")
 }
 

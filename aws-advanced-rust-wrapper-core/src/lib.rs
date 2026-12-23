@@ -33,13 +33,7 @@ pub(crate) mod connection_url_parser;
 pub mod core_services_container;
 pub mod database_dialect;
 pub mod db_method;
-pub(crate) mod decryption_context;
 pub mod driver_dialect;
-#[cfg(feature = "kms")]
-pub mod encryption;
-pub mod encryption_properties;
-#[cfg(feature = "kms")]
-pub(crate) mod encryption_services;
 pub mod errors;
 pub mod events;
 pub mod profile;
@@ -91,30 +85,9 @@ pub use connection_props::ConnectionStringParser;
 pub use connection_provider::{ConnectFuture, ConnectionProvider, DriverConnectionProvider};
 pub use core_services_container::CoreServicesContainer;
 pub use database_dialect::DatabaseDialect;
-pub use decryption_context::{DecryptionContext, EncryptedColumn};
 pub use driver_dialect::{
     CreatePooledFuture, CreateWrapperFuture, DatabaseFamily, DriverDialect, PooledDialect,
     QueryExecutor, RecyclePooledFuture, WrapperInner,
-};
-#[cfg(feature = "kms")]
-pub use encryption::{
-    AuditLogger, AuditOp, CacheStats, ColumnEncryptionConfig, DataKeyCache, EncodedParam,
-    EncryptionAlgorithm, EncryptionConfig, EncryptionError, GeneratedKey, GeneratedKms,
-    InMemoryMetadataSource, KeyManagementError, KeyManager, KeyMetadata, KeyStorage,
-    KeyStorageError, KmsCallError, KmsClient, KmsErrorCode, KmsFailure, MetadataConnectionSource,
-    MetadataError, MetadataManager, MetadataQueryExecutor, MetadataRow, ParamEncoder,
-    RefreshHandle, ResultKeyCache, SchemaName, SchemaValidator, SdkKmsClient, TypeMarker,
-    UnsupportedAlgorithm, UnverifiedAction, backoff, build_result_keys, columns_using_key,
-    create_master_key, data_key_cache_key, decrypt, encrypt, generate_and_store_data_key,
-    generate_key_id, initialize_encryption_for_column, install_column_trigger,
-    install_enforcement_function, is_retryable, looks_encrypted, peek_key_id, peek_value_key_id,
-    remove_encryption_for_column, rotate_data_key, spawn_refresh, unverified_action,
-    validate_master_key,
-};
-#[cfg(feature = "kms")]
-pub use encryption_services::{
-    DataKeyFuture, DataKeyPair, DataKeySource, EncryptionServices, InMemoryDataKeySource,
-    KeyManagerDataKeySource,
 };
 pub use errors::{DriverError, Error, ErrorInfo};
 pub use events::{Event, EventPublisher, EventSubscriber};
@@ -135,8 +108,6 @@ pub use parser::{
 };
 pub use pipeline_context::PipelineContext;
 pub(crate) use plugins::ConnectionPlugin;
-#[cfg(feature = "kms")]
-pub use plugins::kms_encryption_plugin::{KMS_ENCRYPTION_PLUGIN_CODE, KmsEncryptionPlugin};
 pub use plugins::{
     DefaultConnectionPlugin, ENDPOINT_SUBSTITUTION_ROLE, INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY,
     InitialConnectionPlugin, OPEN_CONNECTION_RETRY_INTERVAL_MS, OPEN_CONNECTION_RETRY_TIMEOUT_MS,

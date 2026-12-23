@@ -45,17 +45,17 @@ use crate::connection_provider::ConnectionProviderManager;
 use crate::core_services_container::CoreServicesContainer;
 use crate::database_dialect::DatabaseDialect;
 use crate::driver_dialect::{DriverDialect, QueryExecutor, SqlValue};
-use crate::encryption::key_management::base64;
-use crate::encryption::key_management::{KeyMetadata, KeyStorage, KeyStorageError};
-use crate::encryption::metadata::connection_source::MetadataConnectionSource;
-use crate::encryption::metadata::manager::{MetadataQueryExecutor, MetadataRow};
-use crate::encryption::schema_name::SchemaName;
-use crate::encryption::schema_validator::{MetadataError, Row, SchemaQueryExecutor};
 use crate::errors::{DriverError, Error};
 use crate::host_info::HostSpec;
 use crate::pipeline_context::PipelineContext;
 use crate::plugin_manager::{build_plugin_chain, run_force_open};
-use crate::plugins::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+use crate::plugins::kms_encryption::key_management::base64;
+use crate::plugins::kms_encryption::key_management::{KeyMetadata, KeyStorage, KeyStorageError};
+use crate::plugins::kms_encryption::kms_encryption_plugin::KMS_ENCRYPTION_PLUGIN_CODE;
+use crate::plugins::kms_encryption::metadata::connection_source::MetadataConnectionSource;
+use crate::plugins::kms_encryption::metadata::manager::{MetadataQueryExecutor, MetadataRow};
+use crate::plugins::kms_encryption::schema_name::SchemaName;
+use crate::plugins::kms_encryption::schema_validator::{MetadataError, Row, SchemaQueryExecutor};
 use crate::profile::ConfigurationProfile;
 use crate::properties::Properties;
 use crate::property_definition;
@@ -664,19 +664,25 @@ where
     }
 }
 
-impl<D, P> crate::encryption_services::MetadataBootstrap for WrapperMetadataBootstrap<D, P>
+impl<D, P> crate::plugins::kms_encryption::services::MetadataBootstrap
+    for WrapperMetadataBootstrap<D, P>
 where
     D: DriverDialect + 'static,
     P: ConnectionStringParser + 'static,
 {
     fn load<'a>(
         &'a self,
-        manager: Arc<crate::encryption::metadata::MetadataManager>,
-    ) -> Pin<Box<dyn Future<Output = Result<crate::encryption::RefreshHandle, Error>> + Send + 'a>>
-    {
+        manager: Arc<crate::plugins::kms_encryption::metadata::MetadataManager>,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<crate::plugins::kms_encryption::RefreshHandle, Error>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
-            use crate::encryption::schema_validator::SchemaValidator;
-            use crate::encryption::spawn_refresh;
+            use crate::plugins::kms_encryption::schema_validator::SchemaValidator;
+            use crate::plugins::kms_encryption::spawn_refresh;
 
             // Validate the schema over a dedicated connection, then load the
             // metadata index into the shared manager.
@@ -707,7 +713,7 @@ where
 
     fn refresh<'a>(
         &'a self,
-        manager: &'a crate::encryption::metadata::MetadataManager,
+        manager: &'a crate::plugins::kms_encryption::metadata::MetadataManager,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = self.source.acquire().await?;
@@ -775,8 +781,8 @@ mod tests {
         use crate::core_services_container::CoreServicesContainer;
         use crate::database_dialect::DatabaseDialect;
         use crate::database_dialect::aurora_pg_dialect::AuroraPgDialect;
-        use crate::encryption::schema_name::SchemaName;
         use crate::host_info::{HostRole, HostSpec};
+        use crate::plugins::kms_encryption::schema_name::SchemaName;
         use crate::properties::Properties;
         use crate::property_definition;
         use crate::tests::mock::{MockDialect, MockParser};

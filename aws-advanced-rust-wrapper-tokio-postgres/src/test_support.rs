@@ -72,6 +72,31 @@ impl ContextFixture {
 /// A service container with an empty plugin chain and no open connection, for
 /// testing what a client reads from its container.
 pub(crate) fn offline_container() -> FullServiceContainer<Dialect, TokioPgConnectionStringParser> {
+    let mut no_plugins = Properties::new();
+    no_plugins.set("wrapperPlugins", "");
+    offline_container_with(&no_plugins)
+}
+
+/// An offline service container whose KMS encryption plugin holds `services`.
+#[cfg(feature = "kms")]
+pub(crate) fn offline_container_with_encryption(
+    services: std::sync::Arc<
+        aws_advanced_rust_wrapper_core::plugins::kms_encryption::EncryptionServices,
+    >,
+) -> FullServiceContainer<Dialect, TokioPgConnectionStringParser> {
+    use aws_advanced_rust_wrapper_core::plugins::kms_encryption::attach_encryption_services;
+    let mut props = Properties::new();
+    props.set("wrapper_plugins", "sql_parser,kms_encryption");
+    props.set("encryption_kms_region", "us-east-1");
+    let container = offline_container_with(&props);
+    assert!(attach_encryption_services(container.plugins(), services));
+    container
+}
+
+/// An offline service container whose plugin chain is built from `props`.
+fn offline_container_with(
+    props: &Properties,
+) -> FullServiceContainer<Dialect, TokioPgConnectionStringParser> {
     let plugin_service = PluginService::<Dialect>::new(
         Properties::new(),
         "postgresql://localhost:5432".to_string(),
@@ -79,10 +104,8 @@ pub(crate) fn offline_container() -> FullServiceContainer<Dialect, TokioPgConnec
         None,
     )
     .unwrap();
-    let mut no_plugins = Properties::new();
-    no_plugins.set("wrapperPlugins", "");
-    let plugins = build_plugin_chain::<Dialect>(&no_plugins, None, &[])
-        .expect("a chain with no configured plugins builds");
+    let plugins =
+        build_plugin_chain::<Dialect>(props, None, &[]).expect("the offline plugin chain builds");
     FullServiceContainer::new(
         plugins,
         PluginServiceHolder::Full(plugin_service),

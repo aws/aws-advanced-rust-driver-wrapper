@@ -25,9 +25,9 @@ pub mod sql_state;
 
 use crate::connection_lifetime_error::ConnectionLifetimeError;
 use crate::connection_url_parser::ConnectionUrlParseError;
-#[cfg(feature = "kms")]
-use crate::encryption::{EncryptionError, KeyManagementError};
 use crate::failover_error::FailoverError;
+#[cfg(feature = "kms")]
+use crate::plugins::kms_encryption::{EncryptionError, KeyManagementError};
 use thiserror::Error;
 
 /// Extracted error metadata from a driver-specific error.
