@@ -79,8 +79,12 @@ aws-advanced-rust-wrapper-core = { path = "../../../aws-advanced-rust-wrapper-co
 # mirroring the JDBC `AwsSecretsManager2IntegrationTest` setup/teardown. Versions
 # match the core crate's SDK deps. Credentials come from the default chain.
 aws-config = { version = "1.11.0", features = ["behavior-version-latest"] }
-aws-sdk-secretsmanager = { version = "1.114.0", features = [
+# The AWS SDK crates below turn default features off: they pull the end-of-life
+# rustls 0.21 / hyper 0.14 stack in alongside the modern one.
+aws-sdk-secretsmanager = { version = "1.114.0", default-features = false, features = [
     "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
 ] }
 # Unique secret names per test run so a leaked secret is self-identifying.
 uuid = { version = "1", features = ["v4"] }
@@ -88,7 +92,11 @@ uuid = { version = "1", features = ["v4"] }
 # KMS integration tests generate a data key through KMS and base64-wrap it for
 # key_storage; a random HMAC key accompanies it. The KMS tests also provision and
 # read at rest over a plain tokio-postgres connection (no wrapper).
-aws-sdk-kms = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-kms = { version = "1", default-features = false, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+] }
 base64 = "0.23"
 rand = "0.10"
 tokio-postgres = { version = "0.7.19", features = ["with-jiff-1"] }
@@ -122,7 +130,11 @@ rustls-pemfile = "2"
 tokio-postgres-rustls = "0.14"
 
 # AWS SDK for triggering Blue/Green switchover in integration tests.
-aws-sdk-rds = "1"
+aws-sdk-rds = { version = "1", default-features = false, features = [
+    "behavior-version-latest",
+    "default-https-client",
+    "rt-tokio",
+] }
 
 # Cancellation and synchronization primitives for multi-task tests.
 tokio-util = { version = "0.7", features = ["rt"] }
