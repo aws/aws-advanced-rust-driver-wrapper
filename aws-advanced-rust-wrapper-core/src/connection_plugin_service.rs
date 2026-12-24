@@ -108,35 +108,6 @@ macro_rules! delegate_trait_async {
     };
 }
 
-/// Delegate to an inherent method that only the full [`PluginService`] provides.
-/// Monitors (`Partial`) have no client wrapper, so calling these is a caller bug.
-macro_rules! full_only {
-    ($self:expr, $method:ident $(, $arg:expr)*) => {
-        match $self {
-            Self::Full(p) => p.$method($($arg),*),
-            Self::Partial(_) => panic!(concat!(
-                "PluginServiceHolder::Partial: ",
-                stringify!($method),
-                "() is not supported for monitors"
-            )),
-        }
-    };
-}
-
-/// Same as [`full_only!`] but for async methods — appends `.await`.
-macro_rules! full_only_async {
-    ($self:expr, $method:ident $(, $arg:expr)*) => {
-        match $self {
-            Self::Full(p) => p.$method($($arg),*).await,
-            Self::Partial(_) => panic!(concat!(
-                "PluginServiceHolder::Partial: ",
-                stringify!($method),
-                "() is not supported for monitors"
-            )),
-        }
-    };
-}
-
 impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     // ─── Connection state (PluginServiceTrait) ───
 
@@ -219,7 +190,9 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         host: HostSpec,
         skip: Option<PluginType>,
     ) -> EnumSet<NodeChangeOptions> {
-        full_only_async!(self, set_initial_connection, plugins, wrapper, host, skip)
+        self.expect_full()
+            .set_initial_connection(plugins, wrapper, host, skip)
+            .await
     }
 
     // ─── Session state (PluginServiceTrait) ───
@@ -457,7 +430,7 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         }
     }
 
-    // ─── Full-only inherent methods (monitors panic) ───
+    // ─── Inherent methods of the full service ───
 
     /// Driver protocol string used for connection-provider URL acceptance checks.
     pub fn protocol(&self) -> &'static str {
@@ -482,14 +455,24 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         executor: &mut impl QueryExecutor,
         core_services: Arc<CoreServicesContainer>,
     ) -> Result<(), Error> {
-        full_only_async!(self, update_dialect, plugins, executor, core_services)
+        match self {
+            Self::Full(p) => p.update_dialect(plugins, executor, core_services).await,
+            Self::Partial(_) => {
+                // A monitor receives a confirmed dialect from the parent container,
+                // which is why `is_dialect_confirmed()` answers true.
+                Ok(())
+            }
+        }
     }
 
     /// Whether a connection is installed and reachable: a `false` also covers
     /// one taken by a call in flight. Reads the slot instead of emptying it,
     /// unlike [`Self::with_client_wrapper_mut`].
     pub fn has_client_wrapper(&self) -> bool {
-        full_only!(self, has_client_wrapper)
+        match self {
+            Self::Full(p) => p.has_client_wrapper(),
+            Self::Partial(_) => false,
+        }
     }
 
     /// Run a closure with `&mut D::Wrapper` for sync-only paths (e.g. `Drop`).
@@ -497,7 +480,10 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
     where
         F: FnOnce(&mut D::Wrapper) -> R,
     {
-        full_only!(self, with_client_wrapper_mut, f)
+        match self {
+            Self::Full(p) => p.with_client_wrapper_mut(f),
+            Self::Partial(_) => None,
+        }
     }
 
     /// Run an async closure with owned ownership of the client wrapper, taking it
@@ -508,7 +494,10 @@ impl<D: DriverDialect + 'static> PluginServiceHolder<D> {
         F: FnOnce(D::Wrapper) -> Fut,
         Fut: Future<Output = (Option<D::Wrapper>, R)>,
     {
-        full_only_async!(self, with_client_wrapper_async, f)
+        match self {
+            Self::Full(p) => p.with_client_wrapper_async(f).await,
+            Self::Partial(_) => None,
+        }
     }
 
     /// Mark the current connection as unusable, closing it once the in-flight call
