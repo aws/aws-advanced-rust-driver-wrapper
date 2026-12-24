@@ -21,8 +21,8 @@
 //! Supported: host list management, availability tracking, error classification,
 //! dialect access, properties, original URL.
 //!
-//! Panics: transaction_state, set_transaction_state, accepts_strategy,
-//! get_host_spec_by_strategy.
+//! Unsupported operations return an error, or the answer that is true for a
+//! connection with no session: no transaction, and no host selection by strategy.
 
 use crate::client_wrapper::TransactionState;
 use crate::connection_plugin_service::traits::PluginServiceTrait;
@@ -66,8 +66,9 @@ struct PartialState {
 /// A stripped-down PluginService for use by monitors.
 ///
 /// Implements `PluginServiceTrait` and [`HostListProviderService`] with
-/// the subset of operations monitors need. Connection-dependent operations
-/// panic — they indicate a logic bug in the caller.
+/// the subset of operations monitors need. A connection-dependent operation
+/// reports that it is unsupported instead of acting on a connection the
+/// monitor does not own.
 pub struct PartialPluginService {
     state: Mutex<PartialState>,
     dialect: DatabaseDialect,
@@ -238,9 +239,9 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         P: ConnectionStringParser + 'static,
     {
         // Monitors must bypass custom connection providers; use force_connect.
-        panic!(
-            "PartialPluginService: connect() is not supported for monitors; use force_connect()"
-        );
+        Err(Error::configuration(
+            "PartialPluginService: connect() is not supported for monitors; use force_connect()",
+        ))
     }
 
     async fn set_current_connection(
@@ -273,7 +274,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         _plugins: &[ConnectionPlugin],
         _props: &Properties,
     ) -> Result<(), Error> {
-        panic!("PartialPluginService: refresh_host_list() is not supported for monitors");
+        Err(Error::configuration(
+            "PartialPluginService: refresh_host_list() is not supported for monitors; use \
+             force_refresh_host_list()",
+        ))
     }
 
     fn all_hosts(&self) -> Vec<HostSpec> {
@@ -339,7 +343,8 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        panic!("PartialPluginService: accepts_strategy() is not supported for monitors");
+        // A monitor selects no host by strategy, so it accepts none.
+        false
     }
 
     fn get_host_spec_by_strategy_from_hosts<P>(
@@ -354,7 +359,10 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         D: DriverDialect + 'static,
         P: ConnectionStringParser + 'static,
     {
-        panic!("PartialPluginService: get_host_spec_by_strategy() is not supported for monitors");
+        Err(Error::HostSelection(
+            "PartialPluginService: get_host_spec_by_strategy() is not supported for monitors"
+                .to_string(),
+        ))
     }
 
     fn set_availability(
@@ -421,12 +429,12 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
     }
 
     fn transaction_state(&self) -> TransactionState {
-        panic!("PartialPluginService: transaction_state() is not supported for monitors");
+        // A monitor connection runs no application transaction. This is the same
+        // answer the full service gives when no connection is attached.
+        TransactionState::None
     }
 
-    fn set_transaction_state(&self, _state: TransactionState) {
-        panic!("PartialPluginService: set_transaction_state() is not supported for monitors");
-    }
+    fn set_transaction_state(&self, _state: TransactionState) {}
 
     fn classify_error(&self, sql_state: &str, error_code: Option<u32>) -> ErrorCategory {
         crate::error_manager::classify(self.dialect, sql_state, error_code)
@@ -504,5 +512,132 @@ impl<D: DriverDialect + 'static> PluginServiceTrait<D> for PartialPluginService 
         }
 
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection_plugin_service::PluginServiceHolder;
+    use crate::connection_provider::ConnectionProviderManager;
+    use crate::tests::mock::{MockDialect, MockParser};
+    use crate::tests::plugin_env::host;
+
+    const MONITOR_URL: &str = "mock://partial-monitor-host:5432";
+
+    fn holder() -> PluginServiceHolder<MockDialect> {
+        PluginServiceHolder::Partial(PartialPluginService::new(
+            Properties::new(),
+            MONITOR_URL.to_string(),
+            DatabaseDialect::from_code("aurora_pg").unwrap(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn connect_reports_unsupported() {
+        let holder = holder();
+        let dialect = MockDialect;
+        let providers = ConnectionProviderManager::new();
+        let ctx = PipelineContext::new(
+            Properties::new(),
+            &dialect,
+            &MockParser,
+            &holder,
+            Arc::new(crate::CoreServicesContainer::new()),
+            &providers,
+            #[cfg(feature = "iam")]
+            None,
+        );
+
+        let result = holder
+            .connect(
+                &[],
+                &host("partial-monitor-host", HostRole::Writer),
+                &ctx,
+                None,
+            )
+            .await;
+
+        match result {
+            Err(Error::Configuration(msg)) => assert!(
+                msg.contains("force_connect"),
+                "the error should name the supported alternative: {msg}"
+            ),
+            other => panic!("expected a configuration error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn host_selection_by_strategy_reports_unsupported() {
+        let holder = holder();
+        let dialect = MockDialect;
+        let providers = ConnectionProviderManager::new();
+        let ctx = PipelineContext::new(
+            Properties::new(),
+            &dialect,
+            &MockParser,
+            &holder,
+            Arc::new(crate::CoreServicesContainer::new()),
+            &providers,
+            #[cfg(feature = "iam")]
+            None,
+        );
+        let hosts = [host("partial-monitor-host", HostRole::Writer)];
+
+        assert!(
+            !holder.accepts_strategy(&[], Some(&HostRole::Reader), "random", &ctx),
+            "a monitor accepts no selection strategy"
+        );
+
+        let result = holder.get_host_spec_by_strategy_from_hosts(&[], &hosts, None, "random", &ctx);
+        assert!(
+            matches!(result, Err(Error::HostSelection(_))),
+            "expected a host selection error, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn transaction_state_is_none_and_setting_it_is_ignored() {
+        let holder = holder();
+
+        assert_eq!(holder.transaction_state(), TransactionState::None);
+
+        holder.set_transaction_state(TransactionState::Active);
+
+        assert_eq!(
+            holder.transaction_state(),
+            TransactionState::None,
+            "a monitor holds no transaction state to set"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_host_list_reports_unsupported() {
+        let holder = holder();
+
+        let result = holder.refresh_host_list(&[], &Properties::new()).await;
+
+        match result {
+            Err(Error::Configuration(msg)) => assert!(
+                msg.contains("force_refresh_host_list"),
+                "the error should name the supported alternative: {msg}"
+            ),
+            other => panic!("expected a configuration error, got {other:?}"),
+        }
+        assert!(holder.all_hosts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_holder_reports_no_client_wrapper_for_a_monitor() {
+        let holder = holder();
+
+        assert!(!holder.has_client_wrapper());
+        assert!(holder.with_client_wrapper_mut(|_| ()).is_none());
+        assert!(
+            holder
+                .with_client_wrapper_async(|w| async move { (Some(w), ()) })
+                .await
+                .is_none()
+        );
     }
 }
