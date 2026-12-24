@@ -29,9 +29,12 @@ impl ConnectionStringParser for SqlxMySqlConnectionStringParser {
         let parsed = url::Url::parse(url)?;
         let mut props = Properties::new();
 
-        if let Some(host) = parsed.host_str() {
-            property_definition::HOST.set(&mut props, host);
-        }
+        // Rejected rather than defaulted: every rebuilt URL carries a concrete host, so
+        // an absent one would silently become localhost, which is never a cluster.
+        let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or(
+            "connection string names no host, for example mysql://user@db.example.com:3306/mydb",
+        )?;
+        property_definition::HOST.set(&mut props, host);
         if let Some(port) = parsed.port() {
             property_definition::PORT.set(&mut props, port.to_string());
         }
@@ -113,6 +116,19 @@ mod tests {
         property_definition::PASSWORD.set(&mut props, "secret");
         property_definition::DATABASE.set(&mut props, "test_db");
         props
+    }
+
+    /// A rebuilt URL always carries a concrete host, so a connection string that names
+    /// none must fail here instead of reaching a default that is never a cluster.
+    #[rstest]
+    #[case::no_authority("mysql:///mydb")]
+    #[case::user_but_no_host("mysql://admin@/mydb")]
+    #[case::empty_authority("mysql://")]
+    fn parse_rejects_a_connection_string_with_no_host(#[case] input: &str) {
+        assert!(
+            SqlxMySqlConnectionStringParser.parse(input).is_err(),
+            "{input}"
+        );
     }
 
     #[rstest]

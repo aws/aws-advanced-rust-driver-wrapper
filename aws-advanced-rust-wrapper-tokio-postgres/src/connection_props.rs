@@ -48,12 +48,16 @@ impl ConnectionStringParser for TokioPgConnectionStringParser {
 
         let config = driver_only.parse::<Config>()?;
 
-        if let Some(h) = config.get_hosts().first() {
-            let host_str = host_to_string(h);
-            if !host_str.is_empty() {
-                property_definition::HOST.set(&mut props, host_str);
-            }
-        }
+        // Rejected rather than defaulted: every rebuilt string carries a concrete host, so
+        // an absent one would silently become localhost, which is never a cluster. This
+        // also covers a `hostaddr` with no `host`, because `build_url` drops `hostaddr`.
+        let host = config
+            .get_hosts()
+            .first()
+            .map(host_to_string)
+            .filter(|h| !h.is_empty())
+            .ok_or("connection string names no host, for example host=db.example.com")?;
+        property_definition::HOST.set(&mut props, host);
         if let Some(&port) = config.get_ports().first() {
             property_definition::PORT.set(&mut props, port.to_string());
         }
@@ -432,6 +436,21 @@ mod tests {
             .unwrap();
         assert_eq!(props.get("password"), Some("a b c"));
         assert_eq!(props.get("wrapper_plugins"), Some("failover"));
+    }
+
+    /// A rebuilt connection string always carries a concrete host, so one that names no
+    /// host must fail here instead of reaching a default that is never a cluster. The
+    /// `hostaddr` case is included because `build_url` drops that key.
+    #[rstest]
+    #[case::kv_no_host("user=admin dbname=mydb")]
+    #[case::kv_hostaddr_only("hostaddr=10.0.0.1 user=admin dbname=mydb")]
+    #[case::url_no_authority("postgres:///mydb")]
+    #[case::url_user_but_no_host("postgres://admin@/mydb")]
+    fn parse_rejects_a_connection_string_with_no_host(#[case] input: &str) {
+        assert!(
+            TokioPgConnectionStringParser.parse(input).is_err(),
+            "{input}"
+        );
     }
 
     /// Unknown NON-wrapper keys must still fail (Config rejects them) — we only
