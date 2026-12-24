@@ -335,7 +335,10 @@ impl<D: DriverDialect + 'static> MonitorConnection for DialectMonitorConnection<
                 _ => continue,
             };
             let port = match &row[2] {
-                SqlValue::Int(i) => *i as u16,
+                SqlValue::Int(i) => match u16::try_from(*i) {
+                    Ok(port) => port,
+                    Err(_) => continue,
+                },
                 _ => continue,
             };
             let phase = match &row[3] {

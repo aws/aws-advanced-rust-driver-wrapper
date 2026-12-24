@@ -69,17 +69,16 @@ impl HostSpecBuilder {
 
     /// Create a builder pre-populated with HOST and PORT from connection properties.
     ///
-    /// Defaults to `"localhost"` / `5432` when properties are absent.
+    /// Defaults to `"localhost"` when the host property is absent. Leaves the port at
+    /// [`NO_PORT`] when the port property is absent or outside the TCP range, because
+    /// the default depends on the engine; apply it with [`Self::port_or_default`].
     /// Role defaults to `Writer` and can be overridden with `.role()`.
     pub fn from_properties(props: &Properties) -> Self {
         let host = property_definition::HOST
             .get_string(props)
             .unwrap_or("localhost")
             .to_string();
-        let port = property_definition::PORT
-            .get_i64(props)
-            .map(|p| p as u16)
-            .unwrap_or(5432);
+        let port = property_definition::PORT.get_port(props).unwrap_or(NO_PORT);
         Self::new().host(host).port(port)
     }
 
@@ -105,6 +104,16 @@ impl HostSpecBuilder {
 
     pub fn port(mut self, port: u16) -> Self {
         self.port = port;
+        self
+    }
+
+    /// Set the port only when none has been set yet. The port a `HostSpec` carries is
+    /// the port a connection is opened on, so an unspecified one needs the default of
+    /// the engine the caller targets: 3306 for MySQL, 5432 for PostgreSQL.
+    pub fn port_or_default(mut self, default_port: u16) -> Self {
+        if self.port == NO_PORT {
+            self.port = default_port;
+        }
         self
     }
 
@@ -241,6 +250,74 @@ mod tests {
         assert_eq!(copy.host_id, "orig-id");
         assert_eq!(copy.role, HostRole::Reader);
         assert_eq!(copy.weight, 42);
+    }
+
+    #[test]
+    fn from_properties_reads_host_and_port() {
+        let mut props = Properties::new();
+        props.set("host", "my-host.com");
+        props.set("port", "3306");
+
+        let spec = HostSpecBuilder::from_properties(&props).build().unwrap();
+
+        assert_eq!(spec.host, "my-host.com");
+        assert_eq!(spec.port, 3306);
+        assert_eq!(spec.role, HostRole::Writer);
+    }
+
+    #[test]
+    fn from_properties_defaults_the_host_when_absent() {
+        let props = Properties::new();
+
+        let spec = HostSpecBuilder::from_properties(&props).build().unwrap();
+
+        assert_eq!(spec.host, "localhost");
+        assert_eq!(spec.port, NO_PORT);
+    }
+
+    /// A port outside the TCP range must not wrap around: 70000 truncated to `u16`
+    /// is 4464, which would silently dial a port nobody asked for.
+    #[test]
+    fn from_properties_leaves_a_port_outside_the_tcp_range_unspecified() {
+        for value in ["70000", "65536", "-1", "0", "not_a_number"] {
+            let mut props = Properties::new();
+            props.set("host", "my-host.com");
+            props.set("port", value);
+
+            let spec = HostSpecBuilder::from_properties(&props).build().unwrap();
+
+            assert_eq!(spec.port, NO_PORT, "port={value}");
+            assert!(!spec.is_port_specified(), "port={value}");
+        }
+    }
+
+    /// A MySQL connection string with no port has to reach 3306, not the PostgreSQL
+    /// default, and the port a host spec carries is the port that is dialed.
+    #[test]
+    fn port_or_default_fills_an_unspecified_port() {
+        let mut props = Properties::new();
+        props.set("host", "my-host.com");
+
+        let spec = HostSpecBuilder::from_properties(&props)
+            .port_or_default(3306)
+            .build()
+            .unwrap();
+
+        assert_eq!(spec.port, 3306);
+    }
+
+    #[test]
+    fn port_or_default_keeps_a_port_the_properties_set() {
+        let mut props = Properties::new();
+        props.set("host", "my-host.com");
+        props.set("port", "13306");
+
+        let spec = HostSpecBuilder::from_properties(&props)
+            .port_or_default(3306)
+            .build()
+            .unwrap();
+
+        assert_eq!(spec.port, 13306);
     }
 
     #[test]

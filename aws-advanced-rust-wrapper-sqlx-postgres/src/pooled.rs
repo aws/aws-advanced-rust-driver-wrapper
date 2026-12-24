@@ -29,7 +29,7 @@ use crate::query_executor::sqlx_driver_error;
 use aws_advanced_rust_wrapper_core::connection_props::ConnectionStringParser;
 use aws_advanced_rust_wrapper_core::{
     CreatePooledFuture, Error, PooledConn, PooledDialect, Properties, RecyclePooledFuture,
-    WrapperInner, property_definition,
+    WrapperInner, driver_dialect::DriverDialect,
 };
 use sqlx::postgres::PgConnection;
 use sqlx::{Connection, Executor};
@@ -42,11 +42,7 @@ impl PooledDialect for SqlxPgDriverDialect {
     fn create_pooled<'a>(&'a self, props: &'a Properties) -> CreatePooledFuture<'a, Self::Pooled> {
         // Build the connection string exactly like create_client_wrapper, then
         // open a raw connection directly (no plugin chain, no provider).
-        let host = property_definition::HOST
-            .get_string(props)
-            .unwrap_or("localhost");
-        let port = property_definition::PORT.get_i64(props).unwrap_or(5432) as u16;
-        let url = SqlxPgConnectionStringParser.build_url(props, host, port);
+        let url = SqlxPgConnectionStringParser.build_url_from_props(props, self.database_family());
         Box::pin(async move {
             PgConnection::connect(&url)
                 .await

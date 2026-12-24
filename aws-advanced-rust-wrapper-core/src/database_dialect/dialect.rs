@@ -39,6 +39,7 @@ use crate::database_dialect::mysql_dialect::MysqlDialect;
 use crate::database_dialect::pg_dialect::PgDialect;
 use crate::database_dialect::rds_mysql_dialect::RdsMysqlDialect;
 use crate::database_dialect::rds_pg_dialect::RdsPgDialect;
+use crate::driver_dialect::DatabaseFamily;
 use crate::driver_dialect::query_executor::QueryExecutor;
 use crate::errors::Error;
 use crate::errors::error_handler::ErrorCategory;
@@ -186,6 +187,17 @@ impl DatabaseDialect {
             return 0;
         }
         delegate!(self, default_port)
+    }
+
+    /// The default port for a family, read from that family's base dialect.
+    ///
+    /// The driver layer needs the value before any dialect is resolved, and every
+    /// dialect in a family shares it.
+    pub fn default_port_for(family: DatabaseFamily) -> u16 {
+        match family {
+            DatabaseFamily::Postgres => Self::Pg(PgDialect).default_port(),
+            DatabaseFamily::Mysql => Self::Mysql(MysqlDialect).default_port(),
+        }
     }
 
     /// Dialect codes to try upgrading to after initial connection.
@@ -487,6 +499,15 @@ mod tests {
     #[case::global_aurora_pg(DatabaseDialect::GlobalAuroraPg(GlobalAuroraPgDialect))]
     fn test_pg_dialects_use_port_5432(#[case] dialect: DatabaseDialect) {
         assert_eq!(dialect.default_port(), 5432);
+    }
+
+    /// The driver layer reads the engine default through this lookup, so it has to
+    /// agree with the dialects of the same family.
+    #[rstest]
+    #[case::postgres(DatabaseFamily::Postgres, 5432)]
+    #[case::mysql(DatabaseFamily::Mysql, 3306)]
+    fn default_port_for_matches_the_family(#[case] family: DatabaseFamily, #[case] expected: u16) {
+        assert_eq!(DatabaseDialect::default_port_for(family), expected);
     }
 
     /// A cluster host and an instance host of the same Aurora cluster guess different

@@ -29,9 +29,12 @@ impl ConnectionStringParser for SqlxMySqlConnectionStringParser {
         let parsed = url::Url::parse(url)?;
         let mut props = Properties::new();
 
-        if let Some(host) = parsed.host_str() {
-            property_definition::HOST.set(&mut props, host);
-        }
+        // Rejected rather than defaulted: every rebuilt URL carries a concrete host, so
+        // an absent one would silently become localhost, which is never a cluster.
+        let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or(
+            "connection string names no host, for example mysql://user@db.example.com:3306/mydb",
+        )?;
+        property_definition::HOST.set(&mut props, host);
         if let Some(port) = parsed.port() {
             property_definition::PORT.set(&mut props, port.to_string());
         }
@@ -104,6 +107,7 @@ impl ConnectionStringParser for SqlxMySqlConnectionStringParser {
 mod tests {
     use super::*;
     use aws_advanced_rust_wrapper_core::ConnectionStringParser;
+    use aws_advanced_rust_wrapper_core::driver_dialect::DatabaseFamily;
     use rstest::*;
 
     fn base_props() -> Properties {
@@ -112,6 +116,48 @@ mod tests {
         property_definition::PASSWORD.set(&mut props, "secret");
         property_definition::DATABASE.set(&mut props, "test_db");
         props
+    }
+
+    /// A rebuilt URL always carries a concrete host, so a connection string that names
+    /// none must fail here instead of reaching a default that is never a cluster.
+    #[rstest]
+    #[case::no_authority("mysql:///mydb")]
+    #[case::user_but_no_host("mysql://admin@/mydb")]
+    #[case::empty_authority("mysql://")]
+    fn parse_rejects_a_connection_string_with_no_host(#[case] input: &str) {
+        assert!(
+            SqlxMySqlConnectionStringParser.parse(input).is_err(),
+            "{input}"
+        );
+    }
+
+    #[rstest]
+    fn build_url_from_props_uses_the_target_the_bag_names() {
+        let mut props = base_props();
+        property_definition::HOST.set(&mut props, "db.example.com");
+        property_definition::PORT.set(&mut props, "3307");
+
+        let url =
+            SqlxMySqlConnectionStringParser.build_url_from_props(&props, DatabaseFamily::Mysql);
+
+        assert!(url.contains("@db.example.com:3307/"), "{url}");
+    }
+
+    #[rstest]
+    #[case::absent(None)]
+    #[case::out_of_range(Some("70000"))]
+    #[case::negative(Some("-1"))]
+    fn build_url_from_props_falls_back_to_the_default_port(#[case] port: Option<&str>) {
+        let mut props = base_props();
+        property_definition::HOST.set(&mut props, "db.example.com");
+        if let Some(port) = port {
+            property_definition::PORT.set(&mut props, port);
+        }
+
+        let url =
+            SqlxMySqlConnectionStringParser.build_url_from_props(&props, DatabaseFamily::Mysql);
+
+        assert!(url.contains("@db.example.com:3306/"), "{url}");
     }
 
     #[test]

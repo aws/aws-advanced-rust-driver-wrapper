@@ -172,7 +172,9 @@ where
     // was reached is read back after the pipeline returns. Resolving a host from the
     // topology here would hide the endpoint type from those plugins and send every
     // connection to the writer.
-    let mut url_host = HostSpecBuilder::from_properties(&props).build()?;
+    let mut url_host = HostSpecBuilder::from_properties(&props)
+        .port_or_default(dialect_enum.default_port())
+        .build()?;
     url_host.role = rds_utils::default_role_for_endpoint(&url_host.host);
     log::debug!(
         "[ServiceUtility] connection URL host: {}:{} role={:?}",
