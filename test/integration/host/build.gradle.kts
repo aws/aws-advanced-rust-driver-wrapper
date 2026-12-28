@@ -58,7 +58,7 @@ dependencies {
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
     testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.21.2")
     testImplementation("io.opentelemetry:opentelemetry-sdk:1.69.1")
-    testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.68.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-metrics:1.69.1")
     testImplementation("io.opentelemetry:opentelemetry-exporter-otlp:1.69.1")
     // Note: all org.testcontainers dependencies should have the same version
     testImplementation("org.testcontainers:testcontainers:2.0.5")
